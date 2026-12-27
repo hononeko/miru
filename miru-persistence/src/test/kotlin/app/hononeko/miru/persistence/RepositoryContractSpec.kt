@@ -12690,6 +12690,36 @@ private suspend fun assertAnonymousServerTopStatsParity(
             ).shouldBeRight()
     filteredChannels.items.map { Triple(it.title, it.playCount, it.uniqueViewers) } shouldBe
         listOf(Triple("ESPN HD", 2L, 1), Triple("BBC News", 1L, 0))
+
+    // Hybrid server (supportsUserIdentity = true, anonymousServers = emptySet()): authenticated Dispatcharr user
+    // appears in top/users & uniqueViewers while unlinked client:* rows stay excluded on both SQLite and PostgreSQL.
+    ctx.users
+        .upsert(sampleUser(id = "u-disp-auth", serverId = "srv-disp", externalUserId = "7", username = "xcviewer"))
+        .shouldBeRight()
+    ctx.history
+        .insert(
+            sampleHistory(
+                "c-4", "srv-disp", "u-disp-auth", "channel:bbc",
+                title = "Evening Bulletin", grandparentTitle = "BBC News", mediaType = "live_tv",
+                startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 1_000L,
+            ).copy(watchedDurationSec = 900),
+        ).shouldBeRight()
+
+    val hybridDispUsers =
+        analyticsRepo
+            .queryTopStats(TopStatsQuery(entity = TopStatsEntity.USERS, serverId = "srv-disp"), emptySet())
+            .shouldBeRight()
+    hybridDispUsers.items.map { it.userId }.toSet() shouldBe setOf("u-disp-linked", "u-disp-auth")
+    hybridDispUsers.items.none { it.userId == "u-disp-unlinked" } shouldBe true
+
+    val hybridChannels =
+        analyticsRepo
+            .queryTopStats(
+                TopStatsQuery(entity = TopStatsEntity.CHANNELS, sortBy = TopStatsSortBy.UNIQUE_VIEWERS, serverId = "srv-disp"),
+                emptySet(),
+            ).shouldBeRight()
+    hybridChannels.items.map { Triple(it.title, it.playCount, it.uniqueViewers) }.toSet() shouldBe
+        setOf(Triple("ESPN HD", 2L, 1), Triple("BBC News", 2L, 1))
 }
 
 private suspend fun seedLargeGrandparentHistoryFixture(

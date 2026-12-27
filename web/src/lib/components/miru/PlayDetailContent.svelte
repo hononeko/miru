@@ -70,7 +70,7 @@
 	);
 	const pct = $derived(Math.min(100, Math.max(0, detail.completionPercent)));
 	const hasUserIdentity = $derived(
-		serversStore.supportsUserIdentity(detail.serverId, detail.serverType)
+		!detail.userAnonymous && serversStore.supportsUserIdentity(detail.serverId, detail.serverType)
 	);
 	const userLabel = $derived(
 		hasUserIdentity

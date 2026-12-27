@@ -261,14 +261,21 @@ describe('MusicStreamCard', () => {
 	});
 
 	it('falls back to serverType capabilities before serversStore resolves and hides progress bar when durationMs is 0', () => {
-		// 1. Empty serversStore: stream.serverType='dispatcharr' disables media details and user identity links
+		// 1. Empty serversStore: stream.serverType='dispatcharr' disables media details; anonymous user omits user identity links
 		serversStore.reset();
 		const { container, unmount } = render(MusicStreamCard, {
 			props: {
 				stream: makeTrackStream({
 					serverId: 'srv-unloaded',
 					serverType: 'dispatcharr',
-					serverName: 'Dispatcharr'
+					serverName: 'Dispatcharr',
+					user: {
+						id: 'u-client',
+						username: 'TiviMate',
+						displayName: 'TiviMate',
+						avatarUrl: null,
+						anonymous: true
+					}
 				})
 			}
 		});

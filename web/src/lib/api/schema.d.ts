@@ -2924,6 +2924,8 @@ export interface components {
             username?: string | null;
             displayName?: string | null;
             avatarUrl?: string | null;
+            /** @description True when this stream belongs to an anonymous proxy/client profile (`client:*`, e.g., an unauthenticated Dispatcharr M3U client) rather than an authenticated server user. */
+            anonymous?: boolean;
         };
         StreamMediaDto: {
             ratingKey: string;
@@ -3210,6 +3212,8 @@ export interface components {
              * @default false
              */
             userDeactivated: boolean;
+            /** @description True when the play belongs to an anonymous proxy/client profile (`client:*`) without individual server user identity, so clients omit user profile links. */
+            userAnonymous?: boolean;
             ratingKey: string;
             /** @description Synced show or artist `ratingKey` when available in Miru's library cache */
             grandparentRatingKey?: string | null;
@@ -3327,6 +3331,8 @@ export interface components {
              * @default false
              */
             userDeactivated: boolean;
+            /** @description True when the play belongs to an anonymous proxy/client profile (`client:*`) without individual server user identity, so clients omit user profile links. */
+            userAnonymous?: boolean;
             externalImportKey?: string | null;
             media: components["schemas"]["HistoryMediaDto"];
             /** Format: int64 */

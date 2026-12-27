@@ -322,11 +322,11 @@ class DispatcharrAdapterTest :
             }
             adapter.fetchArtwork("/api/channels/logos/99/cache").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
-            // Unsupported capability facets are null (no stubbed library/user/details/termination/history/realtime methods)
-            adapter.userRoster.shouldBeNull()
+            // Supported capability facets are wired; unsupported ones remain null
+            adapter.userRoster.shouldNotBeNull()
+            adapter.sessionControl.shouldNotBeNull()
             adapter.libraryCatalog.shouldBeNull()
             adapter.mediaDetails.shouldBeNull()
-            adapter.sessionControl.shouldBeNull()
             adapter.historyExport.shouldBeNull()
             adapter.imageScaling.shouldBeNull()
             adapter.realtimeEvents.shouldBeNull()
@@ -339,8 +339,9 @@ class DispatcharrAdapterTest :
             provider.category shouldBe MediaServerCategory.LIVE_TV
             provider.requiredFeature shouldBe MiruFeature.LIVE_TV
             provider.supportedAuthMethods shouldBe linkedSetOf(ServerAuthMethod.TOKEN, ServerAuthMethod.USERNAME_PASSWORD)
-            provider.capabilities.supportsTermination shouldBe false
-            provider.capabilities.supportsUserIdentity shouldBe false
+            provider.capabilities.supportsUserRoster shouldBe true
+            provider.capabilities.supportsTermination shouldBe true
+            provider.capabilities.supportsUserIdentity shouldBe true
             provider.capabilities.supportsMediaDetails shouldBe false
             provider.capabilities.supportsPlaybackProgress shouldBe false
             provider.capabilities.supportsLibraries shouldBe false
@@ -721,5 +722,223 @@ class DispatcharrAdapterTest :
             DispatcharrMapper.parseAudioChannels("5.0(side)") shouldBe 5
             DispatcharrMapper.parseAudioChannels("6") shouldBe 6
             DispatcharrMapper.parseAudioChannels("5.-1").shouldBeNull()
+        }
+
+        test(
+            "fetches user roster without materializing secrets, attributes active clients by user_id, " +
+                "and keeps anonymous M3U clients synthetic",
+        ) {
+            val apiKey = TestCredentials.apiKey(seed = "disp-roster-key")
+            val otherUserApiKey = TestCredentials.apiKey(seed = "disp-other-user-secret")
+            val otherXcPass = TestCredentials.password(seed = "disp-xc-secret")
+            val nowMs = AtomicLong(1_750_020_000_000L)
+            val userCalls = AtomicInteger(0)
+            val includeUser99 = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/accounts/users/" -> {
+                            userCalls.incrementAndGet()
+                            val extra =
+                                if (includeUser99.get() > 0) {
+                                    """,{"id":99,"username":"newviewer","user_level":0}"""
+                                } else {
+                                    ""
+                                }
+                            respond(
+                                """[{"id":1,"username":"admin","first_name":"Ada","last_name":"Lovelace",""" +
+                                    """"email":"ada@example.test","user_level":10,"is_staff":true,"is_superuser":true,""" +
+                                    """"api_key":"$otherUserApiKey","custom_properties":{"xc_password":"$otherXcPass"}},""" +
+                                    """{"id":7,"username":"probe","email":"","user_level":0,""" +
+                                    """"is_staff":false,"is_superuser":false}$extra]""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+
+                        "/proxy/ts/status" -> {
+                            val clients =
+                                if (includeUser99.get() > 0) {
+                                    """{"client_id":"c-xc","ip_address":"10.0.0.10","user_agent":"Lavf/60.16","user_id":"7"},""" +
+                                        """{"client_id":"c-new","ip_address":"10.0.0.11","user_agent":"TiviMate/5.1","user_id":"99"},""" +
+                                        """{"client_id":"c-missing","ip_address":"10.0.0.12","user_agent":"VLC/3.0","user_id":"404"},""" +
+                                        """{"client_id":"c-anon","ip_address":"10.0.0.13","user_agent":"TiviMate/5.1","user_id":"0"}"""
+                                } else {
+                                    """{"client_id":"c-xc","ip_address":"10.0.0.10","user_agent":"Lavf/60.16","user_id":"7"},""" +
+                                        """{"client_id":"c-anon","ip_address":"10.0.0.13","user_agent":"TiviMate/5.1","user_id":"0"}"""
+                                }
+                            respond(
+                                """{"count":1,"channels":[{"channel_id":"550e8400-e29b-41d4-a716-446655440000",""" +
+                                    """"stream_name":"CNN HD","clients":[$clients]}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+
+                        "/api/channels/channels/" ->
+                            respond(
+                                """[{"uuid":"550e8400-e29b-41d4-a716-446655440000","name":"CNN HD","logo_id":14}]""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/epg/current-programs/" -> respond("""[]""", HttpStatusCode.OK, jsonHeaders())
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe true
+            roster.users shouldHaveSize 2
+            val admin = roster.users.first { it.externalId == "1" }
+            admin.username shouldBe "admin"
+            admin.displayName shouldBe "Ada Lovelace"
+            admin.email shouldBe "ada@example.test"
+            admin.isAdmin shouldBe true
+            val probe = roster.users.first { it.externalId == "7" }
+            probe.username shouldBe "probe"
+            probe.displayName shouldBe "probe"
+            probe.email.shouldBeNull()
+            probe.isAdmin shouldBe false
+            roster.toString() shouldNotContain otherUserApiKey
+            roster.toString() shouldNotContain otherXcPass
+
+            // First active-session poll uses cached roster (no extra /api/accounts/users/ call)
+            val sessions1 = adapter.fetchActiveSessions().shouldBeRight()
+            sessions1 shouldHaveSize 2
+            userCalls.get() shouldBe 1
+
+            val probeSession = sessions1.first { it.sessionKey == "550e8400-e29b-41d4-a716-446655440000:c-xc" }
+            probeSession.sessionId shouldBe "550e8400-e29b-41d4-a716-446655440000:c-xc"
+            probeSession.user.externalId shouldBe "7"
+            probeSession.user.username shouldBe "probe"
+            probeSession.user.isAnonymous shouldBe false
+
+            val anonSession = sessions1.first { it.sessionKey == "550e8400-e29b-41d4-a716-446655440000:c-anon" }
+            anonSession.user.externalId shouldBe "client:tivimate"
+            anonSession.user.username shouldBe "TiviMate"
+            anonSession.user.isAnonymous shouldBe true
+
+            // Unknown user ID triggers a single miss-refresh; nonexistent ID falls back to "User 404" and respects cooldown
+            includeUser99.set(1)
+            nowMs.addAndGet(5_000L)
+            val sessions2 = adapter.fetchActiveSessions().shouldBeRight()
+            sessions2 shouldHaveSize 4
+            userCalls.get() shouldBe 2
+            sessions2.first { it.sessionKey?.endsWith(":c-new") == true }.user.username shouldBe "newviewer"
+            sessions2.first { it.sessionKey?.endsWith(":c-missing") == true }.user.username shouldBe "User 404"
+
+            // Immediate follow-up poll within 30s cooldown does NOT hammer /api/accounts/users/ for user 404
+            nowMs.addAndGet(10_000L)
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 4
+            userCalls.get() shouldBe 2
+        }
+
+        test("filters web UI preview worker IDs out of active sessions and EPG lookups") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-preview-key")
+            val previewHash = "a".repeat(64)
+            val scopedPreview = "$previewHash.p3"
+            val realUuid = "550e8400-e29b-41d4-a716-446655440000"
+            val epgBodies = mutableListOf<String>()
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/status" ->
+                            respond(
+                                """{"count":3,"channels":[""" +
+                                    """{"channel_id":"$scopedPreview","stream_name":"Preview Stream",""" +
+                                    """"clients":[{"client_id":"c-prev","ip_address":"10.0.0.1",""" +
+                                    """"user_agent":"Chrome/130","user_id":"1"}]},""" +
+                                    """{"channel_id":"$previewHash","stream_name":"Raw Hash Preview",""" +
+                                    """"clients":[{"client_id":"c-hash","ip_address":"10.0.0.1",""" +
+                                    """"user_agent":"Chrome/130"}]},""" +
+                                    """{"channel_id":"$realUuid","stream_name":"ESPN HD",""" +
+                                    """"clients":[{"client_id":"c-real","ip_address":"10.0.0.5",""" +
+                                    """"user_agent":"TiviMate/5.0","user_id":"0"}]}""" +
+                                    """]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/channels/" ->
+                            respond("""[{"uuid":"$realUuid","name":"ESPN HD","logo_id":42}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        "/api/epg/current-programs/" -> {
+                            epgBodies += req.body.toString()
+                            respond("""[{"channel_uuid":"$realUuid","title":"SportsCenter"}]""", HttpStatusCode.OK, jsonHeaders())
+                        }
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            DispatcharrMapper.isPreviewWorkerId(scopedPreview) shouldBe true
+            DispatcharrMapper.isPreviewWorkerId(previewHash) shouldBe true
+            DispatcharrMapper.isPreviewWorkerId(realUuid) shouldBe false
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 1
+            sessions.single().media.ratingKey shouldBe "channel:$realUuid"
+            sessions.single().media.title shouldBe "SportsCenter"
+            epgBodies shouldHaveSize 1
+        }
+
+        test("terminateSession validates sessionId/reason and posts client_id to /proxy/ts/stop_client/{channelId}") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-stop-key")
+            val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
+            val capturedPaths = mutableListOf<String>()
+
+            val engine =
+                MockEngine { req ->
+                    capturedPaths += req.url.encodedPath
+                    when (req.url.encodedPath) {
+                        "/proxy/ts/stop_client/$channelUuid" ->
+                            respond(
+                                """{"message":"Client stop request processed","channel_id":"$channelUuid","client_id":"client_123"}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/proxy/ts/stop_client/missing-ch" ->
+                            respond("""{"error":"Channel not found"}""", HttpStatusCode.NotFound, jsonHeaders())
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            // Invalid sessionId shapes fail locally without HTTP calls
+            listOf("", "no-colon", ":only-client", "only-channel:", "../escape:c1", "${"a".repeat(64)}.p2:c1").forEach { bad ->
+                adapter.terminateSession(bad, "Stop").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            }
+            capturedPaths.shouldBeEmpty()
+
+            adapter.terminateSession("$channelUuid:client_123", "Stopped by admin").shouldBeRight()
+            capturedPaths shouldBe listOf("/proxy/ts/stop_client/$channelUuid")
+
+            adapter.terminateSession("missing-ch:client_123", "Stop").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
         }
     })

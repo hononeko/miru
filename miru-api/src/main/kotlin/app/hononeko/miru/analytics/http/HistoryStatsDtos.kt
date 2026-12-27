@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.http
 
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.persistence.model.classify
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.TranscodeCauseClassifier
@@ -22,6 +23,8 @@ data class HistoryItemDto(
     val displayName: String? = null,
     /** True when the user no longer has access to the server; their page is hidden, so the UI shows no link. */
     val userDeactivated: Boolean = false,
+    /** True when the play belongs to an anonymous proxy/client profile (`client:*`) without individual user identity. */
+    val userAnonymous: Boolean = false,
     val ratingKey: String,
     val grandparentRatingKey: String? = null,
     val mediaType: String,
@@ -139,6 +142,8 @@ data class HistoryDetailResponse(
     val displayName: String? = null,
     /** True when the user no longer has access to the server; their page is hidden, so the UI shows no link. */
     val userDeactivated: Boolean = false,
+    /** True when the play belongs to an anonymous proxy/client profile (`client:*`) without individual user identity. */
+    val userAnonymous: Boolean = false,
     val externalImportKey: String? = null,
     val media: HistoryMediaDto,
     val viewOffsetMs: Long,
@@ -645,6 +650,7 @@ fun PlaybackHistoryRecord.toHistoryItemDto(
         username = user?.username,
         displayName = user?.shownName,
         userDeactivated = user?.isDeactivated == true,
+        userAnonymous = user != null && ViewerIdentity.isAnonymousStorageId(user.externalUserId),
         ratingKey = media.ratingKey,
         grandparentRatingKey = grandparentRatingKey,
         mediaType = media.mediaType,
@@ -698,6 +704,7 @@ fun PlaybackHistoryRecord.toHistoryDetailResponse(
         username = user?.username,
         displayName = user?.shownName,
         userDeactivated = user?.isDeactivated == true,
+        userAnonymous = user != null && ViewerIdentity.isAnonymousStorageId(user.externalUserId),
         externalImportKey = externalImportKey,
         media =
             HistoryMediaDto(

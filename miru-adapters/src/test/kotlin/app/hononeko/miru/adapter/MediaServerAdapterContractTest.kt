@@ -1774,7 +1774,7 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
     override val episodeRatingKey = "channel:ch-1"
     override val seasonRatingKey = "channel:ch-1"
     override val showRatingKey = "channel:ch-1"
-    override val terminateSessionId = "disp-sess-1"
+    override val terminateSessionId = "ch-1:c-1"
     override val supportsPlatformIdentity: Boolean = false
     override val supportsSingleRequestHealthCheck: Boolean = false
 
@@ -1806,6 +1806,19 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
 
                     "/api/epg/current-programs/" ->
                         respondJson("""[{"channel_uuid":"ch-1","title":"Evening News"}]""")
+
+                    "/api/accounts/users/" ->
+                        respondJson(
+                            """[{"id":1,"username":"alice","email":"alice@example.test",""" +
+                                """"user_level":10,"is_staff":true,"is_superuser":true},""" +
+                                """{"id":2,"username":"bob","email":"bob@example.test",""" +
+                                """"user_level":0,"is_staff":false,"is_superuser":false}]""",
+                        )
+
+                    "/proxy/ts/stop_client/ch-1" ->
+                        respondJson(
+                            """{"message":"Client stop request processed","channel_id":"ch-1","client_id":"c-1"}""",
+                        )
 
                     else -> respond("", status = HttpStatusCode.NotFound)
                 }

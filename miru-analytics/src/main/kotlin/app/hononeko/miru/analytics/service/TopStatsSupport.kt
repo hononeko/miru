@@ -7,6 +7,7 @@ import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
@@ -581,6 +582,35 @@ private suspend fun resolveAnonymousServerIds(
         }
     }
     return anonymous
+}
+
+internal suspend fun findExcludedAnonymousRawUserIds(
+    rawActiveUserIds: Set<String>,
+    allLinks: Map<String, String>,
+    userRepository: UserRepository,
+    capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)?,
+): Set<String> {
+    if (rawActiveUserIds.isEmpty()) return emptySet()
+    val users = userRepository.findByIds(rawActiveUserIds).getOrNull() ?: return emptySet()
+    val usersById = users.associateBy { it.id }
+    val identitySupportedByServer = HashMap<String, Boolean>()
+    val excluded = HashSet<String>()
+    for (rawId in rawActiveUserIds) {
+        if (rawId in allLinks) continue
+        val user = usersById[rawId] ?: continue
+        if (ViewerIdentity.isAnonymousStorageId(user.externalUserId)) {
+            excluded += rawId
+            continue
+        }
+        if (capabilitiesForServer != null) {
+            val supportsIdentity =
+                identitySupportedByServer.getOrPut(user.serverId) {
+                    capabilitiesForServer(user.serverId).supportsUserIdentity
+                }
+            if (!supportsIdentity) excluded += rawId
+        }
+    }
+    return excluded
 }
 
 private fun parseTopEntity(

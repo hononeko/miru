@@ -41,12 +41,14 @@ class SessionWebhookSource(
     private val onBandwidthChanged: (serverId: String, wanKbps: Int, totalKbps: Int) -> Unit = { _, _, _ -> },
     private val deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
     private val supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
+    private val isAnonymousUserProvider: suspend (userId: String) -> Boolean = { false },
 ) {
     constructor(
         rail: WebhookRail,
         watchedThresholdPercent: Int = SessionConfig().watchedThresholdPercent,
         deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
         supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
+        isAnonymousUserProvider: suspend (userId: String) -> Boolean = { false },
     ) : this(
         emitter = rail,
         watchedThresholdPercent = watchedThresholdPercent,
@@ -58,6 +60,7 @@ class SessionWebhookSource(
         },
         deviceSeenChecker = deviceSeenChecker,
         supportsUserIdentityProvider = supportsUserIdentityProvider,
+        isAnonymousUserProvider = isAnonymousUserProvider,
     )
 
     init {
@@ -77,8 +80,10 @@ class SessionWebhookSource(
     ) {
         val supportsUserIdentity =
             when (event) {
-                is SessionEvent.SessionStarted -> supportsUserIdentityProvider(event.session.serverId)
-                is SessionEvent.SessionUpdated -> supportsUserIdentityProvider(event.session.serverId)
+                is SessionEvent.SessionStarted ->
+                    supportsUserIdentityProvider(event.session.serverId) && !isAnonymousUserProvider(event.session.userId)
+                is SessionEvent.SessionUpdated ->
+                    supportsUserIdentityProvider(event.session.serverId) && !isAnonymousUserProvider(event.session.userId)
                 is SessionEvent.SessionStopped -> true
             }
         var newDeviceCandidate: ActiveSessionRecord? = null

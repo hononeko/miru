@@ -5,8 +5,12 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
+import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.SessionControlCapability
+import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
@@ -19,18 +23,25 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import org.slf4j.LoggerFactory
 import java.net.URI
 
 private const val CHANNEL_CACHE_TTL_MS = 5L * 60L * 1_000L
+private const val USER_CACHE_TTL_MS = 5L * 60L * 1_000L
+private const val USER_MISS_REFRESH_COOLDOWN_MS = 30L * 1_000L
 private const val MAX_CHANNEL_PAGES = 50
+private const val MAX_USER_PAGES = 50
 private const val MAX_OBSERVED_STATUS_LOGO_IDS = 2_048
 private const val EPG_CACHE_TTL_MS = 60L * 1_000L
 private const val EPG_FAIL_OPEN_MAX_AGE_MS = 5L * 60L * 1_000L
 private const val MAX_EPG_CACHE_ENTRIES = 1_024
 private const val LRU_INITIAL_CAPACITY = 64
 private const val CHANNELS_PATH = "/api/channels/channels/"
+private const val USERS_PATH = "/api/accounts/users/"
 private const val CHANNEL_LOGO_MARKER_PREFIX = "dispatcharr-channel-logo:"
+private const val MAX_SESSION_ID_LENGTH = 256
+private const val MAX_TERMINATION_REASON_LENGTH = 500
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 private val SAFE_LOGO_PATH_REGEX = Regex("""^/api/channels/logos/(\d+)/cache/?$""")
@@ -40,9 +51,12 @@ private val SAFE_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
  * [MediaServerAdapter] for Dispatcharr Live TV proxy instances (`ENABLE_LIVE_TV=true`).
  *
  * - Authenticates via Personal API Key (`X-API-Key`) or JWT (`/api/accounts/token/` + refresh).
- * - Polls `/proxy/ts/status` and enriches active channels with short-TTL cached `/api/channels/channels/`
- *   metadata (following same-origin DRF `next` pagination) and fail-open `POST /api/epg/current-programs/`
- *   lookups.
+ * - Exposes [UserRosterCapability] via `GET /api/accounts/users/` (non-secret projection only) and
+ *   [SessionControlCapability] via `POST /proxy/ts/stop_client/{channel_id}`.
+ * - Polls `/proxy/ts/status`, skips non-UUID web UI stream-preview workers, attributes authenticated
+ *   clients (`user_id > 0`) via short-TTL cached user profiles while keeping unauthenticated M3U/HDHR
+ *   clients as app-keyed synthetic viewers, and enriches active channels with short-TTL cached
+ *   `/api/channels/channels/` metadata and fail-open `POST /api/epg/current-programs/` lookups.
  * - Restricts `fetchArtwork` strictly to same-origin `/api/channels/logos/{id}/cache` paths or lazy
  *   `dispatcharr-channel-logo:{channelId}` markers resolved through [loadChannelsCachedStrict] under
  *   [app.hononeko.miru.adapter.http.ServerOriginGuard] with redirects disabled.
@@ -53,7 +67,9 @@ class DispatcharrMediaServerAdapter(
     private val authSession: DispatcharrAuthSession,
     private val clock: () -> Long = System::currentTimeMillis,
     private val stableMachineId: String? = null,
-) : MediaServerAdapter {
+) : MediaServerAdapter,
+    UserRosterCapability,
+    SessionControlCapability {
     constructor(
         baseUrl: String,
         credentials: ServerCredentials,
@@ -79,6 +95,22 @@ class DispatcharrMediaServerAdapter(
         val next: String?,
     )
 
+    private data class CachedUsers(
+        val byExternalId: Map<String, MediaUser>,
+        val cachedAtMs: Long,
+    )
+
+    private data class UserPage(
+        val users: List<DispatcharrUserDto>,
+        val next: String?,
+    )
+
+    private data class LoadedUsers(
+        val users: List<MediaUser>,
+        val byExternalId: Map<String, MediaUser>,
+        val complete: Boolean,
+    )
+
     private data class CachedEpgEntry(
         val program: DispatcharrCurrentProgramDto?,
         val cachedAtMs: Long,
@@ -99,6 +131,7 @@ class DispatcharrMediaServerAdapter(
 
     private val logger = LoggerFactory.getLogger(DispatcharrMediaServerAdapter::class.java)
     private val channelCacheMutex = Mutex()
+    private val userCacheMutex = Mutex()
     private val baseSubpath: String =
         Either
             .catch { URI(authSession.normalizedBaseUrl).rawPath }
@@ -108,6 +141,12 @@ class DispatcharrMediaServerAdapter(
 
     @Volatile
     private var cachedChannels: CachedChannels? = null
+
+    @Volatile
+    private var cachedUsers: CachedUsers? = null
+
+    @Volatile
+    private var lastUserMissRefreshAtMs: Long? = null
     private val observedStatusLogoIds =
         BoundedTtlCache<String, Int>(
             maxEntries = MAX_OBSERVED_STATUS_LOGO_IDS,
@@ -162,29 +201,97 @@ class DispatcharrMediaServerAdapter(
         either {
             val statusJson = authSession.getJson("/proxy/ts/status", resourceHint = "proxy status").bind()
             val status = decodeProxyStatus(statusJson).bind()
-            if (status.channels.isEmpty()) {
+            val nonPreviewChannels =
+                status.channels.filterNot { DispatcharrMapper.isPreviewWorkerId(it.channelId) }
+            if (nonPreviewChannels.isEmpty()) {
                 return@either emptyList()
             }
-            recordObservedStatusLogos(status.channels)
+            recordObservedStatusLogos(nonPreviewChannels)
 
+            val activeChannels =
+                nonPreviewChannels.filter { ch ->
+                    ch.clients.isNotEmpty() && ch.channelId.trim().isNotEmpty()
+                }
             val activeChannelUuids =
-                status.channels
-                    .filter { it.clients.isNotEmpty() }
-                    .mapNotNull { it.channelId.trim().takeIf(String::isNotEmpty) }
+                activeChannels
+                    .map { it.channelId.trim() }
                     .distinct()
             if (activeChannelUuids.isEmpty()) {
                 return@either emptyList()
             }
 
+            val referencedUserIds =
+                activeChannels
+                    .flatMap { it.clients }
+                    .mapNotNullTo(LinkedHashSet()) { DispatcharrMapper.normalizePositiveUserId(it.userId?.contentOrNull) }
+
             val channelsByUuid = loadChannelsCached()
             val programsByUuid = loadCurrentProgramsCached(activeChannelUuids)
+            val usersByExternalId =
+                if (referencedUserIds.isEmpty()) {
+                    emptyMap()
+                } else {
+                    loadUsersForAttribution(referencedUserIds)
+                }
             DispatcharrMapper.mapActiveSessions(
-                status = status,
+                status = status.copy(channels = nonPreviewChannels),
                 channelsByUuid = channelsByUuid,
                 currentProgramsByUuid = programsByUuid,
+                usersByExternalId = usersByExternalId,
                 nowMs = clock(),
             )
         }
+
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
+        loadUsersStrict().map { it.users }
+
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        loadUsersStrict().map { loaded ->
+            MediaUserRoster(
+                users = loaded.users,
+                complete = loaded.complete,
+            )
+        }
+
+    override suspend fun terminateSession(
+        sessionId: String,
+        reason: String,
+    ): Either<MiruError, Unit> {
+        val trimmedSessionId = sessionId.trim()
+        val hasControlChar = sessionId.any { it.code < ASCII_SPACE || it.code == ASCII_DEL }
+        if (trimmedSessionId.isEmpty() || trimmedSessionId.length > MAX_SESSION_ID_LENGTH || hasControlChar) {
+            return MiruError
+                .ValidationError(
+                    message = "Invalid Dispatcharr session identifier",
+                    fieldErrors = mapOf("sessionId" to "must be 1..$MAX_SESSION_ID_LENGTH characters without control characters"),
+                ).left()
+        }
+        val trimmedReason = reason.trim()
+        if (
+            trimmedReason.length > MAX_TERMINATION_REASON_LENGTH ||
+            reason.any { it.code < ASCII_SPACE || it.code == ASCII_DEL }
+        ) {
+            return MiruError
+                .ValidationError(
+                    message = "Invalid termination reason",
+                    fieldErrors = mapOf("reason" to "must be at most $MAX_TERMINATION_REASON_LENGTH characters without control characters"),
+                ).left()
+        }
+        val (channelId, clientId) =
+            DispatcharrMapper.parseSessionId(trimmedSessionId)
+                ?: return MiruError
+                    .ValidationError(
+                        message = "Invalid Dispatcharr session identifier",
+                        fieldErrors = mapOf("sessionId" to "must be formatted as <channelId>:<clientId>"),
+                    ).left()
+        val payload = DispatcharrJson.encodeToString(DispatcharrStopClientRequestDto(clientId = clientId))
+        return authSession
+            .postJson(
+                path = "/proxy/ts/stop_client/$channelId",
+                jsonBody = payload,
+                resourceHint = "stop client",
+            ).map {}
+    }
 
     override fun mediaArtworkPath(
         ratingKey: String,
@@ -315,7 +422,7 @@ class DispatcharrMediaServerAdapter(
                     collected[uuid] = ch
                 }
                 pagesFetched++
-                nextPath = resolveSameOriginNextPath(page.next)
+                nextPath = resolveSameOriginNextPath(page.next, basePath = CHANNELS_PATH)
             }
 
             val byUuid = collected.toMap()
@@ -324,14 +431,75 @@ class DispatcharrMediaServerAdapter(
         }
     }
 
-    private fun resolveSameOriginNextPath(rawNext: String?): String? {
+    private suspend fun loadUsersForAttribution(referencedUserIds: Set<String>): Map<String, MediaUser> {
+        val nowMs = clock()
+        val current = cachedUsers
+        if (current != null && nowMs - current.cachedAtMs < USER_CACHE_TTL_MS) {
+            val allKnown = referencedUserIds.all { it in current.byExternalId }
+            val lastMiss = lastUserMissRefreshAtMs
+            val inMissCooldown = lastMiss != null && nowMs - lastMiss < USER_MISS_REFRESH_COOLDOWN_MS
+            if (allKnown || inMissCooldown) {
+                return current.byExternalId
+            }
+            lastUserMissRefreshAtMs = nowMs
+        }
+        return loadUsersStrict().fold(
+            ifLeft = { err ->
+                logger.debug("Dispatcharr user lookup failed during active-session attribution (continuing fail-open): {}", err.message)
+                cachedUsers?.byExternalId.orEmpty()
+            },
+            ifRight = { it.byExternalId },
+        )
+    }
+
+    private suspend fun loadUsersStrict(): Either<MiruError, LoadedUsers> =
+        userCacheMutex.withLock {
+            val lockedNow = clock()
+            val collected = LinkedHashMap<String, MediaUser>()
+            val visitedPaths = LinkedHashSet<String>()
+            var nextPath: String? = USERS_PATH
+            var pagesFetched = 0
+
+            while (nextPath != null && pagesFetched < MAX_USER_PAGES && visitedPaths.add(nextPath)) {
+                val raw =
+                    authSession.getJson(nextPath, resourceHint = "users").fold(
+                        ifLeft = { err -> return@withLock err.left() },
+                        ifRight = { it },
+                    )
+                val page =
+                    decodeUserPage(raw).fold(
+                        ifLeft = { err -> return@withLock err.left() },
+                        ifRight = { it },
+                    )
+                for (dto in page.users) {
+                    val user = DispatcharrMapper.mapUser(dto) ?: continue
+                    collected[user.externalId] = user
+                }
+                pagesFetched++
+                nextPath = resolveSameOriginNextPath(page.next, basePath = USERS_PATH)
+            }
+
+            val complete = nextPath == null
+            val byExternalId = collected.toMap()
+            cachedUsers = CachedUsers(byExternalId = byExternalId, cachedAtMs = lockedNow)
+            LoadedUsers(
+                users = byExternalId.values.toList(),
+                byExternalId = byExternalId,
+                complete = complete,
+            ).right()
+        }
+
+    private fun resolveSameOriginNextPath(
+        rawNext: String?,
+        basePath: String,
+    ): String? {
         val trimmed = rawNext?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val hasControlChar = trimmed.any { it.code < ASCII_SPACE || it.code == ASCII_DEL }
         if (hasControlChar || ".." in trimmed || '\\' in trimmed) {
             return null
         }
         if (trimmed.startsWith("?")) {
-            return "$CHANNELS_PATH$trimmed"
+            return "$basePath$trimmed"
         }
         if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
             val pathPart = trimmed.substringBefore('?')
@@ -488,6 +656,54 @@ class DispatcharrMediaServerAdapter(
                     .UpstreamUnavailable(
                         provider = PROVIDER_NAME,
                         message = "Unexpected JSON type in Dispatcharr channels response.",
+                    ).left()
+        }
+    }
+
+    private fun decodeUserPage(raw: String): Either<MiruError, UserPage> {
+        val element =
+            Either.catch { DispatcharrJson.parseToJsonElement(raw) }.fold(
+                ifLeft = {
+                    return MiruError
+                        .UpstreamUnavailable(
+                            provider = PROVIDER_NAME,
+                            message = "Failed to parse Dispatcharr users response.",
+                        ).left()
+                },
+                ifRight = { it },
+            )
+        return when (element) {
+            is JsonArray ->
+                Either
+                    .catch {
+                        UserPage(
+                            users = DispatcharrJson.decodeFromString<List<DispatcharrUserDto>>(raw),
+                            next = null,
+                        )
+                    }.mapLeft {
+                        MiruError.UpstreamUnavailable(
+                            provider = PROVIDER_NAME,
+                            message = "Failed to decode Dispatcharr user array response.",
+                        )
+                    }
+
+            is JsonObject ->
+                Either
+                    .catch {
+                        val page = DispatcharrJson.decodeFromString<DispatcharrPaginatedUsersDto>(raw)
+                        UserPage(users = page.results, next = page.next)
+                    }.mapLeft {
+                        MiruError.UpstreamUnavailable(
+                            provider = PROVIDER_NAME,
+                            message = "Failed to decode Dispatcharr paginated users response.",
+                        )
+                    }
+
+            else ->
+                MiruError
+                    .UpstreamUnavailable(
+                        provider = PROVIDER_NAME,
+                        message = "Unexpected JSON type in Dispatcharr users response.",
                     ).left()
         }
     }

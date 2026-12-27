@@ -133,3 +133,31 @@ data class DispatcharrCurrentProgramDto(
     @SerialName("start_time") val startTime: String? = null,
     @SerialName("end_time") val endTime: String? = null,
 )
+
+/**
+ * Minimal non-secret projection of Dispatcharr's `UserSerializer` (`GET /api/accounts/users/`).
+ * Intentionally omits `api_key`, `password`, and `custom_properties` (which may carry `xc_password`)
+ * so upstream secrets are never materialized in memory or logged.
+ */
+@Serializable
+data class DispatcharrUserDto(
+    val id: JsonPrimitive? = null,
+    val username: String? = null,
+    val email: String? = null,
+    @SerialName("first_name") val firstName: String? = null,
+    @SerialName("last_name") val lastName: String? = null,
+    @SerialName("user_level") val userLevel: JsonPrimitive? = null,
+    @SerialName("is_staff") val isStaff: Boolean = false,
+    @SerialName("is_superuser") val isSuperuser: Boolean = false,
+)
+
+@Serializable
+data class DispatcharrPaginatedUsersDto(
+    val results: List<DispatcharrUserDto> = emptyList(),
+    val next: String? = null,
+)
+
+@Serializable
+data class DispatcharrStopClientRequestDto(
+    @SerialName("client_id") val clientId: String,
+)

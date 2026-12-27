@@ -105,7 +105,9 @@ describe('frontend provider registry', () => {
 		expect(getProviderFallbackCapability('opensubsonic', 'supportsLibraries')).toBe(true);
 		expect(getProviderFallbackCapability('dispatcharr', 'supportsLibraries')).toBe(false);
 		expect(getProviderFallbackCapability('dispatcharr', 'supportsMediaDetails')).toBe(false);
-		expect(getProviderFallbackCapability('dispatcharr', 'supportsUserIdentity')).toBe(false);
+		expect(getProviderFallbackCapability('dispatcharr', 'supportsUserIdentity')).toBe(true);
+		expect(getProviderFallbackCapability('dispatcharr', 'supportsTermination')).toBe(true);
+		expect(PROVIDER_REGISTRY.dispatcharr.defaultCapabilities.supportsUserRoster).toBe(true);
 		// Unknown/missing types default permissively until `/api/v1/servers` resolves
 		expect(getProviderFallbackCapability(null, 'supportsTermination')).toBe(true);
 		expect(getProviderFallbackCapability('custom', 'supportsMediaDetails')).toBe(true);

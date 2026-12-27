@@ -677,10 +677,9 @@
 									audioDecision: item.audioDecision,
 									mediaType: item.mediaType
 								})}
-								{@const hasUserIdentity = serversStore.supportsUserIdentity(
-									item.serverId,
-									item.serverType
-								)}
+								{@const hasUserIdentity =
+									!item.userAnonymous &&
+									serversStore.supportsUserIdentity(item.serverId, item.serverType)}
 								{@const userLabel = hasUserIdentity
 									? mediaUserLabel(
 											item.displayName || item.username || item.userId,

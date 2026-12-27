@@ -418,6 +418,7 @@ describe('PlayDetailContent', () => {
 					userId: 'u-tivimate',
 					username: 'TiviMate',
 					displayName: 'TiviMate',
+					userAnonymous: true,
 					completionPercent: 0,
 					isWatched: true,
 					media: {

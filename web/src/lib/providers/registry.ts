@@ -236,11 +236,11 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			authTips: {
 				TOKEN: {
 					recommended: true,
-					text: 'Uses a Dispatcharr Personal API Key (X-API-Key) without storing an account password. Dispatcharr streams and history are visible to admins only.'
+					text: 'Uses a Dispatcharr admin Personal API Key (X-API-Key) without storing a password. Authenticated XC/API viewers sync into People for tracking controls; unauthenticated M3U clients remain anonymous.'
 				},
 				USERNAME_PASSWORD: {
 					recommended: false,
-					text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh). Dispatcharr streams and history are visible to admins only.'
+					text: 'Signs in with a Dispatcharr admin account (JWT with automatic refresh). Authenticated XC/API viewers sync into People for tracking controls; unauthenticated M3U clients remain anonymous.'
 				}
 			}
 		}

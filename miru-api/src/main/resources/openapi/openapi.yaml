@@ -9868,6 +9868,11 @@ components:
         avatarUrl:
           type: string
           nullable: true
+        anonymous:
+          type: boolean
+          description: >-
+            True when this stream belongs to an anonymous proxy/client profile (`client:*`, e.g., an
+            unauthenticated Dispatcharr M3U client) rather than an authenticated server user.
 
     StreamMediaDto:
       type: object
@@ -10506,6 +10511,11 @@ components:
           description: >-
             True when the user no longer has access to the server. Their user page is hidden
             (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
+        userAnonymous:
+          type: boolean
+          description: >-
+            True when the play belongs to an anonymous proxy/client profile (`client:*`) without
+            individual server user identity, so clients omit user profile links.
         ratingKey:
           type: string
         grandparentRatingKey:
@@ -10812,6 +10822,11 @@ components:
           description: >-
             True when the user no longer has access to the server. Their user page is hidden
             (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
+        userAnonymous:
+          type: boolean
+          description: >-
+            True when the play belongs to an anonymous proxy/client profile (`client:*`) without
+            individual server user identity, so clients omit user profile links.
         externalImportKey:
           type: string
           nullable: true

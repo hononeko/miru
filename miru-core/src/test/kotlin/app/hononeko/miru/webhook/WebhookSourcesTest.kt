@@ -47,6 +47,7 @@ private class SynchronousSessionRailHarness(
     watchedThresholdPercent: Int = 85,
     deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
     supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
+    isAnonymousUserProvider: suspend (userId: String) -> Boolean = { false },
 ) {
     private val pendingCommands = mutableListOf<suspend () -> List<OutboundWebhookMatch>>()
     val emitter = RecordingWebhookEmitter()
@@ -82,6 +83,7 @@ private class SynchronousSessionRailHarness(
             },
             deviceSeenChecker = deviceSeenChecker,
             supportsUserIdentityProvider = supportsUserIdentityProvider,
+            isAnonymousUserProvider = isAnonymousUserProvider,
         )
 
     suspend fun handle(
@@ -890,5 +892,18 @@ class WebhookSourcesTest :
             val p3 = testActiveSession(serverId = "srv-1", sessionKey = "p3", ratingKey = "m3")
             harness.handle(SessionEvent.SessionStarted("srv-1", p3.key, 40_000L, p3), listOf(p1, p2, p3)) shouldHaveSize 1
             harness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>() shouldHaveSize 1
+
+            // Hybrid server (supportsUserIdentity = true): anonymous client:* user still skips stream.concurrent_limit
+            val hybridHarness =
+                SynchronousSessionRailHarness(
+                    targets = listOf(concurrentTarget),
+                    supportsUserIdentityProvider = { true },
+                    isAnonymousUserProvider = { uid -> uid == "u-anon" },
+                )
+            val a1 = testActiveSession(serverId = "srv-disp", userId = "u-anon", sessionKey = "a1", ratingKey = "ch-1")
+            val a2 = testActiveSession(serverId = "srv-disp", userId = "u-anon", sessionKey = "a2", ratingKey = "ch-2")
+            val a3 = testActiveSession(serverId = "srv-disp", userId = "u-anon", sessionKey = "a3", ratingKey = "ch-3")
+            hybridHarness.handle(SessionEvent.SessionStarted("srv-disp", a3.key, 50_000L, a3), listOf(a1, a2, a3)).shouldBeEmpty()
+            hybridHarness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>().shouldBeEmpty()
         }
     })

@@ -65,6 +65,7 @@ data class StreamUserDto(
     val username: String? = null,
     val displayName: String? = null,
     val avatarUrl: String? = null,
+    val anonymous: Boolean = false,
 )
 
 @Serializable
@@ -273,6 +274,7 @@ fun StreamUserInfo.toDto(): StreamUserDto =
         username = username,
         displayName = displayName,
         avatarUrl = avatarUrl,
+        anonymous = anonymous,
     )
 
 fun StreamMediaInfo.toDto(): StreamMediaDto =

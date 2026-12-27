@@ -49,6 +49,7 @@ data class StreamUserInfo(
     val username: String? = null,
     val displayName: String? = null,
     val avatarUrl: String? = null,
+    val anonymous: Boolean = false,
 )
 
 data class StreamMediaInfo(

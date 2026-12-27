@@ -207,6 +207,7 @@ describe('PlayRow', () => {
 			serverName: 'Mock Dispatcharr',
 			username: 'Infuse',
 			displayName: 'Infuse',
+			userAnonymous: true,
 			playerName: 'Infuse (192.168.1.88)',
 			ratingKey: 'channel:espn',
 			mediaType: 'live_tv',

@@ -5,6 +5,7 @@ import app.hononeko.miru.MetricsRuntime
 import app.hononeko.miru.NamedShutdownTask
 import app.hononeko.miru.SyncServices
 import app.hononeko.miru.adapter.ServerSummary
+import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -811,8 +812,14 @@ internal fun createWebhookServices(
             rail = rail,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             deviceSeenChecker = { uid, machineId ->
-                val serverId = userRepository.findById(uid).getOrNull()?.serverId
-                if (serverId != null && !mediaServerRegistry.capabilitiesForServer(serverId).supportsUserIdentity) {
+                val user = userRepository.findById(uid).getOrNull()
+                if (
+                    user != null &&
+                    (
+                        ViewerIdentity.isAnonymousStorageId(user.externalUserId) ||
+                            !mediaServerRegistry.capabilitiesForServer(user.serverId).supportsUserIdentity
+                    )
+                ) {
                     null
                 } else {
                     playbackHistoryRepository.hasUserSeenDevice(uid, machineId).getOrNull()
@@ -820,6 +827,9 @@ internal fun createWebhookServices(
             },
             supportsUserIdentityProvider = { serverId ->
                 mediaServerRegistry.capabilitiesForServer(serverId).supportsUserIdentity
+            },
+            isAnonymousUserProvider = { uid ->
+                userRepository.findById(uid).getOrNull()?.let { ViewerIdentity.isAnonymousStorageId(it.externalUserId) } == true
             },
         )
     val healthSource = ServerHealthWebhookSource(emitter = rail)

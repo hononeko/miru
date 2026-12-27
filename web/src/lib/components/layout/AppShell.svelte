@@ -10,8 +10,9 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { api } from '$api/client';
-	import type { SystemUpdateStatusResponse } from '$api/types';
+	import type { MediaRequestSummaryResponse, SystemUpdateStatusResponse } from '$api/types';
 	import History from '@lucide/svelte/icons/history';
+	import Inbox from '@lucide/svelte/icons/inbox';
 	import Library from '@lucide/svelte/icons/library';
 	import Radio from '@lucide/svelte/icons/radio';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -238,6 +239,28 @@
 			api.GET('/api/v1/admin/system/update', { signal }).then((res) => res.data ?? null)
 	}));
 
+	const requestsSummaryQuery = createMiruQuery<MediaRequestSummaryResponse | null>(() => ({
+		key: authStore.isAdmin ? queryKeys.adminRequestsSummary() : null,
+		enabled: authStore.isAdmin,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/requests/summary', { signal })
+				.then((res) => res.data ?? null)
+				.catch(() => null)
+	}));
+
+	const hasRequestSources = $derived(
+		requestsSummaryQuery.data != null
+			? requestsSummaryQuery.data.hasSources
+			: serversStore.hasMediaRequestServer
+	);
+	const pendingRequestsBadge = $derived(
+		requestsSummaryQuery.data && requestsSummaryQuery.data.needsApproval > 0
+			? String(requestsSummaryQuery.data.needsApproval)
+			: null
+	);
+
 	const updateAvailable = $derived(Boolean(systemUpdateQuery.data?.updateAvailable));
 	const availableUpdateVersion = $derived(
 		systemUpdateQuery.data?.updateAvailable
@@ -271,6 +294,9 @@
 			items.push({ href: '/users', label: 'Users', icon: Users, badge: null });
 		}
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
+		if (authStore.isAdmin && hasRequestSources) {
+			items.push({ href: '/requests', label: 'Requests', icon: Inbox, badge: pendingRequestsBadge });
+		}
 		if (wrappedSeason) {
 			items.push({
 				href: '/wrapped',
@@ -288,12 +314,20 @@
 
 	const mobileNavItems = $derived(
 		authStore.isAdmin
-			? navItems.filter((item) => item.href !== '/users' && item.href !== '/admin' && item.href !== '/wrapped')
+			? navItems.filter(
+					(item) =>
+						item.href !== '/users' &&
+						item.href !== '/admin' &&
+						item.href !== '/requests' &&
+						item.href !== '/wrapped'
+				)
 			: navItems.filter((item) => item.href !== '/wrapped')
 	);
 
 	const manageRouteActive = $derived(
-		isNavRouteActive('/users', page.url.pathname) || isNavRouteActive('/admin', page.url.pathname)
+		isNavRouteActive('/users', page.url.pathname) ||
+			isNavRouteActive('/requests', page.url.pathname) ||
+			isNavRouteActive('/admin', page.url.pathname)
 	);
 	const profileRouteActive = $derived(isNavRouteActive('/profile', page.url.pathname));
 	const settingsRouteActive = $derived(isNavRouteActive('/settings', page.url.pathname));
@@ -584,6 +618,8 @@
 		{updateAvailable}
 		{availableUpdateVersion}
 		{updateTitle}
+		showRequestsLink={hasRequestSources}
+		{pendingRequestsBadge}
 		showWrappedLink={wrappedSeason}
 		{wrappedSeasonYear}
 		onOpenChange={(next) => (manageSheetOpen = next)}

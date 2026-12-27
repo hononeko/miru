@@ -94,6 +94,10 @@ export class ServersStore {
 	readonly userIdentityServers = $derived(
 		this.servers.filter((server) => server.capabilities?.supportsUserIdentity ?? true)
 	);
+	readonly mediaRequestServers = $derived(
+		this.configuredServers.filter((server) => server.capabilities?.supportsMediaRequests === true)
+	);
+	readonly hasMediaRequestServer = $derived(this.mediaRequestServers.length > 0);
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
 	readonly allOffline = $derived(
 		!this.stale &&

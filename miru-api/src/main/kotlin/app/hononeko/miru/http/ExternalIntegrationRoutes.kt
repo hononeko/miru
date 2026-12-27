@@ -33,10 +33,8 @@ private const val SEERR_LEADER_ONLY_DETAIL =
     "Seerr integration configuration changes and connection tests are only accepted by the active leader instance."
 private const val SEERR_TEST_PROBE_SCOPE = "seerr-test"
 
-fun Route.externalIntegrationRoutes(
+fun Route.seerrAdminIntegrationRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
-    zombieRequestService: ZombieRequestService? = null,
-    requestFunnelService: RequestFunnelService? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -47,15 +45,39 @@ fun Route.externalIntegrationRoutes(
                 probeRateLimiter = probeRateLimiter,
                 leadershipState = leadershipState,
             )
-            registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
-            registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
         }
+    }
+}
+
+fun Route.mediaRequestAnalyticsRoutes(
+    zombieRequestService: ZombieRequestService? = null,
+    requestFunnelService: RequestFunnelService? = null,
+) {
+    requireAdmin {
+        registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
+        registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
     }
     requireAuth {
-        requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
-            registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
-        }
+        registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
     }
+}
+
+fun Route.externalIntegrationRoutes(
+    seerrIntegrationService: SeerrIntegrationService? = null,
+    zombieRequestService: ZombieRequestService? = null,
+    requestFunnelService: RequestFunnelService? = null,
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+) {
+    seerrAdminIntegrationRoutes(
+        seerrIntegrationService = seerrIntegrationService,
+        probeRateLimiter = probeRateLimiter,
+        leadershipState = leadershipState,
+    )
+    mediaRequestAnalyticsRoutes(
+        zombieRequestService = zombieRequestService,
+        requestFunnelService = requestFunnelService,
+    )
 }
 
 private fun Route.registerSeerrAdminRoutes(

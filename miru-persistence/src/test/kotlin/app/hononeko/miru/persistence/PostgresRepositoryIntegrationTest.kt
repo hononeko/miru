@@ -478,6 +478,7 @@ class PostgresRepositoryIntegrationTest :
         include(analyticsPushdownParitySpec { requireHandle() })
         include(limitBoundaryContractSpec { requireHandle() })
         include(transactionRunnerContractSpec { requireHandle() })
+        include(mediaRequestContractSpec { requireHandle() })
     })
 
 private suspend fun seedBenchmarkTopology(

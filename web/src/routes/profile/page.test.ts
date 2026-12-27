@@ -1264,4 +1264,83 @@ describe('Profile Personal Hub (/profile)', () => {
 			expect(within(requestsRegion).queryByText('Waiting Movie 6')).toBeNull();
 		});
 	});
+
+	it('loads Your Requests and shows source badge when Silo supportsMediaRequests even if Seerr feature flag is disabled', async () => {
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false
+		};
+		capabilitiesStore.loaded = true;
+		serversStore.servers = [
+			{
+				id: 'srv-silo',
+				slug: 'home-silo',
+				name: 'Home Silo',
+				serverType: 'silo',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: true,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: true,
+					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: true,
+					supportsMediaRequests: true,
+					supportsReportedIssues: false,
+					supportedMediaTypes: ['movie', 'show'],
+					historyExportMode: 'NONE'
+				}
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: [] }));
+			}
+			if (path === '/api/v1/users/{id}') {
+				return ok(makeUserDetailResponse());
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				return ok(
+					makePersonalRequestsResponse({
+						waitingToWatchTotalCount: 1,
+						waitingToWatch: [
+							{
+								requestId: 777,
+								id: 'silo-srv-silo-req-777',
+								sourceType: 'silo',
+								sourceName: 'Home Silo',
+								mediaType: 'movie',
+								title: 'Past Lives',
+								year: 2023,
+								is4k: false,
+								serverId: 'srv-plex',
+								ratingKey: 'rk-777',
+								thumbUrl: null,
+								requestedAtMs: Date.now() - 86_400_000 * 5,
+								availableAtMs: Date.now() - 86_400_000 * 2
+							}
+						]
+					})
+				);
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		render(ProfilePage);
+
+		const requestsRegion = await screen.findByRole('region', { name: 'Your Requests' });
+		expect(within(requestsRegion).getByText('Past Lives')).toBeTruthy();
+		expect(within(requestsRegion).getByText('Home Silo')).toBeTruthy();
+	});
 });

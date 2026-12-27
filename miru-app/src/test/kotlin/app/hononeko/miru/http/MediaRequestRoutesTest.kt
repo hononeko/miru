@@ -1,0 +1,367 @@
+package app.hononeko.miru.http
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.auth.service.Argon2Params
+import app.hononeko.miru.auth.service.Argon2idPasswordHasher
+import app.hononeko.miru.auth.service.AuthService
+import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.canonical.CanonicalActorRef
+import app.hononeko.miru.canonical.CanonicalExternalIds
+import app.hononeko.miru.canonical.CanonicalPage
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalSourceRef
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamAuthReason
+import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalRequestCapabilities
+import app.hononeko.miru.requests.CanonicalRequestDecision
+import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestEvent
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
+import app.hononeko.miru.requests.CanonicalRequestSourceStatus
+import app.hononeko.miru.requests.CanonicalRequestStatus
+import app.hononeko.miru.runtime.AuthRouteDeps
+import app.hononeko.miru.runtime.HttpServerOptions
+import app.hononeko.miru.runtime.IntegrationRouteDeps
+import app.hononeko.miru.service.MediaRequestQueryService
+import app.hononeko.miru.service.MediaRequestSyncService
+import app.hononeko.miru.service.MediaRequestTriageService
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.nio.file.Files
+
+private class RouteTestCanonicalProvider(
+    override val source: CanonicalSourceRef,
+    var items: MutableList<CanonicalMediaRequest>,
+    var onDecision: ((CanonicalRequestDecision) -> Either<MiruError, CanonicalMediaRequest>)? = null,
+) : CanonicalRequestProvider {
+    override val capabilities =
+        CanonicalRequestCapabilities(
+            supportedDecisions =
+                setOf(
+                    CanonicalRequestDecisionKind.APPROVE,
+                    CanonicalRequestDecisionKind.DECLINE,
+                    CanonicalRequestDecisionKind.RETRY,
+                    CanonicalRequestDecisionKind.CANCEL,
+                ),
+            supportsDeclineReason = true,
+            supportsCancelReason = true,
+            supportsEvents = true,
+        )
+
+    override suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus> =
+        CanonicalRequestSourceStatus(
+            enabled = true,
+            accessMode = CanonicalAccessMode.FULL,
+            effectiveDecisions = capabilities.supportedDecisions,
+            needsApproval = items.count { it.status == CanonicalRequestStatus.PENDING },
+        ).right()
+
+    override suspend fun fetchRequestsPage(
+        cursor: String?,
+        pageSize: Int,
+    ): Either<MiruError, CanonicalPage<CanonicalMediaRequest>> = CanonicalPage(items = items.toList()).right()
+
+    override suspend fun fetchRequestEvents(externalRequestId: String): Either<MiruError, List<CanonicalRequestEvent>> =
+        listOf(
+            CanonicalRequestEvent(
+                id = "ev-1",
+                type = "requested",
+                actorUsername = "alice",
+                createdAtMs = 1_000L,
+            ),
+        ).right()
+
+    override fun buildDeepLinkUrl(
+        externalRequestId: String?,
+        mediaType: CanonicalRequestMediaType?,
+        tmdbId: Long?,
+    ): String? =
+        source.validatedExternalBaseUrl?.let { base ->
+            if (externalRequestId != null) "$base/admin/requests/$externalRequestId" else "$base/admin/requests"
+        }
+
+    override suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> {
+        onDecision?.let { return it(decision) }
+        val existing = items.firstOrNull { it.externalId == decision.externalRequestId }
+            ?: return MiruError.NotFound("Request", decision.externalRequestId).left()
+        val updated =
+            when (decision) {
+                is CanonicalRequestDecision.Approve -> existing.copy(status = CanonicalRequestStatus.APPROVED)
+                is CanonicalRequestDecision.Decline ->
+                    existing.copy(status = CanonicalRequestStatus.DECLINED, outcomeReason = decision.reason)
+                is CanonicalRequestDecision.Retry -> existing.copy(status = CanonicalRequestStatus.QUEUED)
+                is CanonicalRequestDecision.Cancel ->
+                    existing.copy(status = CanonicalRequestStatus.CANCELLED, outcomeReason = decision.reason)
+            }
+        items.replaceAll { if (it.externalId == existing.externalId) updated else it }
+        return updated.right()
+    }
+}
+
+class MediaRequestRoutesTest :
+    FunSpec({
+        test("admin routes enforce RBAC, leaderOnly, sync, list, detail, and bidirectional triage actions") {
+            val dir = Files.createTempDirectory("miru-media-requests-routes-")
+            val dbPath = dir.resolve("miru.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val authConfig =
+                    AuthConfig(
+                        mode = AuthMode.LOCAL,
+                        sessionSecret = TestCredentials.sessionSecret(),
+                        allowLocalLogin = true,
+                    )
+                val authService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = authConfig,
+                        preferencesRepository = ExposedUserPreferencesRepository(handle),
+                    )
+                val adminPassword = TestCredentials.password()
+                val adminLogin = authService.setupInitialAdmin("admin", adminPassword).shouldBeRight()
+                val adminKey = authService.createApiKey(adminLogin.principal.accountId, "Admin key", MiruRole.ADMIN).shouldBeRight().rawKey
+                val userKey = authService.createApiKey(adminLogin.principal.accountId, "Viewer key", MiruRole.USER).shouldBeRight().rawKey
+
+                val provider =
+                    RouteTestCanonicalProvider(
+                        source =
+                            CanonicalSourceRef(
+                                providerType = "silo",
+                                instanceId = "srv-silo-1",
+                                displayName = "Silo Main",
+                                serverId = null,
+                                externalBaseUrl = "https://silo.example.com",
+                            ),
+                        items =
+                            mutableListOf(
+                                CanonicalMediaRequest(
+                                    externalId = "req-101",
+                                    status = CanonicalRequestStatus.PENDING,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
+                                    title = "Arrival",
+                                    year = 2016,
+                                    externalIds = CanonicalExternalIds(tmdbId = 329865L),
+                                    requester = CanonicalActorRef(displayName = "Alice"),
+                                    requestedAtMs = 10_000L,
+                                ),
+                            ),
+                    )
+                val registry =
+                    object : CanonicalRequestSourceRegistry {
+                        override suspend fun listSources() = listOf(provider).right()
+
+                        override suspend fun findSource(providerType: String, instanceId: String) =
+                            provider.takeIf { it.source.providerType == providerType && it.source.instanceId == instanceId }.right()
+
+                        override suspend fun availability() =
+                            CanonicalSourceAvailability(configuredSourceCount = 1, enabledSourceCount = 1).right()
+                    }
+
+                val mediaRequestRepo = ExposedMediaRequestRepository(handle)
+                val libraryRepo = ExposedLibraryRepository(handle)
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val accountRepo = ExposedAuthAccountRepository(handle)
+
+                val syncService =
+                    MediaRequestSyncService(
+                        sourceRegistry = registry,
+                        mediaRequestRepository = mediaRequestRepo,
+                        mediaGraphReadRepository = libraryRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = accountRepo,
+                    )
+                val queryService =
+                    MediaRequestQueryService(
+                        sourceRegistry = registry,
+                        mediaRequestRepository = mediaRequestRepo,
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = accountRepo,
+                    )
+                val triageService =
+                    MediaRequestTriageService(
+                        sourceRegistry = registry,
+                        mediaRequestRepository = mediaRequestRepo,
+                        mediaGraphReadRepository = libraryRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = accountRepo,
+                        queryService = queryService,
+                    )
+
+                val appConfig =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth = authConfig,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = appConfig,
+                            auth = AuthRouteDeps(authService = authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    mediaRequestQueryService = queryService,
+                                    mediaRequestTriageService = triageService,
+                                    mediaRequestSyncService = syncService,
+                                ),
+                        )
+                    }
+
+                    // 401 unauthenticated, 403 non-admin
+                    client.get("/api/v1/admin/requests/summary").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
+                    client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Sync as admin
+                    val syncRes = client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", adminKey) }
+                    syncRes.status shouldBe HttpStatusCode.OK
+                    val syncBody = MiruJson.decodeFromString(MediaRequestSyncResponse.serializer(), syncRes.bodyAsText())
+                    syncBody.syncedCount shouldBe 1
+
+                    // Summary shows 1 pending
+                    val summaryRes = client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", adminKey) }
+                    summaryRes.status shouldBe HttpStatusCode.OK
+                    val summary = MiruJson.decodeFromString(MediaRequestSummaryResponse.serializer(), summaryRes.bodyAsText())
+                    summary.hasSources shouldBe true
+                    summary.needsApproval shouldBe 1
+
+                    // List & Detail
+                    val listRes = client.get("/api/v1/admin/requests?view=needs_approval") { header("X-Api-Key", adminKey) }
+                    listRes.status shouldBe HttpStatusCode.OK
+                    val list = MiruJson.decodeFromString(MediaRequestListResponse.serializer(), listRes.bodyAsText())
+                    list.items shouldHaveSize 1
+                    val requestId = list.items.single().id
+                    list.items.single().externalUrl shouldBe "https://silo.example.com/admin/requests/req-101"
+
+                    val detailRes = client.get("/api/v1/admin/requests/$requestId") { header("X-Api-Key", adminKey) }
+                    detailRes.status shouldBe HttpStatusCode.OK
+                    val detail = MiruJson.decodeFromString(MediaRequestDetailResponse.serializer(), detailRes.bodyAsText())
+                    detail.events shouldHaveSize 1
+
+                    // Approve, Retry, Decline (with reason), Cancel (with reason)
+                    val approveRes = client.post("/api/v1/admin/requests/$requestId/approve") { header("X-Api-Key", adminKey) }
+                    approveRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString(MediaRequestItemDto.serializer(), approveRes.bodyAsText()).requestStatus shouldBe "approved"
+
+                    val retryRes = client.post("/api/v1/admin/requests/$requestId/retry") { header("X-Api-Key", adminKey) }
+                    retryRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString(MediaRequestItemDto.serializer(), retryRes.bodyAsText()).requestStatus shouldBe "queued"
+
+                    val declineRes =
+                        client.post("/api/v1/admin/requests/$requestId/decline") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"reason":"Duplicate release"}""")
+                        }
+                    declineRes.status shouldBe HttpStatusCode.OK
+                    val declined = MiruJson.decodeFromString(MediaRequestItemDto.serializer(), declineRes.bodyAsText())
+                    declined.requestStatus shouldBe "declined"
+                    declined.outcomeReason shouldBe "Duplicate release"
+
+                    val cancelRes =
+                        client.post("/api/v1/admin/requests/$requestId/cancel") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"reason":"No longer needed"}""")
+                        }
+                    cancelRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString(MediaRequestItemDto.serializer(), cancelRes.bodyAsText()).requestStatus shouldBe "cancelled"
+
+                    // Upstream INSUFFICIENT_SCOPE maps to 502 and flips source to READ_ONLY
+                    provider.onDecision = {
+                        MiruError
+                            .UpstreamAuthError(
+                                provider = "silo",
+                                message = "Insufficient scope",
+                                detail = "Scope admin:requests:write required",
+                                reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
+                                httpStatusCode = 403,
+                            ).left()
+                    }
+                    val roRes = client.post("/api/v1/admin/requests/$requestId/retry") { header("X-Api-Key", adminKey) }
+                    roRes.status shouldBe HttpStatusCode.BadGateway
+                    val afterRo = client.get("/api/v1/admin/requests?view=all") { header("X-Api-Key", adminKey) }
+                    val afterRoList = MiruJson.decodeFromString(MediaRequestListResponse.serializer(), afterRo.bodyAsText())
+                    afterRoList.sources.single().accessMode shouldBe "READ_ONLY"
+                }
+
+                // Follower mode blocks mutating endpoints with 503
+                val followerLeadership =
+                    object : LeadershipState {
+                        private val flow = MutableStateFlow(false).asStateFlow()
+                        override val isLeader: Boolean = false
+                        override val state = flow
+                    }
+                testApplication {
+                    application {
+                        miruModule(
+                            config = appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = followerLeadership),
+                            auth = AuthRouteDeps(authService = authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    mediaRequestQueryService = queryService,
+                                    mediaRequestTriageService = triageService,
+                                    mediaRequestSyncService = syncService,
+                                ),
+                        )
+                    }
+                    client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.ServiceUnavailable
+                    client.post("/api/v1/admin/requests/any-id/approve") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.ServiceUnavailable
+                }
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

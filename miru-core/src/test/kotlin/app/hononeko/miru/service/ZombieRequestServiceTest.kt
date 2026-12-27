@@ -3,6 +3,10 @@ package app.hononeko.miru.service
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalSourceRef
+import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.IntegrationType
@@ -21,9 +25,12 @@ import app.hononeko.miru.persistence.model.ZombieRequestSort
 import app.hononeko.miru.persistence.model.ZombieRequesterBreakdownRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -31,8 +38,12 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import java.lang.reflect.Proxy
 
 private const val DAY_MS = 86_400_000L
@@ -475,5 +486,177 @@ class ZombieRequestServiceTest :
             withLinks.items[0].seerrUrl shouldBe "https://requests.example.com/movie/438631"
             withLinks.items[1].seerrUrl shouldBe "https://requests.example.com/tv/83867"
             withLinks.items[2].seerrUrl shouldBe null
+        }
+
+        test("unified pipeline resolves Silo + Seerr zombie requests and gates with 409 when no source is active") {
+            val server =
+                MediaServerRecord(
+                    id = "srv-plex",
+                    name = "Home Plex",
+                    serverType = "PLEX",
+                    machineId = "mach-1",
+                    baseUrl = "http://plex.local",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            val siloProvider =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns
+                        CanonicalSourceRef(
+                            providerType = "silo",
+                            instanceId = "srv-silo",
+                            displayName = "Home Silo",
+                            serverId = "srv-silo",
+                        )
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                        "https://silo.example.com/requests/uuid-1"
+                }
+            val seerrProvider =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns
+                        CanonicalSourceRef(
+                            providerType = "seerr",
+                            instanceId = "int-seerr",
+                            displayName = "Seerr",
+                        )
+                    every { buildDeepLinkUrl("77", CanonicalRequestMediaType.TV, 83867L) } returns
+                        "https://seerr.example.com/tv/83867"
+                }
+            val unifiedRepo =
+                mockk<MediaRequestRepository> {
+                    coEvery { count() } returns 12L.right()
+                    coEvery { findZombieRequests(any()) } returns
+                        ZombieRequestReportRecord(
+                            totalZombieCount = 2,
+                            totalReclaimableBytes = 55_000L,
+                            requesterBreakdown = emptyList(),
+                            items =
+                                listOf(
+                                    ZombieRequestItemRecord(
+                                        requestId = 1001L,
+                                        canonicalId = "silo-srv-silo-uuid-1",
+                                        sourceType = "silo",
+                                        sourceInstanceId = "srv-silo",
+                                        externalRequestId = "uuid-1",
+                                        mediaEntityId = 1L,
+                                        mediaType = ExternalMediaType.MOVIE,
+                                        is4k = true,
+                                        tmdbId = 693134L,
+                                        title = "Dune: Part Two",
+                                        year = 2024,
+                                        serverId = server.id,
+                                        ratingKey = "rk-1",
+                                        fileSizeBytes = 40_000L,
+                                        requesterKey = "name:alice",
+                                        requesterDisplayName = "Alice",
+                                        miruUserId = null,
+                                        miruAccountId = null,
+                                        requesterMatched = false,
+                                        requestedAtMs = FIXED_NOW_MS - 100 * DAY_MS,
+                                        availableAtMs = FIXED_NOW_MS - 80 * DAY_MS,
+                                        totalPlayCount = 0L,
+                                        requesterPlayCount = 0L,
+                                    ),
+                                    ZombieRequestItemRecord(
+                                        requestId = 77L,
+                                        canonicalId = "seerr-int-seerr-77",
+                                        sourceType = "seerr",
+                                        sourceInstanceId = "int-seerr",
+                                        externalRequestId = "77",
+                                        mediaEntityId = 2L,
+                                        mediaType = ExternalMediaType.TV,
+                                        is4k = false,
+                                        tmdbId = 83867L,
+                                        title = "Andor",
+                                        year = 2022,
+                                        serverId = server.id,
+                                        ratingKey = "rk-2",
+                                        fileSizeBytes = 15_000L,
+                                        requesterKey = "name:bob",
+                                        requesterDisplayName = "Bob",
+                                        miruUserId = null,
+                                        miruAccountId = null,
+                                        requesterMatched = false,
+                                        requestedAtMs = FIXED_NOW_MS - 90 * DAY_MS,
+                                        availableAtMs = FIXED_NOW_MS - 70 * DAY_MS,
+                                        totalPlayCount = 0L,
+                                        requesterPlayCount = 0L,
+                                    ),
+                                ),
+                        ).right()
+                }
+
+            val noSourceRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(configuredSourceCount = 0, enabledSourceCount = 0).right()
+                }
+            val noSourceService =
+                ZombieRequestService(
+                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
+                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
+                    userRepository = stubUserRepo(emptyList()),
+                    authAccountRepository = stubAuthAccountRepo(emptyMap()),
+                    clock = { FIXED_NOW_MS },
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = noSourceRegistry,
+                )
+            noSourceService
+                .getZombieRequests(ADMIN_PRINCIPAL)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            val unconfiguredRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                }
+            val unconfiguredService =
+                ZombieRequestService(
+                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
+                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
+                    userRepository = stubUserRepo(emptyList()),
+                    authAccountRepository = stubAuthAccountRepo(emptyMap()),
+                    clock = { FIXED_NOW_MS },
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = unconfiguredRegistry,
+                )
+            unconfiguredService.getZombieRequests(ADMIN_PRINCIPAL).shouldBeRight().seerrConfigured shouldBe false
+
+            val activeRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(configuredSourceCount = 2, enabledSourceCount = 2).right()
+                    coEvery { listSources() } returns listOf(siloProvider, seerrProvider).right()
+                }
+            val activeService =
+                ZombieRequestService(
+                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
+                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
+                    userRepository = stubUserRepo(emptyList()),
+                    authAccountRepository = stubAuthAccountRepo(emptyMap()),
+                    clock = { FIXED_NOW_MS },
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = activeRegistry,
+                )
+            val res = activeService.getZombieRequests(ADMIN_PRINCIPAL).shouldBeRight()
+            res.seerrConfigured shouldBe true
+            res.seerrEnabled shouldBe true
+            res.cachedRequestCount shouldBe 12L
+            res.items shouldHaveSize 2
+            res.items[0].sourceType shouldBe "silo"
+            res.items[0].sourceName shouldBe "Home Silo"
+            res.items[0].externalUrl shouldBe "https://silo.example.com/requests/uuid-1"
+            res.items[0].seerrUrl.shouldBeNull()
+            res.items[1].sourceType shouldBe "seerr"
+            res.items[1].seerrUrl shouldBe "https://seerr.example.com/tv/83867"
+            res.items[1].externalUrl shouldBe "https://seerr.example.com/tv/83867"
         }
     })

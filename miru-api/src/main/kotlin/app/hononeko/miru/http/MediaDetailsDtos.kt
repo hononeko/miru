@@ -117,6 +117,11 @@ data class MediaRecentPlayDto(
 @Serializable
 data class MediaSeerrRequestDto(
     val requestId: Long,
+    val id: String? = null,
+    val sourceType: String? = null,
+    val sourceDisplayName: String? = null,
+    val externalRequestId: String? = null,
+    val externalUrl: String? = null,
     val is4k: Boolean,
     val requestStatus: String,
     val mediaStatus: String,
@@ -288,6 +293,11 @@ fun PlaybackHistoryRecord.toMediaRecentPlayDto(user: UserRecord?): MediaRecentPl
 fun MediaSeerrRequestEntry.toDto(): MediaSeerrRequestDto =
     MediaSeerrRequestDto(
         requestId = requestId,
+        id = id,
+        sourceType = sourceType,
+        sourceDisplayName = sourceDisplayName,
+        externalRequestId = externalRequestId,
+        externalUrl = externalUrl,
         is4k = is4k,
         requestStatus = requestStatus.wireValue,
         mediaStatus = mediaStatus.wireValue,

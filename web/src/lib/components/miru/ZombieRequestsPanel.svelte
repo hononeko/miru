@@ -153,7 +153,7 @@
 					})
 					.then(unwrap),
 			getItems: (page) => page.items,
-			getItemKey: (item) => item.requestId,
+			getItemKey: (item) => item.id ?? item.requestId,
 			getNextCursor: (page, count) => (count < page.totalZombieCount ? count : null)
 		};
 	});
@@ -277,6 +277,22 @@
 		if (!item.requesterMatched) return null;
 		const target = item.miruAccountId ?? item.miruUserId;
 		return target ? `/users/${encodeURIComponent(target)}` : null;
+	}
+
+	function resolveSourceDisplay(item: ZombieRequestItemResponse): {
+		label: string;
+		linkLabel: string;
+		url: string | null;
+	} {
+		const sourceType = item.sourceType?.trim().toLowerCase();
+		const label =
+			item.sourceName?.trim() ||
+			(sourceType === 'silo' ? 'Silo' : sourceType === 'seerr' ? 'Seerr' : 'Seerr');
+		return {
+			label,
+			linkLabel: `Open in ${label}`,
+			url: safeHttpUrl(item.externalUrl ?? item.seerrUrl)
+		};
 	}
 
 	function resolveServerDisplay(item: ZombieRequestItemResponse): {
@@ -797,13 +813,13 @@
 										</tr>
 									</thead>
 									<tbody class="divide-y divide-border text-xs">
-										{#each displayedItems as item (item.requestId)}
+										{#each displayedItems as item (item.id ?? item.requestId)}
 											{@const server = resolveServerDisplay(item)}
+											{@const sourceInfo = resolveSourceDisplay(item)}
 											{@const profileHref = requesterProfileHref(item)}
 											{@const quality = resolveQualityLabel(item)}
 											{@const requestDate = formatRequestDate(item.requestedAtMs)}
 											{@const ageDays = safeDays(item.daysSinceAvailable)}
-											{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
 											<tr class="transition-colors hover:bg-elevated/70">
 												<td class="px-4 py-3 align-top">
 													<div class="flex min-w-0 flex-col gap-1">
@@ -818,6 +834,9 @@
 															{#if quality}
 																<Tag tone={quality.tone} mono>{quality.label}</Tag>
 															{/if}
+															{#if item.sourceType && item.sourceType !== 'seerr'}
+																<Tag tone="neutral">{sourceInfo.label}</Tag>
+															{/if}
 														</div>
 														<p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">
 															{#if item.year}
@@ -829,15 +848,15 @@
 																<span aria-hidden="true">·</span>
 																<span><span class="font-mono tabular-nums">{item.episodeCount.toLocaleString()}</span> {item.episodeCount === 1 ? 'episode' : 'episodes'}</span>
 															{/if}
-															{#if seerrUrl}
+															{#if sourceInfo.url}
 																<span aria-hidden="true">·</span>
 																<a
-																	href={seerrUrl}
+																	href={sourceInfo.url}
 																	target="_blank"
 																	rel="noopener noreferrer"
 																	class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 																>
-																	<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
+																	<span>{sourceInfo.linkLabel}<span class="sr-only"> — {item.title}</span></span>
 																	<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
 																</a>
 															{/if}
@@ -932,11 +951,11 @@
 								animateViewSwitch && 'animate-content-settle'
 							)}
 						>
-							{#each displayedItems as item (item.requestId)}
+							{#each displayedItems as item (item.id ?? item.requestId)}
 								{@const server = resolveServerDisplay(item)}
+								{@const sourceInfo = resolveSourceDisplay(item)}
 								{@const quality = resolveQualityLabel(item)}
 								{@const ageDays = safeDays(item.daysSinceAvailable)}
-								{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
 								<div
 									class="group relative flex w-full items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform,translate,scale] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
 								>
@@ -981,6 +1000,9 @@
 													{formatCount(item.totalPlayCount, 'play', 'plays')} by others
 												</Tag>
 											{/if}
+											{#if item.sourceType && item.sourceType !== 'seerr'}
+												<Tag tone="neutral">{sourceInfo.label}</Tag>
+											{/if}
 											{#if showServerColumn && server.type}
 												<ServerBadge
 													serverId={server.id}
@@ -999,14 +1021,14 @@
 												<span>
 													Available <span class="font-mono tabular-nums">{ageDays.toLocaleString()}</span> {ageDays === 1 ? 'day' : 'days'} ago
 												</span>
-												{#if seerrUrl}
+												{#if sourceInfo.url}
 													<a
-														href={seerrUrl}
+														href={sourceInfo.url}
 														target="_blank"
 														rel="noopener noreferrer"
 														class="relative z-10 inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 													>
-														<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
+														<span>{sourceInfo.linkLabel}<span class="sr-only"> — {item.title}</span></span>
 														<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
 													</a>
 												{/if}

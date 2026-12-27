@@ -5,6 +5,7 @@
 <script lang="ts">
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Inbox from '@lucide/svelte/icons/inbox';
 	import Moon from '@lucide/svelte/icons/moon';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
@@ -27,6 +28,8 @@
 		updateAvailable: boolean;
 		availableUpdateVersion: string | null;
 		updateTitle: string | undefined;
+		showRequestsLink?: boolean;
+		pendingRequestsBadge?: string | null;
 		showWrappedLink?: boolean;
 		wrappedSeasonYear?: number;
 		onOpenChange: (open: boolean) => void;
@@ -39,6 +42,8 @@
 		updateAvailable,
 		availableUpdateVersion,
 		updateTitle,
+		showRequestsLink = false,
+		pendingRequestsBadge = null,
 		showWrappedLink = false,
 		wrappedSeasonYear,
 		onOpenChange
@@ -149,6 +154,55 @@
 						</span>
 					</a>
 				{/each}
+				{#if showRequestsLink}
+					{@const requestsActive = isNavRouteActive('/requests', url.pathname)}
+					<a
+						href="/requests"
+						aria-current={requestsActive ? 'page' : undefined}
+						data-testid="manage-sheet-requests-link"
+						onclick={() => onOpenChange(false)}
+						class={cn(
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							requestsActive
+								? 'bg-primary-soft text-fg-primary'
+								: 'text-fg-primary hover:bg-surface/80'
+						)}
+					>
+						<span class="flex min-w-0 items-center gap-3">
+							<span
+								class={cn(
+									'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+									requestsActive ? 'bg-primary/15 text-primary-text' : 'bg-surface text-fg-secondary group-hover:text-fg-primary'
+								)}
+							>
+								<Inbox aria-hidden="true" class="h-[18px] w-[18px]" />
+							</span>
+							<span class="flex min-w-0 flex-col gap-0.5">
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									Requests
+								</span>
+								<span class="truncate text-xs text-fg-secondary">
+									Review &amp; triage media requests
+								</span>
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-2">
+							{#if pendingRequestsBadge}
+								<span
+									data-testid="manage-sheet-requests-badge"
+									class="rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-accent-fg tabular-nums"
+								>
+									{pendingRequestsBadge}
+								</span>
+							{/if}
+							{#if requestsActive}
+								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+							{:else}
+								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+							{/if}
+						</span>
+					</a>
+				{/if}
 				{#if showWrappedLink && wrappedSeasonYear}
 					{@const wrappedActive = isNavRouteActive('/wrapped', url.pathname)}
 					<a

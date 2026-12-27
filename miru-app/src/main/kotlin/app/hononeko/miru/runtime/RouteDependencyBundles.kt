@@ -31,6 +31,9 @@ import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
+import app.hononeko.miru.service.MediaRequestQueryService
+import app.hononeko.miru.service.MediaRequestSyncService
+import app.hononeko.miru.service.MediaRequestTriageService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -124,5 +127,8 @@ data class IntegrationRouteDeps(
     val seerrIntegrationService: SeerrIntegrationService? = null,
     val zombieRequestService: ZombieRequestService? = null,
     val requestFunnelService: RequestFunnelService? = null,
+    val mediaRequestQueryService: MediaRequestQueryService? = null,
+    val mediaRequestTriageService: MediaRequestTriageService? = null,
+    val mediaRequestSyncService: MediaRequestSyncService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
 )

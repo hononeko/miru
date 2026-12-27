@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.service.LibraryQueryService
+import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.artwork.runtime.ArtworkProxyService
@@ -42,12 +43,17 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
+import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.MediaDetailsService
+import app.hononeko.miru.service.MediaRequestQueryService
+import app.hononeko.miru.service.MediaRequestSyncService
+import app.hononeko.miru.service.MediaRequestTriageService
+import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -58,6 +64,7 @@ import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebhookService
+import app.hononeko.miru.service.ZombieRequestService
 import app.hononeko.miru.service.http.ReleaseCheckService
 import app.hononeko.miru.service.http.VersionTelemetryService
 import app.hononeko.miru.service.http.createReleaseCheckHttpClient
@@ -151,6 +158,11 @@ internal class CoreRuntime(
     private val webPushScope: CoroutineScope? = null,
     val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
+    val mediaRequestSyncService: MediaRequestSyncService? = null,
+    val mediaRequestQueryService: MediaRequestQueryService? = null,
+    val mediaRequestTriageService: MediaRequestTriageService? = null,
+    val zombieRequestService: ZombieRequestService? = null,
+    val requestFunnelService: RequestFunnelService? = null,
 ) : RuntimeBundle {
     override val name: String = "core"
 
@@ -303,6 +315,78 @@ internal fun createCoreRuntime(
 ): CoreRuntime {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
     val liveActiveSessionRepository = mediaInfrastructure.liveActiveSessionRepository
+    val canonicalRequestSourceRegistry =
+        CompositeCanonicalRequestSourceRegistry(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            integrationRuntime = integrationRuntime,
+        )
+    val canonicalIssueSourceRegistry =
+        CompositeCanonicalIssueSourceRegistry(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            integrationRuntime = integrationRuntime,
+        )
+    val mediaRequestSyncService =
+        MediaRequestSyncService(
+            sourceRegistry = canonicalRequestSourceRegistry,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            mediaGraphReadRepository = persistenceRuntime.libraryRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+            transactionRunner = persistenceRuntime.transactionRunner,
+            onSyncCompleted = { analyticsRuntime.invalidateCaches() },
+        )
+    val mediaRequestQueryService =
+        MediaRequestQueryService(
+            sourceRegistry = canonicalRequestSourceRegistry,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+        )
+    val mediaRequestTriageService =
+        MediaRequestTriageService(
+            sourceRegistry = canonicalRequestSourceRegistry,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            mediaGraphReadRepository = persistenceRuntime.libraryRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+            queryService = mediaRequestQueryService,
+            onMutationCompleted = { analyticsRuntime.invalidateCaches() },
+        )
+    val zombieRequestService =
+        ZombieRequestService(
+            externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
+            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
+        )
+    val requestFunnelService =
+        RequestFunnelService(
+            externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
+            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+            statsCache = analyticsRuntime.statsCache,
+            sectionAccessCheckerProvider = { mediaInfrastructure.sectionAccessChecker },
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
+        )
+    val mediaRequestContextResolver =
+        MediaSeerrContextResolver(
+            externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
+            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            userRepository = persistenceRuntime.userRepository,
+            authAccountRepository = persistenceRuntime.accountRepository,
+            seerrIntegrationEnabled = integrationRuntime?.seerrEnabled == true,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
+        )
 
     val onboarding =
         createCoreOnboardingBundle(
@@ -367,7 +451,7 @@ internal fun createCoreRuntime(
             persistenceRuntime = persistenceRuntime,
             analyticsRuntime = analyticsRuntime,
             mediaInfrastructure = mediaInfrastructure,
-            integrationRuntime = integrationRuntime,
+            mediaRequestContextResolver = mediaRequestContextResolver,
         )
     val operations =
         createCoreOperationsBundle(
@@ -381,6 +465,7 @@ internal fun createCoreRuntime(
             streamControlService = streamControlService,
             webhookBundle = webhookBundle,
             artworkCache = artworkCache,
+            mediaRequestSyncService = mediaRequestSyncService,
             overrides = overrides,
         )
     val mediaServerManagementService =
@@ -395,18 +480,6 @@ internal fun createCoreRuntime(
         )
 
     val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, overrides)
-    val canonicalRequestSourceRegistry =
-        CompositeCanonicalRequestSourceRegistry(
-            mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
-            mediaServerRepository = persistenceRuntime.mediaServerRepository,
-            integrationRuntime = integrationRuntime,
-        )
-    val canonicalIssueSourceRegistry =
-        CompositeCanonicalIssueSourceRegistry(
-            mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
-            mediaServerRepository = persistenceRuntime.mediaServerRepository,
-            integrationRuntime = integrationRuntime,
-        )
     return CoreRuntime(
         mediaInfrastructure = mediaInfrastructure,
         mediaServerStatusService = onboarding.mediaServerStatusService,
@@ -438,6 +511,11 @@ internal fun createCoreRuntime(
         webPushScope = webPush.scope,
         canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
         canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
+        mediaRequestSyncService = mediaRequestSyncService,
+        mediaRequestQueryService = mediaRequestQueryService,
+        mediaRequestTriageService = mediaRequestTriageService,
+        zombieRequestService = zombieRequestService,
+        requestFunnelService = requestFunnelService,
     )
 }
 
@@ -490,6 +568,7 @@ private fun createCoreOperationsBundle(
     streamControlService: StreamControlService,
     webhookBundle: WebhookServicesBundle,
     artworkCache: TieredArtworkCache,
+    mediaRequestSyncService: MediaRequestSyncService,
     overrides: CoreRuntimeOverrides,
 ): CoreOperationsBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
@@ -520,6 +599,7 @@ private fun createCoreOperationsBundle(
             releaseCheckService = releaseCheckService,
             versionTelemetryService = versionTelemetryService,
             databaseBackupService = databaseBackupService,
+            mediaRequestSyncService = mediaRequestSyncService,
             overrides = overrides,
         )
     val metricsRuntime =
@@ -612,7 +692,7 @@ private fun createCoreCatalogBundle(
     persistenceRuntime: PersistenceRuntime,
     analyticsRuntime: AnalyticsRuntime,
     mediaInfrastructure: MediaServerInfrastructure,
-    integrationRuntime: IntegrationRuntime?,
+    mediaRequestContextResolver: MediaSeerrContextResolver,
 ): CoreCatalogBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
     val sectionAccessChecker = mediaInfrastructure.sectionAccessChecker
@@ -653,7 +733,7 @@ private fun createCoreCatalogBundle(
                 mediaServerRepository = persistenceRuntime.mediaServerRepository,
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
-                seerrContextResolver = integrationRuntime?.mediaSeerrContextResolver,
+                seerrContextResolver = mediaRequestContextResolver,
                 featurePolicy = mediaServerRegistry.featurePolicy,
             ),
         tautulliCompatService =
@@ -715,6 +795,7 @@ private fun createCoreSyncServices(
     releaseCheckService: ReleaseCheckService,
     versionTelemetryService: VersionTelemetryService,
     databaseBackupService: DatabaseBackupService,
+    mediaRequestSyncService: MediaRequestSyncService,
     overrides: CoreRuntimeOverrides,
 ): SyncServices =
     createSyncServices(
@@ -767,7 +848,10 @@ private fun createCoreSyncServices(
         sessionCleanupScopeOverride = authRuntime.sessionCleanupScope,
         sessionCleanupServiceOverride = authRuntime.sessionCleanupService,
         userSyncScopeOverride = overrides.userSyncScope,
-        extraScheduledJobs = integrationRuntime?.scheduledJobs.orEmpty() + overrides.extraScheduledJobs,
+        extraScheduledJobs =
+            listOf(createMediaRequestsSyncJobDefinition(mediaRequestSyncService)) +
+                integrationRuntime?.scheduledJobs.orEmpty() +
+                overrides.extraScheduledJobs,
     ) {
         authRuntime.emailLinker.relinkAll().fold(
             ifLeft = { error ->
@@ -943,3 +1027,18 @@ internal fun createWebhookServices(
         service = service,
     )
 }
+
+internal fun createMediaRequestsSyncJobDefinition(syncService: MediaRequestSyncService): ScheduledJobDefinition =
+    ScheduledJobDefinition(
+        id = BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC,
+        name = "Media Requests Sync",
+        description =
+            "Synchronizes media requests from configured request sources (such as Silo and Seerr), " +
+                "resolves titles against the Canonical Media Graph and Miru users, and refreshes the local cache.",
+        category = "sync",
+        defaultCron = "30 * * * *",
+        defaultEnabled = true,
+        defaultRunOnStartup = false,
+        supportsManualRun = true,
+        action = { syncService.runScheduledSync() },
+    )

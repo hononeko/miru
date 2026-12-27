@@ -6,6 +6,9 @@ import app.hononeko.miru.adapter.SeriesOverviewInfo
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
@@ -14,6 +17,8 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaRequestContextRecord
+import app.hononeko.miru.persistence.model.MediaRequestProvenanceRecord
 import app.hononeko.miru.persistence.model.MediaSeerrContextRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.MediaSeerrRequestRecord
@@ -28,8 +33,13 @@ import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.core.spec.style.FunSpec
@@ -38,6 +48,9 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import java.lang.reflect.Proxy
 
 private val RESOLVER_ADMIN =
@@ -542,5 +555,175 @@ class MediaSeerrContextResolverTest :
             resolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", liveEpNoSeries, "ep-2").shouldNotBeNull()
             seerrRepo.lastInput?.rootRatingKey shouldBe "sh-2"
             seerrRepo.lastInput?.showTitleFallback shouldBe "Severance"
+        }
+
+        test("unified pipeline resolves Silo and Seerr provenance, status mappings, and viewer RBAC") {
+            val siloProvider =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns
+                        CanonicalSourceRef(
+                            providerType = "silo",
+                            instanceId = "srv-silo",
+                            displayName = "Home Silo",
+                            serverId = "srv-silo",
+                            externalBaseUrl = "https://silo.example.com",
+                        )
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                        "https://silo.example.com/requests/uuid-1"
+                    every { buildDeepLinkUrl("uuid-2", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                        "https://silo.example.com/requests/uuid-2"
+                }
+            val seerrProvider =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns
+                        CanonicalSourceRef(
+                            providerType = "seerr",
+                            instanceId = "int-seerr",
+                            displayName = "Seerr",
+                            externalBaseUrl = "https://seerr.example.com",
+                        )
+                    every { buildDeepLinkUrl("55", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                        "https://seerr.example.com/movie/693134"
+                }
+
+            val unifiedRepo =
+                mockk<MediaRequestRepository> {
+                    coEvery { findMediaRequestContext(any()) } returns
+                        MediaRequestContextRecord(
+                            tmdbId = 693134L,
+                            requests =
+                                listOf(
+                                    MediaRequestProvenanceRecord(
+                                        id = "silo-srv-silo-uuid-1",
+                                        sourceType = "silo",
+                                        sourceInstanceId = "srv-silo",
+                                        externalRequestId = "uuid-1",
+                                        legacyRequestId = 1001L,
+                                        requestStatus = CanonicalRequestStatus.APPROVED,
+                                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                                        is4k = true,
+                                        tmdbId = 693134L,
+                                        requesterDisplayName = "Alice Raw",
+                                        miruUserId = "u-alice-plex",
+                                        miruAccountId = "acc-alice",
+                                        requestedAtMs = 10_000L,
+                                        availableAtMs = 20_000L,
+                                    ),
+                                    MediaRequestProvenanceRecord(
+                                        id = "seerr-int-seerr-55",
+                                        sourceType = "seerr",
+                                        sourceInstanceId = "int-seerr",
+                                        externalRequestId = "55",
+                                        legacyRequestId = 55L,
+                                        requestStatus = CanonicalRequestStatus.PENDING,
+                                        mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                        is4k = false,
+                                        tmdbId = 693134L,
+                                        requesterDisplayName = "Bob Raw",
+                                        miruUserId = "u-bob",
+                                        miruAccountId = "acc-bob",
+                                        requestedAtMs = 15_000L,
+                                    ),
+                                    MediaRequestProvenanceRecord(
+                                        id = "silo-srv-silo-uuid-2",
+                                        sourceType = "silo",
+                                        sourceInstanceId = "srv-silo",
+                                        externalRequestId = "uuid-2",
+                                        legacyRequestId = 1002L,
+                                        requestStatus = CanonicalRequestStatus.DECLINED,
+                                        mediaStatus = CanonicalMediaAvailabilityStatus.DELETED,
+                                        is4k = false,
+                                        tmdbId = 693134L,
+                                        requesterDisplayName = "Carol",
+                                        miruUserId = null,
+                                        miruAccountId = null,
+                                        requestedAtMs = 12_000L,
+                                    ),
+                                ),
+                        ).right()
+                }
+            val registry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 2,
+                            enabledSourceCount = 2,
+                        ).right()
+                    coEvery { listSources() } returns listOf(siloProvider, seerrProvider).right()
+                }
+            val integrationRepo =
+                TrackingExternalIntegrationRepo(
+                    ExternalIntegrationRecord(
+                        id = "int-seerr",
+                        integrationType = IntegrationType.SEERR,
+                        baseUrl = "http://seerr.local",
+                        configJson = """{"externalUrl":"https://seerr.example.com","showExternalUrlToViewers":true}""",
+                        enabled = true,
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                )
+            val resolver =
+                MediaSeerrContextResolver(
+                    externalIntegrationRepository = integrationRepo,
+                    seerrRequestRepository = TrackingSeerrRequestRepo(),
+                    userRepository = resolverUserRepo(emptyList()),
+                    authAccountRepository =
+                        resolverAuthAccountRepo(
+                            profiles = mapOf("acc-alice" to AuthAccountProfileRecord("acc-alice", "alice", "Alice Prime")),
+                        ),
+                    seerrIntegrationEnabled = true,
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = registry,
+                )
+
+            val movie =
+                MediaItemDetails(
+                    ratingKey = "m-1",
+                    mediaType = MediaType.MOVIE,
+                    title = "Dune: Part Two",
+                    externalGuids = listOf("tmdb://693134"),
+                )
+
+            // Admin sees all 3 requests with provider names and deep links
+            val adminCtx = resolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", movie, "m-1").shouldNotBeNull()
+            adminCtx.seerrUrl shouldBe "https://seerr.example.com/movie/693134"
+            adminCtx.requests shouldHaveSize 3
+            adminCtx.requests[0].sourceDisplayName shouldBe "Home Silo"
+            adminCtx.requests[0].externalUrl shouldBe "https://silo.example.com/requests/uuid-1"
+            adminCtx.requests[0].requesterDisplayName shouldBe "Alice Prime"
+            adminCtx.requests[0].requestStatus shouldBe ExternalRequestStatus.APPROVED
+            adminCtx.requests[1].requestStatus shouldBe ExternalRequestStatus.PENDING
+            adminCtx.requests[2].requestStatus shouldBe ExternalRequestStatus.DECLINED
+            adminCtx.requests[2].mediaStatus shouldBe ExternalMediaAvailabilityStatus.DELETED
+
+            // Alice (USER) sees only her own Silo request (no Silo admin URL, redacted IDs)
+            val aliceCtx = resolver.resolveForLive(RESOLVER_VIEWER_ALICE, "srv-plex", movie, "m-1").shouldNotBeNull()
+            aliceCtx.requests shouldHaveSize 1
+            aliceCtx.requests[0].id shouldBe "silo-srv-silo-uuid-1"
+            aliceCtx.requests[0].externalUrl.shouldBeNull()
+            aliceCtx.requests[0].miruAccountId.shouldBeNull()
+            aliceCtx.requests[0].requestedByViewer shouldBe true
+
+            // Bob (USER) sees his Seerr request with viewer-visible Seerr deep link
+            val bobCtx = resolver.resolveForLive(RESOLVER_VIEWER_BOB, "srv-plex", movie, "m-1").shouldNotBeNull()
+            bobCtx.requests shouldHaveSize 1
+            bobCtx.requests[0].externalUrl shouldBe "https://seerr.example.com/movie/693134"
+
+            // Zero configured sources returns null
+            val emptyRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(configuredSourceCount = 0, enabledSourceCount = 0).right()
+                }
+            val emptyResolver =
+                MediaSeerrContextResolver(
+                    externalIntegrationRepository = integrationRepo,
+                    seerrRequestRepository = TrackingSeerrRequestRepo(),
+                    seerrIntegrationEnabled = false,
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = emptyRegistry,
+                )
+            emptyResolver.resolveForLive(RESOLVER_ADMIN, "srv-plex", movie, "m-1").shouldBeNull()
         }
     })

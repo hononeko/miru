@@ -19,10 +19,15 @@ data class ZombieRequesterBreakdownResponse(
 @Serializable
 data class ZombieRequestItemResponse(
     val requestId: Long,
+    val id: String? = null,
+    val sourceType: String? = null,
+    val sourceName: String? = null,
+    val externalRequestId: String? = null,
     val mediaType: String,
     val is4k: Boolean,
     val tmdbId: Long? = null,
     val seerrUrl: String? = null,
+    val externalUrl: String? = null,
     val title: String,
     val year: Int? = null,
     val ratingKey: String,
@@ -73,10 +78,15 @@ fun ZombieRequesterBreakdownItem.toResponse(): ZombieRequesterBreakdownResponse 
 fun ZombieRequestItem.toResponse(): ZombieRequestItemResponse =
     ZombieRequestItemResponse(
         requestId = requestId,
+        id = id,
+        sourceType = sourceType,
+        sourceName = sourceName,
+        externalRequestId = externalRequestId,
         mediaType = mediaType.wireValue,
         is4k = is4k,
         tmdbId = tmdbId,
         seerrUrl = seerrUrl,
+        externalUrl = externalUrl,
         title = title,
         year = year,
         ratingKey = ratingKey,

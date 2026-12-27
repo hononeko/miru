@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.integration.ExternalMediaType
@@ -14,12 +15,16 @@ import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import java.util.Locale
 
 data class ZombieRequesterBreakdownItem(
     val requesterKey: String,
@@ -33,10 +38,15 @@ data class ZombieRequesterBreakdownItem(
 
 data class ZombieRequestItem(
     val requestId: Long,
+    val id: String? = null,
+    val sourceType: String? = null,
+    val sourceName: String? = null,
+    val externalRequestId: String? = null,
     val mediaType: ExternalMediaType,
     val is4k: Boolean,
     val tmdbId: Long? = null,
     val seerrUrl: String? = null,
+    val externalUrl: String? = null,
     val title: String,
     val year: Int?,
     val ratingKey: String,
@@ -83,6 +93,8 @@ class ZombieRequestService(
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val mediaRequestRepository: MediaRequestRepository? = null,
+    private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
 ) {
     suspend fun getZombieRequests(
         principal: MiruPrincipal,
@@ -108,6 +120,16 @@ class ZombieRequestService(
                 ).bind()
             val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val normalizedRequesterId = requesterId?.trim()?.takeIf(String::isNotEmpty)
+
+            if (mediaRequestRepository != null && canonicalRequestSourceRegistry != null) {
+                return@either getUnifiedZombieRequests(
+                    mediaRequestRepository = mediaRequestRepository,
+                    sourceRegistry = canonicalRequestSourceRegistry,
+                    params = params,
+                    normalizedServerId = normalizedServerId,
+                    normalizedRequesterId = normalizedRequesterId,
+                ).bind()
+            }
 
             val integration = externalIntegrationRepository.findByType(IntegrationType.SEERR).bind()
             if (integration == null) {
@@ -156,64 +178,204 @@ class ZombieRequestService(
                 sort = params.sort,
                 totalZombieCount = report.totalZombieCount,
                 totalReclaimableBytes = report.totalReclaimableBytes,
-                requesterBreakdown =
-                    report.requesterBreakdown.map { row ->
-                        ZombieRequesterBreakdownItem(
-                            requesterKey = row.requesterKey,
-                            displayName =
-                                resolveRequesterDisplayName(
-                                    miruAccountId = row.miruAccountId,
-                                    miruUserId = row.miruUserId,
-                                    seerrDisplayName = row.requesterDisplayName,
-                                    identities = identityBundle,
-                                ),
-                            miruUserId = row.miruUserId,
-                            miruAccountId = row.miruAccountId,
-                            requesterMatched = row.requesterMatched,
-                            zombieCount = row.zombieCount,
-                            totalReclaimableBytes = row.totalReclaimableBytes,
-                        )
-                    },
+                requesterBreakdown = mapRequesterBreakdown(report, identityBundle),
                 items =
                     report.items.map { item ->
-                        val server = serversById[item.serverId]
-                        val daysSinceAvailable = ((nowMs - item.availableAtMs) / MILLIS_PER_DAY).coerceAtLeast(0L).toInt()
-                        ZombieRequestItem(
-                            requestId = item.requestId,
-                            mediaType = item.mediaType,
-                            is4k = item.is4k,
-                            tmdbId = item.tmdbId,
-                            seerrUrl = SeerrDeepLinkUrl.buildTitleUrl(seerrExternalUrl, item.mediaType, item.tmdbId),
-                            title = item.title,
-                            year = item.year,
-                            ratingKey = item.ratingKey,
-                            serverId = item.serverId,
-                            serverName = server?.name?.normalizedDisplayName(),
-                            serverType = server?.serverType?.lowercase(),
-                            thumbPath = item.thumbPath,
-                            fileSizeBytes = item.fileSizeBytes,
-                            videoResolution = item.videoResolution,
-                            episodeCount = item.episodeCount,
-                            requesterKey = item.requesterKey,
-                            requesterDisplayName =
-                                resolveRequesterDisplayName(
-                                    miruAccountId = item.miruAccountId,
-                                    miruUserId = item.miruUserId,
-                                    seerrDisplayName = item.requesterDisplayName,
-                                    identities = identityBundle,
-                                ),
-                            miruUserId = item.miruUserId,
-                            miruAccountId = item.miruAccountId,
-                            requesterMatched = item.requesterMatched,
-                            requestedAtMs = item.requestedAtMs,
-                            availableAtMs = item.availableAtMs,
-                            daysSinceAvailable = daysSinceAvailable,
-                            totalPlayCount = item.totalPlayCount,
-                            requesterPlayCount = item.requesterPlayCount,
+                        val url = SeerrDeepLinkUrl.buildTitleUrl(seerrExternalUrl, item.mediaType, item.tmdbId)
+                        mapZombieItem(
+                            item = item,
+                            serversById = serversById,
+                            identities = identityBundle,
+                            nowMs = nowMs,
+                            sourceType = item.sourceType ?: IntegrationType.SEERR.wireValue,
+                            sourceName = IntegrationType.SEERR.displayName,
+                            externalRequestId = item.externalRequestId ?: item.requestId.toString(),
+                            seerrUrl = url,
+                            externalUrl = url,
                         )
                     },
             )
         }
+
+    private suspend fun getUnifiedZombieRequests(
+        mediaRequestRepository: MediaRequestRepository,
+        sourceRegistry: CanonicalRequestSourceRegistry,
+        params: ValidatedZombieParams,
+        normalizedServerId: String?,
+        normalizedRequesterId: String?,
+    ): Either<MiruError, ZombieRequestsResult> =
+        either {
+            val availability = sourceRegistry.availability().bind()
+            if (!availability.hasAnySource) {
+                raise(MiruError.Conflict("No media request source is configured or enabled"))
+            }
+            if (availability.configuredSourceCount == 0) {
+                return@either emptyZombieResult(params)
+            }
+
+            val cachedCount = mediaRequestRepository.count().bind()
+            val nowMs = clock()
+            val cutoffMs = nowMs - params.unwatchedDays.toLong() * MILLIS_PER_DAY
+            val report =
+                mediaRequestRepository
+                    .findZombieRequests(
+                        ZombieRequestFilter(
+                            unwatchedCutoffMs = cutoffMs,
+                            scope = params.scope,
+                            serverId = normalizedServerId,
+                            requesterId = normalizedRequesterId,
+                            mediaType = params.mediaType,
+                            sort = params.sort,
+                            limit = params.limit,
+                            offset = params.offset,
+                        ),
+                    ).bind()
+
+            val serversById = mediaServerRepository.findAll().bind().associateBy { it.id }
+            val identityBundle = loadRequesterIdentities(report).bind()
+            val providersByKey: Map<Pair<String, String>, CanonicalRequestProvider> =
+                sourceRegistry
+                    .listSources()
+                    .bind()
+                    .associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
+
+            ZombieRequestsResult(
+                seerrConfigured = true,
+                seerrEnabled = availability.enabledSourceCount > 0,
+                cachedRequestCount = cachedCount,
+                unwatchedDays = params.unwatchedDays,
+                scope = params.scope,
+                sort = params.sort,
+                totalZombieCount = report.totalZombieCount,
+                totalReclaimableBytes = report.totalReclaimableBytes,
+                requesterBreakdown = mapRequesterBreakdown(report, identityBundle),
+                items =
+                    report.items.map { item ->
+                        val srcType = item.sourceType?.lowercase(Locale.ROOT)
+                        val provider =
+                            if (srcType != null && item.sourceInstanceId != null) {
+                                providersByKey[srcType to item.sourceInstanceId]
+                            } else {
+                                null
+                            }
+                        val canonicalMediaType =
+                            if (item.mediaType == ExternalMediaType.TV) {
+                                CanonicalRequestMediaType.TV
+                            } else {
+                                CanonicalRequestMediaType.MOVIE
+                            }
+                        val externalUrl =
+                            provider?.buildDeepLinkUrl(
+                                externalRequestId = item.externalRequestId,
+                                mediaType = canonicalMediaType,
+                                tmdbId = item.tmdbId,
+                            )
+                        mapZombieItem(
+                            item = item,
+                            serversById = serversById,
+                            identities = identityBundle,
+                            nowMs = nowMs,
+                            sourceType = srcType,
+                            sourceName =
+                                provider?.source?.displayName
+                                    ?: srcType?.replaceFirstChar { it.titlecase(Locale.ROOT) },
+                            externalRequestId = item.externalRequestId,
+                            seerrUrl = if (srcType == IntegrationType.SEERR.wireValue) externalUrl else null,
+                            externalUrl = externalUrl,
+                        )
+                    },
+            )
+        }
+
+    private fun emptyZombieResult(params: ValidatedZombieParams): ZombieRequestsResult =
+        ZombieRequestsResult(
+            seerrConfigured = false,
+            seerrEnabled = false,
+            cachedRequestCount = 0L,
+            unwatchedDays = params.unwatchedDays,
+            scope = params.scope,
+            sort = params.sort,
+            totalZombieCount = 0,
+            totalReclaimableBytes = 0L,
+            requesterBreakdown = emptyList(),
+            items = emptyList(),
+        )
+
+    private fun mapRequesterBreakdown(
+        report: ZombieRequestReportRecord,
+        identities: RequesterIdentityBundle,
+    ): List<ZombieRequesterBreakdownItem> =
+        report.requesterBreakdown.map { row ->
+            ZombieRequesterBreakdownItem(
+                requesterKey = row.requesterKey,
+                displayName =
+                    resolveRequesterDisplayName(
+                        miruAccountId = row.miruAccountId,
+                        miruUserId = row.miruUserId,
+                        seerrDisplayName = row.requesterDisplayName,
+                        identities = identities,
+                    ),
+                miruUserId = row.miruUserId,
+                miruAccountId = row.miruAccountId,
+                requesterMatched = row.requesterMatched,
+                zombieCount = row.zombieCount,
+                totalReclaimableBytes = row.totalReclaimableBytes,
+            )
+        }
+
+    @Suppress("LongParameterList")
+    private fun mapZombieItem(
+        item: app.hononeko.miru.persistence.model.ZombieRequestItemRecord,
+        serversById: Map<String, app.hononeko.miru.persistence.model.MediaServerRecord>,
+        identities: RequesterIdentityBundle,
+        nowMs: Long,
+        sourceType: String?,
+        sourceName: String?,
+        externalRequestId: String?,
+        seerrUrl: String?,
+        externalUrl: String?,
+    ): ZombieRequestItem {
+        val server = serversById[item.serverId]
+        val daysSinceAvailable = ((nowMs - item.availableAtMs) / MILLIS_PER_DAY).coerceAtLeast(0L).toInt()
+        return ZombieRequestItem(
+            requestId = item.requestId,
+            id = item.canonicalId,
+            sourceType = sourceType,
+            sourceName = sourceName,
+            externalRequestId = externalRequestId,
+            mediaType = item.mediaType,
+            is4k = item.is4k,
+            tmdbId = item.tmdbId,
+            seerrUrl = seerrUrl,
+            externalUrl = externalUrl,
+            title = item.title,
+            year = item.year,
+            ratingKey = item.ratingKey,
+            serverId = item.serverId,
+            serverName = server?.name?.normalizedDisplayName(),
+            serverType = server?.serverType?.lowercase(),
+            thumbPath = item.thumbPath,
+            fileSizeBytes = item.fileSizeBytes,
+            videoResolution = item.videoResolution,
+            episodeCount = item.episodeCount,
+            requesterKey = item.requesterKey,
+            requesterDisplayName =
+                resolveRequesterDisplayName(
+                    miruAccountId = item.miruAccountId,
+                    miruUserId = item.miruUserId,
+                    seerrDisplayName = item.requesterDisplayName,
+                    identities = identities,
+                ),
+            miruUserId = item.miruUserId,
+            miruAccountId = item.miruAccountId,
+            requesterMatched = item.requesterMatched,
+            requestedAtMs = item.requestedAtMs,
+            availableAtMs = item.availableAtMs,
+            daysSinceAvailable = daysSinceAvailable,
+            totalPlayCount = item.totalPlayCount,
+            requesterPlayCount = item.requesterPlayCount,
+        )
+    }
 
     private suspend fun loadRequesterIdentities(report: ZombieRequestReportRecord): Either<MiruError, RequesterIdentityBundle> =
         either {

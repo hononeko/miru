@@ -94,7 +94,10 @@
 	let zombieRequesterKey = $state<string | null>(readZombieRequesterFromUrl());
 	let zombieRequesterName = $state<string | null>(null);
 	let animateTabPanel = $state(false);
-	const showZombieRequestsTab = $derived(authStore.isAdmin && capabilitiesStore.seerrIntegrationEnabled);
+	const requestsFeatureEnabled = $derived(
+		capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer
+	);
+	const showZombieRequestsTab = $derived(authStore.isAdmin && requestsFeatureEnabled);
 	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
 	const requestFunnelPanel = createLazyComponent(loadRequestFunnelPanel);
 	const zombieRequestsPanel = createLazyComponent(loadZombieRequestsPanel);
@@ -104,13 +107,13 @@
 	});
 
 	$effect(() => {
-		if (capabilitiesStore.seerrIntegrationEnabled && effectiveTab === 'request-funnel') {
+		if (requestsFeatureEnabled && effectiveTab === 'request-funnel') {
 			void requestFunnelPanel.load();
 		}
 	});
 
 	$effect(() => {
-		if (capabilitiesStore.seerrIntegrationEnabled && effectiveTab === 'zombie-requests') {
+		if (requestsFeatureEnabled && effectiveTab === 'zombie-requests') {
 			void zombieRequestsPanel.load();
 		}
 	});

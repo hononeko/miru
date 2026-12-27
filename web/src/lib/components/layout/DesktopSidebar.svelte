@@ -308,7 +308,7 @@
 						{#if item.badge}
 							<span
 								aria-hidden="true"
-								data-testid="collapsed-live-badge"
+								data-testid={item.href === '/' ? 'collapsed-live-badge' : 'collapsed-nav-badge'}
 								class="animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-xs leading-none font-bold text-accent-fg ring-2 ring-surface tabular-nums motion-reduce:animate-none"
 							>
 								{item.badge}

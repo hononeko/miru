@@ -7,6 +7,9 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalSourceRef
+import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
@@ -31,9 +34,12 @@ import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import arrow.core.Either
 import arrow.core.right
@@ -45,6 +51,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -933,5 +940,128 @@ class RequestFunnelServiceTest :
                     "request_funnel_requesters" to "90d",
                     "request_funnel_requesters" to "90d",
                 )
+        }
+
+        test("unified pipeline serves Silo + Seerr admin and personal funnels and returns 409 when no source is active") {
+            val nowMs = 1_750_000_000_000L
+            val dayMs = 86_400_000L
+            val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
+            val siloProvider =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns
+                        CanonicalSourceRef(
+                            providerType = "silo",
+                            instanceId = "srv-silo",
+                            displayName = "Home Silo",
+                            serverId = "srv-silo",
+                        )
+                }
+            val unifiedRepo =
+                mockk<MediaRequestRepository> {
+                    coEvery { count() } returns 5L.right()
+                    coEvery { analyzeRequestFunnel(any()) } returns sampleReport().right()
+                    coEvery { analyzePersonalRequestFunnel(any()) } returns
+                        PersonalRequestFunnelReportRecord(
+                            hasAnyRequests = true,
+                            requestedCount = 3,
+                            availableCount = 2,
+                            watchedByYouCount = 1,
+                            completedByYouCount = 1,
+                            unwatchedAvailableCount = 1,
+                            medianTimeToFirstPlaySec = 3_600L,
+                            waitingCandidates =
+                                listOf(
+                                    PersonalWaitingRequestRecord(
+                                        requestId = 9001L,
+                                        canonicalId = "silo-srv-silo-uuid-1",
+                                        sourceType = "silo",
+                                        sourceInstanceId = "srv-silo",
+                                        mediaType = ExternalMediaType.MOVIE,
+                                        is4k = true,
+                                        serverId = "srv-1",
+                                        ratingKey = "rk-1",
+                                        sectionKey = "sec-allowed",
+                                        title = "Past Lives",
+                                        year = 2023,
+                                        requestedAtMs = nowMs - 10 * dayMs,
+                                        availableAtMs = nowMs - 5 * dayMs,
+                                    ),
+                                ),
+                        ).right()
+                }
+            val checker =
+                mockk<MediaSectionAccessChecker> {
+                    coEvery { canAccessKnownSection(linkedViewer, "srv-1", "sec-allowed") } returns true.right()
+                }
+
+            val emptyRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(configuredSourceCount = 0, enabledSourceCount = 0).right()
+                }
+            val noSourceService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = emptyRegistry,
+                    clock = { nowMs },
+                )
+            noSourceService.getRequestFunnel(ADMIN).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            noSourceService.getPersonalRequestFunnel(linkedViewer).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+            val unconfiguredRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                }
+            val unconfiguredService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = unconfiguredRegistry,
+                    clock = { nowMs },
+                )
+            unconfiguredService.getRequestFunnel(ADMIN).shouldBeRight().seerrConfigured shouldBe false
+            unconfiguredService.getPersonalRequestFunnel(linkedViewer).shouldBeRight().seerrConfigured shouldBe false
+
+            val activeRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(configuredSourceCount = 1, enabledSourceCount = 1).right()
+                    coEvery { listSources() } returns listOf(siloProvider).right()
+                }
+            val activeService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    sectionAccessCheckerProvider = { checker },
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = activeRegistry,
+                    clock = { nowMs },
+                )
+            val adminRes = activeService.getRequestFunnel(ADMIN).shouldBeRight()
+            adminRes.seerrConfigured shouldBe true
+            adminRes.cachedRequestCount shouldBe 5L
+
+            val personalRes = activeService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            personalRes.seerrConfigured shouldBe true
+            personalRes.waitingToWatch.single().id shouldBe "silo-srv-silo-uuid-1"
+            personalRes.waitingToWatch.single().sourceType shouldBe "silo"
+            personalRes.waitingToWatch.single().sourceName shouldBe "Home Silo"
         }
     })

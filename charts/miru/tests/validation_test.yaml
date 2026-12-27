@@ -15,6 +15,58 @@ tests:
       - template: templates/deployment.yaml
         failedTemplate: {}
 
+  - it: rejects invalid workload.statefulSet.updateStrategy.type
+    set:
+      workload:
+        kind: StatefulSet
+        statefulSet:
+          updateStrategy:
+            type: InvalidStrategy
+    asserts:
+      - template: templates/statefulset.yaml
+        failedTemplate: {}
+
+  - it: rejects workload.statefulSet.updateStrategy.rollingUpdate when type is Recreate
+    set:
+      workload:
+        kind: StatefulSet
+        statefulSet:
+          updateStrategy:
+            type: Recreate
+            rollingUpdate:
+              partition: 0
+    asserts:
+      - template: templates/statefulset.yaml
+        failedTemplate:
+          errorMessage: workload.statefulSet.updateStrategy.rollingUpdate cannot be set when workload.statefulSet.updateStrategy.type is Recreate.
+
+  - it: rejects empty workload.statefulSet.updateStrategy.rollingUpdate object when type is Recreate
+    set:
+      workload:
+        kind: StatefulSet
+        statefulSet:
+          updateStrategy:
+            type: Recreate
+            rollingUpdate: {}
+    asserts:
+      - template: templates/statefulset.yaml
+        failedTemplate:
+          errorMessage: workload.statefulSet.updateStrategy.rollingUpdate cannot be set when workload.statefulSet.updateStrategy.type is Recreate.
+
+  - it: rejects workload.statefulSet.updateStrategy.rollingUpdate when type is OnDelete
+    set:
+      workload:
+        kind: StatefulSet
+        statefulSet:
+          updateStrategy:
+            type: OnDelete
+            rollingUpdate:
+              partition: 0
+    asserts:
+      - template: templates/statefulset.yaml
+        failedTemplate:
+          errorMessage: workload.statefulSet.updateStrategy.rollingUpdate cannot be set when workload.statefulSet.updateStrategy.type is OnDelete.
+
   - it: rejects simultaneous persistence.dataSource and persistence.dataSourceRef (Deployment)
     set:
       persistence:

@@ -217,6 +217,11 @@ jobs:
             --set persistence.dataSourceRef.kind=ReplicationDestination \
             --set persistence.dataSourceRef.name=miru-data
 
+          # StatefulSet + Recreate updateStrategy (KEP-3541 / Kubernetes >= 1.38).
+          check "${secret[@]}" \
+            --set workload.kind=StatefulSet \
+            --set workload.statefulSet.updateStrategy.type=Recreate
+
           # StatefulSet + existingClaim / postgres / persistence.enabled=false (VCT omitted).
           check "${secret[@]}" \
             --set workload.kind=StatefulSet \
@@ -278,6 +283,8 @@ jobs:
           expect_failure "${secret[@]}" --set image.digest=not-a-digest
           expect_failure "${secret[@]}" --set workload.kind=DaemonSet
           expect_failure "${secret[@]}" --set workload.kind=StatefulSet --set replicaCount=2
+          expect_failure "${secret[@]}" --set workload.kind=StatefulSet --set workload.statefulSet.updateStrategy.type=InvalidStrategy
+          expect_failure "${secret[@]}" --set workload.kind=StatefulSet --set workload.statefulSet.updateStrategy.type=Recreate --set workload.statefulSet.updateStrategy.rollingUpdate.partition=0
           expect_failure "${secret[@]}" \
             --set persistence.dataSource.kind=VolumeSnapshot \
             --set persistence.dataSource.name=miru-snap \

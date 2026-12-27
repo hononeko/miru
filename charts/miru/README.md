@@ -336,7 +336,7 @@ Miru runs as a single steady-state pod (`replicaCount` is capped at `0` or `1`; 
 | **Headless Service** | None | `Service` (`<fullname>-headless`, `clusterIP: None`) |
 | **SQLite PVC (default)** | Standalone `PersistentVolumeClaim` (`<fullname>-data`) | `spec.volumeClaimTemplates` (`data`, creating PVC `data-<fullname>-0`) |
 | **`existingClaim` / `postgres` / `persistence.enabled: false`** | Omits standalone PVC; mounts `existingClaim` or `emptyDir` | Omits `volumeClaimTemplates`; mounts `existingClaim` or `emptyDir` |
-| **Upgrade behavior** | `strategy.type: Recreate` (or `RollingUpdate` with `database.engine=postgres` and `leaderElection.enabled=true`) | `workload.statefulSet.updateStrategy.type: RollingUpdate` or `OnDelete` (terminates `pod-0` before recreating it; `strategy.*` is ignored) |
+| **Upgrade behavior** | `strategy.type: Recreate` (or `RollingUpdate` with `database.engine=postgres` and `leaderElection.enabled=true`) | `workload.statefulSet.updateStrategy.type: RollingUpdate` (default; terminates `pod-0` before recreating it), `OnDelete`, or `Recreate` (deletes `pod-0` even if unready; requires Kubernetes >= 1.38, or 1.37 with the `StatefulSetRecreateStrategy` feature gate — older versions reject `Recreate`; `strategy.*` is ignored) |
 | **PVC retention on uninstall** | `persistence.keep: true` adds `helm.sh/resource-policy: keep` to `<fullname>-data` | `workload.statefulSet.persistentVolumeClaimRetentionPolicy.whenDeleted` (`Retain` or `Delete`) |
 | **When to choose** | Standard single-pod installs, PostgreSQL deployments, or simple Helm-managed PVCs | GitOps / backup tools expecting `StatefulSet` `volumeClaimTemplates` (e.g. VolSync / Kopiur) or stable pod ordinal DNS (`<fullname>-0.<fullname>-headless`) |
 
@@ -347,8 +347,8 @@ Miru runs as a single steady-state pod (`replicaCount` is capped at `0` or `1`; 
 | `workload.kind` | `string` | `"Deployment"` | `"Deployment"` or `"StatefulSet"`. |
 | `workload.annotations` | `object` | `{}` | Optional metadata annotations applied to the `Deployment` or `StatefulSet` (e.g. `reloader.stakater.com/auto: "true"`). |
 | `workload.statefulSet.podManagementPolicy` | `string` | `"OrderedReady"` | `"OrderedReady"` or `"Parallel"` (`StatefulSet` only). |
-| `workload.statefulSet.updateStrategy.type` | `string` | `"RollingUpdate"` | `"RollingUpdate"` or `"OnDelete"` (`StatefulSet` only). |
-| `workload.statefulSet.updateStrategy.rollingUpdate` | `object` | unset | Optional `StatefulSet` `rollingUpdate` settings (e.g. `partition`). |
+| `workload.statefulSet.updateStrategy.type` | `string` | `"RollingUpdate"` | `"RollingUpdate"`, `"OnDelete"`, or `"Recreate"` (`StatefulSet` only; `"Recreate"` requires Kubernetes >= 1.38, or 1.37 with the `StatefulSetRecreateStrategy` feature gate, and is rejected on older versions). |
+| `workload.statefulSet.updateStrategy.rollingUpdate` | `object` | unset | Optional `StatefulSet` `rollingUpdate` settings (e.g. `partition`). Only valid when `updateStrategy.type` is `"RollingUpdate"`. |
 | `workload.statefulSet.persistentVolumeClaimRetentionPolicy.whenDeleted` | `string` | `"Retain"` | `"Retain"` or `"Delete"` for `volumeClaimTemplates` PVCs when the `StatefulSet` is deleted. |
 | `workload.statefulSet.persistentVolumeClaimRetentionPolicy.whenScaled` | `string` | `"Retain"` | `"Retain"` or `"Delete"` for `volumeClaimTemplates` PVCs when scaled down. |
 
@@ -466,6 +466,7 @@ Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe o
 - `leaderElection.enabled: true` is rejected unless `database.engine` is `postgres` (`postgresql`).
 - `strategy.type: RollingUpdate` is rejected when `workload.kind` is `Deployment` unless `database.engine` is `postgres` (`postgresql`) and `leaderElection.enabled` is `true` (ignored when `workload.kind` is `StatefulSet`, whose `updateStrategy.type: RollingUpdate` terminates `pod-0` before recreating it).
 - `strategy.rollingUpdate` cannot be set when `strategy.type` is `Recreate` in `Deployment` mode.
+- `workload.statefulSet.updateStrategy.rollingUpdate` cannot be set when `workload.statefulSet.updateStrategy.type` is `OnDelete` or `Recreate` in `StatefulSet` mode.
 - `persistence.dataSource` and `persistence.dataSourceRef` cannot be set simultaneously.
 - Neither `persistence.dataSource` nor `persistence.dataSourceRef` may be set alongside `persistence.existingClaim`.
 - When `persistence.dataSourceRef` or `persistence.dataSource` is non-empty, both `kind` and `name` are required.

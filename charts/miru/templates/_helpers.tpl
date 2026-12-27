@@ -254,6 +254,13 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if and (eq (get $strategy "type") "Recreate") (get $strategy "rollingUpdate") -}}
 {{- fail "strategy.rollingUpdate cannot be set when strategy.type is Recreate." -}}
 {{- end -}}
+{{- else -}}
+{{- $ss := (.Values.workload).statefulSet | default dict -}}
+{{- $ssUpdateStrategy := (get $ss "updateStrategy") | default dict -}}
+{{- $ssUpdateType := (get $ssUpdateStrategy "type") | default "RollingUpdate" -}}
+{{- if and (ne $ssUpdateType "RollingUpdate") (hasKey $ssUpdateStrategy "rollingUpdate") (not (kindIs "invalid" (get $ssUpdateStrategy "rollingUpdate"))) -}}
+{{- fail (printf "workload.statefulSet.updateStrategy.rollingUpdate cannot be set when workload.statefulSet.updateStrategy.type is %s." $ssUpdateType) -}}
+{{- end -}}
 {{- end -}}
 {{- $grafanaOperator := ((.Values.metrics).grafanaOperator) | default dict -}}
 {{- if and .Values.metrics.enabled (get $grafanaOperator "enabled" | default false) -}}

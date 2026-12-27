@@ -521,76 +521,92 @@ private fun mapDispatcharrVodSessions(
     usersByExternalId: Map<String, MediaUser>,
 ): List<ActiveStreamSnapshot> {
     if (vod.vodConnections.isEmpty()) return emptyList()
-    val snapshots = ArrayList<ActiveStreamSnapshot>(vod.vodConnections.size)
-    for (conn in vod.vodConnections) {
-        val clientId = conn.clientId.trim()
-        if (clientId.isEmpty()) continue
-        val contentType = conn.contentType?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val mediaType =
-            when (contentType) {
-                "movie" -> MediaType.MOVIE
-                "episode" -> MediaType.EPISODE
-                else -> continue
-            }
-        val contentUuid = conn.contentUuid?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) } ?: continue
-        val meta = conn.contentMetadata
-        val durationMs = parseLenientDouble(meta?.durationSecs)?.let { (it * MILLIS_PER_SECOND).toLong() }?.takeIf { it > 0L }
-        val positionMs = parseLenientDouble(conn.positionSeconds)?.let { (it * MILLIS_PER_SECOND).toLong() }?.coerceAtLeast(0L) ?: 0L
-        val viewOffsetMs = if (durationMs != null) positionMs.coerceAtMost(durationMs) else positionMs
-        val guids = buildVodExternalGuids(meta)
-        val media =
-            if (mediaType == MediaType.EPISODE) {
-                val seriesName = meta?.seriesName?.trim()?.takeIf { it.isNotEmpty() }
-                val episodeTitle =
-                    meta?.episodeName?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: conn.contentName?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: "Episode $contentUuid"
-                StreamMedia(
-                    ratingKey = "vod:episode:$contentUuid",
-                    mediaType = MediaType.EPISODE,
-                    title = episodeTitle,
-                    grandparentTitle = seriesName,
-                    parentIndex = parseLenientInt(meta?.seasonNumber),
-                    index = parseLenientInt(meta?.episodeNumber),
-                    year = parseLenientInt(meta?.seriesYear) ?: parseLenientInt(meta?.year),
-                    durationMs = durationMs,
-                    providerGuid = guids.firstOrNull(),
-                    externalGuids = guids,
+    val snapshots = ArrayList<ActiveStreamSnapshot>()
+    for (group in vod.vodConnections) {
+        for (conn in group.connections) {
+            val clientId = conn.clientId.trim()
+            if (clientId.isEmpty()) continue
+            val contentType = (conn.contentType ?: group.contentType)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val mediaType =
+                when (contentType) {
+                    "movie" -> MediaType.MOVIE
+                    "episode" -> MediaType.EPISODE
+                    else -> continue
+                }
+            val contentUuid =
+                (conn.contentUuid ?: group.contentUuid)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+                    ?: continue
+            val contentName = conn.contentName ?: group.contentName
+            val meta = conn.contentMetadata ?: group.contentMetadata
+            val durationMs = parseLenientDouble(meta?.durationSecs)?.let { (it * MILLIS_PER_SECOND).toLong() }?.takeIf { it > 0L }
+            val positionMs = parseLenientDouble(conn.positionSeconds)?.let { (it * MILLIS_PER_SECOND).toLong() }?.coerceAtLeast(0L) ?: 0L
+            val viewOffsetMs = if (durationMs != null) positionMs.coerceAtMost(durationMs) else positionMs
+            val media = mapVodStreamMedia(mediaType, contentUuid, contentName, meta, durationMs)
+            val (user, player) =
+                buildDispatcharrClientIdentity(
+                    rawIp = conn.clientIp,
+                    rawUa = conn.userAgent,
+                    rawUserId = conn.userId?.contentOrNull,
+                    fallbackUsername = null,
+                    usersByExternalId = usersByExternalId,
                 )
-            } else {
-                val movieTitle = conn.contentName?.trim()?.takeIf { it.isNotEmpty() } ?: "Movie $contentUuid"
-                StreamMedia(
-                    ratingKey = "vod:movie:$contentUuid",
-                    mediaType = MediaType.MOVIE,
-                    title = movieTitle,
-                    year = parseLenientInt(meta?.year),
-                    durationMs = durationMs,
-                    providerGuid = guids.firstOrNull(),
-                    externalGuids = guids,
+            val encodedSessionId = "$VOD_SESSION_PREFIX$clientId"
+            snapshots +=
+                ActiveStreamSnapshot(
+                    sessionId = encodedSessionId,
+                    sessionKey = encodedSessionId,
+                    state = PlaybackState.PLAYING,
+                    viewOffsetMs = viewOffsetMs,
+                    media = media,
+                    user = user,
+                    player = player,
+                    technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_STREAM),
                 )
-            }
-        val (user, player) =
-            buildDispatcharrClientIdentity(
-                rawIp = conn.clientIp,
-                rawUa = conn.userAgent,
-                rawUserId = conn.userId?.contentOrNull,
-                fallbackUsername = null,
-                usersByExternalId = usersByExternalId,
-            )
-        val encodedSessionId = "$VOD_SESSION_PREFIX$clientId"
-        snapshots +=
-            ActiveStreamSnapshot(
-                sessionId = encodedSessionId,
-                sessionKey = encodedSessionId,
-                state = PlaybackState.PLAYING,
-                viewOffsetMs = viewOffsetMs,
-                media = media,
-                user = user,
-                player = player,
-                technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_STREAM),
-            )
+        }
     }
     return snapshots
+}
+
+private fun mapVodStreamMedia(
+    mediaType: MediaType,
+    contentUuid: String,
+    contentName: String?,
+    meta: DispatcharrVodMetadataDto?,
+    durationMs: Long?,
+): StreamMedia {
+    val guids = buildVodExternalGuids(meta)
+    return if (mediaType == MediaType.EPISODE) {
+        val seriesName = meta?.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+        val episodeTitle =
+            meta?.episodeName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: contentName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Episode $contentUuid"
+        StreamMedia(
+            ratingKey = "vod:episode:$contentUuid",
+            mediaType = MediaType.EPISODE,
+            title = episodeTitle,
+            grandparentTitle = seriesName,
+            parentIndex = parseLenientNonNegativeInt(meta?.seasonNumber),
+            index = parseLenientNonNegativeInt(meta?.episodeNumber),
+            year = parseLenientInt(meta?.seriesYear) ?: parseLenientInt(meta?.year),
+            durationMs = durationMs,
+            providerGuid = guids.firstOrNull(),
+            externalGuids = guids,
+        )
+    } else {
+        val movieTitle = contentName?.trim()?.takeIf { it.isNotEmpty() } ?: "Movie $contentUuid"
+        StreamMedia(
+            ratingKey = "vod:movie:$contentUuid",
+            mediaType = MediaType.MOVIE,
+            title = movieTitle,
+            year = parseLenientInt(meta?.year),
+            durationMs = durationMs,
+            providerGuid = guids.firstOrNull(),
+            externalGuids = guids,
+        )
+    }
 }
 
 private fun buildVodExternalGuids(meta: DispatcharrVodMetadataDto?): List<String> {
@@ -609,14 +625,22 @@ private fun mapDispatcharrCatchupSessions(
     usersByExternalId: Map<String, MediaUser>,
 ): List<ActiveStreamSnapshot> {
     if (catchup.timeshiftSessions.isEmpty()) return emptyList()
+    val channelsById =
+        channelsByUuid.values
+            .mapNotNull { ch -> ch.id?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { it to ch } }
+            .toMap()
     val snapshots = ArrayList<ActiveStreamSnapshot>()
     for (session in catchup.timeshiftSessions) {
         val rawSessionId = session.sessionId.trim()
         if (rawSessionId.isEmpty() || session.connections.isEmpty()) continue
-        val channelUuid = session.channelUuid?.trim()?.takeIf { it.isNotEmpty() }
+        val rawChannelUuid = session.channelUuid?.trim()?.takeIf { it.isNotEmpty() }
         val fallbackChannelId = session.channelId?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        val channelKey = channelUuid ?: fallbackChannelId ?: continue
-        val channelInfo = channelUuid?.let(channelsByUuid::get)
+        val channelInfo = rawChannelUuid?.let(channelsByUuid::get) ?: fallbackChannelId?.let(channelsById::get)
+        val channelKey =
+            rawChannelUuid
+                ?: channelInfo?.uuid?.trim()?.takeIf { it.isNotEmpty() }
+                ?: fallbackChannelId
+                ?: continue
         val channelName =
             channelInfo?.effectiveName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: channelInfo?.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -673,6 +697,9 @@ private fun mapDispatcharrCatchupSessions(
 
 private fun parseLenientInt(primitive: JsonPrimitive?): Int? =
     primitive?.contentOrNull?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+private fun parseLenientNonNegativeInt(primitive: JsonPrimitive?): Int? =
+    primitive?.contentOrNull?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
 
 private fun parseLenientDouble(primitive: JsonPrimitive?): Double? =
     primitive?.contentOrNull?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() }

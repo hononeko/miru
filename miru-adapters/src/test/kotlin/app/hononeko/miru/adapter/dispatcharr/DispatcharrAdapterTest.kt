@@ -959,7 +959,7 @@ class DispatcharrAdapterTest :
             adapter.terminateSession("missing-ch:client_123", "Stop").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
         }
 
-        test("polls combined /proxy/stats/ for live, VOD movies/episodes with GUIDs, and catch-up sessions, and stops each type") {
+        test("polls combined /proxy/stats/ with grouped VOD connections and catch-up sessions, and stops each type") {
             val apiKey = TestCredentials.apiKey(seed = "disp-combined-key")
             val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
             val capturedPaths = mutableListOf<String>()
@@ -976,15 +976,18 @@ class DispatcharrAdapterTest :
                                     """"user_agent":"TiviMate/5.0","user_id":"7"}]}]},""" +
                                     """"vod":{"vod_connections":[""" +
                                     """{"content_type":"movie","content_uuid":"mov-uuid-1","content_name":"Inception",""" +
-                                    """"client_id":"vod-m1","client_ip":"192.168.1.20","user_agent":"Infuse/7.7",""" +
-                                    """"user_id":"7","position_seconds":600,""" +
-                                    """"content_metadata":{"year":2010,"duration_secs":8880,"tmdb_id":27205,"imdb_id":"tt1375666"}},""" +
-                                    """{"content_type":"episode","content_uuid":"ep-uuid-1","content_name":"Andor - Kassa",""" +
-                                    """"client_id":"vod-e1","client_ip":"203.0.113.44","user_agent":"VLC/3.0","user_id":"0",""" +
-                                    """"position_seconds":120,"content_metadata":{"series_name":"Andor","episode_name":"Kassa",""" +
-                                    """"season_number":1,"episode_number":1,"series_year":2022,"duration_secs":2500,"tmdb_id":83867}}""" +
-                                    """]},"catchup":{"timeshift_sessions":[""" +
-                                    """{"session_id":"ts-42","channel_id":42,"channel_uuid":"$channelUuid",""" +
+                                    """"content_metadata":{"year":2010,"duration_secs":8880,"tmdb_id":27205,"imdb_id":"tt1375666"},""" +
+                                    """"connection_count":1,"connections":[""" +
+                                    """{"client_id":"vod-m1","client_ip":"192.168.1.20","user_agent":"Infuse/7.7",""" +
+                                    """"user_id":"7","position_seconds":600}]},""" +
+                                    """{"content_type":"episode","content_uuid":"ep-uuid-1","content_name":"Andor - Special",""" +
+                                    """"content_metadata":{"series_name":"Andor","episode_name":"Special",""" +
+                                    """"season_number":0,"episode_number":1,"series_year":2022,"duration_secs":2500,"tmdb_id":83867},""" +
+                                    """"connection_count":1,"connections":[""" +
+                                    """{"client_id":"vod-e1","client_ip":"203.0.113.44","user_agent":"VLC/3.0","user_id":"0",""" +
+                                    """"position_seconds":120}]}""" +
+                                    """],"total_connections":2},"catchup":{"timeshift_sessions":[""" +
+                                    """{"session_id":"ts-42","channel_id":42,"channel_uuid":"",""" +
                                     """"channel_name":"ESPN HD","logo_id":19,"paused":true,"resolution":"1920x1080",""" +
                                     """"video_codec":"h264","audio_codec":"aac","audio_channels":"2.0","stream_type":"mpegts",""" +
                                     """"connections":[{"client_id":"ts-c1","session_id":"ts-42","ip_address":"10.0.0.8",""" +
@@ -998,7 +1001,7 @@ class DispatcharrAdapterTest :
                             respond("""[{"id":7,"username":"alice","user_level":0}]""", HttpStatusCode.OK, jsonHeaders())
 
                         "/api/channels/channels/" ->
-                            respond("""[{"uuid":"$channelUuid","name":"ESPN HD","logo_id":19}]""", HttpStatusCode.OK, jsonHeaders())
+                            respond("""[{"id":42,"uuid":"$channelUuid","name":"ESPN HD","logo_id":19}]""", HttpStatusCode.OK, jsonHeaders())
 
                         "/api/epg/current-programs/" ->
                             respond("""[{"channel_uuid":"$channelUuid","title":"SportsCenter"}]""", HttpStatusCode.OK, jsonHeaders())
@@ -1046,8 +1049,8 @@ class DispatcharrAdapterTest :
             val episode = sessions.first { it.sessionId == "vod:vod-e1" }
             episode.media.mediaType shouldBe MediaType.EPISODE
             episode.media.grandparentTitle shouldBe "Andor"
-            episode.media.title shouldBe "Kassa"
-            episode.media.parentIndex shouldBe 1
+            episode.media.title shouldBe "Special"
+            episode.media.parentIndex shouldBe 0
             episode.media.index shouldBe 1
             episode.media.year shouldBe 2022
             episode.user.isAnonymous shouldBe true
@@ -1055,6 +1058,7 @@ class DispatcharrAdapterTest :
             val catchup = sessions.first { it.sessionId == "catchup:ts-42" }
             catchup.state shouldBe PlaybackState.PAUSED
             catchup.media.mediaType shouldBe MediaType.LIVE_TV
+            catchup.media.ratingKey shouldBe "channel:$channelUuid"
             catchup.media.title shouldBe "ESPN HD (Catch-up)"
             catchup.media.thumbPath shouldBe "/api/channels/logos/19/cache"
             catchup.user.externalId shouldBe "9"
@@ -1065,5 +1069,55 @@ class DispatcharrAdapterTest :
             adapter.terminateSession("catchup:ts-42", "Admin stop").shouldBeRight()
             capturedPaths.contains("/proxy/vod/stop_client/") shouldBe true
             capturedPaths.contains("/proxy/catchup/stop_client/") shouldBe true
+        }
+
+        test("falls back stickily to /proxy/ts/status when older Dispatcharr returns SPA index.html for /proxy/stats/") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-spa-fallback")
+            val statsCalls = AtomicInteger(0)
+            val legacyCalls = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/stats/" -> {
+                            statsCalls.incrementAndGet()
+                            respond(
+                                "<!DOCTYPE html><html><body><div id=\"root\"></div></body></html>",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString()),
+                            )
+                        }
+
+                        "/proxy/ts/status" -> {
+                            legacyCalls.incrementAndGet()
+                            respond(
+                                """{"count":1,"channels":[{"channel_id":"ch-legacy","stream_name":"BBC Two",""" +
+                                    """"clients":[{"client_id":"c-1","ip_address":"10.0.0.5","user_agent":"VLC/3.0"}]}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+
+                        else -> respond("[]", HttpStatusCode.OK, jsonHeaders())
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            val first = adapter.fetchActiveSessions().shouldBeRight()
+            first shouldHaveSize 1
+            first.single().media.ratingKey shouldBe "channel:ch-legacy"
+            statsCalls.get() shouldBe 1
+            legacyCalls.get() shouldBe 1
+
+            // Sticky fallback: second poll goes straight to /proxy/ts/status without retrying /proxy/stats/
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 1
+            statsCalls.get() shouldBe 1
+            legacyCalls.get() shouldBe 2
         }
     })

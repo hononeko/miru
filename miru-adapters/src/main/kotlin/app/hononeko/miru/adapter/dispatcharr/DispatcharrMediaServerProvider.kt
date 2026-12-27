@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
@@ -65,8 +66,8 @@ class DispatcharrMediaServerProvider(
             if (authSession.isJwtAuth && config.websocketEnabled) {
                 wsClientFactory?.invoke()
                     ?: createDispatcharrWebSocketClient(
-                        engine = httpClientEngineFactory?.invoke() ?: sharedHttpEngine?.engine,
-                        allowedOrigins = allowedOrigins,
+                        engine = sharedHttpEngine?.engine,
+                        allowedOrigins = webSocketAllowedOrigins(config.baseUrl),
                     )
             } else {
                 null

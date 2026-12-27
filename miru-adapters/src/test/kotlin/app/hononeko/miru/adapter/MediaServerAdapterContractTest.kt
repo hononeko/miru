@@ -1801,12 +1801,17 @@ private object DispatcharrContractHarness : MediaServerAdapterContractSpec.Harne
                                 """"clients":[{"client_id":"c-1","ip_address":"192.168.1.50","user_agent":"TiviMate/4.7"}]}]},""" +
                                 """"vod":{"vod_connections":[""" +
                                 """{"content_type":"movie","content_uuid":"mov-1","content_name":"Dune",""" +
+                                """"content_metadata":{"duration_secs":9300,"year":2021},"connection_count":1,""" +
+                                """"connections":[{"content_type":"movie","content_uuid":"mov-1","content_name":"Dune",""" +
                                 """"client_id":"vod-m1","client_ip":"192.168.1.51","user_agent":"Infuse/7.7",""" +
-                                """"position_seconds":120,"content_metadata":{"duration_secs":9300,"year":2021}},""" +
+                                """"position_seconds":120,"content_metadata":{"duration_secs":9300,"year":2021}}]},""" +
                                 """{"content_type":"episode","content_uuid":"ep-1","content_name":"Severance - Pilot",""" +
-                                """"client_id":"vod-e1","client_ip":"203.0.113.10","user_agent":"VLC/3.0",""" +
-                                """"position_seconds":60,"content_metadata":{"series_name":"Severance",""" +
-                                """"episode_name":"Pilot","season_number":1,"episode_number":1,"duration_secs":3000}}""" +
+                                """"content_metadata":{"series_name":"Severance","episode_name":"Pilot",""" +
+                                """"season_number":1,"episode_number":1,"duration_secs":3000},"connection_count":1,""" +
+                                """"connections":[{"content_type":"episode","content_uuid":"ep-1",""" +
+                                """"content_name":"Severance - Pilot","client_id":"vod-e1","client_ip":"203.0.113.10",""" +
+                                """"user_agent":"VLC/3.0","position_seconds":60,"content_metadata":{"series_name":"Severance",""" +
+                                """"episode_name":"Pilot","season_number":1,"episode_number":1,"duration_secs":3000}}]}""" +
                                 """]},"catchup":{"timeshift_sessions":[]}}""",
                         )
 

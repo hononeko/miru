@@ -19,6 +19,7 @@ import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -137,7 +138,7 @@ class KtorDispatcharrNotificationConnector(
                 ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
-        val firstClose = openOnce(initialLease, onConnected, onFrame)
+        val firstClose = openOnceWithAuthInvalidation(initialLease, onConnected, onFrame)
         if (firstClose.receivedAnyFrame) {
             return firstClose
         }
@@ -148,7 +149,7 @@ class KtorDispatcharrNotificationConnector(
                 ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
-        val retryClose = openOnce(refreshedLease, onConnected, onFrame)
+        val retryClose = openOnceWithAuthInvalidation(refreshedLease, onConnected, onFrame)
         if (!retryClose.receivedAnyFrame) {
             authSession.invalidateJwtToken(refreshedLease.accessToken)
             throw DispatcharrWsAuthRejectedException(
@@ -157,6 +158,24 @@ class KtorDispatcharrNotificationConnector(
         }
         return retryClose
     }
+
+    private suspend fun openOnceWithAuthInvalidation(
+        lease: JwtLease<Unit>,
+        onConnected: suspend () -> Unit,
+        onFrame: suspend (String) -> Unit,
+    ): DispatcharrWsSessionClose =
+        Either
+            .catch { openOnce(lease, onConnected, onFrame) }
+            .fold(
+                ifLeft = { err ->
+                    if (err is CancellationException) throw err
+                    if (ReconnectingNotificationListener.isDefaultAuthFailure(err)) {
+                        authSession.invalidateJwtToken(lease.accessToken)
+                    }
+                    throw err
+                },
+                ifRight = { it },
+            )
 
     private suspend fun openOnce(
         lease: JwtLease<Unit>,

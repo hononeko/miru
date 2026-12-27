@@ -6,6 +6,9 @@ import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.ServerCredentials
+import app.hononeko.miru.adapter.http.ServerOriginGuard
+import app.hononeko.miru.adapter.http.ServerOriginViolationException
+import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import ch.qos.logback.classic.Logger
@@ -230,7 +233,13 @@ class DispatcharrNotificationListenerTest :
                     }
                 }
 
-                val wsClient = createClient { install(ClientWebSockets) }
+                val wsClient =
+                    createClient {
+                        install(ClientWebSockets)
+                        install(ServerOriginGuard) {
+                            allowedOrigins = webSocketAllowedOrigins("http://localhost")
+                        }
+                    }
                 val authSession = jwtAuthSession(accessTokens = listOf(tok1, tok2), refreshToken = ref, password = pw)
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
                 try {
@@ -274,7 +283,13 @@ class DispatcharrNotificationListenerTest :
                         close(CloseReason(CloseReason.Codes.NORMAL, ""))
                     }
                 }
-                val wsClient = createClient { install(ClientWebSockets) }
+                val wsClient =
+                    createClient {
+                        install(ClientWebSockets)
+                        install(ServerOriginGuard) {
+                            allowedOrigins = webSocketAllowedOrigins("http://localhost")
+                        }
+                    }
                 val authSession = jwtAuthSession(accessTokens = listOf(tok1, tok2), refreshToken = ref, password = pw)
                 val connector = KtorDispatcharrNotificationConnector(wsClient, authSession)
 
@@ -305,6 +320,53 @@ class DispatcharrNotificationListenerTest :
                 KtorDispatcharrNotificationConnector(dummyWsClient, apiKeySession).connect(onConnected = {}, onFrame = {})
             }
             dummyWsClient.close()
+        }
+
+        test("WebSocket ServerOriginGuard pins ws/wss origin and rejects foreign WebSocket origins") {
+            val guarded =
+                createDispatcharrWebSocketClient(
+                    engine = MockEngine { respond("", HttpStatusCode.OK) },
+                    allowedOrigins = webSocketAllowedOrigins("http://dispatcharr.local:9191"),
+                )
+            val pw = TestCredentials.password(seed = "disp-ws-origin-pw")
+            val tok = TestCredentials.jwt(seed = "disp-ws-origin-tok")
+            val ref = TestCredentials.token(prefix = "ref", seed = "disp-ws-origin-ref")
+            val foreignSession =
+                DispatcharrAuthSession(
+                    baseUrl = "http://evil.example:9191",
+                    credentials = ServerCredentials.UsernamePassword("admin", pw),
+                    httpClient =
+                        createDispatcharrHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond("""{"access":"$tok","refresh":"$ref"}""", HttpStatusCode.OK, wsJsonHeaders())
+                                },
+                        ),
+                )
+            shouldThrow<ServerOriginViolationException> {
+                KtorDispatcharrNotificationConnector(guarded, foreignSession).connect(onConnected = {}, onFrame = {})
+            }
+            guarded.close()
+        }
+
+        test("KtorDispatcharrNotificationConnector invalidates cached JWT when WebSocket handshake rejects with HTTP 401") {
+            val pw = TestCredentials.password(seed = "disp-ws-401-pw")
+            val tok1 = TestCredentials.jwt(seed = "disp-ws-401-1")
+            val tok2 = TestCredentials.jwt(seed = "disp-ws-401-2")
+            val ref = TestCredentials.token(prefix = "ref", seed = "disp-ws-401-ref")
+            val authSession = jwtAuthSession(accessTokens = listOf(tok1, tok2), refreshToken = ref, password = pw)
+
+            val failingWsClient =
+                createDispatcharrWebSocketClient(
+                    engine = MockEngine { throw IllegalStateException("Handshake failed expected 101 but was 401") },
+                    allowedOrigins = webSocketAllowedOrigins("http://localhost"),
+                )
+            shouldThrow<IllegalStateException> {
+                KtorDispatcharrNotificationConnector(failingWsClient, authSession).connect(onConnected = {}, onFrame = {})
+            }
+            // Cached tok1 was invalidated, so the next lease fetches tok2
+            authSession.currentJwtLease().shouldBeRight().accessToken shouldBe tok2
+            failingWsClient.close()
         }
 
         test("DispatcharrAuthSession exposes JWT lease lifecycle only in UsernamePassword mode") {

@@ -177,8 +177,18 @@ data class DispatcharrCombinedStatsResponseDto(
 
 @Serializable
 data class DispatcharrVodStatsResponseDto(
-    @SerialName("vod_connections") val vodConnections: List<DispatcharrVodConnectionDto> = emptyList(),
+    @SerialName("vod_connections") val vodConnections: List<DispatcharrVodContentGroupDto> = emptyList(),
     @SerialName("total_connections") val totalConnections: Int? = null,
+)
+
+@Serializable
+data class DispatcharrVodContentGroupDto(
+    @SerialName("content_type") val contentType: String? = null,
+    @SerialName("content_uuid") val contentUuid: String? = null,
+    @SerialName("content_name") val contentName: String? = null,
+    @SerialName("content_metadata") val contentMetadata: DispatcharrVodMetadataDto? = null,
+    @SerialName("connection_count") val connectionCount: Int? = null,
+    val connections: List<DispatcharrVodConnectionDto> = emptyList(),
 )
 
 @Serializable

@@ -49,6 +49,7 @@ private const val MAX_TERMINATION_REASON_LENGTH = 500
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 private val SAFE_LOGO_PATH_REGEX = Regex("""^/api/channels/logos/(\d+)/cache/?$""")
+private val SAFE_VOD_LOGO_PATH_REGEX = Regex("""^/api/vod/vodlogos/(\d+)/cache/?$""")
 private val SAFE_CHANNEL_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
 
 /**
@@ -163,8 +164,14 @@ class DispatcharrMediaServerAdapter(
     private var combinedStatsUnsupported: Boolean = false
 
     private val jwtRealtimeSource = RealtimeEventSource { eventSource }
+    private val enrichmentClient = DispatcharrEnrichmentClient(authSession = authSession, clock = clock)
 
     private val observedStatusLogoIds =
+        BoundedTtlCache<String, Int>(
+            maxEntries = MAX_OBSERVED_STATUS_LOGO_IDS,
+            initialCapacity = LRU_INITIAL_CAPACITY,
+        )
+    private val observedVodLogoIds =
         BoundedTtlCache<String, Int>(
             maxEntries = MAX_OBSERVED_STATUS_LOGO_IDS,
             initialCapacity = LRU_INITIAL_CAPACITY,
@@ -245,6 +252,10 @@ class DispatcharrMediaServerAdapter(
                 if (activeLiveChannelUuids.isNotEmpty() || hasCatchup) loadChannelsCached() else emptyMap()
             val programsByUuid =
                 if (activeLiveChannelUuids.isNotEmpty()) loadCurrentProgramsCached(activeLiveChannelUuids) else emptyMap()
+            val catchupProgramsBySessionId =
+                if (hasCatchup) enrichmentClient.loadCatchupPrograms(catchupStats.timeshiftSessions, channelsByUuid) else emptyMap()
+            val vodLogoIdsByUrl =
+                if (hasVod) enrichmentClient.loadVodLogoIds(vodStats) else emptyMap()
             val usersByExternalId =
                 if (referencedUserIds.isEmpty()) emptyMap() else loadUsersForAttribution(referencedUserIds)
 
@@ -257,8 +268,21 @@ class DispatcharrMediaServerAdapter(
                     usersByExternalId = usersByExternalId,
                     nowMs = nowMs,
                 )
-            val vodSnapshots = DispatcharrMapper.mapVodSessions(vodStats, usersByExternalId)
-            val catchupSnapshots = DispatcharrMapper.mapCatchupSessions(catchupStats, channelsByUuid, usersByExternalId)
+            val vodSnapshots =
+                DispatcharrMapper.mapVodSessions(
+                    vod = vodStats,
+                    usersByExternalId = usersByExternalId,
+                    vodLogoIdsByUrl = vodLogoIdsByUrl,
+                )
+            recordObservedVodLogos(vodSnapshots)
+            val catchupSnapshots =
+                DispatcharrMapper.mapCatchupSessions(
+                    catchup = catchupStats,
+                    channelsByUuid = channelsByUuid,
+                    usersByExternalId = usersByExternalId,
+                    catchupProgramsBySessionId = catchupProgramsBySessionId,
+                    nowMs = nowMs,
+                )
             liveSnapshots + vodSnapshots + catchupSnapshots
         }
 
@@ -414,10 +438,14 @@ class DispatcharrMediaServerAdapter(
         isBackdrop: Boolean,
     ): String? {
         if (isBackdrop) return null
-        val channelId = DispatcharrMapper.parseChannelIdFromRatingKey(ratingKey) ?: return null
-        resolveCachedLogoId(channelId)?.let { return DispatcharrMapper.logoArtworkPath(it) }
-        if (!isValidChannelId(channelId)) return null
-        return "$CHANNEL_LOGO_MARKER_PREFIX$channelId"
+        val channelId = DispatcharrMapper.parseChannelIdFromRatingKey(ratingKey)
+        if (channelId != null) {
+            resolveCachedLogoId(channelId)?.let { return DispatcharrMapper.logoArtworkPath(it) }
+            if (!isValidChannelId(channelId)) return null
+            return "$CHANNEL_LOGO_MARKER_PREFIX$channelId"
+        }
+        val vodLogoId = observedVodLogoIds.get(ratingKey.trim())?.takeIf { it > 0 } ?: return null
+        return DispatcharrMapper.vodLogoArtworkPath(vodLogoId)
     }
 
     override suspend fun fetchArtwork(
@@ -429,17 +457,21 @@ class DispatcharrMediaServerAdapter(
         if (trimmed.startsWith(CHANNEL_LOGO_MARKER_PREFIX)) {
             return fetchChannelMarkerArtwork(trimmed)
         }
-        val match = SAFE_LOGO_PATH_REGEX.matchEntire(trimmed)
-        if (match == null) {
-            return MiruError
-                .ValidationError(
-                    message = "Unsupported Dispatcharr artwork path",
-                    fieldErrors = mapOf("path" to "must match /api/channels/logos/{id}/cache"),
-                ).left()
+        val channelMatch = SAFE_LOGO_PATH_REGEX.matchEntire(trimmed)
+        if (channelMatch != null) {
+            val canonicalPath = "/api/channels/logos/${channelMatch.groupValues[1]}/cache"
+            return authSession.getBytes(canonicalPath, resourceHint = canonicalPath)
         }
-        val logoId = match.groupValues[1]
-        val canonicalPath = "/api/channels/logos/$logoId/cache"
-        return authSession.getBytes(canonicalPath, resourceHint = canonicalPath)
+        val vodMatch = SAFE_VOD_LOGO_PATH_REGEX.matchEntire(trimmed)
+        if (vodMatch != null) {
+            val canonicalPath = "/api/vod/vodlogos/${vodMatch.groupValues[1]}/cache"
+            return authSession.getBytes(canonicalPath, resourceHint = canonicalPath)
+        }
+        return MiruError
+            .ValidationError(
+                message = "Unsupported Dispatcharr artwork path",
+                fieldErrors = mapOf("path" to "must match /api/channels/logos/{id}/cache or /api/vod/vodlogos/{id}/cache"),
+            ).left()
     }
 
     private suspend fun fetchChannelMarkerArtwork(markerPath: String): Either<MiruError, ArtworkData> {
@@ -476,6 +508,16 @@ class DispatcharrMediaServerAdapter(
             val lid = ch.logoId
             if (cid.isNotEmpty() && lid != null && lid > 0) {
                 observedStatusLogoIds.put(cid, lid)
+            }
+        }
+    }
+
+    private fun recordObservedVodLogos(vodSnapshots: List<ActiveStreamSnapshot>) {
+        for (snapshot in vodSnapshots) {
+            val path = snapshot.media.thumbPath?.trim() ?: continue
+            val logoId = SAFE_VOD_LOGO_PATH_REGEX.matchEntire(path)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            if (logoId > 0) {
+                observedVodLogoIds.put(snapshot.media.ratingKey, logoId)
             }
         }
     }

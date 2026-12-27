@@ -1120,4 +1120,241 @@ class DispatcharrAdapterTest :
             statsCalls.get() shouldBe 1
             legacyCalls.get() shouldBe 2
         }
+
+        test("enriches catch-up sessions via /proxy/catchup/programs/ and VOD posters via /api/vod/vodlogos/ cache") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-enrich-key")
+            val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
+            val posterUrl = "https://image.tmdb.org/t/p/w500/inception.jpg"
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val nowMs = AtomicLong(1_783_608_300_000L) // 2026-07-09T14:45:00Z
+            val catchupProgramCalls = AtomicInteger(0)
+            val vodLogoCalls = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/stats/" ->
+                            respond(
+                                """{"live":{"count":0,"channels":[]},""" +
+                                    """"vod":{"vod_connections":[{"content_type":"movie","content_uuid":"mov-1",""" +
+                                    """"content_name":"Inception","content_metadata":{"year":2010,"duration_secs":8880,""" +
+                                    """"logo_url":"$posterUrl"},"connection_count":1,"connections":[""" +
+                                    """{"client_id":"vod-1","client_ip":"10.0.0.5",""" +
+                                    """"user_agent":"Infuse/8.0","position_seconds":600}]}]},""" +
+                                    """"catchup":{"timeshift_sessions":[""" +
+                                    """{"session_id":"ts-play","channel_id":10,"channel_uuid":"$channelUuid","channel_name":"BBC One",""" +
+                                    """"logo_id":5,"programme_start":"2026-07-09:14-10","position_anchor_at":1783608000,"paused":false,""" +
+                                    """"connections":[{"client_id":"c-play","ip_address":"10.0.0.6","user_agent":"TiviMate/5.0"}]},""" +
+                                    """{"session_id":"ts-pause","channel_id":10,"channel_uuid":"$channelUuid","channel_name":"BBC One",""" +
+                                    """"logo_id":5,"programme_start":"2026-07-09:14-00","position_anchor_at":1783608000,""" +
+                                    """"playback_base_secs":420,"paused":true,""" +
+                                    """"connections":[{"client_id":"c-pause","ip_address":"10.0.0.7","user_agent":"VLC/3.0"}]}""" +
+                                    """]}}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/proxy/catchup/programs/" -> {
+                            catchupProgramCalls.incrementAndGet()
+                            respond(
+                                """{"sessions":[""" +
+                                    """{"session_id":"ts-play","channel_uuid":"$channelUuid","programme_start":"2026-07-09:14-10",""" +
+                                    """"title":"Afternoon Live","sub_title":"Episode 12",""" +
+                                    """"start_time":"2026-07-09T14:00:00Z","end_time":"2026-07-09T15:00:00Z","duration_secs":3600},""" +
+                                    """{"session_id":"ts-pause","channel_uuid":"$channelUuid","programme_start":"2026-07-09:14-00",""" +
+                                    """"title":"Afternoon Live","sub_title":"",""" +
+                                    """"start_time":"2026-07-09T14:00:00Z","end_time":"2026-07-09T15:00:00Z","duration_secs":3600}""" +
+                                    """]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+
+                        "/api/vod/vodlogos/" -> {
+                            vodLogoCalls.incrementAndGet()
+                            respond(
+                                """{"results":[{"id":77,"name":"Inception","url":"$posterUrl"}]}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+                        }
+
+                        "/api/vod/vodlogos/77/cache" ->
+                            respond(pngBytes, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+
+                        "/api/channels/channels/" ->
+                            respond("""[{"id":10,"uuid":"$channelUuid","name":"BBC One","logo_id":5}]""", HttpStatusCode.OK, jsonHeaders())
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                    clock = nowMs::get,
+                )
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 3
+
+            val vod = sessions.first { it.sessionId == "vod:vod-1" }
+            vod.media.thumbPath shouldBe "/api/vod/vodlogos/77/cache"
+            adapter.mediaArtworkPath(vod.media.ratingKey) shouldBe "/api/vod/vodlogos/77/cache"
+            adapter.mediaArtworkPath(vod.media.ratingKey, isBackdrop = true).shouldBeNull()
+
+            val playingCatchup = sessions.first { it.sessionId == "catchup:ts-play" }
+            playingCatchup.media.title shouldBe "Afternoon Live"
+            playingCatchup.media.parentTitle shouldBe "Episode 12"
+            playingCatchup.media.grandparentTitle shouldBe "BBC One"
+            playingCatchup.media.durationMs shouldBe 3_600_000L
+            // 10m offset (14:10 vs 14:00) + 5m elapsed since anchor (1783608300 - 1783608000 = 300s) = 900s
+            playingCatchup.viewOffsetMs shouldBe 900_000L
+
+            val pausedCatchup = sessions.first { it.sessionId == "catchup:ts-pause" }
+            pausedCatchup.media.title shouldBe "Afternoon Live"
+            pausedCatchup.media.parentTitle shouldBe "Catch-up"
+            // Paused freezes playhead at playback_base_secs (420s), ignoring wall-clock elapsed
+            pausedCatchup.viewOffsetMs shouldBe 420_000L
+
+            // Second poll hits caches (no extra catch-up EPG or VOD logo HTTP calls)
+            nowMs.addAndGet(10_000L)
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 3
+            catchupProgramCalls.get() shouldBe 1
+            vodLogoCalls.get() shouldBe 1
+
+            // fetchArtwork allows /api/vod/vodlogos/{id}/cache and rejects arbitrary paths
+            val artwork = adapter.fetchArtwork("/api/vod/vodlogos/77/cache").shouldBeRight()
+            artwork.bytes shouldBe pngBytes
+            artwork.contentType shouldBe "image/png"
+            adapter.fetchArtwork("/api/vod/movies/1/image").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("DispatcharrMediaServerProvider revokes TOKEN API keys on disconnect without touching UsernamePassword accounts") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-revoke-key")
+            val password = TestCredentials.password(seed = "disp-revoke-pw")
+            val revokeCalls = AtomicInteger(0)
+            val failRevoke = AtomicInteger(0)
+            val provider =
+                DispatcharrMediaServerProvider(
+                    httpClientEngineFactory = {
+                        MockEngine { req ->
+                            if (req.url.encodedPath == "/api/accounts/api-keys/revoke/") {
+                                revokeCalls.incrementAndGet()
+                                req.headers["X-API-Key"] shouldBe apiKey
+                                if (failRevoke.get() == 0) {
+                                    respond("""{"success":true}""", HttpStatusCode.OK, jsonHeaders())
+                                } else if (failRevoke.get() == 1) {
+                                    respond("""{"detail":"failed for $apiKey"}""", HttpStatusCode.InternalServerError, jsonHeaders())
+                                } else {
+                                    respond("<!DOCTYPE html><html></html>", HttpStatusCode.OK)
+                                }
+                            } else {
+                                respond("", HttpStatusCode.NotFound)
+                            }
+                        }
+                    },
+                )
+            val record =
+                MediaServerRecord(
+                    id = "srv-disp-revoke",
+                    name = "Dispatcharr",
+                    serverType = "dispatcharr",
+                    machineId = "dispatcharr-rev-1",
+                    baseUrl = DISPATCHARR_URL,
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+
+            // UsernamePassword disconnect does NOT call /api/accounts/api-keys/revoke/
+            val pwResult = provider.revokeStoredCredentials(record, ServerCredentials.UsernamePassword("admin", password))
+            pwResult.revoked shouldBe false
+            pwResult.notice.shouldNotBeNull() shouldContain "password"
+            revokeCalls.get() shouldBe 0
+
+            // Null credentials disconnect does NOT call HTTP
+            val nullResult = provider.revokeStoredCredentials(record, null)
+            nullResult.revoked shouldBe false
+            revokeCalls.get() shouldBe 0
+
+            // Token disconnect revokes remotely via X-API-Key
+            val okResult = provider.revokeStoredCredentials(record, ServerCredentials.Token(apiKey))
+            okResult.revoked shouldBe true
+            okResult.notice.shouldNotBeNull() shouldContain "revoked"
+            revokeCalls.get() shouldBe 1
+
+            // Failed remote revocation degrades gracefully without leaking key
+            failRevoke.set(1)
+            val errResult = provider.revokeStoredCredentials(record, ServerCredentials.Token(apiKey))
+            errResult.revoked shouldBe false
+            errResult.notice.shouldNotBeNull() shouldNotContain apiKey
+            revokeCalls.get() shouldBe 2
+
+            // Unexpected 200 HTML body does NOT falsely claim revocation succeeded
+            failRevoke.set(2)
+            val htmlResult = provider.revokeStoredCredentials(record, ServerCredentials.Token(apiKey))
+            htmlResult.revoked shouldBe false
+            htmlResult.notice.shouldNotBeNull() shouldContain "did not confirm"
+            revokeCalls.get() shouldBe 3
+        }
+
+        test("DispatcharrEnrichmentClient disables catch-up EPG and VOD logo lookups stickily on 404, 405, or SPA HTML") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-enrich-fallback")
+            val channelUuid = "550e8400-e29b-41d4-a716-446655440000"
+            val catchupCalls = AtomicInteger(0)
+            val vodLogoCalls = AtomicInteger(0)
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/stats/" ->
+                            respond(
+                                """{"live":{"count":0,"channels":[]},""" +
+                                    """"vod":{"vod_connections":[{"content_type":"movie","content_uuid":"mov-1",""" +
+                                    """"content_name":"Inception","content_metadata":{"logo_url":"https://img.test/p.jpg"},""" +
+                                    """"connection_count":1,"connections":[{"client_id":"vod-1","client_ip":"10.0.0.5"}]}]},""" +
+                                    """"catchup":{"timeshift_sessions":[{"session_id":"ts-1","channel_id":10,""" +
+                                    """"channel_uuid":"$channelUuid","channel_name":"BBC One","programme_start":"2026-07-09:14-00",""" +
+                                    """"connections":[{"client_id":"c-1","ip_address":"10.0.0.6"}]}]}}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/proxy/catchup/programs/" -> {
+                            catchupCalls.incrementAndGet()
+                            // Django TemplateView SPA catch-all returns 405 Method Not Allowed for unknown POST routes
+                            respond("", HttpStatusCode.MethodNotAllowed)
+                        }
+
+                        "/api/vod/vodlogos/" -> {
+                            vodLogoCalls.incrementAndGet()
+                            respond("", HttpStatusCode.NotFound)
+                        }
+
+                        "/api/channels/channels/" -> respond("[]", HttpStatusCode.OK, jsonHeaders())
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            val first = adapter.fetchActiveSessions().shouldBeRight()
+            first shouldHaveSize 2
+            first.first { it.sessionId == "vod:vod-1" }.media.thumbPath.shouldBeNull()
+            first.first { it.sessionId == "catchup:ts-1" }.media.title shouldBe "BBC One (Catch-up)"
+            catchupCalls.get() shouldBe 1
+            vodLogoCalls.get() shouldBe 1
+
+            // Sticky disable: subsequent polls skip both unsupported endpoints
+            adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 2
+            catchupCalls.get() shouldBe 1
+            vodLogoCalls.get() shouldBe 1
+        }
     })

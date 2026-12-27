@@ -2,9 +2,9 @@ import type { Action } from 'svelte/action';
 import { prefersReducedMotion } from '$lib/motion';
 
 export interface SmoothResizeOptions {
-	/** Animation duration in milliseconds (default 240). */
+	/** Animation duration in milliseconds when expanding (default 240). */
 	duration?: number;
-	/** Optional faster duration in milliseconds when shrinking height (defaults to `duration`). */
+	/** Optional faster duration in milliseconds when shrinking height (defaults to 75% of `duration`, e.g. 180ms for 240ms). */
 	collapseDuration?: number;
 	/** CSS easing function (default Miru ease-out-quart). */
 	easing?: string;
@@ -99,12 +99,12 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		lastHeight = toHeight;
 
 		const shrinking = toHeight < fromHeight;
+		const expandDuration = options.duration ?? 240;
+		const shrinkDuration = options.collapseDuration ?? Math.round(expandDuration * 0.75);
 		const anim = node.animate(
 			[{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
 			{
-				duration: shrinking
-					? (options.collapseDuration ?? options.duration ?? 240)
-					: (options.duration ?? 240),
+				duration: shrinking ? shrinkDuration : expandDuration,
 				easing: shrinking
 					? (options.collapseEasing ?? options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)')
 					: (options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)'),

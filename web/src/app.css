@@ -205,8 +205,6 @@
 	--animate-popover-in: miru-popover-in 160ms var(--ease-out-quart) backwards;
 	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
 	--animate-content-settle: miru-content-settle 160ms var(--ease-out-quart) both;
-	--animate-slide-from-left: miru-slide-from-left 180ms var(--ease-out-quart) both;
-	--animate-slide-from-right: miru-slide-from-right 180ms var(--ease-out-quart) both;
 	--animate-step-from-left: miru-step-from-left 170ms var(--ease-out-quart) both;
 	--animate-step-from-right: miru-step-from-right 170ms var(--ease-out-quart) both;
 	--animate-shake: miru-shake 340ms var(--ease-out-quart);
@@ -478,28 +476,6 @@
 	}
 	to {
 		opacity: 1;
-	}
-}
-
-@keyframes miru-slide-from-left {
-	from {
-		opacity: 0.25;
-		transform: translateX(-10px);
-	}
-	to {
-		opacity: 1;
-		transform: translateX(0);
-	}
-}
-
-@keyframes miru-slide-from-right {
-	from {
-		opacity: 0.25;
-		transform: translateX(10px);
-	}
-	to {
-		opacity: 1;
-		transform: translateX(0);
 	}
 }
 
@@ -1518,7 +1494,6 @@
 			[class*='animate-drawer-'],
 			[class*='animate-popover-'],
 			[class*='animate-panel-'],
-			[class*='animate-slide-from-'],
 			[class*='animate-shake'],
 			[class*='animate-ping-ring'],
 			[class*='animate-logo-breathe'],

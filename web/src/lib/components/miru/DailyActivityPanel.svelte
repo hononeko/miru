@@ -6,7 +6,7 @@
 	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
 	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { easeInQuad, modalBanner } from '$lib/motion';
+	import { modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -340,8 +340,7 @@
 		<div class="flex min-h-0 flex-1 flex-col">
 			{#if showStackedUsers}
 				<div
-					in:modalBanner={{ duration: 200, slideY: 4 }}
-					out:modalBanner={{ duration: 150, slideY: 4, easing: easeInQuad }}
+					transition:modalBanner={{ duration: 200, slideY: 4 }}
 					class="flex flex-wrap items-center gap-1.5 pb-3"
 					role="group"
 					aria-label="Highlight viewer"

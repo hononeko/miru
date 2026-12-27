@@ -9,6 +9,7 @@
 		PersonalWaitingRequestDto
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -85,6 +86,8 @@
 	function formatFullAvailabilityTitle(availableAtMs: number): string {
 		return `Available ${formatDateTime(availableAtMs, { ...preferencesStore.prefs, relativeTimestamps: false })}`;
 	}
+
+	const bodyMode = $derived<'empty' | 'stats'>(data.requestedCount === 0 ? 'empty' : 'stats');
 </script>
 
 <section
@@ -153,23 +156,24 @@
 		<span class="sr-only" role="status" aria-live="polite">
 			{refreshing ? 'Updating requests…' : ''}
 		</span>
-		{#if data.requestedCount === 0}
-			<div
-				class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-3"
-			>
-				<p class="text-xs text-fg-secondary">{emptyRangeMessage}</p>
-				{#if range !== 'all'}
-					<Button
-						variant="secondary"
-						size="sm"
-						onclick={() => onRangeChange('all')}
-						class="bg-surface hover:bg-surface/85"
-					>
-						Show all time
-					</Button>
-				{/if}
-			</div>
-		{:else}
+		<ModeCrossfade mode={bodyMode} innerClass="flex min-w-0 flex-col gap-4">
+			{#if bodyMode === 'empty'}
+						<div
+							class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-3"
+						>
+							<p class="text-xs text-fg-secondary">{emptyRangeMessage}</p>
+							{#if range !== 'all'}
+								<Button
+									variant="secondary"
+									size="sm"
+									onclick={() => onRangeChange('all')}
+									class="bg-surface hover:bg-surface/85"
+								>
+									Show all time
+								</Button>
+							{/if}
+						</div>
+					{:else}
 			<div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
 				<div class="flex min-w-0 flex-col gap-1 rounded-lg bg-elevated px-3.5 py-3">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">Requested</span>
@@ -350,6 +354,7 @@
 					</ul>
 				</div>
 			{/if}
-		{/if}
+			{/if}
+		</ModeCrossfade>
 	</div>
 </section>

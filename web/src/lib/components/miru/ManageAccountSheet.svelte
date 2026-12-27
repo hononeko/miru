@@ -357,7 +357,7 @@
 		const prevIdx = tabOptions.findIndex((o) => o.value === activeTab);
 		const nextIdx = tabOptions.findIndex((o) => o.value === next);
 		tabTransitionClass =
-			nextIdx > prevIdx ? 'animate-slide-from-right' : 'animate-slide-from-left';
+			nextIdx > prevIdx ? 'animate-step-from-right' : 'animate-step-from-left';
 		activeTab = next;
 		if (bodyScrollEl) bodyScrollEl.scrollTop = 0;
 	}

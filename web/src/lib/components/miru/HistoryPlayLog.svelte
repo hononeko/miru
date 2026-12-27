@@ -33,7 +33,7 @@
 		HistoryFilterState,
 		HistorySearchContext
 	} from '$lib/history/HistoryFilterState.svelte';
-	import { easeInQuad, modalBanner } from '$lib/motion';
+	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
 	import { formatDurationSec, formatIsoDateInTimeZone } from '$lib/format/datetime';
@@ -410,8 +410,7 @@
 
 		{#if filters.drilldownUndo}
 			<div
-				in:modalBanner={{ duration: 180, slideY: 4 }}
-				out:modalBanner={{ duration: 140, slideY: 4, easing: easeInQuad }}
+				transition:modalBanner={{ duration: 180, slideY: 4 }}
 				role="status"
 				data-testid="history-drilldown-banner"
 				class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
@@ -452,8 +451,7 @@
 			</div>
 		{:else if filters.reconciliationNotice}
 			<div
-				in:modalBanner={{ duration: 180, slideY: 4 }}
-				out:modalBanner={{ duration: 140, slideY: 4, easing: easeInQuad }}
+				transition:modalBanner={{ duration: 180, slideY: 4 }}
 				role="status"
 				data-testid="history-reconciliation-notice"
 				class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
@@ -473,8 +471,7 @@
 		{#if filters.jumpStatus}
 			<p
 				id="history-jump-status"
-				in:modalBanner={{ duration: 160, slideY: 4 }}
-				out:modalBanner={{ duration: 130, slideY: 4, easing: easeInQuad }}
+				transition:modalBanner={{ duration: 160, slideY: 4 }}
 				role="status"
 				data-testid="history-jump-status"
 				class={cn('mt-2.5 text-xs', jumpInvalid ? 'text-danger' : 'text-fg-muted')}

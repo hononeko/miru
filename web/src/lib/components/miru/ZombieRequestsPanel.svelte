@@ -24,6 +24,7 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -31,6 +32,7 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
+	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		buildZombieRequestsCsv,
 		zombieRequestsCsvFilename
@@ -102,6 +104,7 @@
 	let lastSyncedInitialRequester: string | null = initialRequesterValue;
 	let sort = $state<ZombieRequestSort>('size_desc');
 	let viewMode = $state<ZombieViewMode>('table');
+	let animateViewSwitch = $state(false);
 
 	$effect(() => {
 		const incoming = initialRequesterKey?.trim() || null;
@@ -650,7 +653,10 @@
 				<SegmentedControl
 					options={VIEW_OPTIONS}
 					value={viewMode}
-					onchange={(next) => (viewMode = next)}
+					onchange={(next) => {
+						if (next !== viewMode) animateViewSwitch = true;
+						viewMode = next;
+					}}
 					label="Zombie requests view"
 				/>
 			</div>
@@ -681,29 +687,31 @@
 				</div>
 			{/if}
 
-			{#if displayedItems.length === 0}
-				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none', refreshing && 'opacity-65')}>
-					<EmptyState
-						compact
-						title={selectedRequesterLabel
-							? `No unwatched requests for ${selectedRequesterLabel} past ${report.unwatchedDays} days`
-							: hasActiveFilters
-								? 'No matching requests'
-								: `No unwatched requests past ${report.unwatchedDays} days`}
-						description={hasActiveFilters
-							? 'Try clearing the requester or media type filter, or lowering the age threshold.'
-							: report.scope === 'anyone'
-								? `Every Seerr request available for at least ${report.unwatchedDays} days has been watched at least once.`
-								: `Every matched requester has watched their requests available for at least ${report.unwatchedDays} days.`}
-						action={hasActiveFilters ? { label: 'Clear filters', onclick: clearFilters } : undefined}
-						class="py-10"
-					/>
-				</div>
-			{:else}
-				<div
-					data-testid="zombie-results"
-					class={cn('flex flex-col gap-3.5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
-				>
+			<div use:smoothResize>
+				<ModeCrossfade mode={displayedItems.length === 0 ? 'empty' : 'results'}>
+					{#if displayedItems.length === 0}
+							<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none', refreshing && 'opacity-65')}>
+								<EmptyState
+									compact
+									title={selectedRequesterLabel
+										? `No unwatched requests for ${selectedRequesterLabel} past ${report.unwatchedDays} days`
+										: hasActiveFilters
+											? 'No matching requests'
+											: `No unwatched requests past ${report.unwatchedDays} days`}
+									description={hasActiveFilters
+										? 'Try clearing the requester or media type filter, or lowering the age threshold.'
+										: report.scope === 'anyone'
+											? `Every Seerr request available for at least ${report.unwatchedDays} days has been watched at least once.`
+											: `Every matched requester has watched their requests available for at least ${report.unwatchedDays} days.`}
+									action={hasActiveFilters ? { label: 'Clear filters', onclick: clearFilters } : undefined}
+									class="py-10"
+								/>
+							</div>
+						{:else}
+							<div
+								data-testid="zombie-results"
+								class={cn('flex flex-col gap-3.5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
+							>
 					<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
 						<span data-testid="zombie-showing-count">
 							Showing <span class="font-mono tabular-nums">{displayedItems.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{totalZombieCount.toLocaleString()}</span> {totalZombieCount === 1 ? 'request' : 'requests'}
@@ -716,7 +724,12 @@
 					</div>
 
 					{#if viewMode === 'table'}
-						<div class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+						<div
+							class={cn(
+								'overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none',
+								animateViewSwitch && 'animate-content-settle'
+							)}
+						>
 							<div class="overflow-x-auto">
 								<table class="w-full border-collapse text-left">
 									<thead>
@@ -913,7 +926,12 @@
 							</div>
 						</div>
 					{:else}
-						<div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+						<div
+							class={cn(
+								'grid grid-cols-1 gap-3 md:grid-cols-2',
+								animateViewSwitch && 'animate-content-settle'
+							)}
+						>
 							{#each displayedItems as item (item.requestId)}
 								{@const server = resolveServerDisplay(item)}
 								{@const quality = resolveQualityLabel(item)}
@@ -1032,7 +1050,9 @@
 						</div>
 					{/if}
 				</div>
-			{/if}
+					{/if}
+				</ModeCrossfade>
+			</div>
 		</section>
 	{/if}
 </div>

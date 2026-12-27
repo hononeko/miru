@@ -571,10 +571,15 @@ describe('StreamCard layout with a long server name', () => {
 		expect(pinnedExit.css?.(0.5, 0.5)).toContain('position: absolute; pointer-events: none;');
 
 		document.documentElement.dataset.motion = 'reduced';
-		const reducedMotion = blurCrossfade(el, { duration: 320, delay: 45, pin: true });
-		expect(reducedMotion.duration).toBe(100);
-		expect(reducedMotion.delay).toBe(0);
-		expect(reducedMotion.css?.(0, 1)).toBe('position: absolute; pointer-events: none; opacity: 0;');
+		const reducedEnter = blurCrossfade(el, { duration: 215, delay: 45 });
+		expect(reducedEnter.duration).toBe(90);
+		expect(reducedEnter.delay).toBe(0);
+		expect(reducedEnter.css?.(0, 1)).toBe('opacity: 0;');
+
+		const reducedExit = blurCrossfade(el, { duration: 120, pin: true });
+		expect(reducedExit.duration).toBe(0);
+		expect(reducedExit.delay).toBe(0);
+		expect(reducedExit.css?.(0, 1)).toBe('position: absolute; pointer-events: none; opacity: 0;');
 		delete document.documentElement.dataset.motion;
 
 		const { rerender, container } = render(StreamCard, { props: { stream: makeStream('playing') } });

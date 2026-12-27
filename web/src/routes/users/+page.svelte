@@ -66,9 +66,8 @@
 	import { searchShortcut } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
-		easeOutQuart,
+		miruFlip,
 		modalBanner,
-		motionDuration,
 		streamCardIn,
 		streamCardOut
 	} from '$lib/motion';
@@ -1234,8 +1233,7 @@
 			{#if trackingFilter === 'ignored'}
 				<div
 					data-testid="users-tracking-ignored-banner"
-					in:modalBanner={{ duration: 200, slideY: 0 }}
-					out:modalBanner={{ duration: 200, slideY: 0 }}
+					transition:modalBanner={{ duration: 200, slideY: 0 }}
 					class="mt-3 flex flex-col items-start gap-2.5 rounded-xl border border-warning/40 bg-warning-soft/75 px-4 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 				>
 					<div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
@@ -1260,8 +1258,7 @@
 				</div>
 			{:else if accessFilter === 'unlinked'}
 				<div
-					in:modalBanner={{ duration: 200, slideY: 0 }}
-					out:modalBanner={{ duration: 200, slideY: 0 }}
+					transition:modalBanner={{ duration: 200, slideY: 0 }}
 					class="mt-3 flex flex-wrap items-center justify-between gap-2.5 text-xs text-fg-secondary"
 				>
 					<div class="flex min-w-0 flex-1 items-center gap-2">
@@ -1389,10 +1386,7 @@
 									class="h-full"
 									in:streamCardIn={{ duration: 200, delay: cardTransitionState.hasExiting ? 75 : 0 }}
 									out:userCardOut={{ key: entry.key, duration: 110 }}
-									animate:flip={{
-										duration: (d) => motionDuration(Math.min(240, Math.max(200, Math.sqrt(d) * 11))),
-										easing: easeOutQuart
-									}}
+									animate:flip={miruFlip((d) => Math.min(240, Math.max(200, Math.sqrt(d) * 11)))}
 								>
 									{#if entry.kind === 'viewer'}
 										{@const user = entry.user}

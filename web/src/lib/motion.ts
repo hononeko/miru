@@ -1,5 +1,25 @@
+import type { FlipParams } from 'svelte/animate';
 import type { TransitionConfig } from 'svelte/transition';
 import type { MotionPreference } from '$api/types';
+
+export type TransitionDirection = 'in' | 'out' | 'both';
+export type TransitionMeta = { direction?: TransitionDirection };
+export type DeferredTransition = (opts: { direction: 'in' | 'out' }) => TransitionConfig;
+
+const ASYMMETRIC_EXIT_RATIO = 0.75;
+const MODAL_BANNER_DEFAULT_MS = 220;
+const LOG_EVENT_IN_MS = 220;
+const LOG_EVENT_OUT_MS = 140;
+const LOG_EVENT_STAGGER_MS = 30;
+const LOG_EVENT_STAGGER_MAX_MS = 120;
+const MODE_CROSSFADE_IN_MS = 150;
+const MODE_CROSSFADE_DELAY_MS = 75;
+const MODE_CROSSFADE_OUT_MS = 45;
+const MODE_CROSSFADE_Y = 3;
+const BLUR_CROSSFADE_IN_MS = 215;
+const BLUR_CROSSFADE_DELAY_MS = 45;
+const BLUR_CROSSFADE_OUT_MS = 120;
+const FLIP_DEFAULT_MS = 240;
 
 export function applyMotionPreference(mode: MotionPreference): void {
 	if (typeof document === 'undefined') return;
@@ -186,6 +206,42 @@ export interface LogEventTransitionOptions {
 }
 
 /**
+ * Standardized Svelte `animate:flip` options using Miru's ease-out-quart curve
+ * and automatic reduced-motion suppression.
+ */
+export function miruFlip(
+	duration: number | ((distance: number) => number) = FLIP_DEFAULT_MS,
+	enabled = true
+): FlipParams {
+	return {
+		duration: (distance) => {
+			if (!enabled) return 0;
+			const resolved = typeof duration === 'function' ? duration(distance) : duration;
+			return motionDuration(resolved);
+		},
+		easing: easeOutQuart
+	};
+}
+
+/**
+ * Shared enter options for Admin event-log rows with capped arrival stagger.
+ */
+export function logEventInOptions(arrived: boolean, arrivalIdx: number): LogEventTransitionOptions {
+	if (!arrived) return { duration: 0 };
+	return {
+		duration: LOG_EVENT_IN_MS,
+		delay: arrivalIdx >= 0 ? Math.min(arrivalIdx * LOG_EVENT_STAGGER_MS, LOG_EVENT_STAGGER_MAX_MS) : 0
+	};
+}
+
+/**
+ * Shared exit options for Admin event-log rows evicted when new rows arrive.
+ */
+export function logEventOutOptions(hasArrivals: boolean): LogEventTransitionOptions {
+	return { duration: hasArrivals ? LOG_EVENT_OUT_MS : 0 };
+}
+
+/**
  * Calm downward settle for a newly logged event row entering the top of an Admin event log;
  * opacity-only under reduced motion and honors explicit `duration: 0`.
  */
@@ -194,7 +250,7 @@ export function logEventIn(
 	options: LogEventTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
-	const requested = options.duration ?? 220;
+	const requested = options.duration ?? LOG_EVENT_IN_MS;
 	const y = options.y ?? -8;
 	const base = reduced ? '' : existingTransform(node);
 	const prefix = base ? `${base} ` : '';
@@ -218,7 +274,7 @@ export function logEventOut(
 	options: LogEventTransitionOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
-	const requested = options.duration ?? 140;
+	const requested = options.duration ?? LOG_EVENT_OUT_MS;
 	const y = options.y ?? 6;
 	const base = reduced ? '' : existingTransform(node);
 	const prefix = base ? `${base} ` : '';
@@ -264,51 +320,121 @@ export function stepSlide(
 	};
 }
 
+interface BoxMetrics {
+	height: number;
+	paddingTop: number;
+	paddingBottom: number;
+	marginTop: number;
+	marginBottom: number;
+	borderTopWidth: number;
+	borderBottomWidth: number;
+}
+
+function measureBoxMetrics(node: Element): BoxMetrics {
+	const style = getComputedStyle(node);
+	return {
+		height:
+			node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0,
+		paddingTop: parseFloat(style.paddingTop) || 0,
+		paddingBottom: parseFloat(style.paddingBottom) || 0,
+		marginTop: parseFloat(style.marginTop) || 0,
+		marginBottom: parseFloat(style.marginBottom) || 0,
+		borderTopWidth: parseFloat(style.borderTopWidth) || 0,
+		borderBottomWidth: parseFloat(style.borderBottomWidth) || 0
+	};
+}
+
+function formatBoxMetricsCss(
+	metrics: BoxMetrics,
+	heightT: number,
+	borderTopT = heightT
+): string {
+	return `overflow: hidden; min-height: 0; height: ${(heightT * metrics.height).toFixed(2)}px; padding-top: ${(heightT * metrics.paddingTop).toFixed(2)}px; padding-bottom: ${(heightT * metrics.paddingBottom).toFixed(2)}px; margin-top: ${(heightT * metrics.marginTop).toFixed(2)}px; margin-bottom: ${(heightT * metrics.marginBottom).toFixed(2)}px; border-top-width: ${(borderTopT * metrics.borderTopWidth).toFixed(2)}px; border-bottom-width: ${(heightT * metrics.borderBottomWidth).toFixed(2)}px;`;
+}
+
 export interface ModalBannerOptions {
+	/** Enter duration in milliseconds (default 220). */
 	duration?: number;
+	/** Optional faster duration when collapsing on exit (defaults to 75% of `duration`, e.g. 165ms for 220ms). */
+	exitDuration?: number;
 	/** Optional vertical slide offset in pixels (default 6; set 0 for inline disclosures with a top border). */
 	slideY?: number;
-	/** Optional easing curve (defaults to `easeOutQuart`; pass `easeInQuad` for smooth deceleration on `out:` exits). */
+	/** Optional easing curve (defaults to `easeOutQuart` on enter and `easeOutCubic` on exit for immediate-response collapse). */
 	easing?: (t: number) => number;
+	/** Optional duration cap in milliseconds under reduced motion (defaults to `Math.min(effectiveDuration, 90)`; pass 0 for instant). */
+	reducedDuration?: number;
+}
+
+function buildModalBanner(
+	node: Element,
+	options: ModalBannerOptions,
+	isExit: boolean,
+	cachedMetrics?: BoxMetrics | null
+): { config: TransitionConfig; metrics: BoxMetrics | null } {
+	const reduced = prefersReducedMotion();
+	const enterDuration = options.duration ?? MODAL_BANNER_DEFAULT_MS;
+	const effectiveDuration = isExit
+		? (options.exitDuration ?? Math.round(enterDuration * ASYMMETRIC_EXIT_RATIO))
+		: enterDuration;
+	const easing = options.easing ?? (isExit ? easeOutCubic : easeOutQuart);
+	if (reduced) {
+		return {
+			metrics: cachedMetrics ?? null,
+			config: {
+				delay: 0,
+				duration: options.reducedDuration ?? (isExit ? 0 : Math.min(effectiveDuration, 90)),
+				easing,
+				css: (t) => `opacity: ${t};`
+			}
+		};
+	}
+	const inFlight = typeof node.getAnimations === 'function' && node.getAnimations().length > 0;
+	const metrics = inFlight && cachedMetrics ? cachedMetrics : measureBoxMetrics(node);
+	const slideY = options.slideY ?? 6;
+	return {
+		metrics: metrics.height > 0 ? metrics : (cachedMetrics ?? metrics),
+		config: {
+			delay: 0,
+			duration: effectiveDuration,
+			easing,
+			css: (t, u) => {
+				// On exit, clear opacity slightly ahead of the final 18% of height collapse so
+				// text is never guillotined by overflow: hidden during the closing frames.
+				const opacity = isExit ? (t <= 0.18 ? 0 : Math.min(1, (t - 0.18) / 0.82)) : t;
+				const opacityCss = isExit ? opacity.toFixed(4) : String(opacity);
+				return `${formatBoxMetricsCss(metrics, t)} opacity: ${opacityCss};${slideY !== 0 ? ` transform: translateY(${(-u * slideY).toFixed(2)}px);` : ''}`;
+			}
+		}
+	};
 }
 
 /**
- * Smooth height/margin/padding disclosure for banners and inline panels;
- * scales vertical margins alongside height/padding/borders so neither the first
- * nor final frame snaps, and falls back to opacity-only under reduced motion.
+ * Smooth asymmetric height/margin/padding disclosure for banners and inline panels:
+ * expands with `easeOutQuart` and collapses faster (`75%` duration, `easeOutCubic` for
+ * immediate response with cushioned settle and anti-guillotine opacity lead), caches resting
+ * box metrics across mid-flight interruptions so reversals never snap, and falls back to
+ * opacity-only under reduced motion.
  */
+export function modalBanner(node: Element, options?: ModalBannerOptions): TransitionConfig;
 export function modalBanner(
 	node: Element,
-	options: ModalBannerOptions = {}
-): TransitionConfig {
-	const reduced = prefersReducedMotion();
-	const requested = options.duration ?? 220;
-	const easing = options.easing ?? easeOutQuart;
-	if (reduced) {
-		return {
-			delay: 0,
-			duration: Math.min(requested, 90),
-			easing,
-			css: (t) => `opacity: ${t};`
+	options: ModalBannerOptions | undefined,
+	meta: TransitionMeta
+): TransitionConfig | DeferredTransition;
+export function modalBanner(
+	node: Element,
+	options: ModalBannerOptions = {},
+	meta?: TransitionMeta
+): TransitionConfig | DeferredTransition {
+	if (meta?.direction === 'both') {
+		let cachedMetrics: BoxMetrics | null = null;
+		return ({ direction }) => {
+			const result = buildModalBanner(node, options, direction === 'out', cachedMetrics);
+			cachedMetrics = result.metrics;
+			return result.config;
 		};
 	}
-	const style = getComputedStyle(node);
-	const height =
-		node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0;
-	const paddingTop = parseFloat(style.paddingTop) || 0;
-	const paddingBottom = parseFloat(style.paddingBottom) || 0;
-	const marginTop = parseFloat(style.marginTop) || 0;
-	const marginBottom = parseFloat(style.marginBottom) || 0;
-	const borderTopWidth = parseFloat(style.borderTopWidth) || 0;
-	const borderBottomWidth = parseFloat(style.borderBottomWidth) || 0;
-	const slideY = options.slideY ?? 6;
-	return {
-		delay: 0,
-		duration: requested,
-		easing,
-		css: (t, u) =>
-			`overflow: hidden; min-height: 0; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; margin-top: ${(t * marginTop).toFixed(2)}px; margin-bottom: ${(t * marginBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t};${slideY !== 0 ? ` transform: translateY(${(-u * slideY).toFixed(2)}px);` : ''}`
-	};
+	return buildModalBanner(node, options, meta?.direction === 'out').config;
 }
 
 export interface StaggeredDisclosureOptions {
@@ -341,15 +467,7 @@ export function staggeredDisclosure(
 			css: (t) => `opacity: ${t};`
 		};
 	}
-	const style = getComputedStyle(node);
-	const height =
-		node.getBoundingClientRect().height || node.scrollHeight || parseFloat(style.height) || 0;
-	const paddingTop = parseFloat(style.paddingTop) || 0;
-	const paddingBottom = parseFloat(style.paddingBottom) || 0;
-	const marginTop = parseFloat(style.marginTop) || 0;
-	const marginBottom = parseFloat(style.marginBottom) || 0;
-	const borderTopWidth = parseFloat(style.borderTopWidth) || 0;
-	const borderBottomWidth = parseFloat(style.borderBottomWidth) || 0;
+	const metrics = measureBoxMetrics(node);
 	const delayMs = options.heightDelayMs ?? 60;
 	const delayRatio = requested > 0 ? Math.min(0.4, Math.max(0, delayMs / requested)) : 0;
 
@@ -368,11 +486,11 @@ export function staggeredDisclosure(
 						: t <= delayRatio
 							? 0.03 * (t / delayRatio)
 							: 0.03 + 0.97 * easeOutQuart((t - delayRatio) / (1 - delayRatio));
-				return `overflow: hidden; min-height: 0; height: ${(heightT * height).toFixed(2)}px; padding-top: ${(heightT * paddingTop).toFixed(2)}px; padding-bottom: ${(heightT * paddingBottom).toFixed(2)}px; margin-top: ${(heightT * marginTop).toFixed(2)}px; margin-bottom: ${(heightT * marginBottom).toFixed(2)}px; border-top-width: ${(borderT * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(heightT * borderBottomWidth).toFixed(2)}px; opacity: ${opacity.toFixed(4)};`;
+				return `${formatBoxMetricsCss(metrics, heightT, borderT)} opacity: ${opacity.toFixed(4)};`;
 			}
 			const heightT = easeInOutCubic(t);
 			const opacity = t <= 0.18 ? 0 : easeOutCubic((t - 0.18) / 0.82);
-			return `overflow: hidden; min-height: 0; height: ${(heightT * height).toFixed(2)}px; padding-top: ${(heightT * paddingTop).toFixed(2)}px; padding-bottom: ${(heightT * paddingBottom).toFixed(2)}px; margin-top: ${(heightT * marginTop).toFixed(2)}px; margin-bottom: ${(heightT * marginBottom).toFixed(2)}px; border-top-width: ${(heightT * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(heightT * borderBottomWidth).toFixed(2)}px; opacity: ${opacity.toFixed(4)};`;
+			return `${formatBoxMetricsCss(metrics, heightT)} opacity: ${opacity.toFixed(4)};`;
 		}
 	};
 }
@@ -394,12 +512,12 @@ export function modeCrossfadeIn(
 	options: ModeCrossfadeOptions = {}
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
-	const requested = options.duration ?? 145;
-	const y = options.y ?? 3;
+	const requested = options.duration ?? MODE_CROSSFADE_IN_MS;
+	const y = options.y ?? MODE_CROSSFADE_Y;
 	return {
-		delay: reduced ? 0 : (options.delay ?? 60),
+		delay: reduced ? 0 : (options.delay ?? MODE_CROSSFADE_DELAY_MS),
 		duration: reduced ? Math.min(requested, 90) : requested,
-		easing: easeOutQuart,
+		easing: easeOutCubic,
 		css: (t, u) =>
 			reduced
 				? `opacity: ${(0.8 + 0.2 * t).toFixed(4)};`
@@ -410,8 +528,8 @@ export function modeCrossfadeIn(
 /**
  * Fast pinned exit for an in-place panel mode switch inside a `relative` container paired with `smoothResize`.
  * Pulls the exiting subtree out of flow synchronously (`position: absolute; top: 0; left: 0; right: 0`)
- * before layout and `ResizeObserver` run, dissolving cleanly before `modeCrossfadeIn` enters so
- * outgoing and incoming text never overlap. Unmounts immediately under reduced motion.
+ * before layout and `ResizeObserver` run, front-loading the dissolve (`easeOutQuart` over 45ms) so
+ * outgoing text clears before a collapsing `smoothResize` border reaches it. Unmounts immediately under reduced motion.
  */
 export function modeCrossfadeOut(
 	node: Element,
@@ -427,11 +545,11 @@ export function modeCrossfadeOut(
 	el.style.left = '0';
 	el.style.right = '0';
 	el.style.pointerEvents = 'none';
-	const requested = options.duration ?? 55;
+	const requested = options.duration ?? MODE_CROSSFADE_OUT_MS;
 	return {
 		delay: 0,
 		duration: requested,
-		easing: easeInQuad,
+		easing: easeOutQuart,
 		css: (t) => `opacity: ${t};`
 	};
 }
@@ -442,34 +560,39 @@ export interface BlurCrossfadeOptions {
 	blurPx?: number;
 	scale?: number;
 	easing?: (t: number) => number;
-	/** Pulls the exiting node out of document flow (`position: absolute`) so the parent can smoothly animate width to the incoming node. */
+	/** Pulls the exiting node out of document flow (`position: absolute`) so the parent can smoothly animate width to the incoming node. Defaults to true on `out:`. */
 	pin?: boolean;
 }
 
 /**
  * Overlapping optical blur crossfade for in-place state switches (e.g. Playing <-> Paused on StreamCard);
- * falls back to an opacity-only crossfade under reduced motion.
+ * front-loads the pinned exit (`120ms` `easeOutCubic`) before the entering badge sharpens (`45ms` lead + `215ms` = `260ms`)
+ * so wider exiting labels never overhang narrower incoming pills. Under reduced motion, exits unmount immediately
+ * (`duration: 0`) and entrances fade cleanly with zero text overlap.
  */
 export function blurCrossfade(
 	_node: Element,
-	options: BlurCrossfadeOptions = {}
+	options: BlurCrossfadeOptions = {},
+	meta?: TransitionMeta
 ): TransitionConfig {
 	const reduced = prefersReducedMotion();
-	const requested = options.duration ?? 300;
+	const isExit = meta?.direction === 'out' || options.pin === true;
+	const requested = options.duration ?? (isExit ? BLUR_CROSSFADE_OUT_MS : BLUR_CROSSFADE_IN_MS);
 	const easing = options.easing ?? easeOutCubic;
-	const pinCss = options.pin ? 'position: absolute; pointer-events: none; ' : '';
+	const pin = options.pin ?? meta?.direction === 'out';
+	const pinCss = pin ? 'position: absolute; pointer-events: none; ' : '';
 	if (reduced) {
 		return {
 			delay: 0,
-			duration: Math.min(requested, 100),
+			duration: isExit ? 0 : Math.min(requested, 90),
 			easing,
 			css: (t) => `${pinCss}opacity: ${t};`
 		};
 	}
 	const blurPx = options.blurPx ?? 5;
-	const startScale = options.scale ?? 0.95;
+	const startScale = options.scale ?? (isExit ? 0.95 : 0.96);
 	return {
-		delay: options.delay ?? 0,
+		delay: options.delay ?? (isExit ? 0 : BLUR_CROSSFADE_DELAY_MS),
 		duration: requested,
 		easing,
 		css: (t, u) =>

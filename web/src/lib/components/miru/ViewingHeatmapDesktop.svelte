@@ -12,7 +12,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import { easeInQuad, modalBanner, prefersReducedMotion } from '$lib/motion';
+	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -495,8 +495,7 @@
 
 			{#if extraDays.length > 0}
 				<div
-					in:modalBanner={{ duration: prefersReducedMotion() ? 0 : 210, slideY: 0 }}
-					out:modalBanner={{ duration: prefersReducedMotion() ? 0 : 165, slideY: 0, easing: easeInQuad }}
+					transition:modalBanner={{ duration: 210, exitDuration: 165, slideY: 0 }}
 					class="flex flex-col gap-1 [overflow-anchor:none]"
 				>
 					{#each extraDays as day, extraIdx (day.date)}

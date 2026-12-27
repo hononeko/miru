@@ -49,6 +49,8 @@ object WebPushCrypto {
     private const val UNCOMPRESSED_POINT_BYTES = 65
     private const val UNCOMPRESSED_POINT_PREFIX: Byte = 0x04
     private const val AUTH_SECRET_BYTES = 16
+    private const val MAX_P256DH_ENCODED_LENGTH = 128
+    private const val MAX_AUTH_ENCODED_LENGTH = 64
     private const val SALT_BYTES = 16
     private const val IKM_BYTES = 32
     private const val CEK_BYTES = 16
@@ -98,6 +100,12 @@ object WebPushCrypto {
         fieldName: String = "keys.p256dh",
     ): Either<MiruError.ValidationError, ECPublicKey> =
         either {
+            ensure(p256dhBase64Url.trim().length <= MAX_P256DH_ENCODED_LENGTH) {
+                MiruError.ValidationError(
+                    message = "Invalid push subscription key",
+                    fieldErrors = mapOf(fieldName to "exceeds maximum encoded length"),
+                )
+            }
             val bytes =
                 decodeBase64Url(p256dhBase64Url).getOrElse {
                     raise(
@@ -116,6 +124,12 @@ object WebPushCrypto {
         fieldName: String = "keys.auth",
     ): Either<MiruError.ValidationError, ByteArray> =
         either {
+            ensure(authBase64Url.trim().length <= MAX_AUTH_ENCODED_LENGTH) {
+                MiruError.ValidationError(
+                    message = "Invalid push subscription auth secret",
+                    fieldErrors = mapOf(fieldName to "exceeds maximum encoded length"),
+                )
+            }
             val bytes =
                 decodeBase64Url(authBase64Url).getOrElse {
                     raise(

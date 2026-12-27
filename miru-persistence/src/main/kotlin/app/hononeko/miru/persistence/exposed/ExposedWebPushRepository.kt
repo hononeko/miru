@@ -17,7 +17,6 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
-import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
@@ -88,35 +87,8 @@ class ExposedWebPushRepository(
         record: WebPushSubscriptionRecord,
     ): Either<MiruError.PersistenceError, WebPushSubscriptionRecord> =
         database.exposedQuery("web_push_upsert_subscription") {
-            val existing =
-                WebPushSubscriptionsTable
-                    .selectAll()
-                    .where {
-                        (WebPushSubscriptionsTable.accountId eq record.accountId) and
-                            (WebPushSubscriptionsTable.endpointHash eq record.endpointHash)
-                    }.limit(1)
-                    .singleOrNull()
-                    ?.toWebPushSubscriptionRecord()
-
-            if (existing != null) {
-                WebPushSubscriptionsTable.update(
-                    where = { WebPushSubscriptionsTable.id eq existing.id },
-                ) {
-                    it[endpoint] = record.endpoint
-                    it[encryptedKeys] = record.encryptedKeys
-                    it[userAgent] = record.userAgent
-                    it[updatedAtMs] = record.updatedAtMs
-                    it[failureCount] = 0
-                }
-                existing.copy(
-                    endpoint = record.endpoint,
-                    encryptedKeys = record.encryptedKeys,
-                    userAgent = record.userAgent,
-                    updatedAtMs = record.updatedAtMs,
-                    failureCount = 0,
-                )
-            } else {
-                WebPushSubscriptionsTable.insert {
+            val inserted =
+                WebPushSubscriptionsTable.insertIgnore {
                     it[id] = record.id
                     it[accountId] = record.accountId
                     it[endpoint] = record.endpoint
@@ -128,9 +100,43 @@ class ExposedWebPushRepository(
                     it[lastSuccessAtMs] = record.lastSuccessAtMs
                     it[failureCount] = record.failureCount
                 }
+            if (inserted.insertedCount > 0) {
                 record
+            } else {
+                val existing =
+                    WebPushSubscriptionsTable
+                        .selectAll()
+                        .where {
+                            (WebPushSubscriptionsTable.accountId eq record.accountId) and
+                                (WebPushSubscriptionsTable.endpointHash eq record.endpointHash)
+                        }.limit(1)
+                        .single()
+                        .toWebPushSubscriptionRecord()
+                updateExistingSubscription(existing, record)
             }
         }
+
+    private fun updateExistingSubscription(
+        existing: WebPushSubscriptionRecord,
+        incoming: WebPushSubscriptionRecord,
+    ): WebPushSubscriptionRecord {
+        WebPushSubscriptionsTable.update(
+            where = { WebPushSubscriptionsTable.id eq existing.id },
+        ) {
+            it[endpoint] = incoming.endpoint
+            it[encryptedKeys] = incoming.encryptedKeys
+            it[userAgent] = incoming.userAgent
+            it[updatedAtMs] = incoming.updatedAtMs
+            it[failureCount] = 0
+        }
+        return existing.copy(
+            endpoint = incoming.endpoint,
+            encryptedKeys = incoming.encryptedKeys,
+            userAgent = incoming.userAgent,
+            updatedAtMs = incoming.updatedAtMs,
+            failureCount = 0,
+        )
+    }
 
     override suspend fun deleteSubscription(
         accountId: String,

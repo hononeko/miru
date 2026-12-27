@@ -168,6 +168,14 @@ function sanitizeNotificationHref(raw: unknown): string | null {
 	return raw;
 }
 
+function isSameOriginClient(client: Client): boolean {
+	try {
+		return new URL(client.url).origin === sw.location.origin;
+	} catch {
+		return false;
+	}
+}
+
 sw.addEventListener('push', (event) => {
 	let payload: {
 		id?: unknown;
@@ -184,9 +192,10 @@ sw.addEventListener('push', (event) => {
 		}
 	}
 
-	const title = typeof payload?.title === 'string' ? payload.title.trim() : '';
-	if (!title) return;
-
+	const title =
+		typeof payload?.title === 'string' && payload.title.trim()
+			? payload.title.trim()
+			: 'Miru notification';
 	const detail = typeof payload?.detail === 'string' && payload.detail.trim() ? payload.detail.trim() : undefined;
 	const tag = typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : 'miru-push';
 	const href = sanitizeNotificationHref(payload?.actionHref);
@@ -195,9 +204,7 @@ sw.addEventListener('push', (event) => {
 		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
 			// Skip OS banner when this device already has a visible Miru tab handling in-app feedback.
 			const hasVisibleTab = clients.some(
-				(client) =>
-					new URL(client.url).origin === sw.location.origin &&
-					client.visibilityState === 'visible'
+				(client) => isSameOriginClient(client) && client.visibilityState === 'visible'
 			);
 			if (hasVisibleTab) return;
 
@@ -219,7 +226,7 @@ sw.addEventListener('notificationclick', (event) => {
 	event.waitUntil(
 		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
 			for (const client of clients) {
-				if (new URL(client.url).origin !== sw.location.origin) continue;
+				if (!isSameOriginClient(client)) continue;
 				if ('focus' in client) {
 					await client.focus();
 				}

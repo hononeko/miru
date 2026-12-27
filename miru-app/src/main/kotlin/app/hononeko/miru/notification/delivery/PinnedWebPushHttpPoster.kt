@@ -24,6 +24,7 @@ import javax.net.ssl.SSLContext
 
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 private const val DEFAULT_READ_TIMEOUT_MS = 10_000
+private const val MAX_PINNED_ADDRESSES_PER_ATTEMPT = 3
 
 /**
  * Delivers encrypted RFC 8291 Web Push POST requests directly to DNS-validated public [InetAddress]
@@ -44,7 +45,7 @@ class PinnedWebPushHttpPoster(
                 throw IOException("Web Push endpoints must use https://")
             }
             var lastFailure: Exception? = null
-            for (address in pinnedAddresses) {
+            for (address in pinnedAddresses.take(MAX_PINNED_ADDRESSES_PER_ATTEMPT)) {
                 currentCoroutineContext().ensureActive()
                 try {
                     return@withContext executePinnedHttpsPost(uri, request, address)

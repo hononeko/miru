@@ -167,13 +167,15 @@ class WebPushService(
             val existing = repository.findSubscriptionByEndpointHash(accountId, endpointHash).bind()
             val subId = existing?.id ?: idGenerator()
             val keysJson = MiruJson.encodeToString(StoredWebPushKeys(p256dh = p256dh.trim(), auth = auth.trim()))
+            // Bind GCM AAD to immutable (accountId, endpointHash) so concurrent upserts for the
+            // same device never mismatch a randomly generated row id.
             val encryptedKeys =
                 CredentialCrypto
                     .encrypt(
                         plaintext = keysJson,
                         encryptionKey = encryptionKey,
                         purpose = CredentialPurpose.WEB_PUSH_SUBSCRIPTION_KEYS,
-                        recordId = subId,
+                        recordId = subscriptionKeysAadId(accountId, endpointHash),
                     ).bind()
 
             val nowMs = clock()
@@ -353,7 +355,7 @@ class WebPushService(
                     encrypted = record.encryptedKeys,
                     encryptionKey = encryptionKey,
                     purpose = CredentialPurpose.WEB_PUSH_SUBSCRIPTION_KEYS,
-                    recordId = record.id,
+                    recordId = subscriptionKeysAadId(record.accountId, record.endpointHash),
                 ).fold(
                     ifLeft = { err ->
                         logger.warn("Skipping unreadable Web Push subscription '{}': {}", record.id, err.message)
@@ -395,6 +397,11 @@ class WebPushService(
         )
     }
 }
+
+private fun subscriptionKeysAadId(
+    accountId: String,
+    endpointHash: String,
+): String = "$accountId:$endpointHash"
 
 private fun WebPushSubscriptionRecord.toSummary(): WebPushSubscriptionSummary =
     WebPushSubscriptionSummary(

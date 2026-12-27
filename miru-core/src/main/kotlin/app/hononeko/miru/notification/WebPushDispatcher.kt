@@ -7,6 +7,7 @@ import app.hononeko.miru.service.WebPushDeliveryBundle
 import app.hononeko.miru.service.WebPushService
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -14,6 +15,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
@@ -30,6 +32,7 @@ private const val HTTP_OK_MAX = 299
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_GONE = 410
 private val DEFAULT_STOP_TIMEOUT: Duration = 3.seconds
+private val DEFAULT_DELIVERY_TIMEOUT: Duration = 15.seconds
 
 data class WebPushHttpRequest(
     val endpointUrl: String,
@@ -111,7 +114,7 @@ class WebPushDispatcher(
             val channel = Channel<UserNotification>(capacity = queueCapacity, onBufferOverflow = BufferOverflow.DROP_OLDEST)
             queue = channel
             collectorJob =
-                scope.launch {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     notificationBus.events.collect { notification ->
                         channel.trySend(notification)
                     }
@@ -228,17 +231,19 @@ class WebPushDispatcher(
 
         val response =
             Either.catch {
-                poster.post(
-                    request =
-                        WebPushHttpRequest(
-                            endpointUrl = target.endpoint,
-                            encryptedBody = encryptedBody,
-                            authorizationHeader = authHeader,
-                            ttlSeconds = DEFAULT_TTL_SECONDS,
-                            urgency = urgency,
-                        ),
-                    pinnedAddresses = pinnedAddresses,
-                )
+                withTimeout(DEFAULT_DELIVERY_TIMEOUT) {
+                    poster.post(
+                        request =
+                            WebPushHttpRequest(
+                                endpointUrl = target.endpoint,
+                                encryptedBody = encryptedBody,
+                                authorizationHeader = authHeader,
+                                ttlSeconds = DEFAULT_TTL_SECONDS,
+                                urgency = urgency,
+                            ),
+                        pinnedAddresses = pinnedAddresses,
+                    )
+                }
             }
 
         response.fold(

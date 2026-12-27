@@ -172,6 +172,16 @@ function sameApplicationServerKey(sub: PushSubscription, expectedVapidKey: strin
 	return bytesToBase64Url(existingKey) === expectedVapidKey;
 }
 
+async function sha256Hex(value: string): Promise<string | null> {
+	if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+	try {
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+		return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+	} catch {
+		return null;
+	}
+}
+
 export interface BrowserNotificationsControllerOptions {
 	webPushApi?: WebPushApiTransport;
 	swReadyTimeoutMs?: number;
@@ -417,12 +427,28 @@ export class BrowserNotificationsController {
 			const existing = await reg?.pushManager?.getSubscription().catch(() => null);
 			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
 
+			const serverHashes = new Set((config?.subscriptions ?? []).map((s) => s.endpointHash));
+			const existingHash = existing ? await sha256Hex(existing.endpoint) : null;
+			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+			const existingRegisteredOnServer =
+				Boolean(existing && existingHash && serverHashes.has(existingHash)) &&
+				Boolean(this.vapidPublicKey && existing && sameApplicationServerKey(existing, this.vapidPublicKey));
+
+			// Hydrate opt-in if this device's active PushSubscription is already registered for this
+			// account on the server (e.g. after iOS Safari clears localStorage while keeping PushSubscription).
+			if (!this.enabled && existingRegisteredOnServer && this.permission === 'granted' && this.serverPushEnabled) {
+				this.enabled = true;
+				writeOptInForAccount(expectedAccountId, true);
+			}
+
 			if (this.active && this.serverPushEnabled && this.vapidPublicKey) {
-				await this.ensureWebPushSubscription();
-			} else if (existing && this.active && !this.serverPushEnabled) {
-				this.pushSubscribed = false;
+				if (existingRegisteredOnServer) {
+					this.pushSubscribed = true;
+				} else {
+					await this.ensureWebPushSubscription();
+				}
 			} else {
-				this.pushSubscribed = Boolean(existing && this.active && this.serverPushEnabled);
+				this.pushSubscribed = false;
 			}
 		} catch {
 			if (seq === this.syncSeq) {
@@ -494,6 +520,17 @@ export class BrowserNotificationsController {
 		}
 	}
 
+	private async refreshLocalPushSubscriptionState(expectedAccountId: string): Promise<void> {
+		if (!this.pushSupported || !this.serverPushEnabled) return;
+		const reg = await this.getActiveServiceWorkerRegistration();
+		if (this.accountId !== expectedAccountId || !this.active) return;
+		const existing = await reg?.pushManager?.getSubscription().catch(() => null);
+		if (this.accountId !== expectedAccountId || !this.active) return;
+		this.pushSubscribed = Boolean(
+			existing && (!this.vapidPublicKey || sameApplicationServerKey(existing, this.vapidPublicKey))
+		);
+	}
+
 	private async getActiveServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
 		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
 		try {
@@ -548,6 +585,8 @@ export class BrowserNotificationsController {
 			this.enabled = readOptInForAccount(this.accountId) && this.permission === 'granted';
 			if (!this.enabled) {
 				this.pushSubscribed = false;
+			} else if (this.serverPushEnabled && this.pushSupported) {
+				void this.refreshLocalPushSubscriptionState(this.accountId);
 			}
 		};
 

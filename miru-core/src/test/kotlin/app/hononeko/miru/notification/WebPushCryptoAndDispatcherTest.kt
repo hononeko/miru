@@ -195,6 +195,8 @@ class WebPushCryptoAndDispatcherTest :
 
         test("WebPushCrypto rejects malformed keys, off-curve points, wrong auth length, and oversized payloads") {
             WebPushCrypto.decodeSubscriberPublicKey("not-valid-key").shouldBeLeft()
+            WebPushCrypto.decodeSubscriberPublicKey("A".repeat(200)).shouldBeLeft()
+            WebPushCrypto.decodeSubscriberAuthSecret("A".repeat(100)).shouldBeLeft()
             val offCurve = ByteArray(65).apply {
                 this[0] = 0x04
                 this[1] = 1

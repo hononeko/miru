@@ -340,6 +340,41 @@ describe('BrowserNotificationsController', () => {
 			expect(unsubscribeMock).toHaveBeenCalledTimes(1);
 			expect(controller.pushSubscribed).toBe(false);
 			controller.reset();
+
+			// Hydrates enabled + pushSubscribed without a redundant POST if localStorage was cleared
+			// while an active server-registered PushSubscription still exists (e.g. iOS Safari ITP).
+			localStorage.clear();
+			const hydratedEndpoint = 'https://push.example/hydrated-device';
+			const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(hydratedEndpoint));
+			const expectedHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+			currentSub = {
+				endpoint: hydratedEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: unsubscribeMock
+			} as unknown as PushSubscription;
+			const hydrateTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: [
+						{
+							id: 'sub-hydrated',
+							endpointHash: expectedHash,
+							userAgent: 'Safari',
+							createdAtMs: 1_000,
+							updatedAtMs: 1_000,
+							lastSuccessAtMs: null
+						}
+					]
+				}))
+			});
+			const hydrated = new BrowserNotificationsController({ webPushApi: hydrateTransport });
+			hydrated.bindAccount('acc-1');
+			await vi.waitFor(() => expect(hydrated.pushSubscribed).toBe(true));
+			expect(hydrated.enabled).toBe(true);
+			expect(hydrateTransport.subscribe).not.toHaveBeenCalled();
+			hydrated.reset();
 		} finally {
 			if (originalPushManager === undefined) {
 				delete (window as unknown as Record<string, unknown>).PushManager;

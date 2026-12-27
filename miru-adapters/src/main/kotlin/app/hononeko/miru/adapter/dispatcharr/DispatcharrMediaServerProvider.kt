@@ -11,22 +11,27 @@ import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerAuthMethod
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
+import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.emptyFlow
 import org.slf4j.LoggerFactory
 
 private val dispatcharrProviderLogger =
     LoggerFactory.getLogger("app.hononeko.miru.adapter.dispatcharr.DispatcharrMediaServerProvider")
 
 /**
- * Feature-gated [MediaServerProvider] for Dispatcharr Live TV proxy servers (`ENABLE_LIVE_TV=true`),
- * supporting Personal API Key (`X-API-Key`) and Username/Password (JWT with automatic refresh).
+ * Feature-gated [MediaServerProvider] for Dispatcharr Live TV / VOD proxy servers
+ * (`ENABLE_LIVE_TV=true`), supporting Personal API Key (`X-API-Key`, periodic polling) and
+ * Username/Password (JWT with automatic refresh + real-time `/ws/` WebSocket updates).
  */
 class DispatcharrMediaServerProvider(
     private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
+    private val wsClientFactory: (() -> HttpClient)? = null,
     private val sharedHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : MediaServerProvider {
     override val serverType: String = DESCRIPTOR.serverType
@@ -43,24 +48,51 @@ class DispatcharrMediaServerProvider(
         config: ServerInstanceConnectionConfig,
         pipelineScope: CoroutineScope,
     ): OpenedServerConnection {
+        val allowedOrigins = dispatcharrAllowedOrigins(config.baseUrl)
         val restEngine = httpClientEngineFactory?.invoke() ?: sharedHttpEngine?.engine
         val restClient =
             createDispatcharrHttpClient(
                 engine = restEngine,
                 requestTimeoutMs = config.requestTimeoutSeconds * MILLIS_PER_SECOND,
-                allowedOrigins = dispatcharrAllowedOrigins(config.baseUrl),
+                allowedOrigins = allowedOrigins,
             )
-        val adapter =
-            DispatcharrMediaServerAdapter(
+        val authSession =
+            DispatcharrAuthSession(
                 baseUrl = config.baseUrl,
                 credentials = config.credentials,
                 httpClient = restClient,
+            )
+        val wsClient =
+            if (authSession.isJwtAuth && config.websocketEnabled) {
+                wsClientFactory?.invoke()
+                    ?: createDispatcharrWebSocketClient(
+                        engine = sharedHttpEngine?.engine,
+                        allowedOrigins = webSocketAllowedOrigins(config.baseUrl),
+                    )
+            } else {
+                null
+            }
+        val listener =
+            wsClient?.let {
+                DispatcharrNotificationListener(
+                    connector = KtorDispatcharrNotificationConnector(httpClient = it, authSession = authSession),
+                    scope = pipelineScope,
+                    sanitizer = authSession::sanitize,
+                )
+            }
+        val adapter =
+            DispatcharrMediaServerAdapter(
+                authSession = authSession,
                 stableMachineId = config.persistedMachineId,
+                eventSource = listener?.events ?: emptyFlow(),
             )
         return OpenedServerConnection(
             adapter = adapter,
-            notificationSource = null,
+            notificationSource = listener,
             onClose = {
+                Either.catch { wsClient?.close() }.onLeft { err ->
+                    dispatcharrProviderLogger.debug("Failed to close Dispatcharr WebSocket client: {}", err.message)
+                }
                 Either.catch { restClient.close() }.onLeft { err ->
                     dispatcharrProviderLogger.debug("Failed to close Dispatcharr HTTP client: {}", err.message)
                 }

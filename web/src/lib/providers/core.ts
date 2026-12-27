@@ -67,7 +67,11 @@ const VOD_AND_LIVE_MEDIA_TYPES: ReadonlyArray<SupportedMediaType> = [
 ];
 
 const MUSIC_MEDIA_TYPES: ReadonlyArray<SupportedMediaType> = ['artist', 'album', 'track'];
-const LIVE_TV_MEDIA_TYPES: ReadonlyArray<SupportedMediaType> = ['live_tv'];
+const LIVE_TV_AND_VOD_MEDIA_TYPES: ReadonlyArray<SupportedMediaType> = [
+	'live_tv',
+	'movie',
+	'episode'
+];
 
 /** Full-featured capability baseline matching backend `MediaServerCapabilities.FULL`. */
 export const FULL_CAPABILITIES: Readonly<MediaServerCapabilitiesDto> = /* @__PURE__ */ Object.freeze({
@@ -218,13 +222,13 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				supportsLibraryAccess: false,
 				supportsUserRoster: true,
 				supportsTermination: true,
-				supportsRealtime: false,
+				supportsRealtime: true,
 				supportsDeepLinks: false,
 				supportsMediaChildren: false,
 				supportsMediaDetails: false,
 				supportsPlaybackProgress: false,
 				supportsUserIdentity: true,
-				supportedMediaTypes: [...LIVE_TV_MEDIA_TYPES],
+				supportedMediaTypes: [...LIVE_TV_AND_VOD_MEDIA_TYPES],
 				historyExportMode: 'NONE'
 			}
 		}

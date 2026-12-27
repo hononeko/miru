@@ -161,3 +161,95 @@ data class DispatcharrPaginatedUsersDto(
 data class DispatcharrStopClientRequestDto(
     @SerialName("client_id") val clientId: String,
 )
+
+@Serializable
+data class DispatcharrStopSessionRequestDto(
+    @SerialName("session_id") val sessionId: String,
+)
+
+@Serializable
+data class DispatcharrCombinedStatsResponseDto(
+    val live: DispatcharrProxyStatusResponseDto? = null,
+    val vod: DispatcharrVodStatsResponseDto? = null,
+    val catchup: DispatcharrTimeshiftStatsResponseDto? = null,
+    val timestamp: JsonPrimitive? = null,
+)
+
+@Serializable
+data class DispatcharrVodStatsResponseDto(
+    @SerialName("vod_connections") val vodConnections: List<DispatcharrVodContentGroupDto> = emptyList(),
+    @SerialName("total_connections") val totalConnections: Int? = null,
+)
+
+@Serializable
+data class DispatcharrVodContentGroupDto(
+    @SerialName("content_type") val contentType: String? = null,
+    @SerialName("content_uuid") val contentUuid: String? = null,
+    @SerialName("content_name") val contentName: String? = null,
+    @SerialName("content_metadata") val contentMetadata: DispatcharrVodMetadataDto? = null,
+    @SerialName("connection_count") val connectionCount: Int? = null,
+    val connections: List<DispatcharrVodConnectionDto> = emptyList(),
+)
+
+@Serializable
+data class DispatcharrVodConnectionDto(
+    @SerialName("content_type") val contentType: String? = null,
+    @SerialName("content_uuid") val contentUuid: String? = null,
+    @SerialName("content_name") val contentName: String? = null,
+    @SerialName("content_metadata") val contentMetadata: DispatcharrVodMetadataDto? = null,
+    @SerialName("client_id") val clientId: String = "",
+    @SerialName("client_ip") val clientIp: String? = null,
+    @SerialName("user_id") val userId: JsonPrimitive? = null,
+    @SerialName("user_agent") val userAgent: String? = null,
+    @SerialName("connected_at") val connectedAt: JsonPrimitive? = null,
+    @SerialName("position_seconds") val positionSeconds: JsonPrimitive? = null,
+    @SerialName("bytes_sent") val bytesSent: JsonPrimitive? = null,
+    val duration: JsonPrimitive? = null,
+)
+
+@Serializable
+data class DispatcharrVodMetadataDto(
+    val year: JsonPrimitive? = null,
+    @SerialName("series_year") val seriesYear: JsonPrimitive? = null,
+    @SerialName("duration_secs") val durationSecs: JsonPrimitive? = null,
+    @SerialName("series_name") val seriesName: String? = null,
+    @SerialName("episode_name") val episodeName: String? = null,
+    @SerialName("season_number") val seasonNumber: JsonPrimitive? = null,
+    @SerialName("episode_number") val episodeNumber: JsonPrimitive? = null,
+    @SerialName("tmdb_id") val tmdbId: JsonPrimitive? = null,
+    @SerialName("imdb_id") val imdbId: String? = null,
+)
+
+@Serializable
+data class DispatcharrTimeshiftStatsResponseDto(
+    @SerialName("timeshift_sessions") val timeshiftSessions: List<DispatcharrTimeshiftSessionDto> = emptyList(),
+    @SerialName("total_connections") val totalConnections: Int? = null,
+)
+
+@Serializable
+data class DispatcharrTimeshiftSessionDto(
+    @SerialName("session_id") val sessionId: String = "",
+    @SerialName("channel_id") val channelId: JsonPrimitive? = null,
+    @SerialName("channel_uuid") val channelUuid: String? = null,
+    @SerialName("channel_name") val channelName: String? = null,
+    @SerialName("logo_id") val logoId: Int? = null,
+    val paused: Boolean = false,
+    val resolution: String? = null,
+    @SerialName("video_codec") val videoCodec: String? = null,
+    @SerialName("audio_codec") val audioCodec: String? = null,
+    @SerialName("audio_channels") val audioChannels: JsonPrimitive? = null,
+    @SerialName("stream_type") val streamType: String? = null,
+    val connections: List<DispatcharrTimeshiftConnectionDto> = emptyList(),
+)
+
+@Serializable
+data class DispatcharrTimeshiftConnectionDto(
+    @SerialName("client_id") val clientId: String = "",
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("ip_address") val ipAddress: String? = null,
+    @SerialName("user_agent") val userAgent: String? = null,
+    @SerialName("user_id") val userId: JsonPrimitive? = null,
+    val username: String? = null,
+    @SerialName("connected_at") val connectedAt: JsonPrimitive? = null,
+    @SerialName("avg_bitrate_kbps") val avgBitrateKbps: JsonPrimitive? = null,
+)

@@ -495,7 +495,7 @@ object MediaServerProviderCatalog {
                     supportsLibraryAccess = false,
                     supportsUserRoster = true,
                     supportsTermination = true,
-                    supportsRealtime = false,
+                    supportsRealtime = true,
                     supportsDeepLinks = false,
                     supportsMediaChildren = false,
                     supportsMediaDetails = false,
@@ -503,7 +503,7 @@ object MediaServerProviderCatalog {
                     supportsUserIdentity = true,
                     serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.NONE,
-                    supportedMediaTypes = MediaServerCapabilities.LIVE_TV_MEDIA_TYPES,
+                    supportedMediaTypes = MediaServerCapabilities.LIVE_TV_MEDIA_TYPES + MediaType.MOVIE + MediaType.EPISODE,
                 ),
             relativeAvatarPathPatterns = listOf(DISPATCHARR_LOGO_PATH_REGEX),
         )

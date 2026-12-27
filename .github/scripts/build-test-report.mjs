@@ -89,10 +89,18 @@ function extractCoverageCounter(counter) {
 	};
 }
 
-function extractBaseline(raw) {
+function baselineLabelOf(previous) {
+	if (!previous || typeof previous !== 'object') return '';
+	return previous.releaseTag || previous.shortCommit || '';
+}
+
+function extractBaseline(raw, releaseTagOverride = '') {
 	if (!raw || typeof raw !== 'object' || !raw.totals || typeof raw.totals !== 'object') {
 		return null;
 	}
+	const releaseTag =
+		(typeof releaseTagOverride === 'string' && releaseTagOverride.trim()) ||
+		(typeof raw.releaseTag === 'string' ? raw.releaseTag.trim() : '');
 	const commit = typeof raw.commit === 'string' ? raw.commit : '';
 	const shortCommit =
 		typeof raw.shortCommit === 'string' && raw.shortCommit ? raw.shortCommit : commit ? commit.slice(0, 7) : '';
@@ -141,6 +149,7 @@ function extractBaseline(raw) {
 		: [];
 
 	return {
+		...(releaseTag ? { releaseTag } : {}),
 		commit,
 		shortCommit,
 		generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : '',
@@ -158,8 +167,27 @@ function extractBaseline(raw) {
 	};
 }
 
-export function resolveBaseline(previousData, currentCommit = '') {
+export function resolveBaseline(previousData, currentCommit = '', options = {}) {
 	if (!previousData || typeof previousData !== 'object') return null;
+	const baselineTag = typeof options.baselineTag === 'string' ? options.baselineTag.trim() : '';
+
+	if (baselineTag) {
+		if (
+			previousData.previous &&
+			typeof previousData.previous === 'object' &&
+			previousData.previous.releaseTag === baselineTag
+		) {
+			if (!currentCommit || !previousData.previous.commit || previousData.previous.commit !== currentCommit) {
+				return extractBaseline(previousData.previous, baselineTag);
+			}
+			return null;
+		}
+		if (currentCommit && previousData.commit && previousData.commit === currentCommit) {
+			return null;
+		}
+		return extractBaseline(previousData, baselineTag);
+	}
+
 	if (currentCommit && previousData.commit && previousData.commit === currentCommit) {
 		if (previousData.previous && typeof previousData.previous === 'object') {
 			if (!previousData.previous.commit || previousData.previous.commit !== currentCommit) {
@@ -634,14 +662,14 @@ export function buildBadges(summary) {
 export function renderMarkdownSummary(summary, pagesUrl) {
 	const lines = [];
 	const deltas = summary.deltas;
-	const prevShort = summary.previous?.shortCommit;
+	const baselineLabel = baselineLabelOf(summary.previous);
 	lines.push('### Published Quality & Test Report');
 	lines.push('');
 	if (pagesUrl) {
 		lines.push(`- **Report:** ${pagesUrl}`);
 	}
 	if (summary.shortCommit) {
-		const vsLabel = prevShort ? ` (vs \`${prevShort}\`)` : '';
+		const vsLabel = baselineLabel ? ` (vs \`${baselineLabel}\`)` : '';
 		lines.push(`- **Commit:** \`${summary.shortCommit}\`${vsLabel}`);
 	}
 	lines.push('');
@@ -737,7 +765,7 @@ function renderDeltaHtml(delta, { kind = 'int', polarity = 'positive-good', base
 		tone = delta < 0 ? 'delta-pos' : 'delta-neg';
 	}
 	const rawDelta = text.slice(1, -1);
-	const titleText = baselineLabel ? `${rawDelta} vs ${baselineLabel}` : `${rawDelta} vs previous build`;
+	const titleText = baselineLabel ? `${rawDelta} vs ${baselineLabel}` : `${rawDelta} vs previous release`;
 	return ` <span class="delta ${tone}" title="${escapeHtml(titleText)}">${escapeHtml(text)}</span>`;
 }
 
@@ -746,15 +774,25 @@ export function renderHtml(summary, assets = {}) {
 	const repoUrl = `https://github.com/${repo}`;
 	const commitUrl = summary.commit ? `${repoUrl}/commit/${summary.commit}` : repoUrl;
 	const deltas = summary.deltas;
+	const prevReleaseTag = summary.previous?.releaseTag || '';
 	const prevCommit = summary.previous?.commit;
 	const prevShortCommit = summary.previous?.shortCommit || '';
-	const prevCommitUrl = prevCommit ? `${repoUrl}/commit/${prevCommit}` : null;
-	const prevCommitHtml = prevShortCommit
-		? prevCommitUrl
-			? ` <span class="meta-vs">(vs <a href="${escapeHtml(prevCommitUrl)}">${escapeHtml(prevShortCommit)}</a>)</span>`
-			: ` <span class="meta-vs">(vs ${escapeHtml(prevShortCommit)})</span>`
+	const baselineLabel = baselineLabelOf(summary.previous);
+	const baselineUrl = prevReleaseTag
+		? `${repoUrl}/releases/tag/${encodeURIComponent(prevReleaseTag)}`
+		: prevCommit
+			? `${repoUrl}/commit/${prevCommit}`
+			: null;
+	const baselineTitle =
+		prevReleaseTag && prevShortCommit
+			? ` title="Release ${escapeHtml(prevReleaseTag)} (${escapeHtml(prevShortCommit)})"`
+			: '';
+	const prevBaselineHtml = baselineLabel
+		? baselineUrl
+			? ` <span class="meta-vs">(vs <a href="${escapeHtml(baselineUrl)}"${baselineTitle}>${escapeHtml(baselineLabel)}</a>)</span>`
+			: ` <span class="meta-vs">(vs ${escapeHtml(baselineLabel)})</span>`
 		: '';
-	const deltaHtml = (delta, opts) => renderDeltaHtml(delta, { baselineLabel: prevShortCommit, ...opts });
+	const deltaHtml = (delta, opts) => renderDeltaHtml(delta, { baselineLabel, ...opts });
 	const koverLink = summary.coverage?.reportPath ? `./${summary.coverage.reportPath}` : null;
 	const e2eSuite = summary.suites.find((s) => s.id === 'e2e');
 	const playwrightLink = e2eSuite?.reportPath ? `./${e2eSuite.reportPath}` : null;
@@ -2055,7 +2093,7 @@ export function renderHtml(summary, assets = {}) {
 					<h1>Main Branch Quality &amp; Test Report</h1>
 					<div class="meta-row">
 						<span class="status-pill ${statusClass}">${statusIcon}<span>${escapeHtml(statusBadge)}</span></span>
-						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a>${prevCommitHtml}</span>` : ''}
+						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a>${prevBaselineHtml}</span>` : ''}
 						${summary.runUrl ? `<span>workflow <a href="${escapeHtml(summary.runUrl)}">Main Validation</a></span>` : ''}
 						<time datetime="${escapeHtml(summary.generatedAt)}">${escapeHtml(formattedTime)}</time>
 					</div>
@@ -2349,7 +2387,9 @@ export function buildReport(options) {
 	if (options.previousSummary && fs.existsSync(options.previousSummary)) {
 		try {
 			const rawPrevious = JSON.parse(fs.readFileSync(options.previousSummary, 'utf8'));
-			previous = resolveBaseline(rawPrevious, commit);
+			previous = resolveBaseline(rawPrevious, commit, {
+				baselineTag: options.baselineTag ?? ''
+			});
 		} catch {
 			previous = null;
 		}
@@ -2454,6 +2494,10 @@ function parseArgs(argv) {
 				opts.previousSummary = next;
 				i += 1;
 				break;
+			case '--baseline-tag':
+				opts.baselineTag = next;
+				i += 1;
+				break;
 			case '--out-dir':
 				opts.outDir = next;
 				i += 1;
@@ -2493,11 +2537,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
 	const { summary } = buildReport(options);
 	const testDelta = formatDeltaInt(summary.deltas?.totals?.passed);
 	const covDelta = formatDeltaPercent(summary.deltas?.coverage?.line?.percent);
+	const baselineLabel = baselineLabelOf(summary.previous);
 	console.log(
 		`Generated quality report: ${summary.totals.passed}/${summary.totals.tests} tests${testDelta ? ` ${testDelta}` : ''} across ${summary.suites.length} suites` +
 			(summary.coverage
 				? `, ${summary.coverage.line.percent.toFixed(1)}%${covDelta ? ` ${covDelta}` : ''} line coverage`
 				: '') +
-			(summary.previous?.shortCommit ? ` (vs ${summary.previous.shortCommit})` : '')
+			(baselineLabel ? ` (vs ${baselineLabel})` : '')
 	);
 }

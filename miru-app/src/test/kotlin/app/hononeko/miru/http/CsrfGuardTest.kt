@@ -154,6 +154,20 @@ class CsrfGuardTest :
                             header(HttpHeaders.Referrer, "https://evil.example.com/attack.html")
                         }.status shouldBe HttpStatusCode.Forbidden
 
+                    // 5b. Double-slash, dot-segment, and percent-encoded /api prefixes cannot bypass CSRF
+                    for (bypassUrl in listOf(
+                        "http://localhost//api/v1/auth/logout",
+                        "/%61pi/v1/auth/logout",
+                        "/ignored/../api/v1/auth/logout",
+                    )) {
+                        client
+                            .post(bypassUrl) {
+                                cookie(SESSION_COOKIE_NAME, sessionCookie)
+                                header("Sec-Fetch-Site", "cross-site")
+                                header(HttpHeaders.Origin, "https://evil.example.com")
+                            }.status shouldBe HttpStatusCode.Forbidden
+                    }
+
                     // 6. Session is still completely valid after all blocked CSRF attempts
                     client.get("/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, sessionCookie) }.status shouldBe
                         HttpStatusCode.OK

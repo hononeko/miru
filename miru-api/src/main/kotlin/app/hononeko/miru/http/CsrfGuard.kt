@@ -3,8 +3,10 @@ package app.hononeko.miru.http
 import app.hononeko.miru.config.CorsOrigin
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
+import arrow.core.getOrElse
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.decodeURLPart
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createApplicationPlugin
@@ -43,8 +45,8 @@ fun Application.installCsrfGuard(
 
 internal fun shouldEnforceCsrf(call: ApplicationCall): Boolean {
     if (call.request.httpMethod in SAFE_HTTP_METHODS) return false
-    val path = call.request.path()
-    if (!path.startsWith("/api/") && path != "/api") return false
+    val firstSegment = canonicalizeCsrfPathSegments(call.request.path()).firstOrNull()
+    if (firstSegment != "api") return false
     if (!call.request.headers["X-Api-Key"].isNullOrBlank()) return false
     val authHeader = call.request.headers[HttpHeaders.Authorization]?.trim()
     if (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) && authHeader.length > "Bearer ".length) {
@@ -171,6 +173,20 @@ internal fun extractRightmostForwardedParam(
                 ?.trim('"')
                 ?.takeIf { it.isNotEmpty() }
         }?.lastOrNull()
+}
+
+private fun canonicalizeCsrfPathSegments(rawPath: String): List<String> {
+    val resolved = ArrayList<String>()
+    for (rawSegment in rawPath.trim().split('/')) {
+        if (rawSegment.isEmpty()) continue
+        val decoded = Either.catch { rawSegment.decodeURLPart() }.getOrElse { rawSegment }
+        when (decoded) {
+            "", "." -> Unit
+            ".." -> if (resolved.isNotEmpty()) resolved.removeAt(resolved.lastIndex)
+            else -> resolved += decoded
+        }
+    }
+    return resolved
 }
 
 private fun extractOriginFromUrl(rawUrl: String): CorsOrigin? {

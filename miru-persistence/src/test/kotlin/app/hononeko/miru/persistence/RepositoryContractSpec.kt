@@ -1,14 +1,26 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.persistence.rollup.RebuildChunkOutcome
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
 import app.hononeko.miru.persistence.rollup.StatsQueryScope
@@ -161,8 +173,11 @@ import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import app.hononeko.miru.session.StopReason
 import arrow.core.right
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.atomic.AtomicInteger
@@ -276,6 +291,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     libraryGrowthTests(ctx)
     librarySnapshotCompactionTests(ctx)
     libraryGrandparentTests(ctx)
+    libraryBootstrapAndTimelineTests(ctx)
     libraryMediaAvailabilityTests(ctx)
     mediaPlayTests(ctx)
     watchTimePlayTests(ctx)
@@ -3768,6 +3784,165 @@ private fun FunSpecRootScope.libraryGrandparentTests(ctxProvider: () -> Contract
 
             ctx.library.upsertMediaItems(listOf(cachedItem("202", "episode", "2", "Severance", "200"))).shouldBeRight()
             ctx.library.lacksGrandparentKeys("srv-1").shouldBeRight() shouldBe false
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.libraryBootstrapAndTimelineTests(ctxProvider: () -> ContractContext) {
+    context("LibraryCatalogRepository initial bootstrap and unscoped timeline sync") {
+        test("findUnsnapshottedNonEmptySectionKeys filters empty, excluded, snapshotted, and other-server sections") {
+            val ctx = ctxProvider()
+            val exclusions = ExposedLibraryExclusionRepository(ctx.handle)
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+
+            ctx.library.findUnsnapshottedNonEmptySectionKeys("   ").shouldBeRight().shouldBeEmpty()
+            ctx.library.findUnsnapshottedNonEmptySectionKeys("srv-1").shouldBeRight().shouldBeEmpty()
+
+            ctx.library.upsertSection(LibrarySectionRecord("srv-1", "empty", "Empty", "movie", 0, 0, 0, 0L, 0L, 1L, 1L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-1", "movies", "Movies", "movie", 5, 0, 5, 0L, 0L, 1L, 1L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-1", "shows", "Shows", "show", 0, 2, 0, 0L, 0L, 1L, 1L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-1", "music", "Music", "artist", 0, 0, 10, 0L, 0L, 1L, 1L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-1", "excl", "Excluded", "movie", 3, 0, 3, 0L, 0L, 1L, 1L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-2", "other", "Other", "movie", 9, 0, 9, 0L, 0L, 1L, 1L)).shouldBeRight()
+            exclusions.replaceForServer("srv-1", setOf("excl"), 1_000L).shouldBeRight()
+
+            ctx.library.findUnsnapshottedNonEmptySectionKeys("srv-1").shouldBeRight() shouldContainExactlyInAnyOrder
+                listOf("movies", "shows", "music")
+            ctx.library.findUnsnapshottedNonEmptySectionKeys("srv-2").shouldBeRight() shouldContainExactlyInAnyOrder listOf("other")
+
+            // Snapshotting "movies" removes it from unsnapshotted keys (restart idempotency)
+            ctx.library
+                .insertSnapshot(LibrarySnapshotRecord("snap-m1", "srv-1", "movies", 2_000L, 5, 0, 5, 1_000L, 500L))
+                .shouldBeRight()
+            ctx.library.findUnsnapshottedNonEmptySectionKeys("srv-1").shouldBeRight() shouldContainExactlyInAnyOrder
+                listOf("shows", "music")
+        }
+
+        test("LibraryStatsCollector initial bootstrap, restart idempotency, exclusions, and unscoped timeline sync work across dialects") {
+            val ctx = ctxProvider()
+            val exclusions = ExposedLibraryExclusionRepository(ctx.handle)
+            ctx.servers.upsert(sampleServer(id = "srv-boot", machineId = "mach-boot")).shouldBeRight()
+            exclusions.replaceForServer("srv-boot", setOf("3"), 500L).shouldBeRight()
+
+            var nowMs = 1_700_000_000_000L
+            val itemsFetched = mutableListOf<String>()
+            val recentFetched = mutableListOf<String>()
+            var movies =
+                listOf(
+                    LibraryItemInfo(
+                        ratingKey = "m-1",
+                        sectionKey = "1",
+                        mediaType = MediaType.MOVIE,
+                        title = "Movie 1",
+                        durationMs = 1_000L,
+                        fileSizeBytes = 10_000L,
+                        addedAtEpochSeconds = 1_699_990_000L,
+                    ),
+                )
+            var sections =
+                listOf(
+                    LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                    LibrarySectionInfo("3", "Excluded", LibrarySectionType.MOVIE),
+                )
+            val adapter =
+                object : MediaServerAdapter, LibraryCatalogCapability {
+                    override val serverType: String = "plex"
+                    override val declaredCapabilities: MediaServerCapabilities = MediaServerCapabilities.FULL
+                    override suspend fun checkHealth(): arrow.core.Either<MiruError, ServerIdentity> = error("unused")
+                    override suspend fun fetchActiveSessions(): arrow.core.Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                    override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): arrow.core.Either<MiruError, ArtworkData> =
+                        error("unused")
+                    override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                    override suspend fun fetchLibrarySections() = sections.right()
+                    override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) =
+                        when (sectionKey) {
+                            "1" -> movies.size.right()
+                            "2" -> 1.right()
+                            else -> error("Excluded section $sectionKey must not be queried")
+                        }
+                    override suspend fun fetchLibraryItems(sectionKey: String, start: Int, size: Int, itemType: LibraryItemType?) =
+                        run {
+                            itemsFetched += sectionKey
+                            val list =
+                                if (sectionKey == "1") {
+                                    movies
+                                } else {
+                                    listOf(
+                                        LibraryItemInfo(
+                                            ratingKey = "a-1",
+                                            sectionKey = "2",
+                                            mediaType = MediaType.MOVIE,
+                                            title = "Anime 1",
+                                            durationMs = 2_000L,
+                                            fileSizeBytes = 20_000L,
+                                            addedAtEpochSeconds = 1_699_995_000L,
+                                        ),
+                                    )
+                                }
+                            LibraryItemsPage(totalSize = list.size, offset = start, items = list.drop(start).take(size)).right()
+                        }
+                    override suspend fun fetchRecentLibraryItems(sectionKey: String, start: Int, size: Int, itemType: LibraryItemType?) =
+                        run {
+                            recentFetched += sectionKey
+                            val sorted = movies.sortedByDescending { it.addedAtEpochSeconds ?: 0L }
+                            LibraryItemsPage(totalSize = sorted.size, offset = start, items = sorted.drop(start).take(size)).right()
+                        }
+                }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val collector =
+                    LibraryStatsCollector(
+                        adapter = adapter,
+                        serverIdProvider = { "srv-boot".right() },
+                        libraryRepository = ctx.library,
+                        scope = scope,
+                        clock = { nowMs },
+                        enablePeriodicLoop = false,
+                        excludedSectionsProvider = { sid -> exclusions.findByServer(sid).getOrNull().orEmpty() },
+                    )
+
+                // Initial bootstrap deep scans non-excluded non-empty section "1" and skips excluded "3"
+                val initial = collector.syncInitial().shouldBeRight()
+                initial.mode shouldBe LibrarySyncMode.DEEP
+                initial.syncedSections shouldBe 1
+                itemsFetched shouldContainExactly listOf("1")
+                ctx.library.findSection("srv-boot", "1").shouldBeRight().shouldNotBeNull().totalSizeBytes shouldBe 10_000L
+                ctx.library.findSection("srv-boot", "3").shouldBeRight().shouldBeNull()
+
+                // Restart stays fast-only
+                itemsFetched.clear()
+                val restart = collector.syncInitial().shouldBeRight()
+                restart.mode shouldBe LibrarySyncMode.FAST
+                itemsFetched.shouldBeEmpty()
+
+                // Unscoped timeline sync incrementally refreshes "1" and deep-falls back on new unsnapshotted "2"
+                nowMs += 600_000L
+                movies =
+                    movies +
+                    LibraryItemInfo(
+                        ratingKey = "m-2",
+                        sectionKey = "1",
+                        mediaType = MediaType.MOVIE,
+                        title = "Movie 2",
+                        durationMs = 1_500L,
+                        fileSizeBytes = 15_000L,
+                        addedAtEpochSeconds = nowMs / 1_000L,
+                    )
+                sections = sections + LibrarySectionInfo("2", "Anime", LibrarySectionType.MOVIE)
+
+                val timeline = collector.syncTimelineIncremental(sectionKeyFilter = null).shouldBeRight()
+                timeline.mode shouldBe LibrarySyncMode.DEEP
+                timeline.syncedSections shouldBe 2
+                recentFetched shouldContainExactly listOf("1")
+                itemsFetched shouldContainExactly listOf("2")
+                ctx.library.findSection("srv-boot", "1").shouldBeRight().shouldNotBeNull().totalSizeBytes shouldBe 25_000L
+                ctx.library.findSection("srv-boot", "2").shouldBeRight().shouldNotBeNull().totalSizeBytes shouldBe 20_000L
+                ctx.library.findSection("srv-boot", "3").shouldBeRight().shouldBeNull()
+            } finally {
+                scope.cancel()
+            }
         }
     }
 }

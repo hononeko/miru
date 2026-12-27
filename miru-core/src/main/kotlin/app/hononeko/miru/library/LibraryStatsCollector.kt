@@ -17,7 +17,6 @@ import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
-import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
@@ -146,12 +145,6 @@ class LibraryStatsCollector(
         require(snapshotRetentionDays > 0) { "snapshotRetentionDays must be positive" }
         require(compactionInterval.isPositive()) { "compactionInterval must be positive" }
     }
-
-    private data class SectionCounts(
-        val itemCount: Int,
-        val childCount: Int,
-        val leafCount: Int,
-    )
 
     private data class DeepSectionOutcome(
         val itemsSynced: Int,
@@ -302,7 +295,7 @@ class LibraryStatsCollector(
         return outcome
     }
 
-    suspend fun syncTimelineIncremental(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
+    suspend fun syncTimelineIncremental(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
         catalogSyncMutex.withLock {
             withBackgroundWritePriority {
                 syncTimelineIncrementalLocked(sectionKeyFilter)
@@ -317,51 +310,109 @@ class LibraryStatsCollector(
         }
 
     /**
-     * Counts all sections. Items that were cached before Miru kept the show or artist they belong to are also scanned
-     * again, which is the case once after an upgrade.
+     * Persists initial section counts immediately, then runs a one-time deep scan for:
+     * - legacy upgrade backfills (cached episodes/tracks missing grandparent keys or episode indices), or
+     * - non-excluded, non-empty sections that have never had a snapshot yet (new server/section bootstrap).
+     *
+     * Subsequent restarts of already-snapshotted servers remain fast-only.
      */
     suspend fun syncInitial(): Either<MiruError, LibrarySyncSummary> {
         var resolvedServerId: String? = null
-        var shouldNotifySynced = false
-        val outcome: Either<MiruError, LibrarySyncSummary> =
+        var fastSyncedNonEmptyKeys = emptySet<String>()
+        var shouldNotifyFastSynced = false
+        val fastOutcome: Either<MiruError, LibrarySyncSummary> =
             catalogSyncMutex.withLock {
                 if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
                 }
                 withBackgroundWritePriority {
+                    syncFastCountsLocked(
+                        sectionKeyFilter = null,
+                        onServerIdResolved = { resolvedServerId = it },
+                        onNonEmptySectionsSynced = { fastSyncedNonEmptyKeys = it },
+                        deferSuccessNotification = { shouldNotifyFastSynced = true },
+                    )
+                }
+            }
+        val counted =
+            fastOutcome.fold(
+                ifLeft = { return fastOutcome },
+                ifRight = { it },
+            )
+        val serverId = resolvedServerId
+        if (serverId != null) {
+            syncLibraryAccessBestEffort(serverId)
+        }
+        if (shouldNotifyFastSynced) {
+            onLibrarySynced?.invoke()
+        }
+        if (serverId == null) {
+            return Either.Right(counted)
+        }
+        return runInitialDeepBootstrapIfNeeded(
+            serverId = serverId,
+            fastSyncedNonEmptyKeys = fastSyncedNonEmptyKeys,
+            fastSummary = counted,
+        )
+    }
+
+    private suspend fun runInitialDeepBootstrapIfNeeded(
+        serverId: String,
+        fastSyncedNonEmptyKeys: Set<String>,
+        fastSummary: LibrarySyncSummary,
+    ): Either<MiruError, LibrarySyncSummary> {
+        var shouldNotifyDeepSynced = false
+        val deepOutcome: Either<MiruError, LibrarySyncSummary> =
+            catalogSyncMutex.withLock {
+                if (adapter.libraryCatalog == null) {
+                    return@withLock Either.Right(fastSummary)
+                }
+                withBackgroundWritePriority {
                     either {
-                        val counted =
-                            syncFastCountsLocked(
-                                sectionKeyFilter = null,
-                                onServerIdResolved = { resolvedServerId = it },
-                                deferSuccessNotification = { shouldNotifySynced = true },
-                            ).bind()
-                        val serverId = serverIdProvider().bind()
-                        resolvedServerId = serverId
-                        val needsDeepBackfill =
+                        if (serverIdProvider().getOrNull() != serverId) {
+                            return@either fastSummary
+                        }
+                        val needsUpgradeBackfill =
                             libraryCatalogRepository.lacksGrandparentKeys(serverId).bind() ||
                                 (
                                     !adapter.capabilities.supportsMediaChildren &&
                                         libraryCatalogRepository.lacksEpisodeIndices(serverId).bind()
                                 )
-                        if (needsDeepBackfill) {
+                        if (needsUpgradeBackfill) {
                             syncDeepLocked(
                                 sectionKeyFilter = null,
-                                deferSuccessNotification = { shouldNotifySynced = true },
+                                deferSuccessNotification = { shouldNotifyDeepSynced = true },
                             ).bind()
+                        } else if (fastSyncedNonEmptyKeys.isNotEmpty()) {
+                            val unsnapshottedSections =
+                                libraryCatalogRepository
+                                    .findUnsnapshottedNonEmptySectionKeys(serverId)
+                                    .bind()
+                                    .intersect(fastSyncedNonEmptyKeys)
+                            if (unsnapshottedSections.isNotEmpty()) {
+                                logger.info(
+                                    "Starting initial background deep library scan for {} unsnapshotted section(s) {}",
+                                    unsnapshottedSections.size,
+                                    kv("serverId", serverId),
+                                )
+                                syncDeepLocked(
+                                    sectionKeyFilter = null,
+                                    sectionKeysFilter = unsnapshottedSections,
+                                    deferSuccessNotification = { shouldNotifyDeepSynced = true },
+                                ).bind()
+                            } else {
+                                fastSummary
+                            }
                         } else {
-                            counted
+                            fastSummary
                         }
                     }
                 }
             }
-        if (outcome.isRight()) {
-            resolvedServerId?.let { syncLibraryAccessBestEffort(it) }
-            if (shouldNotifySynced) {
-                onLibrarySynced?.invoke()
-            }
+        if (deepOutcome.isRight() && shouldNotifyDeepSynced) {
+            onLibrarySynced?.invoke()
         }
-        return outcome
+        return deepOutcome
     }
 
     suspend fun syncLibraryAccess(): Either<MiruError, Int> =
@@ -379,22 +430,7 @@ class LibraryStatsCollector(
             }
             val serverId = serverIdProvider().bind()
             val entries = catalog.fetchUserLibraryAccess().bind()
-            val nowMs = clock()
-            val records =
-                entries.mapNotNull { entry ->
-                    val externalUserId = entry.externalUserId.trim()
-                    if (externalUserId.isEmpty()) {
-                        null
-                    } else {
-                        UserLibraryAccessRecord(
-                            serverId = serverId,
-                            externalUserId = externalUserId,
-                            allLibraries = entry.allLibraries,
-                            sectionKeys = if (entry.allLibraries) emptySet() else entry.sectionKeys,
-                            updatedAtMs = nowMs,
-                        )
-                    }
-                }
+            val records = buildUserLibraryAccessRecords(serverId, entries, clock())
             libraryAccessRepository.replaceUserLibraryAccess(serverId, records).bind()
             onLibrarySynced?.invoke()
             records.size
@@ -413,22 +449,7 @@ class LibraryStatsCollector(
                         },
                         ifRight = { it },
                     )
-                val nowMs = clock()
-                val records =
-                    entries.mapNotNull { entry ->
-                        val externalUserId = entry.externalUserId.trim()
-                        if (externalUserId.isEmpty()) {
-                            null
-                        } else {
-                            UserLibraryAccessRecord(
-                                serverId = serverId,
-                                externalUserId = externalUserId,
-                                allLibraries = entry.allLibraries,
-                                sectionKeys = if (entry.allLibraries) emptySet() else entry.sectionKeys,
-                                updatedAtMs = nowMs,
-                            )
-                        }
-                    }
+                val records = buildUserLibraryAccessRecords(serverId, entries, clock())
                 withBackgroundWritePriority {
                     libraryAccessRepository.replaceUserLibraryAccess(serverId, records)
                 }.onLeft { error ->
@@ -446,6 +467,7 @@ class LibraryStatsCollector(
         sectionKeyFilter: String?,
         allowSkipDisabledSectionFilter: Boolean = false,
         onServerIdResolved: (String) -> Unit = {},
+        onNonEmptySectionsSynced: (Set<String>) -> Unit = {},
         deferSuccessNotification: (() -> Unit)? = null,
     ): Either<MiruError, LibrarySyncSummary> =
         either {
@@ -476,6 +498,7 @@ class LibraryStatsCollector(
             var syncedSections = 0
             var failedSections = 0
             var firstError: MiruError? = null
+            val nonEmptySyncedKeys = linkedSetOf<String>()
 
             for (section in targetSections) {
                 fetchSectionCounts(catalog, section).fold(
@@ -505,10 +528,14 @@ class LibraryStatsCollector(
                                 updatedAtMs = nowMs,
                             )
                         libraryCatalogRepository.upsertSection(record).bind()
+                        if (counts.isNonEmpty) {
+                            nonEmptySyncedKeys += section.sectionKey
+                        }
                         syncedSections += 1
                     },
                 )
             }
+            onNonEmptySectionsSynced(nonEmptySyncedKeys)
 
             val summary =
                 LibrarySyncSummary(
@@ -633,7 +660,7 @@ class LibraryStatsCollector(
             summary
         }
 
-    private suspend fun syncTimelineIncrementalLocked(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
+    private suspend fun syncTimelineIncrementalLocked(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
         either {
             val catalog =
                 adapter.libraryCatalog ?: return@either emptySyncSummary(LibrarySyncMode.FAST)
@@ -729,6 +756,9 @@ class LibraryStatsCollector(
             if (failure != null) {
                 if (syncedSections > 0) {
                     onLibrarySynced?.invoke()
+                    if (usedDeepFallback) {
+                        onDeepSyncCompleted?.invoke()
+                    }
                     _syncEvents.tryEmit(summary)
                 }
                 emitSyncFailed(serverId, mode, syncedSections, failedSections, failure, nowMs)
@@ -736,6 +766,9 @@ class LibraryStatsCollector(
             }
 
             onLibrarySynced?.invoke()
+            if (usedDeepFallback && syncedSections > 0) {
+                onDeepSyncCompleted?.invoke()
+            }
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
@@ -1123,36 +1156,6 @@ class LibraryStatsCollector(
             }
         }
 
-    private suspend fun fetchSectionCounts(
-        catalog: LibraryCatalogCapability,
-        section: LibrarySectionInfo,
-    ): Either<MiruError, SectionCounts> =
-        either {
-            when (section.type) {
-                LibrarySectionType.MOVIE,
-                LibrarySectionType.PHOTO,
-                LibrarySectionType.OTHER,
-                -> {
-                    val count = catalog.fetchLibraryCount(section.sectionKey).bind()
-                    SectionCounts(itemCount = count, childCount = 0, leafCount = count)
-                }
-
-                LibrarySectionType.SHOW -> {
-                    val shows = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
-                    val seasons = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SEASON).bind()
-                    val episodes = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.EPISODE).bind()
-                    SectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
-                }
-
-                LibrarySectionType.ARTIST -> {
-                    val artists = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ARTIST).bind()
-                    val albums = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ALBUM).bind()
-                    val tracks = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.TRACK).bind()
-                    SectionCounts(itemCount = artists, childCount = albums, leafCount = tracks)
-                }
-            }
-        }
-
     private suspend fun run() {
         supervisorScope {
             val dirtyEvents = Channel<Unit>(Channel.CONFLATED)
@@ -1249,7 +1252,11 @@ class LibraryStatsCollector(
                                 val failedSections = linkedSetOf<String>()
                                 var failedAll = false
                                 if (batch.allSections) {
-                                    if (!runSafeSync("timeline fast count sync") { syncFastCounts(sectionKeyFilter = null) }) {
+                                    if (
+                                        !runSafeSync("timeline incremental sync (all sections)") {
+                                            syncTimelineIncremental(sectionKeyFilter = null)
+                                        }
+                                    ) {
                                         failedAll = true
                                     }
                                 } else {
@@ -1407,35 +1414,7 @@ class LibraryStatsCollector(
         newlyAdded: List<LibraryItemInfo>,
         timestampMs: Long,
     ) {
-        if (newlyAdded.isEmpty()) return
-        val grouped =
-            newlyAdded.groupBy { item ->
-                val groupName = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: item.ratingKey
-                item.mediaType to groupName
-            }
-        for ((_, items) in grouped) {
-            val first = items.first()
-            val distinctParents = items.mapNotNull { it.parentTitle?.trim()?.takeIf(String::isNotEmpty) }.distinct()
-            val uniformParent = distinctParents.singleOrNull()
-            val itemTitles = items.map { it.title }.filter { it.isNotBlank() }.take(MAX_ADDED_ITEM_TITLES)
-            webhookEmitter.emit(
-                WebhookEvent.LibraryItemAdded(
-                    serverId = serverId,
-                    sectionKey = section.sectionKey,
-                    sectionTitle = section.title,
-                    mediaType = first.mediaType.name.lowercase(),
-                    ratingKey = first.ratingKey,
-                    title = first.title,
-                    grandparentTitle = first.grandparentTitle,
-                    parentTitle = uniformParent,
-                    year = first.year,
-                    videoResolution = first.videoResolution,
-                    addedCount = items.size,
-                    itemTitles = itemTitles.ifEmpty { listOf(first.title) },
-                    timestampMs = timestampMs,
-                ),
-            )
-        }
+        buildLibraryItemAddedEvents(serverId, section, newlyAdded, timestampMs).forEach(webhookEmitter::emit)
     }
 
     private fun emptySyncSummary(mode: LibrarySyncMode): LibrarySyncSummary =
@@ -1461,7 +1440,6 @@ class LibraryStatsCollector(
 
         private const val TIMELINE_LOOKBACK_OVERLAP_MS = 5L * 60L * 1_000L
         private const val MILLIS_PER_DAY = 86_400_000L
-        private const val MAX_ADDED_ITEM_TITLES = 25
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
         private const val BASE_TIMELINE_FAILURE_BACKOFF_MS = 30_000L

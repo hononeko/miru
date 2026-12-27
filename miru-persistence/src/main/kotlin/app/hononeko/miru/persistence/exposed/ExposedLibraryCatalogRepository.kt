@@ -23,6 +23,7 @@ import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
@@ -497,6 +498,35 @@ class ExposedLibraryCatalogRepository(
                     }.limit(1)
                     .none()
         }
+
+    override suspend fun findUnsnapshottedNonEmptySectionKeys(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        val normalizedServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("library_find_unsnapshotted_non_empty_sections") {
+            val hasItems =
+                (LibrarySectionsTable.itemCount greater 0) or
+                    (LibrarySectionsTable.childCount greater 0) or
+                    (LibrarySectionsTable.leafCount greater 0)
+            val noSnapshot =
+                notExists(
+                    LibrarySnapshotsTable
+                        .select(LibrarySnapshotsTable.id)
+                        .where {
+                            (LibrarySnapshotsTable.serverId eq LibrarySectionsTable.serverId) and
+                                (LibrarySnapshotsTable.sectionKey eq LibrarySectionsTable.sectionKey)
+                        },
+                )
+            LibrarySectionsTable
+                .select(LibrarySectionsTable.sectionKey)
+                .where {
+                    (LibrarySectionsTable.serverId eq normalizedServerId) and
+                        hasItems and
+                        librarySectionNotExcluded() and
+                        noSnapshot
+                }.mapTo(LinkedHashSet()) { it[LibrarySectionsTable.sectionKey] }
+        }
+    }
 
     override suspend fun countItemsNeedingMetadataEnrichment(
         serverId: String?,

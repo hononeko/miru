@@ -5,15 +5,22 @@ import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
+import app.hononeko.miru.webhook.WebhookEvent
+import arrow.core.Either
+import arrow.core.raise.either
 import org.slf4j.Logger
 
 private const val CACHE_MILLIS_PER_SECOND = 1_000L
+private const val MAX_ADDED_ITEM_TITLES = 25
 
 /**
  * Thread-safe bounded queue of dirty library sections awaiting incremental timeline sync.
@@ -462,4 +469,98 @@ internal fun buildIncrementalPageItems(
         uniquePageItems += enrichedItem to cacheRecord
     }
     return uniquePageItems
+}
+
+internal data class SectionCounts(
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+) {
+    val isNonEmpty: Boolean
+        get() = itemCount > 0 || childCount > 0 || leafCount > 0
+}
+
+internal suspend fun fetchSectionCounts(
+    catalog: LibraryCatalogCapability,
+    section: LibrarySectionInfo,
+): Either<MiruError, SectionCounts> =
+    either {
+        when (section.type) {
+            LibrarySectionType.MOVIE,
+            LibrarySectionType.PHOTO,
+            LibrarySectionType.OTHER,
+            -> {
+                val count = catalog.fetchLibraryCount(section.sectionKey).bind()
+                SectionCounts(itemCount = count, childCount = 0, leafCount = count)
+            }
+
+            LibrarySectionType.SHOW -> {
+                val shows = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
+                val seasons = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SEASON).bind()
+                val episodes = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.EPISODE).bind()
+                SectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
+            }
+
+            LibrarySectionType.ARTIST -> {
+                val artists = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ARTIST).bind()
+                val albums = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ALBUM).bind()
+                val tracks = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.TRACK).bind()
+                SectionCounts(itemCount = artists, childCount = albums, leafCount = tracks)
+            }
+        }
+    }
+
+internal fun buildUserLibraryAccessRecords(
+    serverId: String,
+    entries: List<MediaUserLibraryAccess>,
+    nowMs: Long,
+): List<UserLibraryAccessRecord> =
+    entries.mapNotNull { entry ->
+        val externalUserId = entry.externalUserId.trim()
+        if (externalUserId.isEmpty()) {
+            null
+        } else {
+            UserLibraryAccessRecord(
+                serverId = serverId,
+                externalUserId = externalUserId,
+                allLibraries = entry.allLibraries,
+                sectionKeys = if (entry.allLibraries) emptySet() else entry.sectionKeys,
+                updatedAtMs = nowMs,
+            )
+        }
+    }
+
+internal fun buildLibraryItemAddedEvents(
+    serverId: String,
+    section: LibrarySectionInfo,
+    newlyAdded: List<LibraryItemInfo>,
+    timestampMs: Long,
+): List<WebhookEvent.LibraryItemAdded> {
+    if (newlyAdded.isEmpty()) return emptyList()
+    val grouped =
+        newlyAdded.groupBy { item ->
+            val groupName = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: item.ratingKey
+            item.mediaType to groupName
+        }
+    return grouped.values.map { items ->
+        val first = items.first()
+        val distinctParents = items.mapNotNull { it.parentTitle?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        val uniformParent = distinctParents.singleOrNull()
+        val itemTitles = items.map { it.title }.filter { it.isNotBlank() }.take(MAX_ADDED_ITEM_TITLES)
+        WebhookEvent.LibraryItemAdded(
+            serverId = serverId,
+            sectionKey = section.sectionKey,
+            sectionTitle = section.title,
+            mediaType = first.mediaType.name.lowercase(),
+            ratingKey = first.ratingKey,
+            title = first.title,
+            grandparentTitle = first.grandparentTitle,
+            parentTitle = uniformParent,
+            year = first.year,
+            videoResolution = first.videoResolution,
+            addedCount = items.size,
+            itemTitles = itemTitles.ifEmpty { listOf(first.title) },
+            timestampMs = timestampMs,
+        )
+    }
 }

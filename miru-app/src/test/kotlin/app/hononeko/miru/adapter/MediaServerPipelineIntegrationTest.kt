@@ -20,6 +20,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.http.LibraryListResponse
 import app.hononeko.miru.http.MediaDetailsResponse
 import app.hononeko.miru.http.MediaServersResponse
@@ -225,9 +226,12 @@ private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionConte
     val jfRuntime = mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 
-    // Quiesce background startup bootstrap (syncInitial -> deep scan on unsnapshotted sections)
-    // before triggering the explicit deep sync so fail-fast Conflict protection does not race.
-    mediaServerRegistry.runtimes.forEach { it.libraryStatsCollector?.stop() }
+    // Quiesce background startup bootstrap (postReloadSyncJob + collector syncInitial -> deep scan
+    // on unsnapshotted sections) before triggering the explicit deep sync so fail-fast Conflict does not race.
+    mediaServerRegistry.runtimes.forEach {
+        (it as? ServerInstanceRuntime)?.awaitPostReloadSync()
+        it.libraryStatsCollector?.stop()
+    }
     env.coreRuntime.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
     mediaServerRegistry.runUserSyncAll().shouldBeRight()
 

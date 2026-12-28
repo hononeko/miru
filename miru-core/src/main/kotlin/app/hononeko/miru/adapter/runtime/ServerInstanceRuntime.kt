@@ -375,6 +375,11 @@ class ServerInstanceRuntime(
         onReloadLibrarySync = callback
     }
 
+    /** Suspends until any in-flight post-reload/startup sync job launched by this runtime finishes. */
+    suspend fun awaitPostReloadSync() {
+        synchronized(lifecycleLock) { postReloadSyncJob }?.join()
+    }
+
     override fun currentBaseUrl(): String? = activeBaseUrl
 
     override fun currentMachineId(): String? = activeMachineId

@@ -61,6 +61,9 @@ internal suspend fun executeHealthProbeOutsideLocks(
     var completed = false
     return try {
         val outcome = plan.context.adapter.checkHealth()
+        // Clear the singleflight slot BEFORE completing the deferred so woken followers that
+        // immediately retry never re-join this already-finished probe and read a stale failure.
+        inFlightHealthProbe.compareAndSet(plan.inFlight, null)
         plan.inFlight.deferred.complete(outcome)
         completed = true
         outcome

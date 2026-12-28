@@ -312,9 +312,10 @@ class MediaServerProviderPluginTest :
                 src.mutableReconnected.tryEmit(Unit)
                 withTimeout(2_000) { reconnectSeen.await() }
 
-                // Quiesce the background startup bootstrap (syncInitial -> deep scan on unsnapshotted
-                // sections) before invoking explicit sync helpers so fail-fast deep-sync Conflict
-                // protection does not race with startup initialization.
+                // Quiesce the background startup bootstrap (postReloadSyncJob -> syncInitial -> deep scan
+                // on unsnapshotted sections) before invoking explicit sync helpers so fail-fast deep-sync
+                // Conflict protection does not race with startup initialization.
+                runtime.awaitPostReloadSync()
                 collector.stop()
 
                 // Registry scheduled sync helpers and LibrarySyncTrigger operate over runtime-owned workers

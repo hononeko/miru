@@ -9,6 +9,8 @@ const val DEFAULT_MIN_INTERVAL_SPAN_MS = 60_000L
 private const val MIN_INTERVAL_OVERLAP_CAP_MS = 60_000L
 private const val MIN_INTERVAL_OVERLAP_RATIO = 0.25
 private const val INITIAL_BUCKET_CAPACITY = 4
+private const val SMALL_RUN_THRESHOLD = 32
+private const val INITIAL_RUN_SLOTS = 4
 
 /**
  * Canonical media identity key for Tier-2 semantic playback deduplication.
@@ -273,33 +275,64 @@ class SemanticDedupIndex(
         val mediaKey: SemanticMediaKey,
     )
 
+    private class SortedRun(
+        val starts: LongArray,
+        val stops: LongArray,
+        val count: Int,
+        val maxSpanMs: Long,
+    )
+
+    /**
+     * Hybrid play-window bucket achieving O(1) amortized appends on both ascending and descending
+     * streams (even under interleaved [checkAndRecord] calls) via dual monotonic primitive arrays,
+     * paired with Bentley-Saxe log-tiered sorted runs for arbitrary out-of-order inserts:
+     * - [ascStarts]/[ascStops]: non-decreasing `(startMs, stopMs)` sequence (ascending appends).
+     * - [descStarts]/[descStops]: non-increasing `(startMs, stopMs)` sequence (descending appends),
+     *   allocated lazily on the first reverse-chronological insert.
+     * - [smallStarts]/[smallStops] + [runs]: lazily allocated sorted buffer promoted into
+     *   power-of-two sorted runs (`O(log B)` amortized insert, `O(log^2 B)` worst-case lookup).
+     */
     private class WindowBucket {
-        private var starts = LongArray(INITIAL_BUCKET_CAPACITY)
-        private var stops = LongArray(INITIAL_BUCKET_CAPACITY)
-        private var count = 0
-        private var maxSpanMs = 0L
+        private var ascStarts = LongArray(INITIAL_BUCKET_CAPACITY)
+        private var ascStops = LongArray(INITIAL_BUCKET_CAPACITY)
+        private var ascCount = 0
+        private var ascMaxSpanMs = 0L
+
+        private var descStarts: LongArray? = null
+        private var descStops: LongArray? = null
+        private var descCount = 0
+        private var descMaxSpanMs = 0L
+
+        private var smallStarts: LongArray? = null
+        private var smallStops: LongArray? = null
+        private var smallCount = 0
+        private var smallMaxSpanMs = 0L
+        private var runs: Array<SortedRun?>? = null
 
         fun add(
             startMs: Long,
             stopMs: Long,
         ) {
-            if (count == starts.size) {
-                val newCap = starts.size * 2
-                starts = starts.copyOf(newCap)
-                stops = stops.copyOf(newCap)
-            }
-            val insertIdx = findInsertionIndex(startMs, stopMs)
-            if (insertIdx < count) {
-                System.arraycopy(starts, insertIdx, starts, insertIdx + 1, count - insertIdx)
-                System.arraycopy(stops, insertIdx, stops, insertIdx + 1, count - insertIdx)
-            }
-            starts[insertIdx] = startMs
-            stops[insertIdx] = stopMs
-            count++
             val span = stopMs - startMs
-            if (span > maxSpanMs) {
-                maxSpanMs = span
+            if (ascCount == 0 || comparePairs(startMs, stopMs, ascStarts[ascCount - 1], ascStops[ascCount - 1]) >= 0) {
+                appendAscending(startMs, stopMs, span)
+                return
             }
+            if (canAppendDescending(startMs, stopMs)) {
+                appendDescending(startMs, stopMs, span)
+                return
+            }
+            addOutOfOrder(startMs, stopMs, span)
+        }
+
+        private fun canAppendDescending(
+            startMs: Long,
+            stopMs: Long,
+        ): Boolean {
+            if (descCount == 0) return true
+            val dStarts = descStarts ?: return false
+            val dStops = descStops ?: return false
+            return comparePairs(startMs, stopMs, dStarts[descCount - 1], dStops[descCount - 1]) <= 0
         }
 
         fun hasMatch(
@@ -308,10 +341,209 @@ class SemanticDedupIndex(
             toleranceMs: Long,
             minIntervalSpanMs: Long,
         ): Boolean {
+            if (hasMatchAscending(ascStarts, ascStops, ascCount, ascMaxSpanMs, inStart, inStop, toleranceMs, minIntervalSpanMs)) {
+                return true
+            }
+            if (hasDescendingMatch(inStart, inStop, toleranceMs, minIntervalSpanMs)) {
+                return true
+            }
+            if (hasSmallMatch(inStart, inStop, toleranceMs, minIntervalSpanMs)) {
+                return true
+            }
+            val existingRuns = runs ?: return false
+            for (run in existingRuns) {
+                if (run != null &&
+                    hasMatchAscending(run.starts, run.stops, run.count, run.maxSpanMs, inStart, inStop, toleranceMs, minIntervalSpanMs)
+                ) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        private fun hasDescendingMatch(
+            inStart: Long,
+            inStop: Long,
+            toleranceMs: Long,
+            minIntervalSpanMs: Long,
+        ): Boolean {
+            val dStarts = descStarts ?: return false
+            val dStops = descStops ?: return false
+            if (descCount == 0) return false
+            return hasMatchDescending(dStarts, dStops, descCount, descMaxSpanMs, inStart, inStop, toleranceMs, minIntervalSpanMs)
+        }
+
+        private fun hasSmallMatch(
+            inStart: Long,
+            inStop: Long,
+            toleranceMs: Long,
+            minIntervalSpanMs: Long,
+        ): Boolean {
+            val sStarts = smallStarts ?: return false
+            val sStops = smallStops ?: return false
+            if (smallCount == 0) return false
+            return hasMatchAscending(sStarts, sStops, smallCount, smallMaxSpanMs, inStart, inStop, toleranceMs, minIntervalSpanMs)
+        }
+
+        private fun appendAscending(
+            startMs: Long,
+            stopMs: Long,
+            span: Long,
+        ) {
+            if (ascCount == ascStarts.size) {
+                val newCap = ascStarts.size * 2
+                ascStarts = ascStarts.copyOf(newCap)
+                ascStops = ascStops.copyOf(newCap)
+            }
+            ascStarts[ascCount] = startMs
+            ascStops[ascCount] = stopMs
+            ascCount++
+            if (span > ascMaxSpanMs) ascMaxSpanMs = span
+        }
+
+        private fun appendDescending(
+            startMs: Long,
+            stopMs: Long,
+            span: Long,
+        ) {
+            var dStarts = descStarts
+            var dStops = descStops
+            if (dStarts == null || dStops == null) {
+                dStarts = LongArray(INITIAL_BUCKET_CAPACITY)
+                dStops = LongArray(INITIAL_BUCKET_CAPACITY)
+                descStarts = dStarts
+                descStops = dStops
+            } else if (descCount == dStarts.size) {
+                val newCap = dStarts.size * 2
+                dStarts = dStarts.copyOf(newCap)
+                dStops = dStops.copyOf(newCap)
+                descStarts = dStarts
+                descStops = dStops
+            }
+            dStarts[descCount] = startMs
+            dStops[descCount] = stopMs
+            descCount++
+            if (span > descMaxSpanMs) descMaxSpanMs = span
+        }
+
+        private fun addOutOfOrder(
+            startMs: Long,
+            stopMs: Long,
+            span: Long,
+        ) {
+            var sStarts = smallStarts
+            var sStops = smallStops
+            if (sStarts == null || sStops == null) {
+                sStarts = LongArray(SMALL_RUN_THRESHOLD)
+                sStops = LongArray(SMALL_RUN_THRESHOLD)
+                smallStarts = sStarts
+                smallStops = sStops
+            }
+            val insertIdx = findInsertionIndex(sStarts, sStops, smallCount, startMs, stopMs)
+            if (insertIdx < smallCount) {
+                System.arraycopy(sStarts, insertIdx, sStarts, insertIdx + 1, smallCount - insertIdx)
+                System.arraycopy(sStops, insertIdx, sStops, insertIdx + 1, smallCount - insertIdx)
+            }
+            sStarts[insertIdx] = startMs
+            sStops[insertIdx] = stopMs
+            smallCount++
+            if (span > smallMaxSpanMs) smallMaxSpanMs = span
+            if (smallCount == SMALL_RUN_THRESHOLD) {
+                promoteSmallRun(sStarts, sStops)
+            }
+        }
+
+        private fun promoteSmallRun(
+            sStarts: LongArray,
+            sStops: LongArray,
+        ) {
+            var carry =
+                SortedRun(
+                    starts = sStarts.copyOf(smallCount),
+                    stops = sStops.copyOf(smallCount),
+                    count = smallCount,
+                    maxSpanMs = smallMaxSpanMs,
+                )
+            smallCount = 0
+            smallMaxSpanMs = 0L
+
+            var existingRuns = runs
+            if (existingRuns == null) {
+                existingRuns = arrayOfNulls(INITIAL_RUN_SLOTS)
+                existingRuns[0] = carry
+                runs = existingRuns
+                return
+            }
+            var level = 0
+            while (level < existingRuns.size) {
+                val occupant = existingRuns[level] ?: break
+                existingRuns[level] = null
+                carry = mergeSortedRuns(occupant, carry)
+                level++
+            }
+            if (level == existingRuns.size) {
+                val expanded = existingRuns.copyOf(level + 1)
+                expanded[level] = carry
+                runs = expanded
+            } else {
+                existingRuns[level] = carry
+            }
+        }
+
+        private fun mergeSortedRuns(
+            a: SortedRun,
+            b: SortedRun,
+        ): SortedRun {
+            val total = a.count + b.count
+            val mergedStarts = LongArray(total)
+            val mergedStops = LongArray(total)
+            var i = 0
+            var j = 0
+            var k = 0
+            while (i < a.count && j < b.count) {
+                if (comparePairs(a.starts[i], a.stops[i], b.starts[j], b.stops[j]) <= 0) {
+                    mergedStarts[k] = a.starts[i]
+                    mergedStops[k] = a.stops[i]
+                    i++
+                } else {
+                    mergedStarts[k] = b.starts[j]
+                    mergedStops[k] = b.stops[j]
+                    j++
+                }
+                k++
+            }
+            if (i < a.count) {
+                val remaining = a.count - i
+                System.arraycopy(a.starts, i, mergedStarts, k, remaining)
+                System.arraycopy(a.stops, i, mergedStops, k, remaining)
+            } else if (j < b.count) {
+                val remaining = b.count - j
+                System.arraycopy(b.starts, j, mergedStarts, k, remaining)
+                System.arraycopy(b.stops, j, mergedStops, k, remaining)
+            }
+            return SortedRun(
+                starts = mergedStarts,
+                stops = mergedStops,
+                count = total,
+                maxSpanMs = maxOf(a.maxSpanMs, b.maxSpanMs),
+            )
+        }
+
+        @Suppress("LongParameterList")
+        private fun hasMatchAscending(
+            starts: LongArray,
+            stops: LongArray,
+            count: Int,
+            maxSpanMs: Long,
+            inStart: Long,
+            inStop: Long,
+            toleranceMs: Long,
+            minIntervalSpanMs: Long,
+        ): Boolean {
             if (count == 0) return false
-            val minPossibleStart = (inStart - toleranceMs - maxSpanMs).coerceAtLeast(0L)
-            val maxPossibleStart = inStop + toleranceMs
-            var idx = lowerBoundStart(minPossibleStart)
+            val minPossibleStart = computeMinPossibleStart(inStart, toleranceMs, maxSpanMs)
+            val maxPossibleStart = computeMaxPossibleStart(inStop, toleranceMs)
+            var idx = lowerBoundStartAscending(starts, count, minPossibleStart)
             while (idx < count && starts[idx] <= maxPossibleStart) {
                 if (SemanticDeduplicator.isMatchRaw(
                         aStart = inStart,
@@ -329,7 +561,43 @@ class SemanticDedupIndex(
             return false
         }
 
-        private fun lowerBoundStart(targetStart: Long): Int {
+        @Suppress("LongParameterList")
+        private fun hasMatchDescending(
+            starts: LongArray,
+            stops: LongArray,
+            count: Int,
+            maxSpanMs: Long,
+            inStart: Long,
+            inStop: Long,
+            toleranceMs: Long,
+            minIntervalSpanMs: Long,
+        ): Boolean {
+            if (count == 0) return false
+            val minPossibleStart = computeMinPossibleStart(inStart, toleranceMs, maxSpanMs)
+            val maxPossibleStart = computeMaxPossibleStart(inStop, toleranceMs)
+            var idx = firstAtOrBelowStartDescending(starts, count, maxPossibleStart)
+            while (idx < count && starts[idx] >= minPossibleStart) {
+                if (SemanticDeduplicator.isMatchRaw(
+                        aStart = inStart,
+                        aStop = inStop,
+                        bStart = starts[idx],
+                        bStop = stops[idx],
+                        toleranceMs = toleranceMs,
+                        minIntervalSpanMs = minIntervalSpanMs,
+                    )
+                ) {
+                    return true
+                }
+                idx++
+            }
+            return false
+        }
+
+        private fun lowerBoundStartAscending(
+            starts: LongArray,
+            count: Int,
+            targetStart: Long,
+        ): Int {
             var lo = 0
             var hi = count
             while (lo < hi) {
@@ -343,23 +611,16 @@ class SemanticDedupIndex(
             return lo
         }
 
-        private fun findInsertionIndex(
-            startMs: Long,
-            stopMs: Long,
+        private fun firstAtOrBelowStartDescending(
+            starts: LongArray,
+            count: Int,
+            targetStart: Long,
         ): Int {
             var lo = 0
             var hi = count
             while (lo < hi) {
                 val mid = (lo + hi) ushr 1
-                val cmp =
-                    when {
-                        starts[mid] < startMs -> -1
-                        starts[mid] > startMs -> 1
-                        stops[mid] < stopMs -> -1
-                        stops[mid] > stopMs -> 1
-                        else -> 0
-                    }
-                if (cmp < 0) {
+                if (starts[mid] > targetStart) {
                     lo = mid + 1
                 } else {
                     hi = mid
@@ -367,6 +628,54 @@ class SemanticDedupIndex(
             }
             return lo
         }
+
+        private fun findInsertionIndex(
+            starts: LongArray,
+            stops: LongArray,
+            count: Int,
+            startMs: Long,
+            stopMs: Long,
+        ): Int {
+            var lo = 0
+            var hi = count
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (comparePairs(starts[mid], stops[mid], startMs, stopMs) < 0) {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            return lo
+        }
+
+        private fun comparePairs(
+            aStart: Long,
+            aStop: Long,
+            bStart: Long,
+            bStop: Long,
+        ): Int =
+            when {
+                aStart < bStart -> -1
+                aStart > bStart -> 1
+                aStop < bStop -> -1
+                aStop > bStop -> 1
+                else -> 0
+            }
+
+        private fun computeMinPossibleStart(
+            inStart: Long,
+            toleranceMs: Long,
+            maxSpanMs: Long,
+        ): Long {
+            val afterTol = if (inStart > toleranceMs) inStart - toleranceMs else return 0L
+            return if (afterTol > maxSpanMs) afterTol - maxSpanMs else 0L
+        }
+
+        private fun computeMaxPossibleStart(
+            inStop: Long,
+            toleranceMs: Long,
+        ): Long = if (Long.MAX_VALUE - inStop < toleranceMs) Long.MAX_VALUE else inStop + toleranceMs
     }
 
     private val primaryBuckets = HashMap<BucketKey, WindowBucket>()
@@ -446,10 +755,47 @@ class SemanticDedupIndex(
         mediaKeys: SemanticPlayMediaKeys,
         window: SemanticPlayWindow,
     ): Boolean {
-        if (hasMatch(viewerKey, mediaKeys, window)) {
+        val start = window.effectiveStartMs
+        val stop = window.effectiveStopMs
+        val effectiveTolerance = SemanticDeduplicator.effectiveToleranceFor(toleranceMs, mediaKeys.primary.isTrack)
+        val primaryKey = BucketKey(viewerKey, mediaKeys.primary)
+        val existingPrimary = primaryBuckets[primaryKey]
+
+        if (mediaKeys.hasEpisodeIndices) {
+            if (existingPrimary?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true) {
+                return true
+            }
+            val titleBucketKey = mediaKeys.titleKey?.let { BucketKey(viewerKey, it) }
+            if (titleBucketKey != null &&
+                unindexedTitleBuckets[titleBucketKey]?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true
+            ) {
+                return true
+            }
+            (existingPrimary ?: WindowBucket().also { primaryBuckets[primaryKey] = it }).add(start, stop)
+            if (titleBucketKey != null) {
+                allTitleBuckets.getOrPut(titleBucketKey) { WindowBucket() }.add(start, stop)
+            }
+            entryCount++
+            return false
+        }
+
+        if (mediaKeys.primary.episodeDiscriminator.startsWith("epTitle:")) {
+            val existingAll = allTitleBuckets[primaryKey]
+            if (existingAll?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true) {
+                return true
+            }
+            (existingPrimary ?: WindowBucket().also { primaryBuckets[primaryKey] = it }).add(start, stop)
+            unindexedTitleBuckets.getOrPut(primaryKey) { WindowBucket() }.add(start, stop)
+            (existingAll ?: WindowBucket().also { allTitleBuckets[primaryKey] = it }).add(start, stop)
+            entryCount++
+            return false
+        }
+
+        if (existingPrimary?.hasMatch(start, stop, effectiveTolerance, minIntervalSpanMs) == true) {
             return true
         }
-        add(viewerKey, mediaKeys, window)
+        (existingPrimary ?: WindowBucket().also { primaryBuckets[primaryKey] = it }).add(start, stop)
+        entryCount++
         return false
     }
 }

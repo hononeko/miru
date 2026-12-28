@@ -633,6 +633,52 @@ class ExposedMediaGraphReadRepository(
         }.map { result }
     }
 
+    override suspend fun findHistoryHydrationByRatingKeys(
+        serverId: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> {
+        val normalizedServerId = serverId.trim()
+        val uniqueKeys = ratingKeys.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+        if (normalizedServerId.isEmpty() || uniqueKeys.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_find_history_hydration_by_rating_keys") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
+            val result = LinkedHashMap<String, MediaItemHistoryHydrationRecord>(uniqueKeys.size)
+            for (chunk in uniqueKeys.chunked(LIBRARY_QUERY_BATCH_SIZE)) {
+                val query =
+                    buildSql(dialect) {
+                        append(
+                            """
+                            SELECT
+                                rating_key,
+                                section_key,
+                                duration_ms,
+                                year,
+                                thumb_path,
+                                provider_guid,
+                                external_guids_json,
+                                grandparent_provider_guid,
+                                grandparent_external_guids_json,
+                                parent_index,
+                                media_index
+                            FROM media_items_cache
+                            WHERE server_id = 
+                            """.trimIndent(),
+                        )
+                        param(normalizedServerId)
+                        append(" AND ")
+                        inStrings("rating_key", chunk)
+                    }
+                exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+                    while (rs.next()) {
+                        val record = rs.toHistoryHydrationRecord()
+                        result[record.ratingKey] = record
+                    }
+                }
+            }
+            result
+        }
+    }
+
     private fun getOrComputeDeepSyncSnapshot(): DeepSyncSnapshot? {
         if (!isCacheActive()) return null
         deepSyncSnapshot?.let { return it }

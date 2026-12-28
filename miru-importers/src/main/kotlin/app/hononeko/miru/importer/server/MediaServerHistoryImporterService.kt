@@ -221,7 +221,6 @@ class MediaServerHistoryImporterService(
 
             onProgress(ServerHistoryImportProgress(phase = ServerHistoryImportPhase.HYDRATING_MEDIA))
             val excludedSectionKeys = libraryExclusionRepository.findByServer(server.id).bind()
-            val hydrationByRatingKey = libraryRepository.findHistoryHydrationByServer(server.id).bind()
             val activeSessionPairs =
                 loadActiveSessionPairs(
                     serverId = server.id,
@@ -270,13 +269,13 @@ class MediaServerHistoryImporterService(
                 importPort
                     .importStream(manifest = manifest, options = canonicalOptions) { writer ->
                         streamAdapterHistoryPages(
+                            serverId = server.id,
                             serverType = server.serverType,
                             historyExport = historyExport,
                             sinceMs = options.sinceMs,
                             excludedSectionKeys = excludedSectionKeys,
                             allowedExternalUserIds = allowedExternalUserIds,
                             activeSessionPairs = activeSessionPairs,
-                            hydrationByRatingKey = hydrationByRatingKey,
                             minPlayDurationSeconds = effectiveMinPlayDurationSec,
                             watchedThresholdPercent = effectiveThreshold,
                             stats = streamStats,
@@ -298,13 +297,13 @@ class MediaServerHistoryImporterService(
 
     @Suppress("LongParameterList", "CyclomaticComplexMethod")
     private suspend fun streamAdapterHistoryPages(
+        serverId: String,
         serverType: String,
         historyExport: HistoryExportCapability,
         sinceMs: Long?,
         excludedSectionKeys: Set<String>,
         allowedExternalUserIds: Set<String>?,
         activeSessionPairs: Set<Pair<String, String>>,
-        hydrationByRatingKey: Map<String, MediaItemHistoryHydrationRecord>,
         minPlayDurationSeconds: Int,
         watchedThresholdPercent: Int,
         stats: MutableStreamStats,
@@ -339,6 +338,8 @@ class MediaServerHistoryImporterService(
                 stats.adapterSkippedExcluded += page.skippedExcludedLibrary
                 stats.adapterSkippedUnsupported += page.skippedUnsupportedMedia
 
+                val survivingEntries = ArrayList<MediaServerHistoryEntry>(page.items.size)
+                val pageRatingKeys = LinkedHashSet<String>(page.items.size)
                 for (entry in page.items) {
                     currentCoroutineContext().ensureActive()
                     if (!featurePolicy.isSessionMediaTypeAllowed(entry.media.mediaType)) {
@@ -354,7 +355,22 @@ class MediaServerHistoryImporterService(
                         stats.skippedActiveSession++
                         continue
                     }
-                    val cached = hydrationByRatingKey[ratingKey]
+                    survivingEntries += entry
+                    if (ratingKey.isNotEmpty()) {
+                        pageRatingKeys += ratingKey
+                    }
+                }
+
+                val hydrationByRatingKey =
+                    if (pageRatingKeys.isEmpty()) {
+                        emptyMap()
+                    } else {
+                        libraryRepository.findHistoryHydrationByRatingKeys(serverId, pageRatingKeys).bind()
+                    }
+
+                for (entry in survivingEntries) {
+                    currentCoroutineContext().ensureActive()
+                    val cached = hydrationByRatingKey[entry.media.ratingKey.trim()]
                     val play = entry.toCanonicalPlay(cached)
                     stats.playsRead++
                     val sectionKey = play.media.librarySectionKey?.trim()

@@ -320,4 +320,9 @@ open class StubLibraryRepository : LibraryRepository {
         serverId: String,
         chunkSize: Int,
     ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> = Either.Right(emptyMap())
+
+    override suspend fun findHistoryHydrationByRatingKeys(
+        serverId: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> = Either.Right(emptyMap())
 }

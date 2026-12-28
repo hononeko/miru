@@ -43,6 +43,7 @@ import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Expression
 import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.IColumnType
+import org.jetbrains.exposed.v1.core.IntegerColumnType
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
@@ -65,6 +66,7 @@ import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.Query
@@ -72,6 +74,7 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 
 private const val QUERY_KEY_CHUNK_SIZE = 500
+private const val RECENT_USERS_UNION_CHUNK_SIZE = 100
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val MAX_DIM_IN_LIST_SIZE = 2_000
 private val DIRECT_STREAM_TRACK_FILTER_VALUES = listOf("direct_play", "directplay", "direct_stream", "directstream", "copy")
@@ -329,22 +332,17 @@ class ExposedHistoryReadRepository internal constructor(
         if (userIds.isEmpty() || safeLimit == 0) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_list_recent_by_users") {
             val condition =
-                if (userIds.size == 1) {
-                    (PlaybackHistoryTable.userId eq userIds.single()).onServer(serverId)
-                } else {
-                    // An IN list cannot be read in idx_playback_history_user_stopped order, so the database would sort
-                    // every play of every profile. The overall latest plays are among each profile's own latest ones.
-                    val candidateIds =
-                        userIds.flatMap { userId ->
-                            PlaybackHistoryTable
-                                .select(PlaybackHistoryTable.id)
-                                .where { (PlaybackHistoryTable.userId eq userId).onServer(serverId) }
-                                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
-                                .limit(safeLimit)
-                                .map { it[PlaybackHistoryTable.id] }
-                        }
-                    if (candidateIds.isEmpty()) return@exposedReadQuery emptyList()
-                    PlaybackHistoryTable.id inList candidateIds
+                when {
+                    userIds.size == 1 -> (PlaybackHistoryTable.userId eq userIds.single()).onServer(serverId)
+                    userIds.size <= RECENT_USERS_UNION_CHUNK_SIZE ->
+                        // Single UNION ALL subquery lets both SQLite and PostgreSQL probe idx_playback_history_user_stopped
+                        // per profile and fetch the winning rows in 1 SQL round trip.
+                        buildRecentByUsersUnionCondition(userIds.sorted(), serverId, safeLimit)
+                    else -> {
+                        val candidateIds = fetchRecentCandidateIdsByUserChunks(userIds.sorted(), serverId, safeLimit)
+                        if (candidateIds.isEmpty()) return@exposedReadQuery emptyList()
+                        PlaybackHistoryTable.id inList candidateIds
+                    }
                 }
             // Ordered by the database, not merged here, so ties fall in its collation as they always have
             playbackHistoryWithDimensions()
@@ -354,6 +352,83 @@ class ExposedHistoryReadRepository internal constructor(
                 .limit(safeLimit)
                 .map { it.toPlaybackHistoryRecord() }
         }
+    }
+
+    private fun buildRecentByUsersUnionCondition(
+        userIds: List<String>,
+        serverId: String?,
+        safeLimit: Int,
+    ): Op<Boolean> =
+        object : Op<Boolean>() {
+            override fun toQueryBuilder(queryBuilder: QueryBuilder) {
+                queryBuilder.append("playback_history.id IN (")
+                appendRecentByUsersUnionBranches(queryBuilder, userIds, serverId, safeLimit)
+                queryBuilder.append(")")
+            }
+        }
+
+    private fun appendRecentByUsersUnionBranches(
+        queryBuilder: QueryBuilder,
+        userIds: List<String>,
+        serverId: String?,
+        safeLimit: Int,
+    ) {
+        userIds.forEachIndexed { idx, userId ->
+            if (idx > 0) queryBuilder.append(" UNION ALL ")
+            queryBuilder.append("SELECT id FROM (SELECT id FROM playback_history WHERE user_id = ")
+            queryBuilder.registerArgument(TextColumnType(), userId)
+            if (serverId != null) {
+                queryBuilder.append(" AND server_id = ")
+                queryBuilder.registerArgument(TextColumnType(), serverId)
+            }
+            queryBuilder.append(" ORDER BY stopped_at_ms DESC, id ASC LIMIT ")
+            queryBuilder.registerArgument(IntegerColumnType(), safeLimit)
+            queryBuilder.append(") AS u")
+            queryBuilder.append(idx.toString())
+        }
+    }
+
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.fetchRecentCandidateIdsByUserChunks(
+        sortedUserIds: List<String>,
+        serverId: String?,
+        safeLimit: Int,
+    ): List<String> {
+        val candidateIds = ArrayList<String>()
+        for (chunk in sortedUserIds.chunked(RECENT_USERS_UNION_CHUNK_SIZE)) {
+            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size * 3 + 1)
+            val branches =
+                chunk.mapIndexed { idx, userId ->
+                    args += TextColumnType() to userId
+                    if (serverId != null) {
+                        args += TextColumnType() to serverId
+                    }
+                    args += IntegerColumnType() to safeLimit
+                    val serverPredicate = if (serverId != null) " AND server_id = ?" else ""
+                    """
+                    SELECT id, stopped_at_ms FROM (
+                        SELECT id, stopped_at_ms FROM playback_history
+                        WHERE user_id = ?$serverPredicate
+                        ORDER BY stopped_at_ms DESC, id ASC
+                        LIMIT ?
+                    ) AS u$idx
+                    """.trimIndent()
+                }
+            args += IntegerColumnType() to safeLimit
+            val sql =
+                """
+                SELECT id FROM (
+                    ${branches.joinToString("\nUNION ALL\n")}
+                ) AS chunk_top
+                ORDER BY stopped_at_ms DESC, id ASC
+                LIMIT ?
+                """.trimIndent()
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                while (rs.next()) {
+                    candidateIds += rs.getString(1)
+                }
+            }
+        }
+        return candidateIds
     }
 
     override suspend fun summarizeUserPlaybackBreakdown(

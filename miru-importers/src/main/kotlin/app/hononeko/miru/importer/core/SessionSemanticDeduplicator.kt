@@ -142,6 +142,9 @@ internal class SessionSemanticDeduplicator(
             val dbKeys = buildMediaKeys(resolvedDbEntityId, record)
             val aliasSyntheticId = if (deduplicateWithinImport) sessionKey?.let { syntheticEntityIdByKey[it] } else null
             val aliasKeys = aliasSyntheticId?.let { buildMediaKeys(it, record) }
+            if (deduplicateWithinImport && aliasKeys == null) {
+                return index.checkAndRecord(viewerKey, dbKeys, window)
+            }
             val isDup =
                 index.hasMatch(viewerKey, dbKeys, window) ||
                     (aliasKeys != null && index.hasMatch(viewerKey, aliasKeys, window))

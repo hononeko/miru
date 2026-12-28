@@ -65,24 +65,28 @@ class MediaServerStatusService(
             effectiveProbeScope.cancel()
         }
     }
-    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersListResult> {
+    suspend fun resolveAllowedServerIdsFor(principal: MiruPrincipal): Either<MiruError, Set<String>?> {
         if (principal.isAdmin()) {
-            return Either.Right(listPublicServers())
+            return Either.Right(null)
         }
         if (principal.linkedMediaUserIds.isEmpty()) {
-            return Either.Right(MediaServersListResult(servers = emptyList()))
+            return Either.Right(emptySet())
         }
-        val repo = userRepository ?: return Either.Right(MediaServersListResult(servers = emptyList()))
-        return either {
-            val linkedUsers = repo.findByIds(principal.linkedMediaUserIds).bind()
-            val allowedServerIds = linkedUsers.map { it.serverId }.toSet()
-            if (allowedServerIds.isEmpty()) {
+        val repo = userRepository ?: return Either.Right(emptySet())
+        return repo.findByIds(principal.linkedMediaUserIds).map { linkedUsers ->
+            linkedUsers.map { it.serverId }.toSet()
+        }
+    }
+
+    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersListResult> =
+        either {
+            val allowedServerIds = resolveAllowedServerIdsFor(principal).bind()
+            if (allowedServerIds != null && allowedServerIds.isEmpty()) {
                 MediaServersListResult(servers = emptyList())
             } else {
                 listPublicServers(allowedServerIds = allowedServerIds)
             }
         }
-    }
 
     suspend fun listPublicServers(allowedServerIds: Set<String>? = null): MediaServersListResult {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()

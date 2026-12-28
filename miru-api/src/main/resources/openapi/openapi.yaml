@@ -6782,8 +6782,20 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        '400':
+          description: Invalid `serverId` query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Unknown `serverId` media server
           content:
             application/problem+json:
               schema:

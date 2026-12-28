@@ -9,6 +9,8 @@ import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.runtime.NativeImageTranscoder
 import app.hononeko.miru.artwork.runtime.TieredArtworkCache
 import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.AuthCacheInvalidationBus
+import app.hononeko.miru.auth.AuthCacheInvalidationCodec
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.service.AuthRateLimiter
 import app.hononeko.miru.auth.service.AuthService
@@ -70,6 +72,7 @@ import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseReadinessCheck
+import app.hononeko.miru.persistence.auth.PostgresAuthCacheInvalidationBus
 import app.hononeko.miru.persistence.leadership.PostgresAdvisoryLeaderLock
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -104,6 +107,7 @@ import app.hononeko.miru.runtime.drainCoroutineScope
 import app.hononeko.miru.runtime.invalidateRuntimeCaches
 import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
+import app.hononeko.miru.runtime.wireAuthCacheInvalidationListeners
 import app.hononeko.miru.webhook.WebhookEmitter
 import arrow.core.Either
 import arrow.core.raise.either
@@ -339,6 +343,9 @@ internal fun createServerRuntime(
     leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
         PostgresAdvisoryLeaderLock.forConfig(pg, key)
     },
+    authInvalidationBusFactory: (DatabaseConfig.Postgres) -> AuthCacheInvalidationBus = { pg ->
+        PostgresAuthCacheInvalidationBus.forConfig(pg)
+    },
     metricsTelemetry: MiruMetricsTelemetry? = if (appConfig.metrics.enabled) MiruMetricsTelemetry() else null,
 ): Either<MiruError, ServerRuntime> {
     val cleanup = StartupCleanupStack()
@@ -348,6 +355,22 @@ internal fun createServerRuntime(
             val leadershipState = MutableLeadershipState(initialLeader = !appConfig.leaderElection.enabled)
             val isLeader: () -> Boolean = { leadershipState.isLeader }
             val singleReplicaCacheActive: () -> Boolean = { !appConfig.leaderElection.enabled && isLeader() }
+            val pgHaConfig = (appConfig.database as? DatabaseConfig.Postgres)?.takeIf { appConfig.leaderElection.enabled }
+            val authCacheInvalidationBus = pgHaConfig?.let(authInvalidationBusFactory)
+            val authCacheInvalidationHandle =
+                authCacheInvalidationBus?.let { bus -> cleanup.registerCloseable("auth-cache-invalidation-bus", bus) }
+            val authCacheActive: () -> Boolean =
+                authCacheInvalidationBus?.let { bus -> { bus.isHealthy } } ?: singleReplicaCacheActive
+            val authInvalidationChannel =
+                if (authCacheInvalidationBus != null) AuthCacheInvalidationCodec.DEFAULT_CHANNEL else null
+            val authCacheTtlMs =
+                if (authCacheInvalidationBus != null) {
+                    AuthService.DEFAULT_HA_PRINCIPAL_CACHE_TTL_MS
+                } else {
+                    AuthService.DEFAULT_PRINCIPAL_CACHE_TTL_MS
+                }
+            val authLinksCacheTtlMs =
+                if (authCacheInvalidationBus != null) AuthService.DEFAULT_HA_PRINCIPAL_CACHE_TTL_MS else null
             val sseShutdownController = SseShutdownController()
 
             val statsCache =
@@ -368,7 +391,11 @@ internal fun createServerRuntime(
                     isLeader = isLeader,
                     singleReplicaCacheActive = singleReplicaCacheActive,
                     reconcileOnLeaderTakeover = appConfig.leaderElection.enabled,
+                    authCacheInvalidationBus = authCacheInvalidationBus,
+                    authInvalidationChannel = authInvalidationChannel,
+                    authLinksCacheTtlMs = authLinksCacheTtlMs,
                 )
+            authCacheInvalidationHandle?.disarm()
             dbHandleCleanup.disarm()
             cleanup.registerBundle(persistenceRuntime)
             runStartupPersistenceChecks(appConfig, persistenceRuntime)
@@ -421,13 +448,24 @@ internal fun createServerRuntime(
                 createAuthRuntime(
                     appConfig = appConfig,
                     persistenceRuntime = persistenceRuntime,
-                    principalCacheActive = singleReplicaCacheActive,
+                    principalCacheActive = authCacheActive,
+                    principalCacheTtlMs = authCacheTtlMs,
                     adapterResolver = mediaInfra.mediaServerRegistry,
                     artworkProxyService = sharedCore.artworkProxyService,
                     profileImportScope = sharedCore.userSyncScope,
                     webhookEmitter = sharedCore.webhookBundle.rail,
                     adminProbeRateLimiter = adminProbeRateLimiter,
                 ).bind()
+            authCacheInvalidationBus?.let { bus ->
+                val unregister =
+                    wireAuthCacheInvalidationListeners(
+                        bus = bus,
+                        authService = authRuntime.authService,
+                        persistenceRuntime = persistenceRuntime,
+                        statsCache = statsCache,
+                    )
+                cleanup.register("auth-cache-invalidation-unsubscribe", unregister)
+            }
             cleanup.registerBundle(authRuntime)
 
             val coreRuntime =

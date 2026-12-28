@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -165,6 +166,10 @@ class AuthService private constructor(
     fun evictExpiredSessions(nowMs: Long = clock()) = credentialAuth.evictExpiredSessions(nowMs)
 
     fun invalidateAll() = credentialAuth.invalidateAll()
+
+    fun invalidateAllCacheOnly() = credentialAuth.invalidateAllCacheOnly()
+
+    fun applyRemoteInvalidation(message: AuthCacheInvalidationMessage) = credentialAuth.applyRemoteInvalidation(message)
 
     fun principalCacheSize(): Int = credentialAuth.principalCacheSize()
 
@@ -508,6 +513,7 @@ class AuthService private constructor(
         const val DEFAULT_SESSION_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         const val DEFAULT_LAST_SEEN_TOUCH_THRESHOLD_MS = 60_000L
         const val DEFAULT_PRINCIPAL_CACHE_TTL_MS = 15_000L
+        const val DEFAULT_HA_PRINCIPAL_CACHE_TTL_MS = 5_000L
         const val DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES = 1_024
     }
 }

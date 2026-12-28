@@ -1,7 +1,9 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ApiKeyAuthContext
@@ -62,11 +64,24 @@ private val NON_LOGIN_PROVIDERS = listOf(PROVIDER_UNCLAIMED, PROVIDER_NONE)
 class ExposedAuthAccountRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val authInvalidationChannel: String? = null,
 ) : AuthAccountRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        authInvalidationChannel: String? = null,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        authInvalidationChannel = authInvalidationChannel,
     )
+
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.emitAuthInvalidation(
+        message: AuthCacheInvalidationMessage,
+    ) {
+        if (authInvalidationChannel != null) {
+            SqlDialectOps.forTransaction(this).notifyAuthInvalidation(this, authInvalidationChannel, message)
+        }
+    }
 
     override suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord> =
         database.exposedQuery("auth_account_insert") {
@@ -91,33 +106,39 @@ class ExposedAuthAccountRepository(
                 it[createdAtMs] = account.createdAtMs
                 it[updatedAtMs] = account.updatedAtMs
             }
+            emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(account.id))
             account
         }
 
     override suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("auth_account_insert_if_absent") {
-            AuthAccountsTable
-                .insertIgnore {
-                    it[id] = account.id
-                    it[username] = account.username
-                    it[usernameNormalized] = account.usernameNormalized
-                    it[email] = account.email
-                    it[passwordHash] = account.passwordHash
-                    it[role] = account.role
-                    it[disabled] = account.disabled
-                    it[authProvider] = account.authProvider
-                    it[externalSubject] = account.externalSubject
-                    it[mediaUserLinkMode] = account.mediaUserLinkMode
-                    it[roleMode] = account.roleMode
-                    it[emailVerified] = account.emailVerified
-                    it[displayName] = account.displayName
-                    it[avatarBytes] = account.avatarBytes
-                    it[avatarContentType] = account.avatarContentType
-                    it[avatarSourceServerId] = account.avatarSourceServerId
-                    it[avatarUpdatedAtMs] = account.avatarUpdatedAtMs
-                    it[createdAtMs] = account.createdAtMs
-                    it[updatedAtMs] = account.updatedAtMs
-                }.insertedCount > 0
+            val inserted =
+                AuthAccountsTable
+                    .insertIgnore {
+                        it[id] = account.id
+                        it[username] = account.username
+                        it[usernameNormalized] = account.usernameNormalized
+                        it[email] = account.email
+                        it[passwordHash] = account.passwordHash
+                        it[role] = account.role
+                        it[disabled] = account.disabled
+                        it[authProvider] = account.authProvider
+                        it[externalSubject] = account.externalSubject
+                        it[mediaUserLinkMode] = account.mediaUserLinkMode
+                        it[roleMode] = account.roleMode
+                        it[emailVerified] = account.emailVerified
+                        it[displayName] = account.displayName
+                        it[avatarBytes] = account.avatarBytes
+                        it[avatarContentType] = account.avatarContentType
+                        it[avatarSourceServerId] = account.avatarSourceServerId
+                        it[avatarUpdatedAtMs] = account.avatarUpdatedAtMs
+                        it[createdAtMs] = account.createdAtMs
+                        it[updatedAtMs] = account.updatedAtMs
+                    }.insertedCount > 0
+            if (inserted) {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(account.id))
+            }
+            inserted
         }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, AuthAccountRecord?> =
@@ -232,6 +253,7 @@ class ExposedAuthAccountRepository(
                 }) {
                     it[AuthAccountsTable.role] = role
                 }
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
                 findAccountByIdInTx(id)
             }
         }
@@ -331,7 +353,12 @@ class ExposedAuthAccountRepository(
                     it[AuthAccountsTable.authProvider] = "LOCAL"
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
-            if (updated <= 0) null else findAccountByIdInTx(id)
+            if (updated <= 0) {
+                null
+            } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+                findAccountByIdInTx(id)
+            }
         }
 
     override suspend fun promoteNoAuthToLocal(
@@ -357,7 +384,12 @@ class ExposedAuthAccountRepository(
                     it[AuthAccountsTable.roleMode] = "MANUAL"
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
-            if (updated <= 0) null else findAccountByIdInTx(id)
+            if (updated <= 0) {
+                null
+            } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+                findAccountByIdInTx(id)
+            }
         }
 
     override suspend fun promoteNoAuthToOidc(
@@ -388,7 +420,12 @@ class ExposedAuthAccountRepository(
                     it[AuthAccountsTable.mediaUserLinkMode] = mediaUserLinkMode
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
-            if (updated <= 0) null else findAccountByIdInTx(id)
+            if (updated <= 0) {
+                null
+            } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+                findAccountByIdInTx(id)
+            }
         }
 
     override suspend fun updatePasswordHash(
@@ -426,12 +463,21 @@ class ExposedAuthAccountRepository(
                     }
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
-            if (updated <= 0) null else findAccountByIdInTx(id)
+            if (updated <= 0) {
+                null
+            } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+                findAccountByIdInTx(id)
+            }
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("auth_account_delete") {
-            AuthAccountsTable.deleteWhere { AuthAccountsTable.id eq id } > 0
+            val deleted = AuthAccountsTable.deleteWhere { AuthAccountsTable.id eq id } > 0
+            if (deleted) {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountLinksChanged(id))
+            }
+            deleted
         }
 
     override suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>> =
@@ -494,6 +540,7 @@ class ExposedAuthAccountRepository(
                 }
             }
             writeLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs)
+            emitAuthInvalidation(AuthCacheInvalidationMessage.AccountLinksChanged(accountId))
         }
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(
@@ -512,6 +559,7 @@ class ExposedAuthAccountRepository(
                 } > 0
             if (stillAuto) {
                 writeLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs)
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountLinksChanged(accountId))
             }
             stillAuto
         }
@@ -574,6 +622,7 @@ class ExposedAuthAccountRepository(
             if (updated <= 0) {
                 null
             } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
                 findAccountByIdInTx(id)
             }
         }
@@ -620,7 +669,12 @@ class ExposedAuthAccountRepository(
                     }
                 }
             }
-            if (updated <= 0) null else findAccountByIdInTx(id)
+            if (updated <= 0) {
+                null
+            } else {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+                findAccountByIdInTx(id)
+            }
         }
 
     override suspend fun setDisplayNameIfUnset(
@@ -629,10 +683,15 @@ class ExposedAuthAccountRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("auth_account_set_display_name_if_unset") {
-            AuthAccountsTable.update({ (AuthAccountsTable.id eq id) and AuthAccountsTable.displayName.isNull() }) {
-                it[AuthAccountsTable.displayName] = displayName
-                it[AuthAccountsTable.updatedAtMs] = updatedAtMs
-            } > 0
+            val updated =
+                AuthAccountsTable.update({ (AuthAccountsTable.id eq id) and AuthAccountsTable.displayName.isNull() }) {
+                    it[AuthAccountsTable.displayName] = displayName
+                    it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                } > 0
+            if (updated) {
+                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountChanged(id))
+            }
+            updated
         }
 
     private fun findAccountByIdInTx(id: String): AuthAccountRecord? =
@@ -646,10 +705,15 @@ class ExposedAuthAccountRepository(
 class ExposedAuthSessionRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val authInvalidationChannel: String? = null,
 ) : AuthSessionRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        authInvalidationChannel: String? = null,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        authInvalidationChannel = authInvalidationChannel,
     )
 
     override suspend fun insert(session: AuthSessionRecord): Either<MiruError.PersistenceError, AuthSessionRecord> =
@@ -718,12 +782,28 @@ class ExposedAuthSessionRepository(
 
     override suspend fun deleteByTokenHash(tokenHash: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("auth_session_delete_by_token_hash") {
-            AuthSessionsTable.deleteWhere { AuthSessionsTable.tokenHash eq tokenHash } > 0
+            val deleted = AuthSessionsTable.deleteWhere { AuthSessionsTable.tokenHash eq tokenHash } > 0
+            if (deleted && authInvalidationChannel != null) {
+                SqlDialectOps.forTransaction(this).notifyAuthInvalidation(
+                    this,
+                    authInvalidationChannel,
+                    AuthCacheInvalidationMessage.CredentialRevoked("SESSION", tokenHash),
+                )
+            }
+            deleted
         }
 
     override suspend fun deleteByAccountId(accountId: String): Either<MiruError.PersistenceError, Int> =
         database.exposedQuery("auth_session_delete_by_account_id") {
-            AuthSessionsTable.deleteWhere { AuthSessionsTable.accountId eq accountId }
+            val deleted = AuthSessionsTable.deleteWhere { AuthSessionsTable.accountId eq accountId }
+            if (deleted > 0 && authInvalidationChannel != null) {
+                SqlDialectOps.forTransaction(this).notifyAuthInvalidation(
+                    this,
+                    authInvalidationChannel,
+                    AuthCacheInvalidationMessage.AccountSessionsRevoked(accountId),
+                )
+            }
+            deleted
         }
 
     override suspend fun deleteExpired(nowMs: Long): Either<MiruError.PersistenceError, Int> =
@@ -735,10 +815,15 @@ class ExposedAuthSessionRepository(
 class ExposedApiKeyRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val authInvalidationChannel: String? = null,
 ) : ApiKeyRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        authInvalidationChannel: String? = null,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        authInvalidationChannel = authInvalidationChannel,
     )
 
     override suspend fun insert(apiKey: ApiKeyRecord): Either<MiruError.PersistenceError, ApiKeyRecord> =
@@ -839,14 +924,56 @@ class ExposedApiKeyRepository(
         revokedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("api_key_revoke") {
-            ApiKeysTable.update({ ApiKeysTable.id eq id }) {
-                it[ApiKeysTable.revokedAtMs] = longParam(revokedAtMs)
-            } > 0
+            val updated =
+                ApiKeysTable.update({ ApiKeysTable.id eq id }) {
+                    it[ApiKeysTable.revokedAtMs] = longParam(revokedAtMs)
+                } > 0
+            if (updated && authInvalidationChannel != null) {
+                val dialectOps = SqlDialectOps.forTransaction(this)
+                if (dialectOps.isPostgres) {
+                    val keyHash =
+                        ApiKeysTable
+                            .select(ApiKeysTable.keyHash)
+                            .where { ApiKeysTable.id eq id }
+                            .singleOrNull()
+                            ?.get(ApiKeysTable.keyHash)
+                    val message =
+                        if (keyHash != null) {
+                            AuthCacheInvalidationMessage.CredentialRevoked("API_KEY", keyHash)
+                        } else {
+                            AuthCacheInvalidationMessage.AllInvalidated
+                        }
+                    dialectOps.notifyAuthInvalidation(this, authInvalidationChannel, message)
+                }
+            }
+            updated
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("api_key_delete") {
-            ApiKeysTable.deleteWhere { ApiKeysTable.id eq id } > 0
+            val dialectOps = authInvalidationChannel?.let { SqlDialectOps.forTransaction(this) }
+            val pgChannel = authInvalidationChannel?.takeIf { dialectOps?.isPostgres == true }
+            val keyHash =
+                if (pgChannel != null) {
+                    ApiKeysTable
+                        .select(ApiKeysTable.keyHash)
+                        .where { ApiKeysTable.id eq id }
+                        .singleOrNull()
+                        ?.get(ApiKeysTable.keyHash)
+                } else {
+                    null
+                }
+            val deleted = ApiKeysTable.deleteWhere { ApiKeysTable.id eq id } > 0
+            if (deleted && pgChannel != null) {
+                val message =
+                    if (keyHash != null) {
+                        AuthCacheInvalidationMessage.CredentialRevoked("API_KEY", keyHash)
+                    } else {
+                        AuthCacheInvalidationMessage.AllInvalidated
+                    }
+                dialectOps?.notifyAuthInvalidation(this, pgChannel, message)
+            }
+            deleted
         }
 }
 

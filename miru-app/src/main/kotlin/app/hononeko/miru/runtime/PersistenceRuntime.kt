@@ -1,7 +1,11 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.NamedShutdownTask
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
+import app.hononeko.miru.auth.AuthCacheInvalidationBus
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
+import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.persistence.exposed.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
@@ -122,6 +126,7 @@ internal class PersistenceRuntime(
     private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
     private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
+    private val authCacheInvalidationBus: AuthCacheInvalidationBus? = null,
     private val reconcileOnLeaderTakeover: Boolean = false,
     private val onRollupsRebuilt: () -> Unit = {},
 ) : RuntimeBundle,
@@ -134,6 +139,16 @@ internal class PersistenceRuntime(
 
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(CacheInvalidatable(::invalidateCaches))
+
+    override val alwaysOnStartHooks: List<() -> Unit> =
+        listOfNotNull(authCacheInvalidationBus?.let { bus -> bus::start })
+
+    override val alwaysOnShutdownTasks: List<NamedShutdownTask> =
+        listOfNotNull(
+            authCacheInvalidationBus?.let { bus ->
+                NamedShutdownTask("auth-cache-invalidation-bus", bus::stop)
+            },
+        )
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
         if (reconcileOnLeaderTakeover) {
@@ -208,6 +223,10 @@ internal class PersistenceRuntime(
         )
     }
 
+    fun invalidateAuthLinksCache() {
+        cachingAccountLinksRepository.invalidateCache()
+    }
+
     fun invalidateCaches() {
         cachingMediaServerRepository.invalidateCache()
         identityCache.invalidate()
@@ -222,6 +241,11 @@ internal class PersistenceRuntime(
     }
 
     override fun close() {
+        authCacheInvalidationBus?.let { bus ->
+            Either.catch { bus.close() }.onLeft { err ->
+                persistenceRuntimeLogger.warn("Failed to close auth cache invalidation bus: {}", err.message)
+            }
+        }
         databaseHandle.close()
     }
 }
@@ -233,7 +257,11 @@ internal fun createPersistenceRuntime(
     isLeader: () -> Boolean,
     singleReplicaCacheActive: () -> Boolean,
     reconcileOnLeaderTakeover: Boolean = false,
+    authCacheInvalidationBus: AuthCacheInvalidationBus? = null,
+    authInvalidationChannel: String? = null,
+    authLinksCacheTtlMs: Long? = null,
 ): PersistenceRuntime {
+    val authCacheActive: () -> Boolean = authCacheInvalidationBus?.let { bus -> { bus.isHealthy } } ?: singleReplicaCacheActive
     val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val identityCache = MediaUserIdentityCache(isCacheActive = singleReplicaCacheActive)
     val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
@@ -253,14 +281,15 @@ internal fun createPersistenceRuntime(
     val libraryBundleRepository = cachingLibraryBundleRepository.invalidatingStats(statsCache)
     val cachingAccountLinksRepository =
         CachingAuthAccountLinksRepository(
-            delegate = ExposedAuthAccountRepository(databaseHandle),
-            isCacheActive = singleReplicaCacheActive,
+            delegate = ExposedAuthAccountRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel),
+            isCacheActive = authCacheActive,
+            ttlMs = authLinksCacheTtlMs,
         )
     val rawUserRepository = ExposedUserRepository(databaseHandle)
     val trackingIgnoredUsersSnapshot = TrackingIgnoredUsersSnapshot(rawUserRepository, isLeader)
     val cachingMediaServerRepository =
         CachingMediaServerRepository(
-            delegate = ExposedMediaServerRepository(databaseHandle),
+            delegate = ExposedMediaServerRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel),
             isCacheActive = isLeader,
         )
     val mediaServerRepository =
@@ -305,7 +334,8 @@ internal fun createPersistenceRuntime(
     val cachingUserPreferencesRepository =
         CachingUserPreferencesRepository(
             delegate = ExposedUserPreferencesRepository(databaseHandle),
-            isCacheActive = singleReplicaCacheActive,
+            // PUT /api/v1/auth/me/preferences is leaderOnly, so leader caching stays coherent in HA.
+            isCacheActive = isLeader,
         )
     val guardrailRuleRepository =
         CachingGuardrailRuleRepository(
@@ -332,8 +362,8 @@ internal fun createPersistenceRuntime(
         libraryExclusionRepository = libraryExclusionRepository,
         libraryBundleRepository = libraryBundleRepository,
         accountRepository = accountRepository,
-        sessionRepository = ExposedAuthSessionRepository(databaseHandle),
-        apiKeyRepository = ExposedApiKeyRepository(databaseHandle),
+        sessionRepository = ExposedAuthSessionRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel),
+        apiKeyRepository = ExposedApiKeyRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel),
         userPreferencesRepository = cachingUserPreferencesRepository,
         webPushRepository = ExposedWebPushRepository(databaseHandle),
         wrappedSnapshotRepository = wrappedSnapshotRepository,
@@ -358,7 +388,45 @@ internal fun createPersistenceRuntime(
         cachingLibraryBundleRepository = cachingLibraryBundleRepository,
         cachingAccountLinksRepository = cachingAccountLinksRepository,
         cachingUserPreferencesRepository = cachingUserPreferencesRepository,
+        authCacheInvalidationBus = authCacheInvalidationBus,
         reconcileOnLeaderTakeover = reconcileOnLeaderTakeover,
         onRollupsRebuilt = { statsCache.invalidateAll() },
     )
+}
+
+internal fun wireAuthCacheInvalidationListeners(
+    bus: AuthCacheInvalidationBus,
+    authService: AuthService,
+    persistenceRuntime: PersistenceRuntime,
+    statsCache: StatsResultCache,
+): () -> Unit {
+    val unregisterHealth =
+        bus.addHealthListener {
+            // Clear local auth and link caches fail-closed on both disconnect and reconnect without closing SSE streams.
+            authService.invalidateAllCacheOnly()
+            persistenceRuntime.invalidateAuthLinksCache()
+        }
+    val unregisterMessages =
+        bus.addMessageListener { message ->
+            authService.applyRemoteInvalidation(message)
+            when (message) {
+                is AuthCacheInvalidationMessage.AccountChanged -> {
+                    persistenceRuntime.identityCache.invalidate()
+                }
+                is AuthCacheInvalidationMessage.AccountLinksChanged,
+                AuthCacheInvalidationMessage.AllInvalidated,
+                -> {
+                    persistenceRuntime.invalidateAuthLinksCache()
+                    persistenceRuntime.identityCache.invalidate()
+                    statsCache.invalidateAll()
+                }
+                is AuthCacheInvalidationMessage.CredentialRevoked,
+                is AuthCacheInvalidationMessage.AccountSessionsRevoked,
+                -> Unit
+            }
+        }
+    return {
+        unregisterMessages()
+        unregisterHealth()
+    }
 }

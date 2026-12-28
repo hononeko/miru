@@ -47,6 +47,7 @@ private const val PERCENT_SCALE = 100.0
 private const val RECENT_PLAYS_LIMIT = 10
 private const val TOP_STATS_LIMIT = 10
 private const val UNKNOWN_LABEL = "Unknown"
+private const val MAX_SERVER_ID_LENGTH = 128
 private val SHARED_LIBRARY_KEY_ORDER: Comparator<String> =
     compareBy<String>({ it.toLongOrNull() == null }, { it.toLongOrNull() ?: 0L }, { it })
 
@@ -133,6 +134,33 @@ class StreamsAndUsersService(
 
     suspend fun resolveServerId(serverId: String?): Either<MiruError.PersistenceError, String?> =
         mediaServerRepository.resolveOptionalServerId(serverId)
+
+    /**
+     * Strictly validates a required `serverId` query parameter (UUID or persistent slug).
+     *
+     * Returns [MiruError.ValidationError] (400) for blank, overly long, or control-character input,
+     * and [MiruError.NotFound] (404) when a repository is configured and no matching server exists.
+     */
+    suspend fun resolveRequiredServerId(serverId: String): Either<MiruError, String> =
+        either {
+            val trimmed = serverId.trim()
+            ensure(trimmed.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid query parameters",
+                    fieldErrors = mapOf("serverId" to "must not be blank"),
+                )
+            }
+            ensure(trimmed.length <= MAX_SERVER_ID_LENGTH && trimmed.none { it.isISOControl() }) {
+                MiruError.ValidationError(
+                    message = "Invalid query parameters",
+                    fieldErrors = mapOf("serverId" to "must be at most $MAX_SERVER_ID_LENGTH characters without control characters"),
+                )
+            }
+            val repo = mediaServerRepository ?: return@either trimmed
+            val record = repo.findByIdOrSlug(trimmed).bind()
+                ?: raise(MiruError.NotFound(resource = "MediaServer", id = trimmed))
+            record.id
+        }
 
     suspend fun listActiveStreams(
         principal: MiruPrincipal,

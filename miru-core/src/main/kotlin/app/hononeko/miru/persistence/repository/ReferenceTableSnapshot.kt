@@ -35,10 +35,17 @@ interface ReferenceSnapshotMetadata {
  */
 class ReferenceTableSnapshot<T>(
     private val isCacheActive: () -> Boolean = { true },
+    private val ttlMs: Long? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
     private val load: suspend () -> Either<MiruError.PersistenceError, List<T>>,
 ) {
+    init {
+        require(ttlMs == null || ttlMs > 0L) { "ttlMs must be > 0 when provided" }
+    }
+
     private class Loaded<T>(
         val generation: Long,
+        val loadedAtMs: Long,
         val rows: List<T>,
     )
 
@@ -127,9 +134,10 @@ class ReferenceTableSnapshot<T>(
             val result =
                 load().map { rows ->
                     val snapshot = rows.toList()
+                    val loadedAtMs = if (ttlMs != null) clock() else 0L
                     if (isCacheActive() && generation.get() == startedIn) {
                         loaded.updateAndGet { prev ->
-                            if (prev == null || prev.generation <= startedIn) Loaded(startedIn, snapshot) else prev
+                            if (prev == null || prev.generation <= startedIn) Loaded(startedIn, loadedAtMs, snapshot) else prev
                         }
                         if (generation.get() != startedIn) {
                             loaded.updateAndGet { prev -> if (prev?.generation == startedIn) null else prev }
@@ -152,7 +160,16 @@ class ReferenceTableSnapshot<T>(
         inFlight.set(null)
     }
 
-    private fun current(): List<T>? = loaded.get()?.takeIf { it.generation == generation.get() }?.rows
+    private fun current(): List<T>? {
+        val entry = loaded.get() ?: return null
+        if (entry.generation != generation.get()) return null
+        val maxAge = ttlMs
+        if (maxAge != null && (clock() - entry.loadedAtMs) >= maxAge) {
+            loaded.compareAndSet(entry, null)
+            return null
+        }
+        return entry.rows
+    }
 
     override fun toString(): String = "ReferenceTableSnapshot(loaded=${current()?.size ?: "no"})"
 }

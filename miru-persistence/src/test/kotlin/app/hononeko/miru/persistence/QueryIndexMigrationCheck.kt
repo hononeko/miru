@@ -189,6 +189,15 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         indexColumns(handle, "idx_history_device_dim_machine_id") shouldContainExactly listOf("player_machine_id ASC")
         indexColumns(handle, "idx_history_device_dim_normalized_platform").size shouldBe 1
         indexColumns(handle, "idx_history_stream_profile_dim_decision") shouldContainExactly listOf("stream_decision ASC")
+        // V82 added daily decision and media rollup tables and indexes
+        indexColumns(handle, "idx_daily_decision_rollups_user_day") shouldContainExactly listOf("user_id ASC", "utc_day ASC")
+        indexColumns(handle, "idx_daily_decision_rollups_server_day") shouldContainExactly listOf("server_id ASC", "utc_day ASC")
+        indexColumns(handle, "idx_daily_media_rollups_user_day") shouldContainExactly
+            listOf("user_id ASC", "utc_day ASC", "media_type ASC")
+        indexColumns(handle, "idx_daily_media_rollups_server_day") shouldContainExactly
+            listOf("server_id ASC", "utc_day ASC", "media_type ASC")
+        indexColumns(handle, "idx_server_daily_media_rollups_server_day") shouldContainExactly
+            listOf("server_id ASC", "utc_day ASC", "media_type ASC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

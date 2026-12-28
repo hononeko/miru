@@ -223,6 +223,9 @@ internal class MediaRollupDelta(
 
 internal class StatsRollupDeltaBatch {
     private val dailyPlayback = HashMap<DailyPlaybackKey, CountDurationDelta>()
+    private val dailyDecision = HashMap<DailyDecisionKey, DailyDecisionDelta>()
+    private val dailyMedia = HashMap<DailyMediaKey, DailyMediaRollupDelta>()
+    private val serverDailyMedia = HashMap<ServerDailyMediaKey, DailyMediaRollupDelta>()
     private val hourlyPlayback = HashMap<HourlyPlaybackKey, CountDurationDelta>()
     private val serverHourlyPlayback = HashMap<ServerHourlyPlaybackKey, CountDurationDelta>()
     private val monthlyStreamTech = HashMap<MonthlyStreamTechKey, CountDurationDelta>()
@@ -235,6 +238,9 @@ internal class StatsRollupDeltaBatch {
     val entryCount: Int
         get() =
             dailyPlayback.size +
+                dailyDecision.size +
+                dailyMedia.size +
+                serverDailyMedia.size +
                 hourlyPlayback.size +
                 serverHourlyPlayback.size +
                 monthlyStreamTech.size +
@@ -350,6 +356,22 @@ internal class StatsRollupDeltaBatch {
         decisionDelta.completedPlays += completedDelta
         decisionDelta.completionPercentBp += completionBpDelta
 
+        val completionExcludedDelta = if (MediaPlaybackSemantics.supportsCompletionPercent(normalizedMediaType)) 0L else factor
+        val dailyDecisionKey =
+            DailyDecisionKey(
+                utcDay = utcDay,
+                serverId = serverId,
+                userId = userId,
+                streamDecision = effectiveDecision.rollupKey,
+                hwTranscode = effectiveDecision == EffectiveStreamDecision.HW_TRANSCODE,
+            )
+        val dailyDecisionDelta = dailyDecision.getOrPut(dailyDecisionKey) { DailyDecisionDelta() }
+        dailyDecisionDelta.playCount += factor
+        dailyDecisionDelta.watchDurationSec += duration
+        dailyDecisionDelta.completedPlays += completedDelta
+        dailyDecisionDelta.completionPercentBp += completionBpDelta
+        dailyDecisionDelta.completionExcludedPlays += completionExcludedDelta
+
         addDimensionsForRow(
             utcMonth = utcMonth,
             serverId = serverId,
@@ -370,6 +392,7 @@ internal class StatsRollupDeltaBatch {
             val mediaCompletedDelta = if (isNonVod) 0L else completedDelta
             val watchRatioBpDelta = if (isNonVod) 0L else watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
             addMediaRollupDeltas(
+                utcDay = utcDay,
                 utcMonth = utcMonth,
                 utcYear = utcYear,
                 serverId = serverId,
@@ -415,7 +438,9 @@ internal class StatsRollupDeltaBatch {
         }
     }
 
+    @Suppress("LongParameterList")
     private fun addMediaRollupDeltas(
+        utcDay: Long,
         utcMonth: Int,
         utcYear: Int,
         serverId: String,
@@ -428,6 +453,21 @@ internal class StatsRollupDeltaBatch {
         watchRatioBpDelta: Long,
         mediaEntityId: Long?,
     ) {
+        if (!MediaPlaybackSemantics.isTrack(mediaType)) {
+            val dailyDelta = dailyMedia.getOrPut(DailyMediaKey(utcDay, serverId, userId, mediaType, mediaKey)) { DailyMediaRollupDelta() }
+            dailyDelta.playCount += factor
+            dailyDelta.watchDurationSec += duration
+            dailyDelta.completedPlays += completedDelta
+            dailyDelta.watchRatioBp += watchRatioBpDelta
+
+            val serverDailyDelta =
+                serverDailyMedia.getOrPut(ServerDailyMediaKey(utcDay, serverId, mediaType, mediaKey)) { DailyMediaRollupDelta() }
+            serverDailyDelta.playCount += factor
+            serverDailyDelta.watchDurationSec += duration
+            serverDailyDelta.completedPlays += completedDelta
+            serverDailyDelta.watchRatioBp += watchRatioBpDelta
+        }
+
         val monthlyDelta = monthlyMedia.getOrPut(MonthlyMediaKey(utcMonth, serverId, userId, mediaType, mediaKey)) { MediaRollupDelta() }
         monthlyDelta.playCount += factor
         monthlyDelta.watchDurationSec += duration
@@ -475,6 +515,9 @@ internal class StatsRollupDeltaBatch {
 
     fun clear() {
         dailyPlayback.clear()
+        dailyDecision.clear()
+        dailyMedia.clear()
+        serverDailyMedia.clear()
         hourlyPlayback.clear()
         serverHourlyPlayback.clear()
         monthlyStreamTech.clear()
@@ -493,6 +536,9 @@ internal class StatsRollupDeltaBatch {
      */
     fun applyToDatabase(insertOnly: Boolean = false) {
         applyRollupDeltas(DAILY_PLAYBACK_DELTA_SPEC, dailyPlayback, insertOnly)
+        applyRollupDeltas(DAILY_DECISION_DELTA_SPEC, dailyDecision, insertOnly)
+        applyRollupDeltas(DAILY_MEDIA_DELTA_SPEC, dailyMedia, insertOnly)
+        applyRollupDeltas(SERVER_DAILY_MEDIA_DELTA_SPEC, serverDailyMedia, insertOnly)
         applyRollupDeltas(HOURLY_PLAYBACK_DELTA_SPEC, hourlyPlayback, insertOnly)
         applyRollupDeltas(SERVER_HOURLY_PLAYBACK_DELTA_SPEC, serverHourlyPlayback, insertOnly)
         applyRollupDeltas(MONTHLY_STREAM_TECH_DELTA_SPEC, monthlyStreamTech, insertOnly)
@@ -598,7 +644,7 @@ private fun <K : Comparable<K>, V> partitionSortedDeltas(
     return positive to nonPositive
 }
 
-private fun pkWhereClause(keys: Array<Column<*>>): String = keys.joinToString(" AND ") { "${it.name} = ?" }
+internal fun pkWhereClause(keys: Array<Column<*>>): String = keys.joinToString(" AND ") { "${it.name} = ?" }
 
 private fun <T : Table, K : Comparable<K>> countDurationDeltaSpec(
     table: T,

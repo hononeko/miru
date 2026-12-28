@@ -377,6 +377,9 @@ class StatsRollupSupportTest :
                     val expectedTables =
                         listOf(
                             "daily_playback_rollups" to 1L,
+                            "daily_decision_rollups" to 1L,
+                            "daily_media_rollups" to 1L,
+                            "server_daily_media_rollups" to 1L,
                             "hourly_playback_rollups" to 1L,
                             "server_hourly_playback_rollups" to 1L,
                             "monthly_stream_tech_rollups" to 1L,
@@ -931,6 +934,32 @@ class StatsRollupSupportTest :
                 }
                 repo.reconcileStatsRollupsIfNeeded(baseMs + 23_000_000L).shouldBeRight() shouldBe true
                 repo.reconcileStatsRollupsIfNeeded(baseMs + 24_000_000L).shouldBeRight() shouldBe false
+
+                // 3. Wipe daily_decision_rollups -> drift MUST be detected and rebuilt
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM daily_decision_rollups")
+                    }
+                }
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 25_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 26_000_000L).shouldBeRight() shouldBe false
+
+                // 4. Wipe daily_media_rollups and server_daily_media_rollups -> drift MUST be detected and rebuilt
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM daily_media_rollups")
+                    }
+                }
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 27_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 28_000_000L).shouldBeRight() shouldBe false
+
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM server_daily_media_rollups")
+                    }
+                }
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 29_000_000L).shouldBeRight() shouldBe true
+                repo.reconcileStatsRollupsIfNeeded(baseMs + 30_000_000L).shouldBeRight() shouldBe false
 
                 // Verify top media rollups were restored accurately
                 val topMedia = repo.aggregateTopMediaStats().shouldBeRight()

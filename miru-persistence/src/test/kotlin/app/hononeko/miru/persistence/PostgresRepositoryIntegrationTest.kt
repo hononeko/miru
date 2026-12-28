@@ -367,6 +367,7 @@ class PostgresRepositoryIntegrationTest :
                         stmt.execute(
                             "VACUUM ANALYZE playback_history, history_device_dim, history_stream_profile_dim, " +
                                 "history_media_dim, media_entities, media_entity_keys, daily_playback_rollups, " +
+                                "daily_decision_rollups, daily_media_rollups, server_daily_media_rollups, " +
                                 "hourly_playback_rollups, server_hourly_playback_rollups, " +
                                 "monthly_stream_tech_rollups, " +
                                 "monthly_decision_rollups, monthly_dimension_rollups, " +

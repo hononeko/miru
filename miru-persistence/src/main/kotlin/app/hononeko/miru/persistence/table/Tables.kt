@@ -359,6 +359,48 @@ object DailyPlaybackRollupsTable : Table("daily_playback_rollups") {
     override val primaryKey = PrimaryKey(utcDay, serverId, userId)
 }
 
+object DailyDecisionRollupsTable : Table("daily_decision_rollups") {
+    val utcDay = long("utc_day")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val streamDecision = text("stream_decision")
+    val hwTranscode = bool("hw_transcode").default(false)
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val completionPercentBp = long("completion_percent_bp").default(0L)
+    val completionExcludedPlays = long("completion_excluded_plays").default(0L)
+
+    override val primaryKey = PrimaryKey(utcDay, serverId, userId, streamDecision, hwTranscode)
+}
+
+object DailyMediaRollupsTable : Table("daily_media_rollups") {
+    val utcDay = long("utc_day")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val mediaType = text("media_type")
+    val mediaKey = text("media_key")
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val watchRatioBp = long("watch_ratio_bp").default(0L)
+
+    override val primaryKey = PrimaryKey(utcDay, serverId, userId, mediaType, mediaKey)
+}
+
+object ServerDailyMediaRollupsTable : Table("server_daily_media_rollups") {
+    val utcDay = long("utc_day")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val mediaType = text("media_type")
+    val mediaKey = text("media_key")
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+    val completedPlays = long("completed_plays").default(0L)
+    val watchRatioBp = long("watch_ratio_bp").default(0L)
+
+    override val primaryKey = PrimaryKey(utcDay, serverId, mediaType, mediaKey)
+}
+
 object HourlyPlaybackRollupsTable : Table("hourly_playback_rollups") {
     val utcHour = long("utc_hour")
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)

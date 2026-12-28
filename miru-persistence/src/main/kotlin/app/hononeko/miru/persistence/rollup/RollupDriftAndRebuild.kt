@@ -3,6 +3,8 @@ package app.hononeko.miru.persistence.rollup
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposed.getNullableInt
 import app.hononeko.miru.persistence.exposed.getNullableLong
+import app.hononeko.miru.persistence.table.DailyDecisionRollupsTable
+import app.hononeko.miru.persistence.table.DailyMediaRollupsTable
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
@@ -10,6 +12,7 @@ import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyStreamTechRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.ServerDailyMediaRollupsTable
 import app.hononeko.miru.persistence.table.ServerHourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.StatsRollupStateTable
@@ -18,6 +21,7 @@ import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.max
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.deleteAll
@@ -73,6 +77,10 @@ internal fun isStatsRollupStateInSync(): Boolean {
         return false
     }
 
+    if (!areDailyDecisionRollupsInSync(historyCount, historySumWatched, state[StatsRollupStateTable.historySumCompletionBp])) {
+        return false
+    }
+
     if (!areHourlyAndStreamTechRollupsInSync(historyCount, historySumWatched)) {
         return false
     }
@@ -82,6 +90,28 @@ internal fun isStatsRollupStateInSync(): Boolean {
     }
 
     return areMediaRollupTablesInSync(historyCount)
+}
+
+private fun areDailyDecisionRollupsInSync(
+    historyCount: Long,
+    historySumWatched: Long,
+    historySumCompletionBp: Long,
+): Boolean {
+    val ddPlays = DailyDecisionRollupsTable.playCount.sum()
+    val ddWatched = DailyDecisionRollupsTable.watchDurationSec.sum()
+    val ddBp = DailyDecisionRollupsTable.completionPercentBp.sum()
+    val ddExcluded = DailyDecisionRollupsTable.completionExcludedPlays.sum()
+    val ddRow = DailyDecisionRollupsTable.select(ddPlays, ddWatched, ddBp, ddExcluded).single()
+    val dimExcluded = MonthlyDimensionRollupsTable.playCount.sum()
+    val expectedExcluded =
+        MonthlyDimensionRollupsTable
+            .select(dimExcluded)
+            .where { MonthlyDimensionRollupsTable.dimensionType eq ROLLUP_DIM_COMPLETION_EXCLUDED }
+            .single()[dimExcluded] ?: 0L
+    return (ddRow[ddPlays] ?: 0L) == historyCount &&
+        (ddRow[ddWatched] ?: 0L) == historySumWatched &&
+        (ddRow[ddBp] ?: 0L) == historySumCompletionBp &&
+        (ddRow[ddExcluded] ?: 0L) == expectedExcluded
 }
 
 private fun areHourlyAndStreamTechRollupsInSync(
@@ -228,14 +258,62 @@ private fun areMediaRollupTablesInSync(historyCount: Long): Boolean {
     val ymCompleted = YearlyMediaRollupsTable.completedPlays.sum()
     val ymRatioBp = YearlyMediaRollupsTable.watchRatioBp.sum()
     val ymRow = YearlyMediaRollupsTable.select(ymPlays, ymWatched, ymCompleted, ymRatioBp).single()
-    return (ymRow[ymPlays] ?: 0L) == mmPlayTotal &&
-        (ymRow[ymWatched] ?: 0L) == mmWatchedTotal &&
-        (ymRow[ymCompleted] ?: 0L) == mmCompletedTotal &&
-        (ymRow[ymRatioBp] ?: 0L) == mmRatioTotal
+    val yearlyMatches =
+        (ymRow[ymPlays] ?: 0L) == mmPlayTotal &&
+            (ymRow[ymWatched] ?: 0L) == mmWatchedTotal &&
+            (ymRow[ymCompleted] ?: 0L) == mmCompletedTotal &&
+            (ymRow[ymRatioBp] ?: 0L) == mmRatioTotal
+    if (!yearlyMatches) return false
+
+    return areDailyMediaRollupTablesInSync()
+}
+
+private fun areDailyMediaRollupTablesInSync(): Boolean {
+    val dailyMediaTypes = listOf("movie", "episode", "live_tv")
+    val mmPlays = MonthlyMediaRollupsTable.playCount.sum()
+    val mmWatched = MonthlyMediaRollupsTable.watchDurationSec.sum()
+    val mmCompleted = MonthlyMediaRollupsTable.completedPlays.sum()
+    val mmRatioBp = MonthlyMediaRollupsTable.watchRatioBp.sum()
+    val expectedRow =
+        MonthlyMediaRollupsTable
+            .select(mmPlays, mmWatched, mmCompleted, mmRatioBp)
+            .where { MonthlyMediaRollupsTable.mediaType inList dailyMediaTypes }
+            .single()
+    val expPlays = expectedRow[mmPlays] ?: 0L
+    val expWatched = expectedRow[mmWatched] ?: 0L
+    val expCompleted = expectedRow[mmCompleted] ?: 0L
+    val expRatio = expectedRow[mmRatioBp] ?: 0L
+
+    val dmPlays = DailyMediaRollupsTable.playCount.sum()
+    val dmWatched = DailyMediaRollupsTable.watchDurationSec.sum()
+    val dmCompleted = DailyMediaRollupsTable.completedPlays.sum()
+    val dmRatioBp = DailyMediaRollupsTable.watchRatioBp.sum()
+    val dmRow = DailyMediaRollupsTable.select(dmPlays, dmWatched, dmCompleted, dmRatioBp).single()
+    val dailyMatches =
+        (dmRow[dmPlays] ?: 0L) == expPlays &&
+            (dmRow[dmWatched] ?: 0L) == expWatched &&
+            (dmRow[dmCompleted] ?: 0L) == expCompleted &&
+            (dmRow[dmRatioBp] ?: 0L) == expRatio
+    if (!dailyMatches) {
+        return false
+    }
+
+    val sdmPlays = ServerDailyMediaRollupsTable.playCount.sum()
+    val sdmWatched = ServerDailyMediaRollupsTable.watchDurationSec.sum()
+    val sdmCompleted = ServerDailyMediaRollupsTable.completedPlays.sum()
+    val sdmRatioBp = ServerDailyMediaRollupsTable.watchRatioBp.sum()
+    val sdmRow = ServerDailyMediaRollupsTable.select(sdmPlays, sdmWatched, sdmCompleted, sdmRatioBp).single()
+    return (sdmRow[sdmPlays] ?: 0L) == expPlays &&
+        (sdmRow[sdmWatched] ?: 0L) == expWatched &&
+        (sdmRow[sdmCompleted] ?: 0L) == expCompleted &&
+        (sdmRow[sdmRatioBp] ?: 0L) == expRatio
 }
 
 internal fun clearAllRollupTables() {
     DailyPlaybackRollupsTable.deleteAll()
+    DailyDecisionRollupsTable.deleteAll()
+    DailyMediaRollupsTable.deleteAll()
+    ServerDailyMediaRollupsTable.deleteAll()
     HourlyPlaybackRollupsTable.deleteAll()
     ServerHourlyPlaybackRollupsTable.deleteAll()
     MonthlyStreamTechRollupsTable.deleteAll()

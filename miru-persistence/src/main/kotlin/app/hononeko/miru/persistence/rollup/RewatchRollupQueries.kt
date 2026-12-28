@@ -83,7 +83,13 @@ private fun collectRewatchedMovies(
         foldFullMonthlyRewatchMoviesSql(jdbc, dialect, scope, split, isPersonal, movieByKeyAndViewer)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialRewatchMoviesSql(jdbc, dialect, scope, partial, isPersonal, movieByKeyAndViewer)
+        val daySplit = splitRangeByUtcDay(partial.fromMs, partial.toMs)
+        if (daySplit.hasFullDays) {
+            foldFullDailyRewatchMoviesSql(jdbc, dialect, scope, daySplit, isPersonal, movieByKeyAndViewer)
+        }
+        for (dayPartial in listOfNotNull(daySplit.partialStart, daySplit.partialEnd)) {
+            foldPartialRewatchMoviesSql(jdbc, dialect, scope, dayPartial, isPersonal, movieByKeyAndViewer)
+        }
     }
 
     return buildRewatchKeysFromViewerMap(movieByKeyAndViewer, isMovie = true, isPersonal = isPersonal, watchedThresholdPercent)
@@ -143,6 +149,57 @@ private fun foldFullMonthlyRewatchMoviesSql(
     }
 }
 
+private fun foldFullDailyRewatchMoviesSql(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    scope: StatsQueryScope,
+    split: DailyRangeSplit,
+    isPersonal: Boolean,
+    target: MutableMap<String, MutableMap<String, LongArray>>,
+) {
+    val cast = dialect.bigintCastSuffix
+    val where =
+        buildWhere(dialect) {
+            andRaw("r.media_type = 'movie'")
+            andDailyRollupScope(scope.serverId, scope.userIds, split.fullFromDay, split.fullToDay, prefix = SqlColumnPrefix.R)
+        }
+    val query =
+        buildSql(dialect) {
+            if (isPersonal) {
+                append(
+                    "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                        "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                        "FROM daily_media_rollups r ",
+                )
+                appendQuery(where)
+                append(" GROUP BY r.media_key")
+            } else {
+                append(
+                    "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                        "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
+                        "SUM(r.completed_plays)$cast, SUM(r.watch_ratio_bp)$cast " +
+                        "FROM daily_media_rollups r " +
+                        "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id ",
+                )
+                appendQuery(where)
+                append(" GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)")
+            }
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val key = rs.getString(1)
+        val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(2)
+        val offset = if (isPersonal) 2 else 3
+        addMediaCounts4(
+            target = target.getOrPut(key) { HashMap() },
+            key = viewerId,
+            plays = rs.getLong(offset),
+            watchSec = rs.getLong(offset + 1),
+            completed = rs.getLong(offset + 2),
+            ratioBp = rs.getLong(offset + 3),
+        )
+    }
+}
+
 private fun foldPartialRewatchMoviesSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -151,6 +208,9 @@ private fun foldPartialRewatchMoviesSql(
     isPersonal: Boolean,
     target: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
+    val cast = dialect.bigintCastSuffix
+    val trueLit = dialect.trueLiteral
+    val ratioExpr = dialect.watchRatioBpExpr("p.watched_duration_sec", "m.duration_ms", "p.is_watched")
     val where =
         buildWhere(dialect) {
             andRaw("LOWER(m.media_type) = 'movie'")
@@ -160,37 +220,41 @@ private fun foldPartialRewatchMoviesSql(
         buildSql(dialect) {
             if (isPersonal) {
                 append(
-                    "SELECT m.title, m.year, m.duration_ms, p.watched_duration_sec, p.is_watched " +
+                    "SELECT m.title, m.year, COUNT(*)$cast, COALESCE(SUM(p.watched_duration_sec)$cast, 0), " +
+                        "COALESCE(SUM(CASE WHEN p.is_watched = $trueLit THEN 1 ELSE 0 END)$cast, 0), " +
+                        "COALESCE(SUM($ratioExpr)$cast, 0) " +
                         "FROM playback_history p " +
                         "JOIN history_media_dim m ON m.id = p.media_dim_id ",
                 )
+                appendQuery(where)
+                append(" GROUP BY p.media_dim_id, m.title, m.year")
             } else {
                 append(
                     "SELECT m.title, m.year, COALESCE(amu.account_id, p.user_id), " +
-                        "m.duration_ms, p.watched_duration_sec, p.is_watched " +
+                        "COUNT(*)$cast, COALESCE(SUM(p.watched_duration_sec)$cast, 0), " +
+                        "COALESCE(SUM(CASE WHEN p.is_watched = $trueLit THEN 1 ELSE 0 END)$cast, 0), " +
+                        "COALESCE(SUM($ratioExpr)$cast, 0) " +
                         "FROM playback_history p " +
                         "JOIN history_media_dim m ON m.id = p.media_dim_id " +
                         "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id ",
                 )
+                appendQuery(where)
+                append(" GROUP BY p.media_dim_id, m.title, m.year, COALESCE(amu.account_id, p.user_id)")
             }
-            appendQuery(where)
         }
     query.forEachRow(jdbc, dialect) { rs ->
         val title = rs.getString(1)
         val year = rs.getObject(2)?.let { (it as Number).toInt() }
         val viewerId = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
         val offset = if (isPersonal) 3 else 4
-        val durationMs = rs.getLong(offset)
-        val watchedSec = rs.getInt(offset + 1)
-        val isWatched = rs.getBoolean(offset + 2)
         val key = normalizeMovieKey(title, year)
         addMediaCounts4(
             target = target.getOrPut(key) { HashMap() },
             key = viewerId,
-            plays = 1L,
-            watchSec = watchedSec.toLong(),
-            completed = if (isWatched) 1L else 0L,
-            ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched),
+            plays = rs.getLong(offset),
+            watchSec = rs.getLong(offset + 1),
+            completed = rs.getLong(offset + 2),
+            ratioBp = rs.getLong(offset + 3),
         )
     }
 }

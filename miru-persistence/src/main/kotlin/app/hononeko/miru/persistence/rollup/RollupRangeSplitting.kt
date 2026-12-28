@@ -11,7 +11,7 @@ import app.hononeko.miru.analytics.rollup.utcMonthStartMs
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 
-const val STATS_ROLLUP_VERSION = 10
+const val STATS_ROLLUP_VERSION = 11
 internal const val STATS_ROLLUP_STATE_ID = 1
 
 internal const val ROLLUP_DIM_PLATFORM = "platform"

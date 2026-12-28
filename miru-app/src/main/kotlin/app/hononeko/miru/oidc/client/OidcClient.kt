@@ -171,7 +171,8 @@ class OidcClient(
                                 ),
                             )
                         }.execute { response ->
-                            readBodyText(response, "token").map { text -> response.status to text }
+                            readBodyText(response, "token", extraSecrets = listOf(code, codeVerifier))
+                                .map { text -> response.status to text }
                         }
                 } catch (e: CancellationException) {
                     throw e
@@ -181,7 +182,11 @@ class OidcClient(
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = PROVIDER_NAME,
-                            message = redactSecrets("Failed to reach OIDC token endpoint: ${e.message ?: "network error"}"),
+                            message =
+                                redactSecrets(
+                                    "Failed to reach OIDC token endpoint: ${e.message ?: "network error"}",
+                                    listOf(code, codeVerifier),
+                                ),
                             cause = null,
                         ),
                     )
@@ -244,7 +249,7 @@ class OidcClient(
                                         message = "OIDC userinfo endpoint returned HTTP ${response.status.value}",
                                     ).left()
                             } else {
-                                readBodyText(response, "userinfo", extraSecret = accessToken)
+                                readBodyText(response, "userinfo", extraSecrets = listOf(accessToken))
                             }
                         }
                 } catch (e: CancellationException) {
@@ -258,7 +263,7 @@ class OidcClient(
                             message =
                                 redactSecrets(
                                     "Failed to reach OIDC userinfo endpoint: ${e.message ?: "network error"}",
-                                    accessToken,
+                                    listOf(accessToken),
                                 ),
                             cause = null,
                         ),
@@ -509,14 +514,14 @@ class OidcClient(
     private suspend fun readBodyText(
         response: HttpResponse,
         endpointLabel: String,
-        extraSecret: String? = null,
+        extraSecrets: Collection<String> = emptyList(),
     ): Either<MiruError, String> =
         readBoundedBodyText(
             response = response,
             provider = PROVIDER_NAME,
             maxBytes = maxResponseBodyBytes,
             payloadLabel = "OIDC $endpointLabel response",
-            sanitizeMessage = { msg -> redactSecrets(msg ?: "network error", extraSecret) },
+            sanitizeMessage = { msg -> redactSecrets(msg ?: "network error", extraSecrets) },
         )
 
     private fun mapBlockedHostError(
@@ -524,27 +529,33 @@ class OidcClient(
         fieldLabel: String,
     ): MiruError =
         when (val err = exception.error) {
-            is MiruError.ValidationError ->
+            is MiruError.ValidationError -> {
+                val detail =
+                    err.fieldErrors[fieldLabel]
+                        ?: err.fieldErrors["issuerUrl"]
+                        ?: err.fieldErrors.values.firstOrNull()
+                        ?: err.message
                 MiruError.UpstreamAuthError(
                     provider = PROVIDER_NAME,
-                    message =
-                        "OIDC '$fieldLabel' host is blocked for SSRF protection: " +
-                            (err.fieldErrors[fieldLabel] ?: err.message),
+                    message = "OIDC '$fieldLabel' host is blocked for SSRF protection: $detail",
                 )
+            }
 
             else -> err
         }
 
     private fun redactSecrets(
         message: String,
-        extraSecret: String? = null,
+        extraSecrets: Collection<String> = emptyList(),
     ): String {
         var sanitized = message
         if (config.clientSecret.isNotBlank()) {
             sanitized = sanitized.replace(config.clientSecret, "***")
         }
-        if (!extraSecret.isNullOrBlank()) {
-            sanitized = sanitized.replace(extraSecret, "***")
+        for (secret in extraSecrets) {
+            if (secret.isNotBlank()) {
+                sanitized = sanitized.replace(secret, "***")
+            }
         }
         return sanitized
     }

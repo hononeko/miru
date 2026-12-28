@@ -9,6 +9,7 @@ import io.kotest.matchers.string.shouldStartWith
 import org.bouncycastle.crypto.digests.Blake2bDigest
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
+import org.bouncycastle.util.Strings
 import java.util.Base64
 
 class PasswordHasherTest :
@@ -170,16 +171,72 @@ class PasswordHasherTest :
             hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$!!!badbase64!!!\$$validDigest") shouldBe false
             hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1\$$validSalt\$$validDigest") shouldBe false
             hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,x=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=+1024,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            val overMem = Argon2Params.MAX_MEMORY_KB + 1
+            val overIter = Argon2Params.MAX_ITERATIONS + 1
+            val overPar = Argon2Params.MAX_PARALLELISM + 1
+            hasher.verify(password, "\$argon2id\$v=19\$m=$overMem,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=$overIter,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=$overPar\$$validSalt\$$validDigest") shouldBe false
+            val oversizedSalt = encoder.encodeToString(ByteArray(Argon2Params.MAX_SALT_BYTES + 1) { 0x05 })
+            val oversizedHash = encoder.encodeToString(ByteArray(Argon2Params.MAX_HASH_BYTES + 1) { 0x09 })
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$$oversizedSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$$validSalt\$$oversizedHash") shouldBe false
+            val paddedSalt = Base64.getEncoder().encodeToString(ByteArray(16) { 0x05 })
+            val paddedHash = Base64.getEncoder().encodeToString(ByteArray(16) { 0x09 })
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$$paddedSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$$validSalt\$$paddedHash") shouldBe false
             hasher.verify(password, tamperedHash) shouldBe false
+        }
+
+        test("encodeCharsToUtf8 matches BouncyCastle Strings.toUTF8ByteArray on valid UTF-16 and emits U+FFFD on unpaired surrogates") {
+            val validSamples =
+                listOf(
+                    "plain-ascii".toCharArray(),
+                    "日本語パスワード🔐🔑".toCharArray(),
+                )
+            for (chars in validSamples) {
+                encodeCharsToUtf8(chars) shouldBe Strings.toUTF8ByteArray(chars)
+            }
+
+            // BouncyCastle Strings.toUTF8ByteArray rejects unpaired UTF-16 surrogates with IllegalStateException
+            // rather than replacing them. Our encoder emits standard UTF-8 U+FFFD (EF BF BD), not '?' (3F).
+            val replacement = byteArrayOf(0xEF.toByte(), 0xBF.toByte(), 0xBD.toByte())
+            val invalidSamples =
+                listOf(
+                    charArrayOf('a', '\uD83D', 'b') to (byteArrayOf('a'.code.toByte()) + replacement + byteArrayOf('b'.code.toByte())),
+                    charArrayOf('a', '\uD83D') to (byteArrayOf('a'.code.toByte()) + replacement),
+                    charArrayOf('a', '\uDC00', 'b') to (byteArrayOf('a'.code.toByte()) + replacement + byteArrayOf('b'.code.toByte())),
+                    charArrayOf('\uDC00', '\uD83D') to (replacement + replacement),
+                )
+            for ((chars, expectedUtf8) in invalidSamples) {
+                shouldThrow<IllegalStateException> { Strings.toUTF8ByteArray(chars) }
+                encodeCharsToUtf8(chars) shouldBe expectedUtf8
+            }
         }
 
         test("validates Argon2Params and low-level Argon2id preconditions") {
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 7, iterations = 1, parallelism = 1) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2Params(memoryKb = Argon2Params.MAX_MEMORY_KB + 1, iterations = 1, parallelism = 1)
+            }
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 15, iterations = 1, parallelism = 2) }
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 0, parallelism = 1) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2Params(memoryKb = 64, iterations = Argon2Params.MAX_ITERATIONS + 1, parallelism = 1)
+            }
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 0) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2Params(memoryKb = 256, iterations = 1, parallelism = Argon2Params.MAX_PARALLELISM + 1)
+            }
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, saltBytes = 7) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, saltBytes = Argon2Params.MAX_SALT_BYTES + 1)
+            }
             shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, hashBytes = 15) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, hashBytes = Argon2Params.MAX_HASH_BYTES + 1)
+            }
 
             shouldThrow<IllegalArgumentException> { Blake2b(0) }
             shouldThrow<IllegalArgumentException> { Blake2b(65) }

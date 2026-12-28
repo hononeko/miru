@@ -11,7 +11,6 @@ import app.hononeko.miru.backup.S3SigV4Signer
 import app.hononeko.miru.backup.S3TargetSettings
 import app.hononeko.miru.domain.BlockedOutboundHostException
 import app.hononeko.miru.domain.OutboundIpPolicy
-import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
@@ -26,18 +25,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.ConnectionPool
-import okhttp3.CookieJar
-import okhttp3.Dns
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okhttp3.internal.tls.OkHostnameVerifier
 import okio.BufferedSink
 import okio.source
 import org.slf4j.LoggerFactory
@@ -47,9 +41,6 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.FilterInputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.Inet4Address
-import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
@@ -69,15 +60,11 @@ import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.coroutines.resumeWithException
 
-private const val DEFAULT_CONNECT_TIMEOUT_SECONDS = 15L
 private const val DEFAULT_METADATA_TIMEOUT_SECONDS = 30L
 private const val DEFAULT_TRANSFER_TIMEOUT_MINUTES = 10L
-private const val DEFAULT_POOL_MAX_IDLE_CONNECTIONS = 8
-private const val DEFAULT_POOL_KEEP_ALIVE_MINUTES = 5L
 private const val DEFAULT_MULTIPART_THRESHOLD_BYTES = 64L * 1024L * 1024L
 private const val DEFAULT_MULTIPART_PART_SIZE_BYTES = 16 * 1024 * 1024
 private const val MAX_LIST_PAGES = 50
-private const val MAX_ERROR_BODY_BYTES = 8 * 1024
 private const val HTTP_OK = 200
 private const val HTTP_NO_CONTENT = 204
 private const val HTTP_MULTIPLE_CHOICES = 300
@@ -143,73 +130,7 @@ class JdkHttpS3BackupClient(
         }
 
     private val httpClient: OkHttpClient =
-        okHttpClient ?: buildDefaultS3OkHttpClient(sslSocketFactory, trustManager)
-
-    private fun buildDefaultS3OkHttpClient(
-        sslSocketFactory: SSLSocketFactory?,
-        trustManager: X509TrustManager?,
-    ): OkHttpClient =
-        OkHttpClient
-            .Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .proxy(Proxy.NO_PROXY)
-            .cookieJar(CookieJar.NO_COOKIES)
-            .cache(null)
-            .hostnameVerifier(OkHostnameVerifier)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .retryOnConnectionFailure(true)
-            .connectTimeout(DEFAULT_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .connectionPool(
-                ConnectionPool(
-                    DEFAULT_POOL_MAX_IDLE_CONNECTIONS,
-                    DEFAULT_POOL_KEEP_ALIVE_MINUTES,
-                    TimeUnit.MINUTES,
-                ),
-            ).addInterceptor { chain ->
-                // OkHttp skips Dns.lookup for IP literal hosts, so enforce ipPolicy explicitly here too.
-                val host = chain.request().url.host
-                val literalIp = OutboundUrlSafety.parseLiteralIpAddress(host)
-                if (OutboundUrlSafety.isBlockedHostname(host, ipPolicy) ||
-                    (literalIp != null && !OutboundUrlSafety.isAllowedAddress(literalIp, ipPolicy))
-                ) {
-                    throw BlockedOutboundHostException(
-                        MiruError.ValidationError(
-                            message = "S3 endpoint host '$host' is blocked for SSRF protection",
-                            fieldErrors = mapOf("endpoint" to "host '$host' is blocked for SSRF protection"),
-                        ),
-                    )
-                }
-                chain.proceed(chain.request())
-            }.dns(
-                Dns { hostname ->
-                    OutboundUrlSafety
-                        .resolveAndValidateHost(
-                            host = hostname,
-                            policy = ipPolicy,
-                            targetLabel = "S3 endpoint",
-                            fieldName = "endpoint",
-                            provider = "s3",
-                            resolveAll = dnsResolver::resolveAll,
-                        ).fold(
-                            ifLeft = { err ->
-                                val dnsCause = (err as? MiruError.UpstreamUnavailable)?.cause as? UnknownHostException
-                                if (dnsCause != null) {
-                                    throw dnsCause
-                                }
-                                throw BlockedOutboundHostException(err)
-                            },
-                            ifRight = { addresses ->
-                                val (ipv4, other) = addresses.partition { it is Inet4Address }
-                                ipv4 + other
-                            },
-                        )
-                },
-            ).apply {
-                if (sslSocketFactory != null && trustManager != null) {
-                    sslSocketFactory(sslSocketFactory, trustManager)
-                }
-            }.build()
+        okHttpClient ?: buildDefaultS3OkHttpClient(ipPolicy, dnsResolver, sslSocketFactory, trustManager)
 
     override fun close() {
         if (ownsHttpClient) {
@@ -462,7 +383,7 @@ class JdkHttpS3BackupClient(
                 raise(MiruError.NotFound(resource = "S3Backup", id = key))
             }
             if (status !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
-                val errBody = response.use { readBoundedErrorBody(it.body.byteStream()) }
+                val errBody = response.use { readBoundedS3ErrorBody(it.body.byteStream()) }
                 raise(mapS3HttpError("GetObject", key, status, errBody))
             }
             val sizeBytes = response.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
@@ -546,9 +467,15 @@ class JdkHttpS3BackupClient(
                     .mapLeft { ex -> mapTransportError("PutObject", ex) }
                     .bind()
                     .use { response ->
+                        val bodyBytes =
+                            if (response.code in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                                EMPTY_BYTES
+                            } else {
+                                readBoundedS3ErrorBody(response.body.byteStream())
+                            }
                         RawHttpResponse(
                             statusCode = response.code,
-                            body = response.body.bytes(),
+                            body = bodyBytes,
                             headers = response.headers.toMultimap(),
                         )
                     }
@@ -781,9 +708,31 @@ class JdkHttpS3BackupClient(
                 .mapLeft { ex -> mapTransportError(method, ex) }
                 .bind()
                 .use { response ->
+                    val statusCode = response.code
+                    val bodyBytes =
+                        if (statusCode in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                            val declaredLength = response.header("Content-Length")?.trim()?.toLongOrNull()
+                            if (declaredLength != null && declaredLength > MAX_METADATA_RESPONSE_BYTES) {
+                                raise(
+                                    MiruError.UpstreamUnavailable(
+                                        provider = "s3",
+                                        message = "S3 $method response exceeded maximum allowed size of $MAX_METADATA_RESPONSE_BYTES bytes",
+                                        reason = UpstreamFailureReason.PAYLOAD_TOO_LARGE,
+                                    ),
+                                )
+                            }
+                            readBoundedS3ResponseBody(
+                                response.body.byteStream(),
+                                MAX_METADATA_RESPONSE_BYTES,
+                                method,
+                                ::mapTransportError,
+                            ).bind()
+                        } else {
+                            readBoundedS3ErrorBody(response.body.byteStream())
+                        }
                     RawHttpResponse(
-                        statusCode = response.code,
-                        body = response.body.bytes(),
+                        statusCode = statusCode,
+                        body = bodyBytes,
                         headers = response.headers.toMultimap(),
                     )
                 }
@@ -968,7 +917,7 @@ class JdkHttpS3BackupClient(
                 MiruError.UpstreamUnavailable(
                     provider = "s3",
                     message = "Failed to parse S3 XML response: $sanitized",
-                    cause = ex,
+                    cause = null,
                 )
             }
 
@@ -1029,7 +978,7 @@ class JdkHttpS3BackupClient(
             message =
                 "S3 $operation request failed: " +
                     UrlRedactor.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName, fallback = "Unknown S3 error"),
-            cause = ex,
+            cause = null,
             reason =
                 if (ex is SocketTimeoutException || ex is java.io.InterruptedIOException) {
                     UpstreamFailureReason.TIMEOUT
@@ -1109,12 +1058,6 @@ class JdkHttpS3BackupClient(
 
     private fun elapsedMs(startNanos: Long): Long = ((nanoClock() - startNanos).coerceAtLeast(0L)) / NANOS_PER_MILLI
 
-    private fun readBoundedErrorBody(stream: InputStream): ByteArray =
-        Either
-            .catch {
-                stream.use { it.readNBytes(MAX_ERROR_BODY_BYTES) }
-            }.getOrNull() ?: ByteArray(0)
-
     private fun readFullyUpTo(
         input: BufferedInputStream,
         buffer: ByteArray,
@@ -1153,6 +1096,8 @@ class JdkHttpS3BackupClient(
     )
 
     companion object {
+        const val MAX_METADATA_RESPONSE_BYTES = 8 * 1024 * 1024
+
         fun extractMiruBackupFilename(
             key: String,
             prefix: String,

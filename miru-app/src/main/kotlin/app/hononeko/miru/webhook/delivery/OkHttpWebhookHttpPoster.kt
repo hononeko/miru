@@ -124,12 +124,17 @@ class OkHttpWebhookHttpPoster(
             Request
                 .Builder()
                 .url(request.url)
-                .header(HttpHeaders.AcceptEncoding, "identity")
                 .apply {
                     for ((name, value) in request.headers) {
+                        if (name.equals(HttpHeaders.Host, ignoreCase = true) ||
+                            name.equals(HttpHeaders.AcceptEncoding, ignoreCase = true)
+                        ) {
+                            continue
+                        }
                         header(name, value)
                     }
-                }.post(bodyBytes.toRequestBody(WEBHOOK_JSON_MEDIA_TYPE))
+                }.header(HttpHeaders.AcceptEncoding, "identity")
+                .post(bodyBytes.toRequestBody(WEBHOOK_JSON_MEDIA_TYPE))
                 .build()
 
         val pinnedClient =

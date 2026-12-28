@@ -1,7 +1,9 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.UserRecord
@@ -27,10 +29,15 @@ import app.hononeko.miru.persistence.repository.UserRepository
 class ExposedUserRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val authInvalidationChannel: String? = null,
 ) : UserRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        authInvalidationChannel: String? = null,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        authInvalidationChannel = authInvalidationChannel,
     )
 
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> =
@@ -182,9 +189,17 @@ class ExposedUserRepository(
             val updatedRows =
                 if (linkedAccountId != null) {
                     // Linked media users keep their custom name on the Miru account, never stranded in users.alias.
-                    AuthAccountsTable.update({ AuthAccountsTable.id eq linkedAccountId }) {
-                        it[AuthAccountsTable.displayName] = alias
-                        it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                    val accountUpdatedRows =
+                        AuthAccountsTable.update({ AuthAccountsTable.id eq linkedAccountId }) {
+                            it[AuthAccountsTable.displayName] = alias
+                            it[AuthAccountsTable.updatedAtMs] = updatedAtMs
+                        }
+                    if (accountUpdatedRows > 0 && authInvalidationChannel != null) {
+                        SqlDialectOps.forTransaction(this).notifyAuthInvalidation(
+                            this,
+                            authInvalidationChannel,
+                            AuthCacheInvalidationMessage.AccountChanged(linkedAccountId),
+                        )
                     }
                     UsersTable.update({ UsersTable.id eq id }) {
                         it[UsersTable.alias] = null

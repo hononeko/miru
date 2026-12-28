@@ -785,13 +785,18 @@ class StreamsAndUsersService(
                             }
                             accountId
                         } else {
-                            if (userRepository
-                                    .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
-                                    .bind() == null
-                            ) {
-                                raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            val targetMediaUserId = resolved.primaryProfile.id
+                            val updatedUser =
+                                userRepository
+                                    .updateAlias(targetMediaUserId, validated, updatedAtMs = clock())
+                                    .bind()
+                                    ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            // If a concurrent link routed the write onto auth_accounts.display_name, notify local auth caches.
+                            if (authAccountRepository != null && updatedUser.alias == null) {
+                                authAccountRepository.findAccountIdByMediaUserId(targetMediaUserId).bind()
+                            } else {
+                                null
                             }
-                            null
                         }
                     }.bind()
             if (updatedAccountId != null) {

@@ -200,4 +200,52 @@ class PostgresAuthCacheInvalidationBusTest :
             bus.isHealthy shouldBe false
             connStates.last().closed.get() shouldBe true
         }
+
+        test("recovers fail-closed with backoff after RuntimeException from connectionFactory and notificationPoller") {
+            val factoryAttempts = AtomicInteger(0)
+            val pollAttempts = AtomicInteger(0)
+            val connStates = CopyOnWriteArrayList<FakePgConnState>()
+            val healthTransitions = CopyOnWriteArrayList<Boolean>()
+            val secretPassword = TestCredentials.password(seed = "pg-runtime-err")
+
+            val bus =
+                PostgresAuthCacheInvalidationBus(
+                    channel = AuthCacheInvalidationCodec.DEFAULT_CHANNEL,
+                    connectionFactory = {
+                        if (factoryAttempts.incrementAndGet() == 1) {
+                            throw IllegalStateException("driver crash password=$secretPassword")
+                        }
+                        val state = FakePgConnState()
+                        connStates += state
+                        fakeConnection(state)
+                    },
+                    notificationPoller = { _, _ ->
+                        if (pollAttempts.incrementAndGet() == 1) {
+                            throw IllegalStateException("unexpected poller runtime failure password=$secretPassword")
+                        }
+                        CountDownLatch(1).await(10L, TimeUnit.MILLISECONDS)
+                        emptyList()
+                    },
+                    pollTimeoutMs = 20,
+                    healthCheckIntervalMs = 5_000L,
+                    initialBackoffMs = 20L,
+                    maxBackoffMs = 40L,
+                    passwordToRedact = secretPassword,
+                )
+
+            val removeHealth = bus.addHealthListener { connected -> healthTransitions += connected }
+            try {
+                bus.start()
+                // First factory call throws RuntimeException, second succeeds, first poll throws RuntimeException, third factory recovers.
+                waitUntil { connStates.size >= 2 && pollAttempts.get() >= 2 && bus.isHealthy }
+                connStates.first().closed.get() shouldBe true
+                healthTransitions.any { !it } shouldBe true
+                healthTransitions.count { it } shouldBe 2
+            } finally {
+                removeHealth()
+                bus.close()
+            }
+            bus.isHealthy shouldBe false
+            connStates.last().closed.get() shouldBe true
+        }
     })

@@ -5,7 +5,6 @@ import app.hononeko.miru.auth.AuthCacheInvalidationCodec
 import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.config.DatabaseConfig
 import arrow.core.Either
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,27 +115,29 @@ class PostgresAuthCacheInvalidationBus(
     private suspend fun runListenerLoop() {
         var backoffMs = initialBackoffMs
         while (currentCoroutineContext().isActive && !stopping.get()) {
-            try {
-                val conn = withContext(Dispatchers.IO) { openAndSubscribe() }
-                if (stopping.get() || !currentCoroutineContext().isActive) {
-                    withContext(Dispatchers.IO) { closeConnectionIfSame(conn) }
-                    break
-                }
-                // Clear caches strictly before flipping healthy=true so no pre-disconnect entry survives.
-                transitionHealthy(true)
-                backoffMs = initialBackoffMs
-                logger.info("PostgreSQL auth cache invalidation listener active on channel '{}'", channel)
-                listenOnConnection(conn)
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: SQLException) {
+            val error =
+                Either
+                    .catch {
+                        val conn = withContext(Dispatchers.IO) { openAndSubscribe() }
+                        if (stopping.get() || !currentCoroutineContext().isActive) {
+                            withContext(Dispatchers.IO) { closeConnectionIfSame(conn) }
+                            return@catch
+                        }
+                        // Clear caches strictly before flipping healthy=true so no pre-disconnect entry survives.
+                        transitionHealthy(true)
+                        backoffMs = initialBackoffMs
+                        logger.info("PostgreSQL auth cache invalidation listener active on channel '{}'", channel)
+                        listenOnConnection(conn)
+                    }.leftOrNull()
+            if (error != null) {
+                if (error is Error) throw error
                 transitionHealthy(false)
                 withContext(Dispatchers.IO) { closeActiveConnection() }
                 currentCoroutineContext().ensureActive()
                 if (stopping.get()) break
                 logger.warn(
                     "PostgreSQL auth cache invalidation listener disconnected ({}); bypassing auth caches and retrying in {}ms",
-                    redact(ex.message),
+                    redact(error.message),
                     backoffMs,
                 )
                 delay(backoffMs)

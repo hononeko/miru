@@ -54,6 +54,6 @@ private fun requestLogLine(call: ApplicationCall): String {
     val elapsedMs = if (startNanos != null) (System.nanoTime() - startNanos) / NANOS_PER_MILLISECOND else 0L
     val status = call.response.status()?.toString() ?: "Unhandled"
     val request = "${call.request.httpMethod.value} - ${call.request.path()} in ${elapsedMs}ms"
-    val target = call.response.headers[HttpHeaders.Location]?.substringBefore('?')?.substringBefore('#')
+    val target = call.response.headers[HttpHeaders.Location]?.substringBefore('?')?.substringBefore('#')?.takeIf { it.isNotEmpty() }
     return listOfNotNull("$status: $request", target).joinToString(" -> ")
 }

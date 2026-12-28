@@ -46,6 +46,7 @@ import app.hononeko.miru.service.TautulliCompatService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.ktor.client.HttpClient
 import io.ktor.client.request.cookie
@@ -70,7 +71,7 @@ private const val NOW_MS = 1_800_000_000_000L
 
 private class NameHarness(
     private val tempDir: Path,
-    private val dbHandle: DatabaseHandle,
+    val dbHandle: DatabaseHandle,
     val appConfig: AppConfig,
     val authService: AuthService,
 ) : AutoCloseable {
@@ -594,6 +595,51 @@ class UserDisplayNameRoutesTest :
                 result.linkedMediaUserIds shouldBe setOf("mu-mom")
                 result.account.displayName shouldBe "Grandma"
                 harness.users.findById("mu-mom").shouldBeRight()?.alias.shouldBeNull()
+            }
+        }
+
+        test("ExposedUserRepository with authInvalidationChannel updates linked account displayName and notifies on concurrent link") {
+            createNameHarness().use { harness ->
+                harness.seed()
+                val created =
+                    harness.authService
+                        .createAccount(
+                            username = "mom-linked",
+                            password = app.hononeko.miru.auth.TestCredentials.password(seed = "mom-linked"),
+                            role = MiruRole.USER,
+                        ).shouldBeRight()
+                harness.accounts
+                    .replaceLinkedMediaUserIds(created.account.id, setOf("mu-mom"), createdAtMs = NOW_MS)
+                    .shouldBeRight()
+                val channelUserRepo =
+                    ExposedUserRepository(harness.dbHandle, authInvalidationChannel = "miru_auth_invalidation")
+                val updated = channelUserRepo.updateAlias("mu-mom", "Ali", updatedAtMs = NOW_MS + 10L).shouldBeRight()
+                updated.shouldNotBeNull().alias.shouldBeNull()
+                harness.accounts.findById(created.account.id).shouldBeRight()?.displayName shouldBe "Ali"
+
+                // Simulate a concurrent link where resolveViewer saw no accountId, then updateAlias routed to auth_accounts.
+                val notified = mutableListOf<String>()
+                val staleLookupAccounts =
+                    object : app.hononeko.miru.persistence.repository.AuthAccountRepository by harness.accounts {
+                        private val first = java.util.concurrent.atomic.AtomicBoolean(true)
+
+                        override suspend fun findAccountIdByMediaUserId(mediaUserId: String) =
+                            if (first.getAndSet(false)) arrow.core.Either.Right(null)
+                            else harness.accounts.findAccountIdByMediaUserId(mediaUserId)
+                    }
+                val service =
+                    StreamsAndUsersService(
+                        activeSessionRepository = harness.activeSessions,
+                        userRepository = channelUserRepo,
+                        playbackHistoryRepository = harness.history,
+                        mediaServerRepository = harness.servers,
+                        authAccountRepository = staleLookupAccounts,
+                        clock = { NOW_MS + 20L },
+                        onAccountProfileChanged = { notified += it },
+                    )
+                service.updateUserDisplayName(ADMIN, "mu-mom", "Nana").shouldBeRight()
+                notified shouldBe listOf(created.account.id)
+                harness.accounts.findById(created.account.id).shouldBeRight()?.displayName shouldBe "Nana"
             }
         }
     })

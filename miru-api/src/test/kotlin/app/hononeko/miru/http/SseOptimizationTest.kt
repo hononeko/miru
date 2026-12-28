@@ -55,6 +55,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.ktor.client.request.get
+import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
@@ -559,6 +560,10 @@ class SseOptimizationTest :
                         )
                     }
                 }
+
+                // Non-GET requests bypass SseServerIdValidationPlugin and return 405 Method Not Allowed.
+                client.post("/api/v1/streams/events?serverId=bad").status shouldBe HttpStatusCode.MethodNotAllowed
+                client.post("/api/v1/streams/events").status shouldBe HttpStatusCode.MethodNotAllowed
 
                 // Blank serverId -> 400 Problem Details (not SSE).
                 val blankResp = client.get("/api/v1/streams/events?serverId=")

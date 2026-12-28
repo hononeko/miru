@@ -285,7 +285,7 @@ internal fun createPersistenceRuntime(
             isCacheActive = authCacheActive,
             ttlMs = authLinksCacheTtlMs,
         )
-    val rawUserRepository = ExposedUserRepository(databaseHandle)
+    val rawUserRepository = ExposedUserRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel)
     val trackingIgnoredUsersSnapshot = TrackingIgnoredUsersSnapshot(rawUserRepository, isLeader)
     val cachingMediaServerRepository =
         CachingMediaServerRepository(

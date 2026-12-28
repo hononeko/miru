@@ -1038,4 +1038,64 @@ class WebhookDispatcherTest :
                 }
             }
         }
+
+        test("OkHttpWebhookHttpPoster enforces Accept-Encoding identity and ignores Host override headers") {
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val serverSocket = ServerSocket(0, 5, loopback)
+            val capturedHeaders = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val acceptJob =
+                CoroutineScope(Dispatchers.IO).launch {
+                    val client =
+                        try {
+                            serverSocket.accept()
+                        } catch (_: IOException) {
+                            return@launch
+                        }
+                    client.use { s ->
+                        val input = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                        while (true) {
+                            val line = input.readLine() ?: break
+                            if (line.isEmpty()) break
+                            val colon = line.indexOf(':')
+                            if (colon > 0) {
+                                capturedHeaders[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                            }
+                        }
+                        val crlf = "\r\n"
+                        val resp = listOf("HTTP/1.1 200 OK", "Content-Length: 0", "", "").joinToString(crlf)
+                        s.getOutputStream().write(resp.toByteArray(Charsets.ISO_8859_1))
+                        s.getOutputStream().flush()
+                    }
+                }
+            OkHttpWebhookHttpPoster(
+                connectTimeoutMs = 2_000L,
+                requestTimeoutMs = 2_000L,
+                policy = app.hononeko.miru.domain.OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+            ).use { poster ->
+                try {
+                    val port = serverSocket.localPort
+                    val response =
+                        poster.post(
+                            WebhookHttpRequest(
+                                url = "http://hooks.example.test:$port/hook",
+                                body = "{}",
+                                headers =
+                                    mapOf(
+                                        HttpHeaders.AcceptEncoding to "gzip, br",
+                                        HttpHeaders.Host to "evil.example.test",
+                                        "X-Custom-Header" to "preserved",
+                                    ),
+                            ),
+                            listOf(loopback),
+                        )
+                    response.statusCode shouldBe 200
+                    capturedHeaders["accept-encoding"] shouldBe "identity"
+                    capturedHeaders["host"] shouldBe "hooks.example.test:$port"
+                    capturedHeaders["x-custom-header"] shouldBe "preserved"
+                } finally {
+                    acceptJob.cancel()
+                    serverSocket.close()
+                }
+            }
+        }
     })

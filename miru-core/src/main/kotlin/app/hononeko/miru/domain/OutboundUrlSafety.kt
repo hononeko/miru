@@ -410,6 +410,8 @@ object OutboundUrlSafety {
         when {
             // IPv4-mapped ::ffff:0:0/96
             isAllZero(b, 0, 10) && b[10] == 0xFF && b[11] == 0xFF -> raw.copyOfRange(12, 16)
+            // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+            isAllZero(b, 0, 8) && b[8] == 0xFF && b[9] == 0xFF && b[10] == 0x00 && b[11] == 0x00 -> raw.copyOfRange(12, 16)
             // IPv4-compatible ::/96 (excluding :: and ::1)
             isAllZero(b, 0, 12) && !isZeroOrLoopbackV4Tail(b) -> raw.copyOfRange(12, 16)
             // Well-known NAT64 64:ff9b::/96
@@ -418,6 +420,8 @@ object OutboundUrlSafety {
             hasBytesPrefix(b, 0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01) -> raw.copyOfRange(12, 16)
             // 6to4 2002::/16 (embeds IPv4 in bits 16..47)
             hasBytesPrefix(b, 0x20, 0x02) -> raw.copyOfRange(2, 6)
+            // Teredo 2001:0000::/32 (client IPv4 in bytes 12..15, XOR 0xFF)
+            hasBytesPrefix(b, 0x20, 0x01, 0x00, 0x00) -> ByteArray(4) { i -> (b[12 + i] xor 0xFF).toByte() }
             else -> null
         }
 

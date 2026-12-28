@@ -51,6 +51,14 @@ class RequestLoggingTest :
                                 )
                                 call.respond(HttpStatusCode.Found)
                             }
+                            get("/api/v1/empty-location") {
+                                call.response.header(HttpHeaders.Location, "")
+                                call.respond(HttpStatusCode.Found)
+                            }
+                            get("/api/v1/query-only-location") {
+                                call.response.header(HttpHeaders.Location, "?state=secret-state")
+                                call.respond(HttpStatusCode.Found)
+                            }
                         }
                     }
 
@@ -59,7 +67,10 @@ class RequestLoggingTest :
                     client.get("/readyz")
                     client.get("/healthz")
                     client.get("/api/v1/ping?apikey=secret-api-key")
-                    createClient { followRedirects = false }.get("/api/v1/redirect")
+                    val noRedirectClient = createClient { followRedirects = false }
+                    noRedirectClient.get("/api/v1/redirect")
+                    noRedirectClient.get("/api/v1/empty-location")
+                    noRedirectClient.get("/api/v1/query-only-location")
                 }
             } finally {
                 requestLogger.get()?.let { logger ->
@@ -90,6 +101,8 @@ class RequestLoggingTest :
                     listOf("INFO", "503 Service Unavailable", "/readyz", ""),
                     listOf("INFO", "200 OK", "/api/v1/ping", ""),
                     listOf("INFO", "302 Found", "/api/v1/redirect", "https://idp.example.com/authorize"),
+                    listOf("INFO", "302 Found", "/api/v1/empty-location", ""),
+                    listOf("INFO", "302 Found", "/api/v1/query-only-location", ""),
                 )
         }
     })

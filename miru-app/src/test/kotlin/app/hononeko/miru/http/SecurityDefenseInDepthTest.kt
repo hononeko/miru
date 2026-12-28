@@ -387,4 +387,69 @@ class SecurityDefenseInDepthTest :
                 mockClient.close()
             }
         }
+
+        test("OidcClient maps BlockedOutboundHostException issuerUrl detail and redacts code/codeVerifier on token errors") {
+            val secretCode = app.hononeko.miru.auth.TestCredentials.apiKey("oidc-code")
+            val secretVerifier = app.hononeko.miru.auth.TestCredentials.apiKey("oidc-verifier")
+            val oidcConfig =
+                OidcConfig(
+                    enabled = true,
+                    issuerUrl = "https://idp.miru.test/o/miru",
+                    clientId = "miru-app",
+                    clientSecret = app.hononeko.miru.auth.TestCredentials.apiKey("oidc-client-secret"),
+                    redirectUri = "https://miru.test/api/v1/auth/oidc/callback",
+                )
+            val blockedEngine =
+                MockEngine {
+                    throw app.hononeko.miru.domain.BlockedOutboundHostException(
+                        MiruError.ValidationError(
+                            message = "OIDC endpoint blocked",
+                            fieldErrors = mapOf("issuerUrl" to "target IP address is in a blocked range"),
+                        ),
+                    )
+                }
+            OidcClient(config = oidcConfig, engine = blockedEngine).use { client ->
+                runBlocking {
+                    val err = client.getDiscovery().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                    err.message shouldContain "discovery"
+                    err.message shouldContain "target IP address is in a blocked range"
+                    err.message shouldNotContain "issuerUrl"
+                }
+            }
+
+            val tokenErrEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/o/miru/.well-known/openid-configuration" ->
+                            respond(
+                                content =
+                                    """
+                                    {
+                                      "issuer": "https://idp.miru.test/o/miru",
+                                      "authorization_endpoint": "https://idp.miru.test/o/miru/authorize",
+                                      "token_endpoint": "https://idp.miru.test/o/miru/token",
+                                      "jwks_uri": "https://idp.miru.test/o/miru/jwks"
+                                    }
+                                    """.trimIndent(),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                            )
+                        "/o/miru/token" ->
+                            throw java.io.IOException("connection failed for code=$secretCode verifier=$secretVerifier")
+                        else -> error("Unexpected path: ${req.url}")
+                    }
+                }
+            OidcClient(config = oidcConfig, engine = tokenErrEngine).use { client ->
+                runBlocking {
+                    val err =
+                        client
+                            .exchangeCode(secretCode, secretVerifier)
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    err.message shouldNotContain secretCode
+                    err.message shouldNotContain secretVerifier
+                    err.message shouldContain "***"
+                }
+            }
+        }
     })

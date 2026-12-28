@@ -599,4 +599,45 @@ class SharedMediaServerHttpEngineTest :
                 }
             }
         }
+
+        test("createPinnedOkHttpClient blocks literal IP and blocked hostnames even with an unhardened custom baseClient") {
+            val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+            val accepted = java.util.concurrent.atomic.AtomicBoolean(false)
+            val acceptJob =
+                async(Dispatchers.IO) {
+                    try {
+                        server.accept().use {
+                            accepted.set(true)
+                        }
+                    } catch (_: IOException) {
+                        // Expected when server socket closes without accepting any connection.
+                    }
+                }
+            val rawBaseClient = okhttp3.OkHttpClient()
+            try {
+                val pinned =
+                    HardenedHttpClientFactory.createPinnedOkHttpClient(
+                        baseClient = rawBaseClient,
+                        expectedHost = "127.0.0.1",
+                        pinnedAddresses = listOf(InetAddress.getLoopbackAddress()),
+                        policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                        targetLabel = "Webhook target",
+                        fieldName = "url",
+                        provider = "webhook",
+                    )
+                val ipReq = okhttp3.Request.Builder().url("http://127.0.0.1:${server.localPort}/hook").build()
+                shouldThrow<BlockedOutboundHostException> {
+                    pinned.newCall(ipReq).execute().close()
+                }
+                val hostReq = okhttp3.Request.Builder().url("http://localhost:${server.localPort}/hook").build()
+                shouldThrow<BlockedOutboundHostException> {
+                    pinned.newCall(hostReq).execute().close()
+                }
+                accepted.get() shouldBe false
+            } finally {
+                server.close()
+                acceptJob.cancel()
+                closeOkHttpClient(rawBaseClient)
+            }
+        }
     })

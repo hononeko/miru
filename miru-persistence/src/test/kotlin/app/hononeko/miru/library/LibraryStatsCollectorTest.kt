@@ -1836,13 +1836,12 @@ class LibraryStatsCollectorTest :
                     runCurrent()
                     adapter.itemsCalls.shouldBeEmpty()
 
-                    // Re-enabling section "2" allows catch-up sync to populate it immediately
+                    // Stop the collector before re-enabling section "2" so syncInitial() cannot race replaceForServer/syncDeep.
+                    collector.stop()
                     exclusionRepo.replaceForServer(harness.serverId, emptySet(), 600L).shouldBeRight()
                     collector.syncDeep(sectionKeyFilter = "2").shouldBeRight().syncedSections shouldBe 1
                     harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().title shouldBe
                         "Home Videos"
-
-                    collector.stop()
                 }
             }
         }

@@ -958,4 +958,217 @@ class DiskAndTieredArtworkCacheTest :
                     .array()
             DiskArtworkCache.decodeEnvelope(validMagicEmptyPayload).shouldBeNull()
         }
+
+        test("DiskArtworkCache scheduleDelete never unlinks a re-inserted file for the same key") {
+            val tempDir = Files.createTempDirectory("miru-disk-sched-del-")
+            val clockMs = AtomicLong(1_000_000L)
+            val holdEvict = AtomicBoolean(true)
+            val evictScheduled = CountDownLatch(1)
+            val evictCompleted = CountDownLatch(1)
+            val heldEvictTasks = CopyOnWriteArrayList<Pair<CoroutineContext, Runnable>>()
+            val gatingDispatcher =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(
+                        context: CoroutineContext,
+                        block: Runnable,
+                    ) {
+                        if (holdEvict.get() && context[CoroutineName]?.name == "miru-artwork-disk-evict") {
+                            heldEvictTasks +=
+                                context to
+                                Runnable {
+                                    try {
+                                        block.run()
+                                    } finally {
+                                        evictCompleted.countDown()
+                                    }
+                                }
+                            evictScheduled.countDown()
+                        } else {
+                            Dispatchers.IO.dispatch(context, block)
+                        }
+                    }
+
+                    fun releaseEvict() {
+                        holdEvict.set(false)
+                        for ((ctx, task) in heldEvictTasks) {
+                            Dispatchers.IO.dispatch(ctx, task)
+                        }
+                        heldEvictTasks.clear()
+                    }
+                }
+            try {
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 10_000L,
+                            ioDispatcher = gatingDispatcher,
+                            clock = clockMs::get,
+                        ).shouldNotBeNull()
+                try {
+                    cache.awaitHydration()
+                    cache.put("k:reinsert", sampleEntry("v1".toByteArray(), nowMs = clockMs.get()))
+                    val hash = BoundedArtworkCache.sha256Hex("k:reinsert")
+                    val filePath = tempDir.resolve(hash.substring(0, 2)).resolve("$hash.mac")
+
+                    // Expire k:reinsert so get() schedules async deletion
+                    clockMs.addAndGet(15_000L)
+                    cache.get("k:reinsert").shouldBeNull()
+                    evictScheduled.await(5, TimeUnit.SECONDS).shouldBeTrue()
+
+                    // Re-put the same key before the async delete task executes
+                    cache.put("k:reinsert", sampleEntry("v2-live".toByteArray(), nowMs = clockMs.get()))
+
+                    // Release async delete task -> must skip unlinking live re-inserted file
+                    gatingDispatcher.releaseEvict()
+                    evictCompleted.await(5, TimeUnit.SECONDS).shouldBeTrue()
+
+                    Files.exists(filePath).shouldBeTrue()
+                    cache.entryCount() shouldBe 1
+                    cache.get("k:reinsert")?.bytes shouldBe "v2-live".toByteArray()
+                } finally {
+                    cache.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache stale get() on corrupt file never removes or unlinks a newer put() entry") {
+            val tempDir = Files.createTempDirectory("miru-disk-stale-get-")
+            val clockMs = AtomicLong(1_000_000L)
+            val errors = AtomicInteger(0)
+            try {
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 60_000L,
+                            clock = clockMs::get,
+                            onError = { errors.incrementAndGet() },
+                        ).shouldNotBeNull()
+                try {
+                    cache.awaitHydration()
+                    cache.put("k:race", sampleEntry("old-good".toByteArray(), nowMs = clockMs.get()))
+                    val hash = BoundedArtworkCache.sha256Hex("k:race")
+                    val filePath = tempDir.resolve(hash.substring(0, 2)).resolve("$hash.mac")
+                    // Corrupt file so the in-flight get() tries to remove+unlink
+                    Files.write(filePath, byteArrayOf(0, 1, 2, 3, 4))
+
+                    val readPaused = CountDownLatch(1)
+                    val releaseRead = CountDownLatch(1)
+                    cache.onAfterReadIndexedFile = { path ->
+                        if (path == filePath) {
+                            readPaused.countDown()
+                            releaseRead.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+
+                    val staleGetResult =
+                        coroutineScope {
+                            val staleGet = async(Dispatchers.IO) { cache.get("k:race") }
+                            readPaused.await(5, TimeUnit.SECONDS).shouldBeTrue()
+                            // Newer put() replaces the corrupt entry while stale get() is paused
+                            cache.onAfterReadIndexedFile = null
+                            cache.put("k:race", sampleEntry("new-valid".toByteArray(), nowMs = clockMs.get()))
+                            releaseRead.countDown()
+                            staleGet.await()
+                        }
+
+                    staleGetResult.shouldBeNull()
+                    errors.get() shouldBe 0
+                    Files.exists(filePath).shouldBeTrue()
+                    cache.entryCount() shouldBe 1
+                    cache.get("k:race")?.bytes shouldBe "new-valid".toByteArray()
+                } finally {
+                    cache.onAfterReadIndexedFile = null
+                    cache.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache put() racing clear() never survives clear() and serializes same-key writes") {
+            val tempDir = Files.createTempDirectory("miru-disk-put-clear-")
+            val clockMs = AtomicLong(1_000_000L)
+            try {
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 60_000L,
+                            clock = clockMs::get,
+                        ).shouldNotBeNull()
+                try {
+                    cache.awaitHydration()
+                    val hash = BoundedArtworkCache.sha256Hex("k:pre-clear")
+                    val filePath = tempDir.resolve(hash.substring(0, 2)).resolve("$hash.mac")
+
+                    val tmpWritten = CountDownLatch(1)
+                    val releaseWrite = CountDownLatch(1)
+                    cache.onTempFileWritten = {
+                        tmpWritten.countDown()
+                        releaseWrite.await(5, TimeUnit.SECONDS)
+                    }
+
+                    coroutineScope {
+                        val preClearPut =
+                            async(Dispatchers.IO) {
+                                cache.put("k:pre-clear", sampleEntry("stale-pre-clear".toByteArray(), nowMs = clockMs.get()))
+                            }
+                        tmpWritten.await(5, TimeUnit.SECONDS).shouldBeTrue()
+                        cache.clear()
+                        releaseWrite.countDown()
+                        preClearPut.await()
+                    }
+
+                    cache.entryCount() shouldBe 0
+                    cache.sizeBytes() shouldBe 0L
+                    cache.get("k:pre-clear").shouldBeNull()
+                    Files.exists(filePath).shouldBeFalse()
+
+                    // Same-key concurrent puts serialize file writes and index metadata in matching order
+                    val sameHash = BoundedArtworkCache.sha256Hex("k:same")
+                    val samePath = tempDir.resolve(sameHash.substring(0, 2)).resolve("$sameHash.mac")
+                    val firstEntered = CountDownLatch(1)
+                    val releaseFirst = CountDownLatch(1)
+                    val hookCalls = AtomicInteger(0)
+                    cache.onTempFileWritten = {
+                        if (hookCalls.incrementAndGet() == 1) {
+                            firstEntered.countDown()
+                            releaseFirst.await(5, TimeUnit.SECONDS)
+                        }
+                    }
+
+                    val secondPayload = "second-much-longer-payload-bytes".toByteArray()
+                    coroutineScope {
+                        val firstPut =
+                            async(Dispatchers.IO) {
+                                cache.put("k:same", sampleEntry("short".toByteArray(), nowMs = clockMs.get()))
+                            }
+                        firstEntered.await(5, TimeUnit.SECONDS).shouldBeTrue()
+                        val secondPut =
+                            async(Dispatchers.IO) {
+                                cache.put("k:same", sampleEntry(secondPayload, nowMs = clockMs.get()))
+                            }
+                        releaseFirst.countDown()
+                        firstPut.await()
+                        secondPut.await()
+                    }
+
+                    cache.entryCount() shouldBe 1
+                    cache.sizeBytes() shouldBe Files.size(samePath)
+                    cache.get("k:same")?.bytes shouldBe secondPayload
+                } finally {
+                    cache.onTempFileWritten = null
+                    cache.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
     })

@@ -496,26 +496,52 @@ class StatsResultCacheTest :
             }
         }
 
-        test("a waiting caller runs the computation itself when the running one throws") {
+        test("propagates a thrown exception to waiting callers without triggering a retry storm") {
             runTest {
                 val cache = StatsResultCache()
+                val computations = AtomicInteger(0)
                 val gate = CompletableDeferred<Unit>()
                 val leader =
                     async {
                         runCatching {
                             cache.getOrCompute(overviewKey(), nowMs = 0L) {
+                                computations.incrementAndGet()
                                 gate.await()
                                 error("boom")
                             }
                         }
                     }
                 testScheduler.runCurrent()
-                val follower = async { cache.getOrCompute(overviewKey(), nowMs = 0L) { Either.Right(overview(totalPlays = 3L)) } }
+                val follower1 =
+                    async {
+                        runCatching {
+                            cache.getOrCompute(overviewKey(), nowMs = 0L) {
+                                computations.incrementAndGet()
+                                Either.Right(overview(totalPlays = 3L))
+                            }
+                        }
+                    }
+                val follower2 =
+                    async {
+                        runCatching {
+                            cache.getOrComputeEncoded(overviewKey(), nowMs = 0L) {
+                                computations.incrementAndGet()
+                                Either.Right(overview(totalPlays = 4L))
+                            }
+                        }
+                    }
                 testScheduler.runCurrent()
                 gate.complete(Unit)
 
                 leader.await().exceptionOrNull()?.message shouldBe "boom"
-                follower.await().shouldBeRight().totalPlays shouldBe 3L
+                follower1.await().exceptionOrNull()?.message shouldBe "boom"
+                follower2.await().exceptionOrNull()?.message shouldBe "boom"
+                computations.get() shouldBe 1
+
+                // Subsequent request recovers cleanly after failure cleanup
+                cache.getOrCompute(overviewKey(), nowMs = 0L) {
+                    Either.Right(overview(totalPlays = 5L))
+                }.shouldBeRight().totalPlays shouldBe 5L
             }
         }
 
@@ -1199,9 +1225,14 @@ class StatsResultCacheTest :
                 val key = overviewKey(serverId = "srv-fast", period = "30d")
                 val logicalKey = key.canonical()
                 val pending = CompletableDeferred<Either<MiruError, StatsResultCache.InFlightOutcome>>()
+                val entry = StatsResultCache.InFlightEntry(readGeneration = 0L, deferred = pending)
                 var completionCause: Throwable? = IllegalStateException("not completed")
-                pending.invokeOnCompletion { cause -> completionCause = cause }
-                cache.inFlight[logicalKey] = pending
+                var inFlightPresentAtCompletion = true
+                pending.invokeOnCompletion { cause ->
+                    inFlightPresentAtCompletion = cache.inFlight.containsKey(logicalKey)
+                    completionCause = cause
+                }
+                cache.inFlight[logicalKey] = entry
 
                 val waiterComputes = AtomicInteger(0)
                 val decodedWaiter =
@@ -1242,7 +1273,7 @@ class StatsResultCacheTest :
                         logicalKey = logicalKey,
                         readGeneration = 0L,
                         nowMs = 100L,
-                        pending = pending,
+                        entry = entry,
                         compute = {
                             leaderComputes.incrementAndGet()
                             Either.Right(overview(totalPlays = 777L))
@@ -1252,7 +1283,8 @@ class StatsResultCacheTest :
                         encodeAndStore = true,
                     )
 
-                // Pending must complete normally (never cancelled) and leader must not recompute
+                // Pending must complete normally (never cancelled), inFlight removed strictly before completion, and leader not recompute
+                inFlightPresentAtCompletion.shouldBeFalse()
                 pending.isCancelled.shouldBeFalse()
                 pending.isCompleted.shouldBeTrue()
                 completionCause shouldBe null
@@ -1276,7 +1308,8 @@ class StatsResultCacheTest :
                 val activeFlag = AtomicBoolean(false)
                 val raceCache = StatsResultCache(ttlMs = 10_000L, isCacheActive = activeFlag::get)
                 val racePending = CompletableDeferred<Either<MiruError, StatsResultCache.InFlightOutcome>>()
-                raceCache.inFlight[logicalKey] = racePending
+                val raceEntry = StatsResultCache.InFlightEntry(readGeneration = 0L, deferred = racePending)
+                raceCache.inFlight[logicalKey] = raceEntry
                 val followerWaiter =
                     async {
                         raceCache.getOrComputeEncoded(key, nowMs = 100L) {
@@ -1299,7 +1332,7 @@ class StatsResultCacheTest :
                         logicalKey = logicalKey,
                         readGeneration = 0L,
                         nowMs = 100L,
-                        pending = racePending,
+                        entry = raceEntry,
                         compute = { error("must hit fresh fast path") },
                         recordMiss = true,
                         allowStaleStore = false,
@@ -1434,5 +1467,80 @@ class StatsResultCacheTest :
                 Either.Right(overview(20L))
             }.shouldBeRight()
             cache.entryCount() shouldBe 1
+        }
+
+        test("post-invalidation callers never coalesce onto stale in-flight computations after invalidateAll or scoped invalidation") {
+            runTest {
+                val cache = StatsResultCache()
+                val srv1Key = overviewKey(serverId = "srv-1", period = "30d")
+                val srv2Key = overviewKey(serverId = "srv-2", period = "30d")
+                val staleStarted = CompletableDeferred<Unit>()
+                val releaseStale = CompletableDeferred<Unit>()
+
+                val preCommit =
+                    async {
+                        cache.getOrCompute(srv1Key.copy(generation = cache.currentGeneration()), nowMs = 0L) {
+                            staleStarted.complete(Unit)
+                            releaseStale.await()
+                            Either.Right(overview(totalPlays = 10L))
+                        }
+                    }
+                testScheduler.runCurrent()
+                staleStarted.await()
+
+                // Global invalidation fences pre-commit flight; post-commit caller starts its own fresh compute immediately
+                cache.invalidateAll()
+                val fresh =
+                    cache.getOrCompute(srv1Key.copy(generation = cache.currentGeneration()), nowMs = 10L) {
+                        Either.Right(overview(totalPlays = 20L))
+                    }
+                fresh.shouldBeRight().totalPlays shouldBe 20L
+
+                // Late pre-commit completion does not overwrite fresh entry
+                releaseStale.complete(Unit)
+                preCommit.await().shouldBeRight().totalPlays shouldBe 10L
+                cache.getOrCompute(srv1Key.copy(generation = cache.currentGeneration()), nowMs = 20L) {
+                    error("fresh entry must remain cached")
+                }.shouldBeRight().totalPlays shouldBe 20L
+
+                // Even if a stale flight entry is inserted after invalidation (preemption race), newer generation replaces it
+                val preInvalidateGen = cache.currentGeneration()
+                cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = 30L)
+                val stalePending = CompletableDeferred<Either<MiruError, StatsResultCache.InFlightOutcome>>()
+                cache.inFlight[srv1Key.canonical()] = StatsResultCache.InFlightEntry(preInvalidateGen, stalePending)
+                cache.getOrCompute(srv1Key.copy(generation = cache.currentGeneration()), nowMs = 30L) {
+                    Either.Right(overview(totalPlays = 30L))
+                }.shouldBeRight().totalPlays shouldBe 30L
+                stalePending.isCompleted.shouldBeFalse()
+
+                // Scoped invalidation on srv-1 does NOT prevent srv-2 callers across generations from coalescing
+                val srv2Started = CompletableDeferred<Unit>()
+                val srv2Release = CompletableDeferred<Unit>()
+                val srv2Computes = AtomicInteger(0)
+                val srv2CallerA =
+                    async {
+                        cache.getOrCompute(srv2Key.copy(generation = cache.currentGeneration()), nowMs = 40L) {
+                            srv2Computes.incrementAndGet()
+                            srv2Started.complete(Unit)
+                            srv2Release.await()
+                            Either.Right(overview(totalPlays = 99L))
+                        }
+                    }
+                testScheduler.runCurrent()
+                srv2Started.await()
+                cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = 45L)
+                val srv2CallerB =
+                    async {
+                        cache.getOrCompute(srv2Key.copy(generation = cache.currentGeneration()), nowMs = 46L) {
+                            srv2Computes.incrementAndGet()
+                            Either.Right(overview(totalPlays = 100L))
+                        }
+                    }
+                testScheduler.runCurrent()
+                srv2Release.complete(Unit)
+                srv2CallerA.await().shouldBeRight().totalPlays shouldBe 99L
+                srv2CallerB.await().shouldBeRight().totalPlays shouldBe 99L
+                srv2Computes.get() shouldBe 1
+            }
         }
     })

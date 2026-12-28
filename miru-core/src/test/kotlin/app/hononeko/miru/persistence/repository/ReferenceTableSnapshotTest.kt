@@ -240,4 +240,33 @@ class ReferenceTableSnapshotTest :
             shouldThrow<IllegalStateException> { repo.delete("b-throw") }
             repo.snapshotGeneration() shouldBe gen0 + 9
         }
+
+        test("propagates thrown exceptions to coalesced waiters without a retry storm and recovers cleanly") {
+            runTest {
+                val loads = AtomicInteger(0)
+                val gate = CompletableDeferred<Unit>()
+                val snapshot =
+                    ReferenceTableSnapshot(isCacheActive = { true }) {
+                        val n = loads.incrementAndGet()
+                        if (n == 1) {
+                            gate.await()
+                            throw IllegalStateException("snapshot load boom")
+                        }
+                        Either.Right(listOf("recovered"))
+                    }
+
+                val leader = async { runCatching { snapshot.rows() } }
+                testScheduler.runCurrent()
+                val follower = async { runCatching { snapshot.rows() } }
+                testScheduler.runCurrent()
+                gate.complete(Unit)
+
+                leader.await().exceptionOrNull()?.message shouldBe "snapshot load boom"
+                follower.await().exceptionOrNull()?.message shouldBe "snapshot load boom"
+                loads.get() shouldBe 1
+
+                snapshot.rows().shouldBeRight() shouldContainExactly listOf("recovered")
+                loads.get() shouldBe 2
+            }
+        }
     })

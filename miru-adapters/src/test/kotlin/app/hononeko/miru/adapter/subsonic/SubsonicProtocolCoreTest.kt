@@ -863,4 +863,118 @@ class SubsonicProtocolCoreTest :
             val jump = ops.fetchLibraryItems("1", start = 599, size = 2, itemType = trackType).shouldBeRight()
             jump.items.map { it.ratingKey } shouldContainExactly listOf("track:tr-0-599", "track:tr-2-0")
         }
+
+        test("SubsonicOperations isolates cursor checkpoints and artist caches across concurrent sections and list types") {
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-concurrent-sections-key")
+            var sec1GetArtistsCalls = 0
+            var sec1AlbumListCalls = 0
+            val sec1GetAlbumCalls = mutableListOf<String>()
+            val sec1MidPageEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val sec1MidPageRelease = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getArtists" -> {
+                            val folderId = req.url.parameters["musicFolderId"]!!
+                            if (folderId == "1") sec1GetArtistsCalls++
+                            val entries =
+                                (1..4).joinToString(",") { i ->
+                                    """{"id":"ar-$folderId-$i","name":"Artist $folderId-$i"}"""
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"artists":{"index":[{"name":"A","artist":[$entries]}]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        "/rest/getAlbumList2" -> {
+                            val folderId = req.url.parameters["musicFolderId"]!!
+                            val listType = req.url.parameters["type"]!!
+                            if (folderId == "1" && listType == SubsonicOperations.ALBUM_LIST_ALPHABETICAL) {
+                                sec1AlbumListCalls++
+                            }
+                            val albums =
+                                (0 until 6).joinToString(",") { idx ->
+                                    """{"id":"al-$folderId-$listType-$idx","name":"Album $idx","songCount":1}"""
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"albumList2":{"album":[$albums]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        "/rest/getAlbum" -> {
+                            val albumId = req.url.parameters["id"]!!
+                            if (albumId.startsWith("al-1-${SubsonicOperations.ALBUM_LIST_ALPHABETICAL}-")) {
+                                sec1GetAlbumCalls += albumId
+                                if (albumId.endsWith("-2")) {
+                                    sec1MidPageEntered.complete(Unit)
+                                    sec1MidPageRelease.await()
+                                }
+                            }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"album":{"id":"$albumId","name":"$albumId",""" +
+                                    """"song":[{"id":"tr-$albumId-0","title":"Track","albumId":"$albumId"}]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        else -> error("Unexpected path: ${req.url.encodedPath}")
+                    }
+                }
+            val ops =
+                SubsonicOperations(
+                    client =
+                        SubsonicHttpClient(
+                            providerName = "opensubsonic",
+                            baseUrl = SUBSONIC_BASE_URL,
+                            credentials = ServerCredentials.Token(apiKey),
+                            httpClient = createSubsonicHttpClient(engine = engine),
+                        ),
+                    defaultDisplayName = "Test Music",
+                )
+
+            // Artist cache: section "2" start=0 must NOT invalidate section "1"'s snapshot
+            val artistType = app.hononeko.miru.adapter.LibraryItemType.ARTIST
+            ops.fetchLibraryItems("1", start = 0, size = 2, itemType = artistType).shouldBeRight().items shouldHaveSize 2
+            ops.fetchLibraryItems("2", start = 0, size = 2, itemType = artistType).shouldBeRight().items shouldHaveSize 2
+            ops.fetchLibraryItems("1", start = 2, size = 2, itemType = artistType).shouldBeRight().items shouldHaveSize 2
+            sec1GetArtistsCalls shouldBe 1
+
+            // Track cursor: section "2" newest start=0 while section "1" alphabeticalByName is mid-pagination
+            // must NOT drop section "1"'s cursor.
+            val trackType = app.hononeko.miru.adapter.LibraryItemType.TRACK
+            val p0 = ops.fetchLibraryItems("1", start = 0, size = 2, itemType = trackType).shouldBeRight()
+            p0.items.map { it.ratingKey } shouldContainExactly
+                listOf("track:tr-al-1-alphabeticalByName-0-0", "track:tr-al-1-alphabeticalByName-1-0")
+
+            kotlinx.coroutines.coroutineScope {
+                val sec1Page1 = launch {
+                    val p1 = ops.fetchLibraryItems("1", start = 2, size = 2, itemType = trackType).shouldBeRight()
+                    p1.items.map { it.ratingKey } shouldContainExactly
+                        listOf("track:tr-al-1-alphabeticalByName-2-0", "track:tr-al-1-alphabeticalByName-3-0")
+                }
+                sec1MidPageEntered.await()
+                // Concurrent start=0 on section "2" with newest listType
+                ops.fetchRecentLibraryItems("2", start = 0, size = 2, itemType = trackType).shouldBeRight().items shouldHaveSize 2
+                sec1MidPageRelease.complete(Unit)
+                sec1Page1.join()
+            }
+
+            // Section "1" page 2 resumes directly from its preserved checkpoint (albums 4 & 5)
+            // without refetching album list or albums 0..3.
+            val p2 = ops.fetchLibraryItems("1", start = 4, size = 2, itemType = trackType).shouldBeRight()
+            p2.items.map { it.ratingKey } shouldContainExactly
+                listOf("track:tr-al-1-alphabeticalByName-4-0", "track:tr-al-1-alphabeticalByName-5-0")
+            sec1AlbumListCalls shouldBe 1
+            sec1GetAlbumCalls shouldContainExactly
+                (0 until 6).map { "al-1-${SubsonicOperations.ALBUM_LIST_ALPHABETICAL}-$it" }
+        }
     })

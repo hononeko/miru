@@ -57,6 +57,7 @@ internal class ArtworkSingleflight(
         cacheNegativeNotFound: Boolean = true,
         fetch: suspend () -> Either<MiruError, CachedArtwork>,
     ): Either<MiruError, CachedArtwork> {
+        var cancellationRetries = 0
         while (true) {
             when (val cached = tieredCache.get(key)) {
                 is TieredArtworkCache.LookupOutcome.Hit -> return Either.Right(cached.artwork)
@@ -65,7 +66,11 @@ internal class ArtworkSingleflight(
                 TieredArtworkCache.LookupOutcome.Miss -> Unit
             }
             val result =
-                runOrJoin(inFlightCached, key) {
+                runOrJoin(
+                    table = inFlightCached,
+                    key = key,
+                    canRetryOnCancel = cancellationRetries < MAX_FOLLOWER_CANCELLATION_RETRIES,
+                ) {
                     val fetched = fetch()
                     if (cacheNegativeNotFound && fetched is Either.Left && fetched.value is MiruError.NotFound) {
                         tieredCache.putNegative(key)
@@ -73,6 +78,7 @@ internal class ArtworkSingleflight(
                     fetched
                 }
             if (result != null) return result
+            cancellationRetries++
         }
     }
 
@@ -80,25 +86,34 @@ internal class ArtworkSingleflight(
         key: String,
         fetch: suspend () -> Either<MiruError, ArtworkData>,
     ): Either<MiruError, ArtworkData> {
+        var cancellationRetries = 0
         while (true) {
-            val result = runOrJoin(inFlightOriginals, key, fetch)
+            val result =
+                runOrJoin(
+                    table = inFlightOriginals,
+                    key = key,
+                    canRetryOnCancel = cancellationRetries < MAX_FOLLOWER_CANCELLATION_RETRIES,
+                    fetch = fetch,
+                )
             if (result != null) return result
+            cancellationRetries++
         }
     }
 
     private suspend fun <T> runOrJoin(
         table: ConcurrentHashMap<String, CompletableDeferred<FlightOutcome<T>>>,
         key: String,
+        canRetryOnCancel: Boolean,
         fetch: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T>? {
         table[key]?.let { existing ->
-            return awaitOrRetry(existing, isOwner = false)
+            return awaitOrRetry(existing, isOwner = false, canRetryOnCancel = canRetryOnCancel)
         }
 
         val mine = CompletableDeferred<FlightOutcome<T>>()
         val running = table.putIfAbsent(key, mine)
         if (running != null) {
-            return awaitOrRetry(running, isOwner = false)
+            return awaitOrRetry(running, isOwner = false, canRetryOnCancel = canRetryOnCancel)
         }
 
         val job =
@@ -141,12 +156,13 @@ internal class ArtworkSingleflight(
             }
         }
 
-        return awaitOrRetry(mine, isOwner = true)
+        return awaitOrRetry(mine, isOwner = true, canRetryOnCancel = false)
     }
 
     private suspend fun <T> awaitOrRetry(
         deferred: CompletableDeferred<FlightOutcome<T>>,
         isOwner: Boolean,
+        canRetryOnCancel: Boolean,
     ): Either<MiruError, T>? {
         val outcome =
             try {
@@ -155,7 +171,7 @@ internal class ArtworkSingleflight(
                 throw e
             } catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
-                if (!executionScope.isActive || isOwner) {
+                if (!executionScope.isActive || isOwner || !canRetryOnCancel) {
                     throw e
                 }
                 return null
@@ -170,5 +186,9 @@ internal class ArtworkSingleflight(
         if (ownsScope) {
             executionScope.cancel("ArtworkProxyService closed")
         }
+    }
+
+    private companion object {
+        const val MAX_FOLLOWER_CANCELLATION_RETRIES = 3
     }
 }

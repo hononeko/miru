@@ -124,4 +124,28 @@ class ConfigSourceTest :
             source.stringOrNull("miru.secrets.escapedQuotes") shouldBe """a"b\"""
             source.stringOrNull("miru.quoted.key") shouldBe "quoted-val"
         }
+
+        test("fromHoconString keeps braced URLs as scalars, strips spaced colon comments, and decodes JSON escapes") {
+            val hocon =
+                """
+                miru {
+                  bracedUrl = { https://example.com }
+                  bracedFile = { file:///data/miru.db }
+                  bracedBlockWithUrl = { url: https://example.com }
+                  spacedColonComment = foo: // trailing comment
+                  tabColonComment = bar:	// tab trailing comment
+                  bareSchemeSlashes = :// stripped
+                  escapes = "a\bb\fc\/d\u0041\u307f\u308b\u123G\u-001\u12"
+                }
+                """.trimIndent()
+            val source = ConfigSource.fromHoconString(hocon)
+
+            source.stringOrNull("miru.bracedUrl") shouldBe "{ https://example.com }"
+            source.stringOrNull("miru.bracedFile") shouldBe "{ file:///data/miru.db }"
+            source.stringOrNull("miru.bracedBlockWithUrl.url") shouldBe "https://example.com"
+            source.stringOrNull("miru.spacedColonComment") shouldBe "foo:"
+            source.stringOrNull("miru.tabColonComment") shouldBe "bar:"
+            source.stringOrNull("miru.bareSchemeSlashes") shouldBe ":"
+            source.stringOrNull("miru.escapes") shouldBe "a\bb\u000Cc/dAみる" + """\u123G\u-001\u12"""
+        }
     })

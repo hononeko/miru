@@ -6,12 +6,16 @@ import { safeHttpUrl } from '$lib/utils';
 import { preferencesStore } from './preferences.svelte';
 import { registerAuthStoreResetter, resetSessionStores } from './sessionReset';
 
+export function computePrincipalScopeKey(principal: PrincipalResponse): string {
+	const sortedLinked = Array.from(new Set(principal.linkedMediaUserIds ?? [])).sort().join('\u0000');
+	return `${principal.accountId}\u0001${principal.role}\u0001${sortedLinked}`;
+}
+
 function computeRouteCacheScopeFingerprint(principal: PrincipalResponse | null): string | null {
 	if (principal === null) return null;
 	const isUnlinked = principal.role !== 'ADMIN' && principal.linkedMediaUserIds.length === 0;
 	if (isUnlinked) return null;
-	const sortedLinked = Array.from(new Set(principal.linkedMediaUserIds ?? [])).sort().join('\u0000');
-	return `${principal.accountId}\u0001${principal.role}\u00010\u0001${sortedLinked}`;
+	return computePrincipalScopeKey(principal);
 }
 
 export class AuthStore {
@@ -107,13 +111,20 @@ export class AuthStore {
 		resetSessionStores();
 	}
 
+	private shouldResetForPrincipalChange(next: PrincipalResponse): boolean {
+		return (
+			this.principal !== null &&
+			computePrincipalScopeKey(this.principal) !== computePrincipalScopeKey(next)
+		);
+	}
+
 	async login(username: string, password: string): Promise<PrincipalResponse> {
 		const principal = unwrap(
 			await api.POST('/api/v1/auth/login', {
 				body: { username, password }
 			})
 		);
-		if (this.principal !== null && this.principal.accountId !== principal.accountId) {
+		if (this.shouldResetForPrincipalChange(principal)) {
 			this.principal = null;
 			this.resetClientSessionState();
 		}
@@ -129,7 +140,7 @@ export class AuthStore {
 				body: { username, password, email: email?.trim() || null }
 			})
 		);
-		if (this.principal !== null && this.principal.accountId !== principal.accountId) {
+		if (this.shouldResetForPrincipalChange(principal)) {
 			this.principal = null;
 			this.resetClientSessionState();
 		}
@@ -182,6 +193,11 @@ export class AuthStore {
 			if (useOidcLogout) {
 				const res: { data?: { endSessionUrl?: string | null }; error?: unknown; response: Response } =
 					await api.POST('/api/v1/auth/oidc/logout');
+				if (res.response.status === 401) {
+					this.principal = null;
+					this.resetClientSessionState();
+					return false;
+				}
 				if (res.error !== undefined || !res.response.ok) {
 					const problem =
 						res.error && typeof res.error === 'object'
@@ -192,6 +208,11 @@ export class AuthStore {
 				endSessionUrl = safeHttpUrl(res.data?.endSessionUrl ?? null);
 			} else {
 				const res: { error?: unknown; response: Response } = await api.POST('/api/v1/auth/logout');
+				if (res.response.status === 401) {
+					this.principal = null;
+					this.resetClientSessionState();
+					return false;
+				}
 				if (res.error !== undefined || !res.response.ok) {
 					const problem =
 						res.error && typeof res.error === 'object'

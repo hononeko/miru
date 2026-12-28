@@ -768,6 +768,7 @@
 					onclick={() => {
 						void detailQuery.refetch();
 						void statsQuery.refetch();
+						void invalidateMiruQueries('user:daily-media:');
 					}}
 					class="min-h-11 shrink-0 sm:min-h-8"
 				>
@@ -1138,7 +1139,10 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						onclick={() => void statsQuery.refetch()}
+						onclick={() => {
+							void statsQuery.refetch();
+							void invalidateMiruQueries('user:daily-media:');
+						}}
 						class="min-h-11 shrink-0 sm:min-h-8"
 					>
 						Retry
@@ -1171,7 +1175,10 @@
 							type="button"
 							variant="outline"
 							size="sm"
-							onclick={() => void statsQuery.refetch()}
+							onclick={() => {
+								void statsQuery.refetch();
+								void invalidateMiruQueries('user:daily-media:');
+							}}
 							class="min-h-11 shrink-0 sm:min-h-8"
 						>
 							Retry
@@ -1222,7 +1229,7 @@
 						range={displayedRange}
 						metric={analyticsMetric}
 						granularity={stats.granularity ?? 'day'}
-						selectedServerId={userServerId}
+						{selectedServerId}
 						timeZone={stats.timeZone ?? effectiveTimeZone}
 						{userId}
 						loading={statsLoading}

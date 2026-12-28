@@ -506,4 +506,33 @@ describe('StreamsStore live connection watchdog', () => {
 		});
 		expect(onStreamsChange).toHaveBeenCalledTimes(2);
 	});
+
+	it('clears stale streams and reconnects EventSource when bindAccount scopeKey changes for the same account', () => {
+		const store = new StreamsStore();
+		store.bindAccount('acc-1', 'acc-1\u0001ADMIN\u0001');
+		store.connect();
+		const first = FakeEventSource.latest();
+		first.emit('snapshot', snapshot);
+		expect(store.streams).toHaveLength(1);
+		expect(store.serverName).toBeNull();
+		store.serverName = 'Main Plex';
+
+		// Unchanged account + scopeKey is a no-op
+		store.bindAccount('acc-1', 'acc-1\u0001ADMIN\u0001');
+		expect(FakeEventSource.instances).toHaveLength(1);
+		expect(store.streams).toHaveLength(1);
+		expect(store.serverName).toBe('Main Plex');
+
+		// Same accountId, downgraded role/link scopeKey clears stale streams and opens a fresh EventSource
+		store.bindAccount('acc-1', 'acc-1\u0001USER\u0001u-1');
+		expect(first.closed).toBe(true);
+		expect(FakeEventSource.instances).toHaveLength(2);
+		expect(store.streams).toEqual([]);
+		expect(store.lastEventAtMs).toBeNull();
+		expect(store.lastUpdatedAtMs).toBeNull();
+		expect(store.serverName).toBeNull();
+		expect(store.status).toBe('connecting');
+
+		store.disconnect({ clearCursor: true });
+	});
 });

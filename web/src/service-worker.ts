@@ -26,7 +26,7 @@ const CORE_BOOT_IMMUTABLE_PATTERNS = [
 	/^\/_app\/immutable\/entry\//,
 	/^\/_app\/immutable\/nodes\/[01]\./,
 	/^\/_app\/immutable\/assets\/(?:0|app-core|bits-ui)\./,
-	/^\/_app\/immutable\/assets\/.*\.woff2$/,
+	/^\/_app\/immutable\/assets\/(?!.*latin-ext).*\.woff2$/,
 	/^\/_app\/immutable\/chunks\/app-core[.-]/
 ];
 
@@ -113,7 +113,7 @@ function cacheFirstImmutable(event: FetchEvent, req: Request): Promise<Response>
 
 		const res = await fetch(req);
 		const contentType = res.headers.get('content-type') ?? '';
-		if (res.ok && !contentType.includes('text/html')) {
+		if (res.ok && !contentType.toLowerCase().includes('text/html')) {
 			event.waitUntil(currentCache.put(req, res.clone()).catch(() => {}));
 		}
 		return res;

@@ -137,4 +137,67 @@ describe('queryRegistry segment-boundary invalidation', () => {
 		expect(readRouteCache(queryKeys.adminLibraryBundles())).toBeNull();
 		expect(readRouteCache(queryKeys.adminLibraryBundleSuggestions())).toBeNull();
 	});
+
+	it('prevents a superseded in-flight request from overwriting a newer forced request in routeCache', async () => {
+		const scope = activeRouteCacheScope()!;
+		const key = queryKeys.userStats('u-1', '30d', 'plays', null, 'UTC');
+
+		let resolveOld!: (v: { version: string }) => void;
+		let resolveForced!: (v: { version: string }) => void;
+
+		const oldEntry = acquireInFlight(
+			scope,
+			key,
+			() => new Promise<{ version: string }>((r) => (resolveOld = r)),
+			true,
+			false
+		);
+		const forcedEntry = acquireInFlight(
+			scope,
+			key,
+			() => new Promise<{ version: string }>((r) => (resolveForced = r)),
+			true,
+			true
+		);
+
+		expect(oldEntry.superseded).toBe(true);
+		expect(oldEntry.controller.signal.aborted).toBe(false);
+		expect(forcedEntry.superseded).toBe(false);
+
+		resolveForced({ version: 'fresh' });
+		expect(await forcedEntry.promise).toEqual({ version: 'fresh' });
+		expect(readRouteCache(key)).toEqual({ version: 'fresh' });
+
+		// Even after the forced request has finished and cleaned up, the older request settling later must not overwrite cache
+		resolveOld({ version: 'stale' });
+		expect(await oldEntry.promise).toEqual({ version: 'stale' });
+		expect(readRouteCache(key)).toEqual({ version: 'fresh' });
+
+		// Reverse order: superseded request settling first must not populate stale cache before forced request settles
+		const key2 = queryKeys.userStats('u-2', '30d', 'plays', null, 'UTC');
+		let resolveOld2!: (v: { version: string }) => void;
+		let resolveForced2!: (v: { version: string }) => void;
+		const old2 = acquireInFlight(
+			scope,
+			key2,
+			() => new Promise<{ version: string }>((r) => (resolveOld2 = r)),
+			true,
+			false
+		);
+		const forced2 = acquireInFlight(
+			scope,
+			key2,
+			() => new Promise<{ version: string }>((r) => (resolveForced2 = r)),
+			true,
+			true
+		);
+
+		resolveOld2({ version: 'stale-early' });
+		expect(await old2.promise).toEqual({ version: 'stale-early' });
+		expect(readRouteCache(key2)).toBeNull();
+
+		resolveForced2({ version: 'fresh-late' });
+		expect(await forced2.promise).toEqual({ version: 'fresh-late' });
+		expect(readRouteCache(key2)).toEqual({ version: 'fresh-late' });
+	});
 });

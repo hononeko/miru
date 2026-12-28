@@ -11,7 +11,7 @@
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
 	import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
 	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
-	import { authStore } from '$stores/auth.svelte';
+	import { authStore, computePrincipalScopeKey } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -62,7 +62,8 @@
 					'stats:',
 					'live:recent:',
 					'libraries:',
-					'users:'
+					'users:',
+					'user:'
 				);
 				return;
 			default:
@@ -138,9 +139,12 @@
 		}
 
 		const accountKey = authStore.principal?.accountId ?? 'default';
+		const streamScopeKey = authStore.principal
+			? computePrincipalScopeKey(authStore.principal)
+			: accountKey;
 		untrack(() => {
 			toastsStore.bindAccount(accountKey);
-			streamsStore.bindAccount(accountKey);
+			streamsStore.bindAccount(accountKey, streamScopeKey);
 		});
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);

@@ -16,6 +16,7 @@ export interface InFlightEntry<T = unknown> {
 	promise: Promise<T>;
 	refs: number;
 	aborted: boolean;
+	superseded: boolean;
 	shouldCache: boolean;
 }
 
@@ -68,6 +69,7 @@ export function acquireInFlight<T>(
 			return existing;
 		}
 		if (force && existing) {
+			existing.superseded = true;
 			map.delete(key);
 		}
 	}
@@ -80,6 +82,7 @@ export function acquireInFlight<T>(
 		promise: null as unknown as Promise<T>,
 		refs: 1,
 		aborted: false,
+		superseded: false,
 		shouldCache
 	};
 
@@ -103,6 +106,7 @@ export function acquireInFlight<T>(
 			cleanup();
 			if (
 				!entry.aborted &&
+				!entry.superseded &&
 				!controller.signal.aborted &&
 				entry.shouldCache &&
 				scope !== null &&

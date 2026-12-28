@@ -411,5 +411,124 @@ describe('AuthStore provider initialization and logout', () => {
 		await authStore.setupAdmin('carol', pwd, 'carol@miru.local');
 		expect(authStore.principal?.accountId).toBe('acc-c');
 		expectAllTenStoresCleared();
+
+		// 3. Same-account role downgrade (ADMIN -> USER) via login() clears all 10 stores
+		seedAllTenStores(principalA);
+		postSpy.mockResolvedValueOnce({
+			data: { ...principalA, role: 'USER', linkedMediaUserIds: ['u-a'] },
+			response: jsonResponse(200)
+		} as never);
+		await authStore.login('alice', pwd);
+		expect(authStore.principal?.role).toBe('USER');
+		expectAllTenStoresCleared();
+
+		// 4. Same-account linkedMediaUserIds change via login() and setupAdmin() clears all 10 stores
+		seedAllTenStores({ ...principalB, linkedMediaUserIds: ['u-b'] });
+		postSpy.mockResolvedValueOnce({
+			data: { ...principalB, linkedMediaUserIds: ['u-other'] },
+			response: jsonResponse(200)
+		} as never);
+		await authStore.login('bob', pwd);
+		expect(authStore.principal?.linkedMediaUserIds).toEqual(['u-other']);
+		expectAllTenStoresCleared();
+
+		seedAllTenStores({ ...principalC, linkedMediaUserIds: ['u-c1'] });
+		postSpy.mockResolvedValueOnce({
+			data: { ...principalC, linkedMediaUserIds: ['u-c1', 'u-c2'] },
+			response: jsonResponse(201)
+		} as never);
+		await authStore.setupAdmin('carol', pwd, 'carol@miru.local');
+		expect(authStore.principal?.linkedMediaUserIds).toEqual(['u-c1', 'u-c2']);
+		expectAllTenStoresCleared();
+
+		// 5. Unlinked USER switching to a different unlinked USER accountId clears all 10 stores
+		const unlinkedA: PrincipalResponse = {
+			...principalB,
+			accountId: 'acc-unlinked-a',
+			role: 'USER',
+			linkedMediaUserIds: []
+		};
+		const unlinkedB: PrincipalResponse = {
+			...unlinkedA,
+			accountId: 'acc-unlinked-b'
+		};
+		seedAllTenStores(unlinkedA);
+		postSpy.mockResolvedValueOnce({ data: unlinkedB, response: jsonResponse(200) } as never);
+		await authStore.login('bob', pwd);
+		expect(authStore.principal?.accountId).toBe('acc-unlinked-b');
+		expectAllTenStoresCleared();
+
+		// 6. Same-account unchanged role & linkedMediaUserIds (reordered) preserves session stores
+		const multiLinked: PrincipalResponse = {
+			...principalA,
+			linkedMediaUserIds: ['u-2', 'u-1']
+		};
+		seedAllTenStores(multiLinked);
+		postSpy.mockResolvedValueOnce({
+			data: { ...multiLinked, linkedMediaUserIds: ['u-1', 'u-2'] },
+			response: jsonResponse(200)
+		} as never);
+		await authStore.login('alice', pwd);
+		expect(serversStore.loaded).toBe(true);
+		expect(streamsStore.status).toBe('connected');
+		expect(preferencesStore.loadedAccountId).toBe(multiLinked.accountId);
+	});
+
+	it('clears local auth and session stores without throwing when logout returns 401 (already expired/revoked)', async () => {
+		const postSpy = vi.spyOn(api, 'POST');
+		const seedSession = (provider: 'LOCAL' | 'OIDC') => {
+			authStore.oidcEnabled = provider === 'OIDC';
+			authStore.principal = {
+				accountId: 'acc-expired',
+				username: 'alice',
+				email: null,
+				role: 'ADMIN',
+				linkedMediaUserIds: ['u-1'],
+				authSource: 'SESSION_COOKIE',
+				authProvider: provider,
+				avatarUrl: null
+			};
+			writeRouteCache('users:all', ['cached']);
+			serversStore.applyServers([
+				{
+					id: 'srv-1',
+					name: 'Home Plex',
+					serverType: 'plex',
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED'
+				}
+			]);
+			streamsStore.status = 'connected';
+			toastsStore.push({ tone: 'info', title: 'Old toast' });
+			mediaDetailsModal.isOpen = true;
+			preferencesStore.loadedAccountId = 'acc-expired';
+		};
+
+		seedSession('LOCAL');
+		postSpy.mockResolvedValueOnce({
+			error: { title: 'Unauthorized', detail: 'Session expired', status: 401 },
+			response: jsonResponse(401)
+		} as never);
+		await expect(authStore.logout()).resolves.toBe(false);
+		expect(authStore.loggingOut).toBe(false);
+		expect(authStore.principal).toBeNull();
+		expect(readRouteCache('users:all')).toBeNull();
+		expect(serversStore.servers).toEqual([]);
+		expect(streamsStore.status).toBe('offline');
+		expect(toastsStore.items).toEqual([]);
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(preferencesStore.loadedAccountId).toBeNull();
+
+		seedSession('OIDC');
+		postSpy.mockResolvedValueOnce({
+			error: { title: 'Unauthorized', detail: 'Session expired', status: 401 },
+			response: jsonResponse(401)
+		} as never);
+		await expect(authStore.logout()).resolves.toBe(false);
+		expect(authStore.loggingOut).toBe(false);
+		expect(authStore.principal).toBeNull();
+		expect(serversStore.servers).toEqual([]);
 	});
 });

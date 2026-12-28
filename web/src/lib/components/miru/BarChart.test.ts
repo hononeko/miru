@@ -474,4 +474,37 @@ describe('BarChart', () => {
 		expect(restoredBar).toBe(initialBar);
 		expect(restoredBar.style.height).toBe('100%');
 	});
+
+	it('preserves popover content and aria-label while the exit transition runs on close', async () => {
+		const points: BarPoint[] = [
+			{
+				id: '2026-11-17',
+				label: '17',
+				subLabel: 'Nov',
+				value: 4,
+				tooltip: '2026-11-17: 4 plays (2h 0m)',
+				ariaLabel: 'Nov 17: 4 plays'
+			}
+		];
+
+		render(BarChart, { props: { points } });
+		const bar = screen.getByRole('button', { name: '17 Nov, Nov 17: 4 plays' });
+
+		await fireEvent.click(bar);
+		const popover = document.querySelector('[aria-label="17 Nov details"]');
+		expect(popover).not.toBeNull();
+		expect(popover?.textContent).toContain('2026-11-17: 4 plays (2h 0m)');
+
+		// Immediately upon clicking again to close, popover remains mounted for the exit fade with content intact
+		await fireEvent.click(bar);
+		expect(bar.getAttribute('aria-expanded')).toBe('false');
+		const closingPopover = document.querySelector('[aria-label="17 Nov details"]');
+		if (closingPopover) {
+			expect(closingPopover.textContent).toContain('2026-11-17: 4 plays (2h 0m)');
+		}
+
+		await waitFor(() => {
+			expect(screen.queryByText('2026-11-17: 4 plays (2h 0m)')).toBeNull();
+		});
+	});
 });

@@ -6,7 +6,8 @@ import { page } from '$app/state';
 import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
 import { consumePendingUsersNotice } from '$lib/accounts';
-import { clearRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/queryKeys';
+import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
@@ -2442,5 +2443,105 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		} finally {
 			page.params.id = originalId;
 		}
+	});
+
+	it('passes selectedServerId (null when unfiltered) to DailyActivityPanel so daily-media matches statsQuery', async () => {
+		const statsWithDay: UserStatsResponse = {
+			...sampleStats,
+			playsPerDay: [
+				{
+					date: '2026-12-20',
+					playCount: 3,
+					watchDurationSec: 5_400,
+					media: [],
+					users: []
+				}
+			]
+		};
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: statsWithDay, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/users/{userId}/daily-media') {
+				return {
+					data: { date: '2026-12-20', metric: 'plays', media: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		const dayBar = await screen.findByRole('button', { name: /2026-12-20: 3 plays/ });
+		await fireEvent.click(dayBar);
+
+		await waitFor(() => {
+			const dailyMediaCalls = (getSpy.mock.calls as unknown as Array<[string, { params: { path: Record<string, string>; query: Record<string, unknown> } }]>).filter(
+				([url]) => url === '/api/v1/stats/users/{userId}/daily-media'
+			);
+			expect(dailyMediaCalls.length).toBeGreaterThanOrEqual(1);
+			expect(dailyMediaCalls[0][1].params.path).toEqual({ userId: 'u-1' });
+			expect(dailyMediaCalls[0][1].params.query).not.toHaveProperty('serverId');
+		});
+	});
+
+	it('invalidates user:daily-media: cache when retrying from detailError', async () => {
+		const dailyMediaKey = queryKeys.userDailyMedia('u-1', '2026-12-20', 'plays', null, 'UTC');
+		writeRouteCache(dailyMediaKey, { date: '2026-12-20', metric: 'plays', media: [] });
+
+		let failDetail = true;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				if (failDetail) {
+					return {
+						data: undefined,
+						error: { title: 'Unavailable', status: 503, detail: 'Backend busy' },
+						response: new Response(null, { status: 503 })
+					};
+				}
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByText('Backend busy');
+		const statsCallsBefore = (getSpy.mock.calls as unknown as Array<[string]>).filter(
+			([url]) => url === '/api/v1/users/{id}/stats'
+		).length;
+
+		failDetail = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+		expect(readRouteCache(dailyMediaKey)).toBeNull();
+		const statsCallsAfter = (getSpy.mock.calls as unknown as Array<[string]>).filter(
+			([url]) => url === '/api/v1/users/{id}/stats'
+		).length;
+		expect(statsCallsAfter).toBeGreaterThan(statsCallsBefore);
 	});
 });

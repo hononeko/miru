@@ -442,11 +442,19 @@ describe('IntegrationsPanel', () => {
 
 		expect(await screen.findByText('Home Silo')).toBeTruthy();
 		expect(screen.getByText('Auto realtime key')).toBeTruthy();
-		expect(screen.getAllByText('12 cached requests').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText('12 cached requests')).toBeTruthy();
 		expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+
+		const saveBtn = screen.getByRole('button', { name: 'Save Settings' }) as HTMLButtonElement;
+		expect(saveBtn.disabled).toBe(true);
 
 		const triageSwitch = screen.getByRole('switch', { name: /Allow inline triage actions/i });
 		await fireEvent.click(triageSwitch);
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+		expect(saveBtn.disabled).toBe(false);
+
+		await fireEvent.click(saveBtn);
 
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith(
@@ -463,9 +471,10 @@ describe('IntegrationsPanel', () => {
 		});
 		expect(await screen.findByTestId('media-server-requests-notice')).toBeTruthy();
 		expect(screen.getByText('Read-only')).toBeTruthy();
+		expect(screen.queryByText('Unsaved changes')).toBeNull();
 	});
 
-	it('rolls back MediaRequestsConfigCard switch on PUT failure and renders error banner when sync fails', async () => {
+	it('preserves unsaved draft on PUT failure with Discard option and renders error banner when sync fails', async () => {
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 			if (url === '/api/v1/admin/requests/config') {
 				return {
@@ -534,19 +543,29 @@ describe('IntegrationsPanel', () => {
 		expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
 
 		await fireEvent.click(syncSwitch);
+		expect(syncSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
 		await waitFor(() => {
 			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Leader only');
-			expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+			// Draft stays false so user can retry or explicitly discard
+			expect(syncSwitch.getAttribute('aria-checked')).toBe('false');
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }));
+		expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+		await waitFor(() => {
+			expect(screen.queryByTestId('media-server-requests-error')).toBeNull();
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
 		await waitFor(() => {
-			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo sync failed');
-			expect(screen.queryByTestId('media-server-requests-notice')).toBeNull();
+			expect(screen.getByTestId('media-requests-sync-error').textContent).toContain('Silo sync failed');
+			expect(screen.queryByTestId('media-requests-sync-notice')).toBeNull();
 		});
 	});
 
-	it('preserves source A saved change when concurrent source B PUT fails and rolls back', async () => {
+	it('isolates per-source drafts and saves across multiple media server request sources', async () => {
 		const sourceA = {
 			sourceType: 'silo',
 			sourceInstanceId: 'srv-a',
@@ -604,13 +623,18 @@ describe('IntegrationsPanel', () => {
 
 		expect(await screen.findByText('Silo A')).toBeTruthy();
 		const syncSwitches = screen.getAllByRole('switch', { name: /Sync requests/i });
+		const saveButtons = screen.getAllByRole('button', { name: 'Save Settings' });
 		expect(syncSwitches).toHaveLength(2);
+		expect(saveButtons).toHaveLength(2);
 
-		// Start B first, then A succeeds before B fails
 		await fireEvent.click(syncSwitches[1]);
+		await fireEvent.click(saveButtons[1]);
 		await fireEvent.click(syncSwitches[0]);
+		await fireEvent.click(saveButtons[0]);
+
 		await waitFor(() => {
 			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
+			expect((saveButtons[0] as HTMLButtonElement).disabled).toBe(true);
 		});
 
 		rejectB({
@@ -621,9 +645,10 @@ describe('IntegrationsPanel', () => {
 
 		await waitFor(() => {
 			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo B failed');
-			// Source B rolled back to true while Source A stayed false!
-			expect(syncSwitches[1].getAttribute('aria-checked')).toBe('true');
+			// Source A stayed cleanly saved; Source B retained its unsaved draft so admin can retry
 			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
+			expect((saveButtons[0] as HTMLButtonElement).disabled).toBe(true);
+			expect((saveButtons[1] as HTMLButtonElement).disabled).toBe(false);
 		});
 	});
 });

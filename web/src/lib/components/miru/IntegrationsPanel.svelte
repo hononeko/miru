@@ -3,6 +3,7 @@
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
+	import Inbox from '@lucide/svelte/icons/inbox';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Plug from '@lucide/svelte/icons/plug';
 	import PlugZap from '@lucide/svelte/icons/plug-zap';
@@ -24,7 +25,9 @@
 	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatCount } from '$lib/format/numbers';
 	import { cn } from '$lib/utils';
-	import MediaRequestsConfigCard from './MediaRequestsConfigCard.svelte';
+	import MediaRequestsConfigCard, {
+		type MediaServerRequestsState
+	} from './MediaRequestsConfigCard.svelte';
 
 	interface Props {
 		onOpenTasks?: () => void;
@@ -63,6 +66,16 @@
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
 	let externalUrlInputEl = $state<HTMLInputElement | null>(null);
 	let apiKeyInputEl = $state<HTMLInputElement | null>(null);
+	let mediaServerRequestsRef = $state<MediaRequestsConfigCard | null>(null);
+	let mediaServerState = $state<MediaServerRequestsState>({
+		sourceCount: 0,
+		loading: false,
+		refreshing: false,
+		anySaving: false
+	});
+	let syncingAll = $state(false);
+	let syncNotice = $state<string | null>(null);
+	let syncError = $state<string | null>(null);
 
 	const seerrQuery = createMiruQuery<SeerrConfigResponse>(() => ({
 		key: seerrIntegrationEnabled ? queryKeys.adminSeerrIntegration() : null,
@@ -79,6 +92,69 @@
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured ?? true);
 	const hasSavedApiKey = $derived(config?.hasApiKey === true);
 	const hasExternalUrlInput = $derived(externalUrl.trim().length > 0);
+	const hasAnySyncableSource = $derived(
+		(showMediaServerRequests && mediaServerState.sourceCount > 0) ||
+			(seerrIntegrationEnabled && config?.configured === true)
+	);
+	const anyHeaderBusy = $derived(
+		syncingAll ||
+			saving ||
+			testing ||
+			mediaServerState.anySaving ||
+			(seerrIntegrationEnabled && loading) ||
+			(showMediaServerRequests && mediaServerState.loading)
+	);
+	const anyRefreshing = $derived(
+		(seerrIntegrationEnabled && refreshing) ||
+			(showMediaServerRequests && mediaServerState.refreshing)
+	);
+
+	async function handleRefreshAll() {
+		if (anyHeaderBusy || anyRefreshing) return;
+		const tasks: Promise<unknown>[] = [];
+		if (showMediaServerRequests && mediaServerRequestsRef) {
+			tasks.push(mediaServerRequestsRef.refetch());
+		}
+		if (seerrIntegrationEnabled) {
+			tasks.push(seerrQuery.refetch());
+		}
+		await Promise.all(tasks);
+	}
+
+	async function handleSyncAll() {
+		if (syncingAll || !hasAnySyncableSource) return;
+		syncingAll = true;
+		syncError = null;
+		syncNotice = null;
+		try {
+			const res = await api.POST('/api/v1/admin/requests/sync').then(unwrap);
+			if (res.sourcesFailed > 0) {
+				syncError = res.summary || 'One or more media request sources failed to sync.';
+			} else {
+				syncNotice = res.summary || 'Media requests synced.';
+			}
+			void invalidateMiruQueries(
+				'admin:requests:',
+				'libraries:zombie-requests:',
+				'stats:request-funnel:',
+				'stats:request-funnel-requesters:',
+				'stats:request-funnel-me:'
+			);
+			const refreshes: Promise<unknown>[] = [];
+			if (showMediaServerRequests && mediaServerRequestsRef) {
+				refreshes.push(mediaServerRequestsRef.refetch());
+			}
+			if (seerrIntegrationEnabled) {
+				refreshes.push(seerrQuery.refetch());
+			}
+			await Promise.all(refreshes);
+		} catch (err) {
+			syncError =
+				err instanceof MiruApiError ? err.detail : 'Could not sync media requests right now.';
+		} finally {
+			syncingAll = false;
+		}
+	}
 
 	const hasUnsavedChanges = $derived.by(() => {
 		if (!config) return false;
@@ -379,68 +455,167 @@
 	}
 </script>
 
-{#if showMediaServerRequests}
-	<MediaRequestsConfigCard {onOpenTasks} {onOpenServers} />
-{/if}
-
-{#if seerrIntegrationEnabled}
-<section
-	aria-labelledby="seerr-integration-heading"
-	data-testid="seerr-integration-panel"
-	class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
->
-	<div class="flex items-start justify-between gap-3 border-b border-border px-4 py-3.5">
-		<div class="min-w-0 flex-1">
-			<div class="flex flex-wrap items-center gap-2">
-				<Plug class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-				<h2 id="seerr-integration-heading" class="font-heading text-sm font-semibold text-fg-primary">
-					Seerr
-				</h2>
-				{#if config}
-					<StatusBadge
-						tone={statusBadge.tone}
-						confirmPulse={badgePulses.get('seerr-status')}
-					>
-						{statusBadge.label}
-					</StatusBadge>
-					{#if config.configured}
-						<Tag tone="neutral" mono>
-							{formatCount(config.cachedRequestCount, 'cached request', 'cached requests')}
-						</Tag>
-					{/if}
-				{:else if loading}
-					<Skeleton inline rounded="full" class="h-5 w-24" />
-				{/if}
+{#if showMediaServerRequests || seerrIntegrationEnabled}
+	<section
+		aria-labelledby="media-requests-integrations-heading"
+		data-testid="media-requests-integrations-panel"
+		class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
+	>
+		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0 flex-1">
+				<div class="flex flex-wrap items-center gap-2">
+					<span class="inline-flex items-center gap-2">
+						<Inbox class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+						<h2
+							id="media-requests-integrations-heading"
+							class="font-heading text-sm font-semibold text-fg-primary"
+						>
+							Media Requests
+						</h2>
+					</span>
+				</div>
+				<p class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty">
+					Configure request syncing, inline triage actions, and viewer deep-links across your connected request sources.
+					<span class="mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 sm:mt-0 sm:ml-1.5">
+						<a
+							href="/requests"
+							class="whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+						>
+							Open Requests
+						</a>
+						{#if onOpenTasks}
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+							<button
+								type="button"
+								onclick={onOpenTasks}
+								class="inline cursor-pointer text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+							>
+								Manage schedule in Tasks
+							</button>
+						{/if}
+					</span>
+				</p>
 			</div>
-			<p class="mt-1 text-xs text-fg-muted text-pretty">
-				Sync media requests from Seerr, Overseerr, or Jellyseerr.
-				{#if onOpenTasks}
-					<button
-						type="button"
-						onclick={onOpenTasks}
-						class="ml-1 cursor-pointer font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
-					>
-						Manage schedule in Tasks
-					</button>
-				{/if}
-			</p>
+			<div class="flex shrink-0 items-center gap-1.5 self-start">
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={anyHeaderBusy || !hasAnySyncableSource}
+					onclick={() => void handleSyncAll()}
+				>
+					<RefreshCw
+						class={cn('h-3.5 w-3.5', syncingAll && 'animate-spin motion-reduce:animate-none')}
+						aria-hidden="true"
+					/>
+					<span>{syncingAll ? 'Syncing…' : 'Sync now'}</span>
+				</Button>
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={anyHeaderBusy || anyRefreshing}
+					aria-label="Refresh media request settings"
+					title="Refresh settings"
+					onclick={() => void handleRefreshAll()}
+					class="px-2"
+				>
+					<RefreshCw
+						class={cn('h-3.5 w-3.5', anyRefreshing && 'animate-spin motion-reduce:animate-none')}
+						aria-hidden="true"
+					/>
+				</Button>
+			</div>
 		</div>
-		<Button
-			type="button"
-			variant="outline"
-			size="sm"
-			disabled={loading || refreshing || saving || testing}
-			aria-label="Refresh Seerr integration"
-			onclick={() => void seerrQuery.refetch()}
-			class="shrink-0"
-		>
-			<RefreshCw
-				class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')}
-				aria-hidden="true"
-			/>
-			<span class="hidden sm:inline">Refresh</span>
-		</Button>
-	</div>
+
+		{#if syncError}
+			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				role="alert"
+				data-testid="media-requests-sync-error"
+				class="flex items-start justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0" />
+					<p class="min-w-0 leading-relaxed break-words">{syncError}</p>
+				</div>
+				<button
+					type="button"
+					aria-label="Dismiss sync error"
+					onclick={() => (syncError = null)}
+					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger/80 hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
+		{/if}
+
+		{#if syncNotice}
+			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				role="status"
+				data-testid="media-requests-sync-notice"
+				class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<p class="min-w-0 leading-relaxed">{syncNotice}</p>
+				</div>
+				<button
+					type="button"
+					aria-label="Dismiss sync notice"
+					onclick={() => (syncNotice = null)}
+					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
+		{/if}
+
+		<div class="divide-y divide-border">
+			{#if showMediaServerRequests}
+				<MediaRequestsConfigCard
+					bind:this={mediaServerRequestsRef}
+					{onOpenServers}
+					onStateChange={(state) => (mediaServerState = state)}
+				/>
+			{/if}
+
+			{#if seerrIntegrationEnabled}
+				<div
+					aria-labelledby="seerr-integration-heading"
+					data-testid="seerr-integration-panel"
+				>
+					<div class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4">
+						<div class="min-w-0 flex-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="inline-flex items-center gap-2">
+									<Plug class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+									<h3 id="seerr-integration-heading" class="font-heading text-sm font-semibold text-fg-primary">
+										Seerr
+									</h3>
+								</span>
+								{#if config}
+									<StatusBadge
+										tone={statusBadge.tone}
+										confirmPulse={badgePulses.get('seerr-status')}
+									>
+										{statusBadge.label}
+									</StatusBadge>
+									{#if config.configured}
+										<Tag tone="neutral" mono>
+											{formatCount(config.cachedRequestCount, 'cached request', 'cached requests')}
+										</Tag>
+									{/if}
+								{:else if loading}
+									<Skeleton inline rounded="full" class="h-5 w-24" />
+								{/if}
+							</div>
+							<p class="mt-1 text-xs text-fg-muted text-pretty">
+								Connect Seerr, Overseerr, or Jellyseerr to sync standalone media requests.
+							</p>
+						</div>
+					</div>
 
 	{#if loadError && config}
 		<div
@@ -612,10 +787,10 @@
 						id="seerr-enabled-label"
 						class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
 					>
-						Scheduled request sync
+						Sync requests
 					</label>
 					<p id="seerr-enabled-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
-						Pull new and updated requests automatically. Pause anytime without deleting saved credentials.
+						Pull new and updated requests from Seerr automatically. Pause anytime without deleting saved credentials.
 					</p>
 				</div>
 				<Switch
@@ -883,7 +1058,7 @@
 
 				<Button
 					type="submit"
-					variant="primary"
+					variant={!config?.configured || hasUnsavedChanges ? 'primary' : 'outline'}
 					size="sm"
 					disabled={saving || testing || !encryptionKeyConfigured}
 					class="min-h-11 w-full sm:w-auto md:min-h-0"
@@ -898,5 +1073,8 @@
 			</div>
 		</form>
 	{/if}
-</section>
+				</div>
+			{/if}
+		</div>
+	</section>
 {/if}

@@ -39,7 +39,6 @@ object BuiltInScheduledJobs {
     const val RELEASE_UPDATE_CHECK = "release_update_check"
     const val VERSION_TELEMETRY = "version_telemetry"
     const val DATABASE_BACKUP = DatabaseBackupService.DATABASE_BACKUP_JOB_ID
-    const val SEERR_REQUESTS_SYNC = "seerr_requests_sync"
     const val MEDIA_REQUESTS_SYNC = "media_requests_sync"
 }
 

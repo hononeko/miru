@@ -14,12 +14,10 @@ import app.hononeko.miru.integration.SeerrDeepLinkUrl
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.MediaRequestProvenanceRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
-import app.hononeko.miru.persistence.model.MediaSeerrRequestRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
@@ -58,31 +56,25 @@ data class MediaSeerrContext(
 )
 
 /**
- * Resolves optional Seerr browser deep-links and RBAC-safe request provenance for movies and TV
- * items (resolving seasons and episodes to their parent show).
+ * Resolves optional browser deep-links and RBAC-safe request provenance for movies and TV
+ * items (resolving seasons and episodes to their parent show) across canonical request sources.
  *
- * Completely gated on [seerrIntegrationEnabled] and configured Seerr integration — skips all
- * database reads when disabled, unconfigured, or for non-movie/TV media types.
+ * Skips all database reads when no request sources are configured or for non-movie/TV media types.
  */
 class MediaSeerrContextResolver(
     private val externalIntegrationRepository: ExternalIntegrationRepository,
-    private val seerrRequestRepository: SeerrRequestRepository,
+    private val mediaRequestRepository: MediaRequestRepository,
+    private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry,
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val seerrIntegrationEnabled: Boolean = true,
-    private val mediaRequestRepository: MediaRequestRepository? = null,
-    private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
 ) {
-    private val hasUnifiedPipeline: Boolean
-        get() = mediaRequestRepository != null && canonicalRequestSourceRegistry != null
-
     suspend fun resolveForLive(
         principal: MiruPrincipal,
         serverId: String?,
         details: MediaItemDetails,
         fallbackRatingKey: String,
     ): MediaSeerrContext? {
-        if (!hasUnifiedPipeline && !seerrIntegrationEnabled) return null
         val itemKey = details.ratingKey.ifBlank { fallbackRatingKey }
         val input =
             when (details.mediaType) {
@@ -141,7 +133,6 @@ class MediaSeerrContextResolver(
         latest: PlaybackHistoryRecord,
         fallbackRatingKey: String,
     ): MediaSeerrContext? {
-        if (!hasUnifiedPipeline && !seerrIntegrationEnabled) return null
         val itemKey = latest.media.ratingKey.ifBlank { fallbackRatingKey }
         val input =
             when (latest.media.mediaType.trim().lowercase()) {
@@ -189,62 +180,12 @@ class MediaSeerrContextResolver(
         principal: MiruPrincipal,
         input: MediaSeerrLookupInput,
     ): MediaSeerrContext? {
-        if (mediaRequestRepository != null && canonicalRequestSourceRegistry != null) {
-            return resolveUnified(principal, input, mediaRequestRepository, canonicalRequestSourceRegistry)
-        }
-        val integration = externalIntegrationRepository.findByType(IntegrationType.SEERR).getOrNull() ?: return null
-        val settings = SeerrConfigJson.parse(integration.configJson)
-        val contextRecord = seerrRequestRepository.findMediaSeerrContext(input).getOrNull() ?: return null
-
-        val canSeeSeerrUrl = principal.isAdmin() || settings.showExternalUrlToViewers
-        val seerrUrl =
-            if (canSeeSeerrUrl) {
-                SeerrDeepLinkUrl.buildTitleUrl(
-                    externalUrl = settings.externalUrl,
-                    mediaType = input.mediaType,
-                    tmdbId = contextRecord.tmdbId,
-                )
-            } else {
-                null
-            }
-
-        val visibleRecords =
-            if (principal.isAdmin()) {
-                contextRecord.requests
-            } else {
-                contextRecord.requests.filter { isViewerRequest(principal, it) }
-            }
-
-        if (seerrUrl == null && visibleRecords.isEmpty()) {
-            return null
-        }
-
-        val entries =
-            if (principal.isAdmin()) {
-                mapAdminEntries(principal = principal, records = visibleRecords)
-            } else {
-                mapViewerEntries(principal = principal, records = visibleRecords)
-            }
-
-        return MediaSeerrContext(
-            seerrUrl = seerrUrl,
-            tmdbId = contextRecord.tmdbId,
-            requests = entries,
-        )
-    }
-
-    private suspend fun resolveUnified(
-        principal: MiruPrincipal,
-        input: MediaSeerrLookupInput,
-        unifiedRepository: MediaRequestRepository,
-        sourceRegistry: CanonicalRequestSourceRegistry,
-    ): MediaSeerrContext? {
-        val availability = sourceRegistry.availability().getOrNull() ?: return null
+        val availability = canonicalRequestSourceRegistry.availability().getOrNull() ?: return null
         if (availability.configuredSourceCount == 0) return null
 
-        val contextRecord = unifiedRepository.findMediaRequestContext(input).getOrNull() ?: return null
+        val contextRecord = mediaRequestRepository.findMediaRequestContext(input).getOrNull() ?: return null
         val providersByKey =
-            sourceRegistry
+            canonicalRequestSourceRegistry
                 .listSources()
                 .getOrNull()
                 .orEmpty()
@@ -288,7 +229,7 @@ class MediaSeerrContextResolver(
             }
 
         val sourceSettingsByKey =
-            unifiedRepository
+            mediaRequestRepository
                 .findAllSourceSettings()
                 .getOrNull()
                 .orEmpty()
@@ -324,7 +265,7 @@ class MediaSeerrContextResolver(
         contextTmdbId: Long?,
     ): List<MediaSeerrRequestEntry> {
         if (records.isEmpty()) return emptyList()
-        val identities = loadAdminIdentities(records.map { it.toLegacyForIdentity() })
+        val identities = loadAdminIdentities(records)
         return records.map { rec ->
             val srcType = rec.sourceType.lowercase(Locale.ROOT)
             val provider = providersByKey[srcType to rec.sourceInstanceId]
@@ -346,7 +287,7 @@ class MediaSeerrContextResolver(
                 is4k = rec.is4k,
                 requestStatus = rec.requestStatus.toExternalRequestStatus(),
                 mediaStatus = rec.mediaStatus.toExternalMediaAvailabilityStatus(),
-                requesterDisplayName = resolveAdminDisplayName(rec.toLegacyForIdentity(), identities),
+                requesterDisplayName = resolveAdminDisplayName(rec, identities),
                 miruUserId = rec.miruUserId,
                 miruAccountId = rec.miruAccountId,
                 requesterMatched = rec.miruAccountId != null || rec.miruUserId != null,
@@ -423,20 +364,6 @@ class MediaSeerrContextResolver(
         return matchesAccount || matchesMediaUser
     }
 
-    private fun MediaRequestProvenanceRecord.toLegacyForIdentity(): MediaSeerrRequestRecord =
-        MediaSeerrRequestRecord(
-            requestId = legacyRequestId,
-            requestStatus = requestStatus.toExternalRequestStatus(),
-            mediaStatus = mediaStatus.toExternalMediaAvailabilityStatus(),
-            is4k = is4k,
-            tmdbId = tmdbId,
-            requesterDisplayName = requesterDisplayName,
-            miruUserId = miruUserId,
-            miruAccountId = miruAccountId,
-            requestedAtMs = requestedAtMs,
-            availableAtMs = availableAtMs,
-        )
-
     private fun CanonicalRequestStatus.toExternalRequestStatus(): ExternalRequestStatus =
         when (this) {
             CanonicalRequestStatus.PENDING -> ExternalRequestStatus.PENDING
@@ -462,56 +389,7 @@ class MediaSeerrContextResolver(
             CanonicalMediaAvailabilityStatus.UNKNOWN -> ExternalMediaAvailabilityStatus.UNKNOWN
         }
 
-    private suspend fun mapAdminEntries(
-        principal: MiruPrincipal,
-        records: List<MediaSeerrRequestRecord>,
-    ): List<MediaSeerrRequestEntry> {
-        if (records.isEmpty()) return emptyList()
-        val identities = loadAdminIdentities(records)
-        return records.map { rec ->
-            MediaSeerrRequestEntry(
-                requestId = rec.requestId,
-                is4k = rec.is4k,
-                requestStatus = rec.requestStatus,
-                mediaStatus = rec.mediaStatus,
-                requesterDisplayName = resolveAdminDisplayName(rec, identities),
-                miruUserId = rec.miruUserId,
-                miruAccountId = rec.miruAccountId,
-                requesterMatched = rec.miruAccountId != null || rec.miruUserId != null,
-                requestedByViewer = isViewerRequest(principal, rec),
-                requestedAtMs = rec.requestedAtMs,
-                availableAtMs = rec.availableAtMs,
-            )
-        }
-    }
-
-    private fun mapViewerEntries(
-        principal: MiruPrincipal,
-        records: List<MediaSeerrRequestRecord>,
-    ): List<MediaSeerrRequestEntry> {
-        if (records.isEmpty()) return emptyList()
-        val selfLabel =
-            principal.displayName.normalizedDisplayName()
-                ?: principal.username.normalizedDisplayName()
-                ?: SELF_REQUESTER_LABEL
-        return records.map { rec ->
-            MediaSeerrRequestEntry(
-                requestId = rec.requestId,
-                is4k = rec.is4k,
-                requestStatus = rec.requestStatus,
-                mediaStatus = rec.mediaStatus,
-                requesterDisplayName = selfLabel,
-                miruUserId = null,
-                miruAccountId = null,
-                requesterMatched = true,
-                requestedByViewer = true,
-                requestedAtMs = rec.requestedAtMs,
-                availableAtMs = rec.availableAtMs,
-            )
-        }
-    }
-
-    private suspend fun loadAdminIdentities(records: List<MediaSeerrRequestRecord>): AdminIdentityBundle {
+    private suspend fun loadAdminIdentities(records: List<MediaRequestProvenanceRecord>): AdminIdentityBundle {
         val mediaUserIds = records.mapNotNullTo(LinkedHashSet()) { it.miruUserId }
         val accountIds = records.mapNotNullTo(LinkedHashSet()) { it.miruAccountId }
         val mediaIdentities =
@@ -539,7 +417,7 @@ class MediaSeerrContextResolver(
     }
 
     private fun resolveAdminDisplayName(
-        record: MediaSeerrRequestRecord,
+        record: MediaRequestProvenanceRecord,
         identities: AdminIdentityBundle,
     ): String {
         val accountProfile = record.miruAccountId?.let { identities.accountProfiles[it] }
@@ -550,15 +428,6 @@ class MediaSeerrContextResolver(
             ?: mediaIdentity?.user?.username.normalizedDisplayName()
             ?: record.requesterDisplayName.normalizedDisplayName()
             ?: UNKNOWN_REQUESTER_LABEL
-    }
-
-    private fun isViewerRequest(
-        principal: MiruPrincipal,
-        record: MediaSeerrRequestRecord,
-    ): Boolean {
-        val matchesAccount = principal.accountId.isNotBlank() && record.miruAccountId == principal.accountId
-        val matchesMediaUser = record.miruUserId != null && record.miruUserId in principal.linkedMediaUserIds
-        return matchesAccount || matchesMediaUser
     }
 
     private data class AdminIdentityBundle(

@@ -14,6 +14,9 @@ import app.hononeko.miru.auth.service.Argon2Params
 import app.hononeko.miru.auth.service.Argon2idPasswordHasher
 import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
+import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -26,10 +29,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
-import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaRequestPage
-import app.hononeko.miru.integration.ExternalMediaType
-import app.hononeko.miru.integration.ExternalRequestStatus
+import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
@@ -37,8 +38,8 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
@@ -46,10 +47,14 @@ import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.MediaSectionAccessChecker
@@ -157,7 +162,7 @@ class ExternalIntegrationRoutesTest :
                     security = SecurityConfig(encryptionKey = ROUTE_TEST_ENCRYPTION_KEY),
                     integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = seerrEnabled)),
                 )
-            val seerrRepo = ExposedSeerrRequestRepository(handle)
+            val mediaRequestRepo = ExposedMediaRequestRepository(handle)
             val externalIntegrationRepo = ExposedExternalIntegrationRepository(handle)
             val serverRepo = ExposedMediaServerRepository(handle)
             val userRepo = ExposedUserRepository(handle)
@@ -169,11 +174,64 @@ class ExternalIntegrationRoutesTest :
                     encryptionKey = ROUTE_TEST_ENCRYPTION_KEY,
                     validateSsrfDns = false,
                 )
+            val sourceRegistry =
+                object : CanonicalRequestSourceRegistry {
+                    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> {
+                        val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
+                        return if (seerr == null) {
+                            CanonicalSourceAvailability(
+                                configuredSourceCount = 0,
+                                enabledSourceCount = 0,
+                                unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                            ).right()
+                        } else {
+                            CanonicalSourceAvailability(
+                                configuredSourceCount = 1,
+                                enabledSourceCount = if (seerr.enabled) 1 else 0,
+                            ).right()
+                        }
+                    }
+
+                    override suspend fun listSources(): Either<MiruError, List<CanonicalRequestProvider>> {
+                        val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
+                            ?: return emptyList<CanonicalRequestProvider>().right()
+                        val settings = app.hononeko.miru.integration.SeerrConfigJson.parse(seerr.configJson)
+                        val provider =
+                            mockk<CanonicalRequestProvider>(relaxed = true) {
+                                every { source } returns
+                                    app.hononeko.miru.canonical.CanonicalSourceRef(
+                                        providerType = IntegrationType.SEERR.wireValue,
+                                        instanceId = "int-1",
+                                        displayName = IntegrationType.SEERR.displayName,
+                                        externalBaseUrl = settings.externalUrl,
+                                    )
+                                every { buildDeepLinkUrl(any(), any(), any(), any()) } answers {
+                                    val mt =
+                                        if (secondArg<CanonicalRequestMediaType>() == CanonicalRequestMediaType.TV) {
+                                            app.hononeko.miru.integration.ExternalMediaType.TV
+                                        } else {
+                                            app.hononeko.miru.integration.ExternalMediaType.MOVIE
+                                        }
+                                    app.hononeko.miru.integration.SeerrDeepLinkUrl.buildTitleUrl(
+                                        externalUrl = settings.externalUrl,
+                                        mediaType = mt,
+                                        tmdbId = thirdArg(),
+                                    )
+                                }
+                            }
+                        return listOf(provider).right()
+                    }
+
+                    override suspend fun findSource(
+                        providerType: String,
+                        instanceId: String,
+                    ): Either<MiruError, CanonicalRequestProvider?> = null.right()
+                }
             val seerrService =
                 if (seerrEnabled) {
                     SeerrIntegrationService(
                         externalIntegrationService = externalService,
-                        seerrRequestRepository = seerrRepo,
+                        mediaRequestRepository = mediaRequestRepo,
                         mediaRequestClient = client,
                         encryptionKey = ROUTE_TEST_ENCRYPTION_KEY,
                     )
@@ -184,8 +242,8 @@ class ExternalIntegrationRoutesTest :
             val zombieService =
                 if (seerrEnabled) {
                     ZombieRequestService(
-                        externalIntegrationRepository = externalIntegrationRepo,
-                        seerrRequestRepository = seerrRepo,
+                        mediaRequestRepository = mediaRequestRepo,
+                        canonicalRequestSourceRegistry = sourceRegistry,
                         mediaServerRepository = serverRepo,
                         userRepository = userRepo,
                         authAccountRepository = accountRepo,
@@ -208,8 +266,8 @@ class ExternalIntegrationRoutesTest :
             val requestFunnelService =
                 if (seerrEnabled) {
                     RequestFunnelService(
-                        externalIntegrationRepository = externalIntegrationRepo,
-                        seerrRequestRepository = seerrRepo,
+                        mediaRequestRepository = mediaRequestRepo,
+                        canonicalRequestSourceRegistry = sourceRegistry,
                         mediaServerRepository = serverRepo,
                         userRepository = userRepo,
                         authAccountRepository = accountRepo,
@@ -225,7 +283,7 @@ class ExternalIntegrationRoutesTest :
                 appConfig = appConfig,
                 authService = authService,
                 accountRepo = accountRepo,
-                seerrRepo = seerrRepo,
+                mediaRequestRepo = mediaRequestRepo,
                 serverRepo = serverRepo,
                 userRepo = userRepo,
                 libraryRepo = libraryRepo,
@@ -330,15 +388,18 @@ class ExternalIntegrationRoutesTest :
                         .shouldBeRight()
                         .rawKey
 
-                env.seerrRepo
+                env.mediaRequestRepo
                     .upsertBatch(
                         listOf(
-                            SeerrRequestCacheRecord(
-                                requestId = 1L,
-                                requestStatus = ExternalRequestStatus.APPROVED,
-                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            MediaRequestCacheRecord(
+                                id = "seerr-int-1-1",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-1",
+                                externalRequestId = "1",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = false,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 requestedAtMs = 1_000L,
                                 syncedAtMs = 2_000L,
                             ),
@@ -437,7 +498,7 @@ class ExternalIntegrationRoutesTest :
                     client
                         .delete("/api/v1/admin/integrations/seerr") { header("X-Api-Key", adminKey) }
                         .status shouldBe HttpStatusCode.NoContent
-                    env.seerrRepo.count().shouldBeRight() shouldBe 0L
+                    env.mediaRequestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 0L
                 }
             }
         }
@@ -576,15 +637,18 @@ class ExternalIntegrationRoutesTest :
                             .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://438631"))
                             .shouldBeRight()["tmdb://438631"]
                             .shouldNotBeNull()
-                    env.seerrRepo
+                    env.mediaRequestRepo
                         .upsertBatch(
                             listOf(
-                                SeerrRequestCacheRecord(
-                                    requestId = 55L,
-                                    requestStatus = ExternalRequestStatus.APPROVED,
-                                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                MediaRequestCacheRecord(
+                                    id = "seerr-int-1-55",
+                                    sourceType = "seerr",
+                                    sourceInstanceId = "int-1",
+                                    externalRequestId = "55",
+                                    requestStatus = CanonicalRequestStatus.APPROVED,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                     is4k = true,
-                                    mediaType = ExternalMediaType.MOVIE,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
                                     tmdbId = 438631L,
                                     mediaEntityId = entityId,
                                     miruUserId = "u-req-1",
@@ -723,15 +787,18 @@ class ExternalIntegrationRoutesTest :
                             .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://329865"))
                             .shouldBeRight()["tmdb://329865"]
                             .shouldNotBeNull()
-                    env.seerrRepo
+                    env.mediaRequestRepo
                         .upsertBatch(
                             listOf(
-                                SeerrRequestCacheRecord(
-                                    requestId = 88L,
-                                    requestStatus = ExternalRequestStatus.APPROVED,
-                                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                MediaRequestCacheRecord(
+                                    id = "seerr-int-1-88",
+                                    sourceType = "seerr",
+                                    sourceInstanceId = "int-1",
+                                    externalRequestId = "88",
+                                    requestStatus = CanonicalRequestStatus.APPROVED,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                     is4k = false,
-                                    mediaType = ExternalMediaType.MOVIE,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
                                     tmdbId = 329865L,
                                     mediaEntityId = entityId,
                                     miruUserId = "u-f-1",
@@ -840,15 +907,18 @@ class ExternalIntegrationRoutesTest :
                         .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://693134"))
                         .shouldBeRight()["tmdb://693134"]
                         .shouldNotBeNull()
-                env.seerrRepo
+                env.mediaRequestRepo
                     .upsertBatch(
                         listOf(
-                            SeerrRequestCacheRecord(
-                                requestId = 901L,
-                                requestStatus = ExternalRequestStatus.APPROVED,
-                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            MediaRequestCacheRecord(
+                                id = "seerr-int-1-901",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-1",
+                                externalRequestId = "901",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = true,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 tmdbId = 693134L,
                                 mediaEntityId = entityId,
                                 requesterDisplayName = "Alice",
@@ -1083,15 +1153,18 @@ class ExternalIntegrationRoutesTest :
                 env.seerrService!!
                     .saveConfig(baseUrl = "http://seerr.local:5055", apiKey = "secret-key", enabled = true)
                     .shouldBeRight()
-                env.seerrRepo
+                env.mediaRequestRepo
                     .upsertBatch(
                         listOf(
-                            SeerrRequestCacheRecord(
-                                requestId = 301L,
-                                requestStatus = ExternalRequestStatus.APPROVED,
-                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            MediaRequestCacheRecord(
+                                id = "seerr-int-1-301",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-1",
+                                externalRequestId = "301",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = false,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 tmdbId = 7001L,
                                 mediaEntityId = entityIds.getValue("tmdb://7001"),
                                 miruAccountId = viewer.account.id,
@@ -1100,12 +1173,15 @@ class ExternalIntegrationRoutesTest :
                                 availableAtMs = nowMs - 20 * dayMs,
                                 syncedAtMs = nowMs,
                             ),
-                            SeerrRequestCacheRecord(
-                                requestId = 302L,
-                                requestStatus = ExternalRequestStatus.APPROVED,
-                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            MediaRequestCacheRecord(
+                                id = "seerr-int-1-302",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-1",
+                                externalRequestId = "302",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = false,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 tmdbId = 7002L,
                                 mediaEntityId = entityIds.getValue("tmdb://7002"),
                                 miruAccountId = viewer.account.id,
@@ -1114,12 +1190,15 @@ class ExternalIntegrationRoutesTest :
                                 availableAtMs = nowMs - 10 * dayMs,
                                 syncedAtMs = nowMs,
                             ),
-                            SeerrRequestCacheRecord(
-                                requestId = 303L,
-                                requestStatus = ExternalRequestStatus.APPROVED,
-                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            MediaRequestCacheRecord(
+                                id = "seerr-int-1-303",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-1",
+                                externalRequestId = "303",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = true,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 tmdbId = 7002L,
                                 mediaEntityId = entityIds.getValue("tmdb://7002"),
                                 miruAccountId = adminLogin.principal.accountId,
@@ -1205,7 +1284,7 @@ class ExternalIntegrationRoutesTest :
         val appConfig: AppConfig,
         val authService: AuthService,
         val accountRepo: ExposedAuthAccountRepository,
-        val seerrRepo: ExposedSeerrRequestRepository,
+        val mediaRequestRepo: ExposedMediaRequestRepository,
         val serverRepo: ExposedMediaServerRepository,
         val userRepo: ExposedUserRepository,
         val libraryRepo: ExposedLibraryRepository,

@@ -13,10 +13,12 @@ import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
-import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
-import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
+import app.hononeko.miru.persistence.model.MediaRequestContextRecord
+import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
@@ -26,17 +28,14 @@ import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.RequestFunnelStagesRecord
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
@@ -78,48 +77,48 @@ private val VIEWER =
         authSource = AuthSource.SESSION_COOKIE,
     )
 
-private class FunnelFakeIntegrationRepo(
-    var record: ExternalIntegrationRecord? = null,
-) : ExternalIntegrationRepository {
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ExternalIntegrationRecord>> =
-        listOfNotNull(record).right()
-
-    override suspend fun findById(id: String): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
-        record?.takeIf { it.id == id }.right()
-
-    override suspend fun findByType(type: IntegrationType): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
-        record?.takeIf { it.integrationType == type }.right()
-
-    override suspend fun upsert(record: ExternalIntegrationRecord): Either<MiruError.PersistenceError, ExternalIntegrationRecord> {
-        this.record = record
-        return record.right()
-    }
-
-    override suspend fun deleteByType(type: IntegrationType): Either<MiruError.PersistenceError, Boolean> =
-        (record?.integrationType == type).also { if (it) record = null }.right()
-}
-
-private class FunnelFakeSeerrRepo(
+private class FunnelFakeMediaRequestRepo(
     var cachedCount: Long = 0L,
     var report: RequestFunnelReportRecord = RequestFunnelReportRecord.EMPTY,
     var personalReport: PersonalRequestFunnelReportRecord = PersonalRequestFunnelReportRecord.EMPTY,
-) : SeerrRequestRepository {
+) : MediaRequestRepository {
     var queryCount: Int = 0
     var personalQueryCount: Int = 0
     var lastFilter: RequestFunnelFilter? = null
     var lastPersonalFilter: PersonalRequestFunnelFilter? = null
 
-    override suspend fun findAll() = emptyList<SeerrRequestCacheRecord>().right()
+    override suspend fun findAll() = emptyList<MediaRequestCacheRecord>().right()
 
-    override suspend fun findByRequestId(requestId: Long) = null.right()
+    override suspend fun findById(id: String) = null.right()
 
-    override suspend fun upsertBatch(records: Collection<SeerrRequestCacheRecord>) = 0.right()
+    override suspend fun findByExternalKey(sourceType: String, sourceInstanceId: String, externalRequestId: String) = null.right()
 
-    override suspend fun pruneNotIn(activeRequestIds: Set<Long>) = 0.right()
+    override suspend fun upsertBatch(records: Collection<MediaRequestCacheRecord>) = 0.right()
 
-    override suspend fun deleteAll() = 0.right()
+    override suspend fun upsertOne(record: MediaRequestCacheRecord) = record.right()
+
+    override suspend fun deleteById(id: String) = false.right()
+
+    override suspend fun pruneNotInForSource(sourceType: String, sourceInstanceId: String, activeExternalIds: Set<String>) = 0.right()
+
+    override suspend fun deleteBySourceType(sourceType: String) = 0.right()
 
     override suspend fun count() = cachedCount.right()
+
+    override suspend fun countBySourceType(sourceType: String) = cachedCount.right()
+
+    override suspend fun findAllSourceStatuses() = emptyList<app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord>().right()
+
+    override suspend fun findSourceStatus(sourceType: String, sourceInstanceId: String) = null.right()
+
+    override suspend fun upsertSourceStatus(status: app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord) = status.right()
+
+    override suspend fun deleteSourceStatus(sourceType: String, sourceInstanceId: String) = false.right()
+
+    override suspend fun deleteSourceStatusesByType(sourceType: String) = 0.right()
+
+    override suspend fun resolveMediaMetadataForEntities(entityIds: Collection<Long>) =
+        emptyMap<Long, MediaRequestEntityMetadata>().right()
 
     override suspend fun findZombieRequests(filter: ZombieRequestFilter) = ZombieRequestReportRecord.EMPTY.right()
 
@@ -136,23 +135,24 @@ private class FunnelFakeSeerrRepo(
         lastPersonalFilter = filter
         return personalReport.right()
     }
+
+    override suspend fun findMediaRequestContext(input: MediaSeerrLookupInput) = MediaRequestContextRecord.EMPTY.right()
 }
+
+private fun activeFunnelRegistry(providers: List<CanonicalRequestProvider> = emptyList()): CanonicalRequestSourceRegistry =
+    mockk {
+        coEvery { availability() } returns
+            CanonicalSourceAvailability(
+                configuredSourceCount = providers.size.coerceAtLeast(1),
+                enabledSourceCount = providers.size.coerceAtLeast(1),
+            ).right()
+        coEvery { listSources() } returns providers.right()
+    }
 
 class RequestFunnelServiceTest :
     FunSpec({
         val nowMs = 1_800_000_000_000L
         val dayMs = 86_400_000L
-
-        fun seerrRecord(enabled: Boolean = true) =
-            ExternalIntegrationRecord(
-                id = "int-seerr",
-                integrationType = IntegrationType.SEERR,
-                baseUrl = "http://seerr.local:5055",
-                encryptedSecret = "enc",
-                enabled = enabled,
-                createdAtMs = nowMs - dayMs,
-                updatedAtMs = nowMs,
-            )
 
         fun serverRepo(servers: List<MediaServerRecord> = emptyList()): MediaServerRepository =
             mockk<MediaServerRepository>(relaxed = true).also { repo ->
@@ -304,8 +304,8 @@ class RequestFunnelServiceTest :
         test("rejects non-admin callers and invalid parameters") {
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaRequestRepository = FunnelFakeMediaRequestRepo(),
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -323,11 +323,20 @@ class RequestFunnelServiceTest :
         }
 
         test("returns unconfigured state cleanly without scanning requests") {
-            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L)
+            val repo = FunnelFakeMediaRequestRepo(cachedCount = 10L)
+            val unconfiguredRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                }
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = unconfiguredRegistry,
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -343,11 +352,11 @@ class RequestFunnelServiceTest :
             val requesters = service.getRequestFunnelRequesters(ADMIN).shouldBeRight()
             requesters.seerrConfigured shouldBe false
             requesters.totalRequesters shouldBe 0
-            seerrRepo.queryCount shouldBe 0
+            repo.queryCount shouldBe 0
         }
 
         test("computes conversion percentages, enriches requester display names, and sorts with nulls last") {
-            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport())
+            val repo = FunnelFakeMediaRequestRepo(cachedCount = 10L, report = sampleReport())
             val plexServer =
                 MediaServerRecord(
                     id = "srv-1",
@@ -361,8 +370,8 @@ class RequestFunnelServiceTest :
                 )
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(listOf(plexServer)),
                     userRepository =
                         userRepo(
@@ -410,7 +419,7 @@ class RequestFunnelServiceTest :
                 service
                     .getRequestFunnel(ADMIN, rangeRaw = "90d", serverId = "home-plex", mediaTypeRaw = "movie")
                     .shouldBeRight()
-            seerrRepo.lastFilter shouldBe
+            repo.lastFilter shouldBe
                 RequestFunnelFilter(
                     fromMs = nowMs - 90L * dayMs,
                     serverId = "srv-1",
@@ -424,7 +433,6 @@ class RequestFunnelServiceTest :
 
             val byReqRateAsc =
                 service.getRequestFunnelRequesters(ADMIN, sortRaw = "requester_watch_rate_asc").shouldBeRight()
-            // Bob (33.3%) -> Alice (100.0%) -> Guest (null always last!)
             byReqRateAsc.requesters.map { it.displayName } shouldContainExactly listOf("Robert", "Alice Prime", "Guest User")
             byReqRateAsc.requesters[0].watchedByRequesterPercent shouldBe 33.3
             byReqRateAsc.requesters[1].watchedByRequesterPercent shouldBe 100.0
@@ -442,11 +450,11 @@ class RequestFunnelServiceTest :
 
         test("caches encoded responses in StatsResultCache and invalidates on playback, library, user, and global mutations") {
             val cache = StatsResultCache(clock = { nowMs })
-            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport())
+            val repo = FunnelFakeMediaRequestRepo(cachedCount = 10L, report = sampleReport())
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -456,71 +464,79 @@ class RequestFunnelServiceTest :
 
             val first = service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
             first.shouldBeInstanceOf<StatsHttpResponse.PreEncoded<RequestFunnelResult>>()
-            seerrRepo.queryCount shouldBe 1
+            repo.queryCount shouldBe 1
 
-            // Cache hit avoids querying repo
             service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 1
+            repo.queryCount shouldBe 1
 
-            // Playback mutation invalidates request funnel
             cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = nowMs)
             service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 2
+            repo.queryCount shouldBe 2
 
-            // Library sync mutation invalidates request funnel
             cache.invalidateLibrary(serverId = "srv-1", nowMs = nowMs)
             service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 3
+            repo.queryCount shouldBe 3
 
-            // User alias mutation invalidates request funnel
             cache.invalidateUser(userId = "u-alice", serverId = "srv-1", nowMs = nowMs)
             service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 4
+            repo.queryCount shouldBe 4
 
-            // Requesters endpoint caches and invalidates on global Seerr sync / account relink
             service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 5
+            repo.queryCount shouldBe 5
             service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 5
+            repo.queryCount shouldBe 5
             cache.invalidateAll()
             service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.queryCount shouldBe 6
+            repo.queryCount shouldBe 6
 
             cache.close()
         }
 
-        test("getPersonalRequestFunnel fails closed for unlinked accounts, validates range, and handles unconfigured Seerr") {
-            val seerrRepo = FunnelFakeSeerrRepo()
-            val integrationRepo = FunnelFakeIntegrationRepo(seerrRecord())
+        test("getPersonalRequestFunnel fails closed for unlinked accounts, validates range, and handles unconfigured sources") {
+            val repo = FunnelFakeMediaRequestRepo()
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = integrationRepo,
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
                     clock = { nowMs },
                 )
 
-            // Invalid range still fails with 400 ValidationError even when unlinked
             service.getPersonalRequestFunnel(VIEWER, rangeRaw = "7d").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             service.getPersonalRequestFunnelEncoded(VIEWER, rangeRaw = "7d").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
 
-            // Unlinked caller (both USER and ADMIN) fails closed without hitting DB
             val unlinkedUserRes = service.getPersonalRequestFunnel(VIEWER).shouldBeRight()
             unlinkedUserRes.hasAnyRequests shouldBe false
             unlinkedUserRes.range shouldBe "all"
             val unlinkedEncoded = service.getPersonalRequestFunnelEncoded(ADMIN).shouldBeRight()
             unlinkedEncoded.shouldBeInstanceOf<StatsHttpResponse.Direct<PersonalRequestFunnelResult>>()
-            seerrRepo.personalQueryCount shouldBe 0
+            repo.personalQueryCount shouldBe 0
 
-            // Linked caller when Seerr is unconfigured
             val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
-            integrationRepo.record = null
-            val unconfigured = service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            val unconfiguredRegistry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                }
+            val unconfiguredService =
+                RequestFunnelService(
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = unconfiguredRegistry,
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    clock = { nowMs },
+                )
+            val unconfigured = unconfiguredService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
             unconfigured.seerrConfigured shouldBe false
             unconfigured.hasAnyRequests shouldBe false
-            seerrRepo.personalQueryCount shouldBe 0
+            repo.personalQueryCount shouldBe 0
         }
 
         test("getPersonalRequestFunnel enforces section RBAC for USER, caps waitingToWatch at 5, and isolates cache per viewer") {
@@ -542,8 +558,8 @@ class RequestFunnelServiceTest :
                         availableAtMs = nowMs - (90 - idx) * dayMs,
                     )
                 }
-            val seerrRepo =
-                FunnelFakeSeerrRepo(
+            val repo =
+                FunnelFakeMediaRequestRepo(
                     personalReport =
                         PersonalRequestFunnelReportRecord(
                             hasAnyRequests = true,
@@ -564,8 +580,8 @@ class RequestFunnelServiceTest :
             val cache = StatsResultCache(clock = { nowMs })
             val service =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -574,9 +590,8 @@ class RequestFunnelServiceTest :
                     clock = { nowMs },
                 )
 
-            // Default range is "all"
             val userResult = service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
-            seerrRepo.lastPersonalFilter shouldBe
+            repo.lastPersonalFilter shouldBe
                 PersonalRequestFunnelFilter(
                     accountId = linkedViewer.accountId,
                     linkedMediaUserIds = setOf("u-alice"),
@@ -590,40 +605,34 @@ class RequestFunnelServiceTest :
             userResult.availableRatePercent shouldBe 83.3
             userResult.watchedByYouRatePercent shouldBe 30.0
             userResult.completedByYouRatePercent shouldBe 20.0
-            // 7 candidates minus 1 restricted = 6 accessible, capped to 5 in preview
             userResult.waitingToWatchTotalCount shouldBe 6
             userResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L, 4L, 5L, 6L)
             userResult.waitingToWatch[0].thumbUrl shouldBe
                 buildThumbUrl("rk-1", "/library/metadata/rk-1/thumb/99?X-Plex-Token=secret", "srv-1")
             userResult.waitingToWatch[1].thumbUrl.shouldBeNull()
 
-            // Unrelated user playback does NOT evict Alice's cache entry
-            seerrRepo.personalQueryCount shouldBe 1
+            repo.personalQueryCount shouldBe 1
             cache.invalidatePlayback(serverId = "srv-1", userId = "u-other", nowMs = nowMs)
             service.getPersonalRequestFunnelEncoded(linkedViewer).shouldBeRight()
                 .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<PersonalRequestFunnelResult>>()
-            seerrRepo.personalQueryCount shouldBe 1
+            repo.personalQueryCount shouldBe 1
 
-            // Alice's own playback DOES evict Alice's cache entry
             cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = nowMs)
             service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
-            seerrRepo.personalQueryCount shouldBe 2
+            repo.personalQueryCount shouldBe 2
 
-            // Explicit limit=10 returns all 6 accessible waiting items without colliding with limit=5 cache entry
             val expandedUserResult = service.getPersonalRequestFunnel(linkedViewer, limit = 10).shouldBeRight()
             expandedUserResult.waitingToWatchTotalCount shouldBe 6
             expandedUserResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L, 4L, 5L, 6L, 7L)
-            seerrRepo.personalQueryCount shouldBe 3
+            repo.personalQueryCount shouldBe 3
 
-            // Encoded endpoint with limit=10 hits cache for limit=10 and limit=2 computes separately
             service.getPersonalRequestFunnelEncoded(linkedViewer, limit = 10).shouldBeRight()
                 .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<PersonalRequestFunnelResult>>()
-            seerrRepo.personalQueryCount shouldBe 3
+            repo.personalQueryCount shouldBe 3
             val narrowUserResult = service.getPersonalRequestFunnel(linkedViewer, limit = 2).shouldBeRight()
             narrowUserResult.waitingToWatchTotalCount shouldBe 6
             narrowUserResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L)
 
-            // Out-of-bounds limits return ValidationError on limit
             val zeroLimitErr =
                 service.getPersonalRequestFunnel(linkedViewer, limit = 0).shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.ValidationError>()
@@ -633,9 +642,8 @@ class RequestFunnelServiceTest :
                     .shouldBeInstanceOf<MiruError.ValidationError>()
             overMaxLimitErr.fieldErrors.keys shouldContainExactly setOf("limit")
 
-            // ADMIN bypasses section filtering -> sees all 7 accessible (capped at 5 by default, or all 7 with limit=100)
             val adminResult = service.getPersonalRequestFunnel(linkedAdmin, rangeRaw = "90d").shouldBeRight()
-            seerrRepo.lastPersonalFilter?.fromMs shouldBe nowMs - 90L * dayMs
+            repo.lastPersonalFilter?.fromMs shouldBe nowMs - 90L * dayMs
             adminResult.waitingToWatchTotalCount shouldBe 7
             adminResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L)
             val adminExpanded =
@@ -643,19 +651,16 @@ class RequestFunnelServiceTest :
             adminExpanded.waitingToWatchTotalCount shouldBe 7
             adminExpanded.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
 
-            // Narrowed range with 0 requests preserves hasAnyRequests = true
-            seerrRepo.personalReport = PersonalRequestFunnelReportRecord.EMPTY.copy(hasAnyRequests = true)
+            repo.personalReport = PersonalRequestFunnelReportRecord.EMPTY.copy(hasAnyRequests = true)
             val emptyWindow = service.getPersonalRequestFunnel(linkedViewer, rangeRaw = "30d").shouldBeRight()
             emptyWindow.hasAnyRequests shouldBe true
             emptyWindow.requestedCount shouldBe 0
             emptyWindow.waitingToWatch shouldBe emptyList()
 
-            // Uncached encoded path also respects explicit limit
             val uncachedService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository =
-                        FunnelFakeSeerrRepo(
+                    mediaRequestRepository =
+                        FunnelFakeMediaRequestRepo(
                             personalReport =
                                 PersonalRequestFunnelReportRecord(
                                     hasAnyRequests = true,
@@ -667,6 +672,7 @@ class RequestFunnelServiceTest :
                                     waitingCandidates = waitingItems,
                                 ),
                         ),
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -679,12 +685,10 @@ class RequestFunnelServiceTest :
                     .shouldBeInstanceOf<StatsHttpResponse.Direct<PersonalRequestFunnelResult>>()
             uncachedEncoded.value.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
 
-            // Missing checker fails closed for USER (waitingToWatch empty)
             val noCheckerService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository =
-                        FunnelFakeSeerrRepo(
+                    mediaRequestRepository =
+                        FunnelFakeMediaRequestRepo(
                             personalReport =
                                 PersonalRequestFunnelReportRecord(
                                     hasAnyRequests = true,
@@ -696,6 +700,7 @@ class RequestFunnelServiceTest :
                                     waitingCandidates = waitingItems.take(1),
                                 ),
                         ),
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -706,11 +711,10 @@ class RequestFunnelServiceTest :
             failClosed.waitingToWatchTotalCount shouldBe 0
             failClosed.waitingToWatch shouldBe emptyList()
 
-            // Exercise all requester sort orders, ALL range, TV mediaType, and cached encoded responses
             val fullService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()),
+                    mediaRequestRepository = FunnelFakeMediaRequestRepo(cachedCount = 10L, report = sampleReport()),
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -733,7 +737,6 @@ class RequestFunnelServiceTest :
         }
 
         test("coalesces concurrent admin and personal funnel calls on standby follower and disabled caches") {
-            val nowMs = 1_750_000_000_000L
             val followerCache = StatsResultCache(isCacheActive = { false })
             val disabledCache = StatsResultCache(maxBytes = 0L)
             try {
@@ -743,19 +746,10 @@ class RequestFunnelServiceTest :
                 val personalComputes = AtomicInteger(0)
                 val personalStarted = CompletableDeferred<Unit>()
                 val personalGate = CompletableDeferred<Unit>()
-                val gatedSeerrRepo =
-                    object : SeerrRequestRepository by FunnelFakeSeerrRepo(
+                val gatedRepo =
+                    object : MediaRequestRepository by FunnelFakeMediaRequestRepo(
                         cachedCount = 10L,
                         report = sampleReport(),
-                        personalReport =
-                            PersonalRequestFunnelReportRecord(
-                                hasAnyRequests = true,
-                                requestedCount = 2,
-                                availableCount = 2,
-                                watchedByYouCount = 1,
-                                completedByYouCount = 1,
-                                unwatchedAvailableCount = 1,
-                            ),
                     ) {
                         override suspend fun analyzeRequestFunnel(
                             filter: RequestFunnelFilter,
@@ -785,8 +779,8 @@ class RequestFunnelServiceTest :
 
                 val followerService =
                     RequestFunnelService(
-                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                        seerrRequestRepository = gatedSeerrRepo,
+                        mediaRequestRepository = gatedRepo,
+                        canonicalRequestSourceRegistry = activeFunnelRegistry(),
                         mediaServerRepository = serverRepo(),
                         userRepository = userRepo(),
                         authAccountRepository = accountRepo(),
@@ -818,8 +812,8 @@ class RequestFunnelServiceTest :
 
                 val disabledService =
                     RequestFunnelService(
-                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                        seerrRequestRepository = gatedSeerrRepo,
+                        mediaRequestRepository = gatedRepo,
+                        canonicalRequestSourceRegistry = activeFunnelRegistry(),
                         mediaServerRepository = serverRepo(),
                         userRepository = userRepo(),
                         authAccountRepository = accountRepo(),
@@ -855,14 +849,13 @@ class RequestFunnelServiceTest :
             "coalesces concurrent requester leaderboard calls on follower cache " +
                 "and routes uncached calls through bulkhead and telemetry",
         ) {
-            val nowMs = 1_750_000_000_000L
             val followerCache = StatsResultCache(isCacheActive = { false })
             try {
                 val requesterComputes = AtomicInteger(0)
                 val requesterStarted = CompletableDeferred<Unit>()
                 val requesterGate = CompletableDeferred<Unit>()
                 val gatedRepo =
-                    object : SeerrRequestRepository by FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()) {
+                    object : MediaRequestRepository by FunnelFakeMediaRequestRepo(cachedCount = 10L, report = sampleReport()) {
                         override suspend fun analyzeRequestFunnel(
                             filter: RequestFunnelFilter,
                         ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> {
@@ -874,8 +867,8 @@ class RequestFunnelServiceTest :
                     }
                 val followerService =
                     RequestFunnelService(
-                        externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                        seerrRequestRepository = gatedRepo,
+                        mediaRequestRepository = gatedRepo,
+                        canonicalRequestSourceRegistry = activeFunnelRegistry(),
                         mediaServerRepository = serverRepo(),
                         userRepository = userRepo(),
                         authAccountRepository = accountRepo(),
@@ -919,8 +912,8 @@ class RequestFunnelServiceTest :
                 )
             val uncachedService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()),
+                    mediaRequestRepository = FunnelFakeMediaRequestRepo(cachedCount = 10L, report = sampleReport()),
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
@@ -943,8 +936,6 @@ class RequestFunnelServiceTest :
         }
 
         test("unified pipeline serves Silo + Seerr admin and personal funnels and returns 409 when no source is active") {
-            val nowMs = 1_750_000_000_000L
-            val dayMs = 86_400_000L
             val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
             val siloProvider =
                 mockk<CanonicalRequestProvider> {
@@ -1001,57 +992,24 @@ class RequestFunnelServiceTest :
                 }
             val noSourceService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = emptyRegistry,
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = emptyRegistry,
                     clock = { nowMs },
                 )
             noSourceService.getRequestFunnel(ADMIN).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
             noSourceService.getPersonalRequestFunnel(linkedViewer).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
 
-            val unconfiguredRegistry =
-                mockk<CanonicalRequestSourceRegistry> {
-                    coEvery { availability() } returns
-                        CanonicalSourceAvailability(
-                            configuredSourceCount = 0,
-                            enabledSourceCount = 0,
-                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
-                        ).right()
-                }
-            val unconfiguredService =
-                RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(),
-                    mediaServerRepository = serverRepo(),
-                    userRepository = userRepo(),
-                    authAccountRepository = accountRepo(),
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = unconfiguredRegistry,
-                    clock = { nowMs },
-                )
-            unconfiguredService.getRequestFunnel(ADMIN).shouldBeRight().seerrConfigured shouldBe false
-            unconfiguredService.getPersonalRequestFunnel(linkedViewer).shouldBeRight().seerrConfigured shouldBe false
-
-            val activeRegistry =
-                mockk<CanonicalRequestSourceRegistry> {
-                    coEvery { availability() } returns
-                        CanonicalSourceAvailability(configuredSourceCount = 1, enabledSourceCount = 1).right()
-                    coEvery { listSources() } returns listOf(siloProvider).right()
-                }
             val activeService =
                 RequestFunnelService(
-                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
-                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = activeFunnelRegistry(listOf(siloProvider)),
                     mediaServerRepository = serverRepo(),
                     userRepository = userRepo(),
                     authAccountRepository = accountRepo(),
                     sectionAccessCheckerProvider = { checker },
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = activeRegistry,
                     clock = { nowMs },
                 )
             val adminRes = activeService.getRequestFunnel(ADMIN).shouldBeRight()

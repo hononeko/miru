@@ -51,7 +51,7 @@ enum class ZombieRequestSort(
 }
 
 /**
- * Persistence filter for cross-referencing `seerr_requests_cache`, `media_items_cache`,
+ * Persistence filter for cross-referencing `media_requests_cache`, `media_items_cache`,
  * the Canonical Media Graph (`media_entities` / `media_entity_keys`), and `playback_history`.
  */
 data class ZombieRequestFilter(

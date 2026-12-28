@@ -643,8 +643,8 @@ internal fun Application.installProductionMiruModule(
             IntegrationRouteDeps(
                 integrationRuntime = integrationRuntime,
                 seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
-                zombieRequestService = coreRuntime.zombieRequestService ?: integrationRuntime?.zombieRequestService,
-                requestFunnelService = coreRuntime.requestFunnelService ?: integrationRuntime?.requestFunnelService,
+                zombieRequestService = coreRuntime.zombieRequestService,
+                requestFunnelService = coreRuntime.requestFunnelService,
                 mediaRequestQueryService = coreRuntime.mediaRequestQueryService,
                 mediaRequestTriageService = coreRuntime.mediaRequestTriageService,
                 mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
@@ -1016,8 +1016,8 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     if (integrations.integrationRuntime != null) {
         integrations.integrationRuntime.registerRoutes(this, leadershipState)
         mediaRequestAnalyticsRoutes(
-            zombieRequestService = integrations.zombieRequestService ?: integrations.integrationRuntime.zombieRequestService,
-            requestFunnelService = integrations.requestFunnelService ?: integrations.integrationRuntime.requestFunnelService,
+            zombieRequestService = integrations.zombieRequestService,
+            requestFunnelService = integrations.requestFunnelService,
         )
     } else {
         externalIntegrationRoutes(

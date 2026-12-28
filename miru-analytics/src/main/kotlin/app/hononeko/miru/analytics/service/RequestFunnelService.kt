@@ -12,7 +12,6 @@ import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.integration.ExternalMediaType
-import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.PersonalWaitingRequestRecord
@@ -23,10 +22,8 @@ import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.service.MediaSectionAccessChecker
@@ -198,8 +195,8 @@ data class PersonalRequestFunnelResult(
  * (MRU-266) backed by [StatsResultCache].
  */
 class RequestFunnelService(
-    private val externalIntegrationRepository: ExternalIntegrationRepository,
-    private val seerrRequestRepository: SeerrRequestRepository,
+    private val mediaRequestRepository: MediaRequestRepository,
+    private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry,
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository,
@@ -208,8 +205,6 @@ class RequestFunnelService(
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
-    private val mediaRequestRepository: MediaRequestRepository? = null,
-    private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
 ) {
     private val statsExecutor =
         CachedEncodedStatsExecutor(
@@ -377,12 +372,7 @@ class RequestFunnelService(
                     linkedMediaUserIds = principal.linkedMediaUserIds.toSet(),
                     fromMs = fromMs,
                 )
-            val report =
-                if (mediaRequestRepository != null && canonicalRequestSourceRegistry != null) {
-                    mediaRequestRepository.analyzePersonalRequestFunnel(personalFilter).bind()
-                } else {
-                    seerrRequestRepository.analyzePersonalRequestFunnel(personalFilter).bind()
-                }
+            val report = mediaRequestRepository.analyzePersonalRequestFunnel(personalFilter).bind()
 
             if (!report.hasAnyRequests || report.requestedCount == 0) {
                 return@either PersonalRequestFunnelResult.empty(
@@ -485,13 +475,7 @@ class RequestFunnelService(
                 )
             }
 
-            val unifiedRepo = if (canonicalRequestSourceRegistry != null) mediaRequestRepository else null
-            val cachedCount =
-                if (unifiedRepo != null) {
-                    unifiedRepo.count().bind()
-                } else {
-                    seerrRequestRepository.count().bind()
-                }
+            val cachedCount = mediaRequestRepository.count().bind()
             val fromMs = params.range.days?.let { days -> nowMs - days.toLong() * MILLIS_PER_DAY }
             val funnelFilter =
                 RequestFunnelFilter(
@@ -499,12 +483,7 @@ class RequestFunnelService(
                     serverId = normalizedServerId,
                     mediaType = params.mediaType,
                 )
-            val report =
-                if (unifiedRepo != null) {
-                    unifiedRepo.analyzeRequestFunnel(funnelFilter).bind()
-                } else {
-                    seerrRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
-                }
+            val report = mediaRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
 
             val s = report.stages
             RequestFunnelResult(
@@ -557,13 +536,7 @@ class RequestFunnelService(
                 )
             }
 
-            val unifiedRepo = if (canonicalRequestSourceRegistry != null) mediaRequestRepository else null
-            val cachedCount =
-                if (unifiedRepo != null) {
-                    unifiedRepo.count().bind()
-                } else {
-                    seerrRequestRepository.count().bind()
-                }
+            val cachedCount = mediaRequestRepository.count().bind()
             val fromMs = params.range.days?.let { days -> nowMs - days.toLong() * MILLIS_PER_DAY }
             val funnelFilter =
                 RequestFunnelFilter(
@@ -571,12 +544,7 @@ class RequestFunnelService(
                     serverId = normalizedServerId,
                     mediaType = params.mediaType,
                 )
-            val report =
-                if (unifiedRepo != null) {
-                    unifiedRepo.analyzeRequestFunnel(funnelFilter).bind()
-                } else {
-                    seerrRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
-                }
+            val report = mediaRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
 
             val identities = loadRequesterIdentities(report.requesters).bind()
             val mapped =
@@ -630,35 +598,28 @@ class RequestFunnelService(
 
     private suspend fun ensureUnifiedSourceActive(): Either<MiruError, Unit> =
         either {
-            if (mediaRequestRepository != null && canonicalRequestSourceRegistry != null) {
-                val availability = canonicalRequestSourceRegistry.availability().bind()
-                if (!availability.hasAnySource) {
-                    raise(MiruError.Conflict("No media request source is configured or enabled"))
-                }
+            val availability = canonicalRequestSourceRegistry.availability().bind()
+            if (!availability.hasAnySource) {
+                raise(MiruError.Conflict("No media request source is configured or enabled"))
             }
         }
 
     private suspend fun resolveSourceAvailability(): Either<MiruError, Triple<Boolean, Boolean, Map<Pair<String, String>, String>>> =
         either {
-            if (mediaRequestRepository != null && canonicalRequestSourceRegistry != null) {
-                val availability = canonicalRequestSourceRegistry.availability().bind()
-                if (!availability.hasAnySource) {
-                    raise(MiruError.Conflict("No media request source is configured or enabled"))
-                }
-                val providerNames =
-                    if (availability.configuredSourceCount > 0) {
-                        canonicalRequestSourceRegistry
-                            .listSources()
-                            .bind()
-                            .associate { (it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId) to it.source.displayName }
-                    } else {
-                        emptyMap()
-                    }
-                Triple(availability.configuredSourceCount > 0, availability.enabledSourceCount > 0, providerNames)
-            } else {
-                val integration = externalIntegrationRepository.findByType(IntegrationType.SEERR).bind()
-                Triple(integration != null, integration?.enabled == true, emptyMap())
+            val availability = canonicalRequestSourceRegistry.availability().bind()
+            if (!availability.hasAnySource) {
+                raise(MiruError.Conflict("No media request source is configured or enabled"))
             }
+            val providerNames =
+                if (availability.configuredSourceCount > 0) {
+                    canonicalRequestSourceRegistry
+                        .listSources()
+                        .bind()
+                        .associate { (it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId) to it.source.displayName }
+                } else {
+                    emptyMap()
+                }
+            Triple(availability.configuredSourceCount > 0, availability.enabledSourceCount > 0, providerNames)
         }
 
     private fun sortRequesters(

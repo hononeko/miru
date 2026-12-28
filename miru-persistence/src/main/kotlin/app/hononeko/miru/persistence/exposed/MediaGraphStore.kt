@@ -117,7 +117,7 @@ object MediaGraphStore {
         items: List<MediaItemCacheRecord>,
         nowMs: Long = System.currentTimeMillis(),
         hasGuidsTable: Boolean = true,
-        hasSeerrRequestsTable: Boolean = true,
+        hasMediaRequestsTable: Boolean = true,
     ) {
         if (items.isEmpty()) return
         val dialect = SqlDialectOps.forConnection(conn)
@@ -155,7 +155,7 @@ object MediaGraphStore {
                     nowMs = nowMs,
                     updateDisplayTitle = true,
                     hasGuidsTable = hasGuidsTable,
-                    hasSeerrRequestsTable = hasSeerrRequestsTable,
+                    hasMediaRequestsTable = hasMediaRequestsTable,
                 )
             } else {
                 emptyMap()
@@ -176,7 +176,7 @@ object MediaGraphStore {
                 nowMs = nowMs,
                 updateDisplayTitle = true,
                 hasGuidsTable = hasGuidsTable,
-                hasSeerrRequestsTable = hasSeerrRequestsTable,
+                hasMediaRequestsTable = hasMediaRequestsTable,
             )
 
         // Pass 3: upsert live media_entity_keys for both items and episode/track grandparents (shows/artists).
@@ -320,7 +320,7 @@ object MediaGraphStore {
         items: List<HistoryMediaEntityInput>,
         nowMs: Long = System.currentTimeMillis(),
         hasGuidsTable: Boolean = true,
-        hasSeerrRequestsTable: Boolean = true,
+        hasMediaRequestsTable: Boolean = true,
     ): Map<String, Long> {
         if (items.isEmpty()) return emptyMap()
         val dialect = SqlDialectOps.forConnection(conn)
@@ -339,7 +339,7 @@ object MediaGraphStore {
                 specs = specByFingerprint.values.toList(),
                 nowMs = nowMs,
                 hasGuidsTable = hasGuidsTable,
-                hasSeerrRequestsTable = hasSeerrRequestsTable,
+                hasMediaRequestsTable = hasMediaRequestsTable,
             )
         val result = HashMap<String, Long>(specByFingerprint.size)
         val keyUpserts = LinkedHashMap<Pair<String, String>, MediaEntityKeyUpsert>(items.size)
@@ -515,7 +515,7 @@ object MediaGraphStore {
         nowMs: Long,
         updateDisplayTitle: Boolean = false,
         hasGuidsTable: Boolean = true,
-        hasSeerrRequestsTable: Boolean = true,
+        hasMediaRequestsTable: Boolean = true,
     ): Map<MediaEntitySpec, Long> {
         if (specs.isEmpty()) return emptyMap()
         val uniqueSpecs = specs.distinct()
@@ -529,7 +529,7 @@ object MediaGraphStore {
             conn = conn,
             dialect = dialect,
             hasGuidsTable = hasGuidsTable,
-            hasSeerrRequestsTable = hasSeerrRequestsTable,
+            hasMediaRequestsTable = hasMediaRequestsTable,
             unresolved = unresolved,
             resolved = resolved,
             guidsToPersist = guidsToPersist,
@@ -587,7 +587,7 @@ object MediaGraphStore {
         conn: Connection,
         dialect: SqlDialectOps,
         hasGuidsTable: Boolean,
-        hasSeerrRequestsTable: Boolean,
+        hasMediaRequestsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
@@ -621,7 +621,7 @@ object MediaGraphStore {
                 hasGuidsTable = hasGuidsTable,
                 rawMergeMap = mergeMap,
                 nowMs = nowMs,
-                hasSeerrRequestsTable = hasSeerrRequestsTable,
+                hasMediaRequestsTable = hasMediaRequestsTable,
             )
         }
 

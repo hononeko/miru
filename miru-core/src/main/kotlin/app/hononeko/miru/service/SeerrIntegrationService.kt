@@ -12,7 +12,6 @@ import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import arrow.core.Either
 import arrow.core.raise.either
 
@@ -47,12 +46,11 @@ data class SeerrConfigDeleteResult(
  */
 class SeerrIntegrationService(
     private val externalIntegrationService: ExternalIntegrationService,
-    private val seerrRequestRepository: SeerrRequestRepository,
+    private val mediaRequestRepository: MediaRequestRepository,
     private val mediaRequestClient: MediaRequestClientPort,
     private val encryptionKey: String?,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val onConfigChanged: () -> Unit = {},
-    private val mediaRequestRepository: MediaRequestRepository? = null,
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
@@ -112,7 +110,7 @@ class SeerrIntegrationService(
                                 ).bind()
                         val parsedSettings = SeerrConfigJson.parse(upserted.configJson)
                         mediaRequestRepository
-                            ?.upsertSourceSettings(
+                            .upsertSourceSettings(
                                 MediaRequestSourceSettingsRecord(
                                     sourceType = IntegrationType.SEERR.wireValue,
                                     sourceInstanceId = upserted.id,
@@ -122,13 +120,13 @@ class SeerrIntegrationService(
                                     showExternalUrlToViewers = parsedSettings.showExternalUrlToViewers,
                                     updatedAtMs = upserted.updatedAtMs,
                                 ),
-                            )?.map {}
-                            ?.bind()
+                            ).map {}
+                            .bind()
                         if (upserted.enabled) {
                             val existingStatus =
                                 mediaRequestRepository
-                                    ?.findSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
-                                    ?.bind()
+                                    .findSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
+                                    .bind()
                             if (existingStatus != null && !existingStatus.requestsEnabled) {
                                 mediaRequestRepository
                                     .deleteSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
@@ -163,15 +161,14 @@ class SeerrIntegrationService(
                         val existingId = externalIntegrationService.get(IntegrationType.SEERR).bind()?.id
                         val deleted = externalIntegrationService.delete(IntegrationType.SEERR).bind()
                         if (existingId != null) {
-                            mediaRequestRepository?.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId)?.map {}?.bind()
+                            mediaRequestRepository.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId).map {}.bind()
                         }
                         val cleared =
                             if (clearCache) {
-                                val legacyCleared = seerrRequestRepository.deleteAll().bind()
                                 val unifiedCleared =
-                                    mediaRequestRepository?.deleteBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0
-                                mediaRequestRepository?.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue)?.map {}?.bind()
-                                maxOf(legacyCleared, unifiedCleared)
+                                    mediaRequestRepository.deleteBySourceType(IntegrationType.SEERR.wireValue).bind()
+                                mediaRequestRepository.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue).map {}.bind()
+                                unifiedCleared
                             } else {
                                 0
                             }
@@ -211,8 +208,5 @@ class SeerrIntegrationService(
         }
 
     private suspend fun countSeerrRequests(): Either<MiruError.PersistenceError, Long> =
-        either {
-            val unified = mediaRequestRepository?.countBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0L
-            if (unified > 0L) unified else seerrRequestRepository.count().bind()
-        }
+        mediaRequestRepository.countBySourceType(IntegrationType.SEERR.wireValue)
 }

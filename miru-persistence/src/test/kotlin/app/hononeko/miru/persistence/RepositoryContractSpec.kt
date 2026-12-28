@@ -75,12 +75,15 @@ import app.hononeko.miru.integration.ExternalRequestStatus
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
@@ -138,7 +141,7 @@ import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.exposed.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository
-import app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
@@ -255,7 +258,9 @@ private fun contractSpecSuite(
                     stmt.executeUpdate("DELETE FROM scheduled_job_runs")
                     stmt.executeUpdate("DELETE FROM scheduled_jobs")
                     stmt.executeUpdate("DELETE FROM release_check_state")
-                    stmt.executeUpdate("DELETE FROM seerr_requests_cache")
+                    stmt.executeUpdate("DELETE FROM media_requests_cache")
+                    stmt.executeUpdate("DELETE FROM media_request_source_status")
+                    stmt.executeUpdate("DELETE FROM media_request_source_settings")
                     stmt.executeUpdate("DELETE FROM external_integrations")
                 }
             }
@@ -349,7 +354,7 @@ private fun FunSpecRootScope.registerAuthAndOpsContractTests(ctx: () -> Contract
     releaseCheckStatePersistenceTests(ctx)
     telemetryStatePersistenceTests(ctx)
     backupSettingsPersistenceTests(ctx)
-    seerrRequestPersistenceTests(ctx)
+    mediaRequestAnalyticsPersistenceTests(ctx)
     authSessionTests(ctx)
     authSessionContextTests(ctx)
     apiKeyTests(ctx)
@@ -9125,7 +9130,7 @@ private suspend fun verifyMediaGraphNoOpReSync(ctx: ContractContext) {
 
 private suspend fun verifyMediaGraphMergeRepointsSeerrAndRollups(ctx: ContractContext) {
     // Two separate entities (different primary GUIDs) merge when a later sync carries both GUIDs,
-    // repointing seerr_requests_cache.media_entity_id and media rollups to the canonical survivor.
+    // repointing media_requests_cache.media_entity_id and media rollups to the canonical survivor.
     ctx.library
         .upsertMediaItems(
             listOf(
@@ -9170,16 +9175,19 @@ private suspend fun verifyMediaGraphMergeRepointsSeerrAndRollups(ctx: ContractCo
     val duplicateId = maxOf(entityIdA, entityIdB)
     (survivorId < duplicateId) shouldBe true
 
-    val seerrRepo = ExposedSeerrRequestRepository(ctx.handle)
-    seerrRepo
+    val requestRepo = ExposedMediaRequestRepository(ctx.handle)
+    requestRepo
         .upsertBatch(
             listOf(
-                SeerrRequestCacheRecord(
-                    requestId = 9001L,
-                    requestStatus = ExternalRequestStatus.APPROVED,
-                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                MediaRequestCacheRecord(
+                    id = "seerr-int-mg-9001",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-mg",
+                    externalRequestId = "9001",
+                    requestStatus = CanonicalRequestStatus.APPROVED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                     is4k = false,
-                    mediaType = ExternalMediaType.MOVIE,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
                     tmdbId = 335984L,
                     ratingKey = "rk-dup-b",
                     mediaEntityId = duplicateId,
@@ -9228,15 +9236,8 @@ private suspend fun verifyMediaGraphMergeRepointsSeerrAndRollups(ctx: ContractCo
             ),
         ).shouldBeRight() shouldBe 1
 
+    requestRepo.findById("seerr-int-mg-9001").shouldBeRight().shouldNotBeNull().mediaEntityId shouldBe survivorId
     ctx.handle.dataSource.connection.use { conn ->
-        conn
-            .prepareStatement("SELECT media_entity_id FROM seerr_requests_cache WHERE request_id = 9001")
-            .use { stmt ->
-                stmt.executeQuery().use { rs ->
-                    rs.next() shouldBe true
-                    rs.getLong(1) shouldBe survivorId
-                }
-            }
         for (table in listOf("monthly_media_rollups", "server_monthly_media_rollups", "yearly_media_rollups")) {
             conn
                 .prepareStatement("SELECT COUNT(*) FROM $table WHERE media_entity_id = ?")
@@ -9548,12 +9549,70 @@ private fun FunSpecRootScope.backupSettingsPersistenceTests(ctxProvider: () -> C
     }
 }
 
+@Suppress("LongParameterList")
+private fun seerrMediaReq(
+    requestId: Long,
+    requestStatus: ExternalRequestStatus,
+    mediaStatus: ExternalMediaAvailabilityStatus,
+    is4k: Boolean,
+    mediaType: ExternalMediaType,
+    tmdbId: Long? = null,
+    tvdbId: Long? = null,
+    ratingKey: String? = null,
+    mediaEntityId: Long? = null,
+    seerrUserId: Long? = null,
+    requesterDisplayName: String? = null,
+    miruUserId: String? = null,
+    miruAccountId: String? = null,
+    requestedAtMs: Long,
+    availableAtMs: Long? = null,
+    syncedAtMs: Long,
+): MediaRequestCacheRecord =
+    MediaRequestCacheRecord(
+        id = "seerr-int-seerr-$requestId",
+        sourceType = "seerr",
+        sourceInstanceId = "int-seerr",
+        externalRequestId = requestId.toString(),
+        requestStatus =
+            when (requestStatus) {
+                ExternalRequestStatus.PENDING -> CanonicalRequestStatus.PENDING
+                ExternalRequestStatus.APPROVED -> CanonicalRequestStatus.APPROVED
+                ExternalRequestStatus.COMPLETED -> CanonicalRequestStatus.COMPLETED
+                ExternalRequestStatus.DECLINED -> CanonicalRequestStatus.DECLINED
+                ExternalRequestStatus.FAILED -> CanonicalRequestStatus.FAILED
+                ExternalRequestStatus.UNKNOWN -> CanonicalRequestStatus.UNKNOWN
+            },
+        mediaStatus =
+            when (mediaStatus) {
+                ExternalMediaAvailabilityStatus.PENDING -> CanonicalMediaAvailabilityStatus.PENDING
+                ExternalMediaAvailabilityStatus.PROCESSING -> CanonicalMediaAvailabilityStatus.PROCESSING
+                ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE -> CanonicalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
+                ExternalMediaAvailabilityStatus.AVAILABLE -> CanonicalMediaAvailabilityStatus.AVAILABLE
+                ExternalMediaAvailabilityStatus.DELETED -> CanonicalMediaAvailabilityStatus.DELETED
+                ExternalMediaAvailabilityStatus.UNKNOWN -> CanonicalMediaAvailabilityStatus.UNKNOWN
+            },
+        is4k = is4k,
+        mediaType =
+            if (mediaType == ExternalMediaType.TV) CanonicalRequestMediaType.TV else CanonicalRequestMediaType.MOVIE,
+        tmdbId = tmdbId,
+        tvdbId = tvdbId,
+        ratingKey = ratingKey,
+        mediaEntityId = mediaEntityId,
+        externalRequesterId = seerrUserId?.toString(),
+        requesterDisplayName = requesterDisplayName,
+        miruUserId = miruUserId,
+        miruAccountId = miruAccountId,
+        requestedAtMs = requestedAtMs,
+        availableAtMs = availableAtMs,
+        syncedAtMs = syncedAtMs,
+    )
+
 @Suppress("LongMethod")
-private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> ContractContext) {
-    context("SeerrRequestRepository") {
+private fun FunSpecRootScope.mediaRequestAnalyticsPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("MediaRequestRepository analytics parity") {
         test("supports batch upsert, prune, FK ON DELETE SET NULL, and batch Media Graph lookups across SQLite and PostgreSQL") {
             val ctx = ctxProvider()
-            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val repo = ExposedMediaRequestRepository(ctx.handle)
 
             repo.findAll().shouldBeRight().shouldBeEmpty()
             repo.count().shouldBeRight() shouldBe 0L
@@ -9631,7 +9690,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                 .shouldBeRight() shouldBe mapOf("rk-show-bb" to showEntityId)
 
             val rec1 =
-                SeerrRequestCacheRecord(
+                seerrMediaReq(
                     requestId = 101L,
                     requestStatus = ExternalRequestStatus.APPROVED,
                     mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -9641,8 +9700,6 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     ratingKey = "rk-movie-1",
                     mediaEntityId = movieEntityId,
                     seerrUserId = 7L,
-                    requesterPlexId = "ext-req",
-                    requesterEmail = "req@example.com",
                     requesterDisplayName = "Requester",
                     miruUserId = "u-req",
                     miruAccountId = "acc-req",
@@ -9651,7 +9708,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     syncedAtMs = 20_000L,
                 )
             val rec2 =
-                SeerrRequestCacheRecord(
+                seerrMediaReq(
                     requestId = 102L,
                     requestStatus = ExternalRequestStatus.PENDING,
                     mediaStatus = ExternalMediaAvailabilityStatus.PROCESSING,
@@ -9666,39 +9723,39 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
 
             repo.upsertBatch(listOf(rec1, rec2)).shouldBeRight() shouldBe 2
             repo.count().shouldBeRight() shouldBe 2L
-            repo.findByRequestId(101L).shouldBeRight() shouldBe rec1
-            repo.findAll().shouldBeRight().map { it.requestId } shouldContainExactly listOf(102L, 101L)
+            repo.findByExternalKey("seerr", "int-seerr", "101").shouldBeRight() shouldBe rec1
+            repo.findAll().shouldBeRight().map { it.legacyNumericRequestId() } shouldContainExactly listOf(102L, 101L)
 
             // Idempotent update in place
-            val updated1 = rec1.copy(mediaStatus = ExternalMediaAvailabilityStatus.DELETED, syncedAtMs = 30_000L)
+            val updated1 = rec1.copy(mediaStatus = CanonicalMediaAvailabilityStatus.DELETED, syncedAtMs = 30_000L)
             repo.upsertBatch(listOf(updated1)).shouldBeRight() shouldBe 1
-            repo.findByRequestId(101L).shouldBeRight() shouldBe updated1
+            repo.findByExternalKey("seerr", "int-seerr", "101").shouldBeRight() shouldBe updated1
 
             // FK ON DELETE SET NULL: deleting account and media server nulls miru_account_id & miru_user_id without deleting cache row
             ctx.authAccounts.delete("acc-req").shouldBeRight() shouldBe true
             ctx.servers.delete("srv-seerr").shouldBeRight() shouldBe true
-            val afterFkDelete = repo.findByRequestId(101L).shouldBeRight().shouldNotBeNull()
+            val afterFkDelete = repo.findByExternalKey("seerr", "int-seerr", "101").shouldBeRight().shouldNotBeNull()
             afterFkDelete.miruAccountId.shouldBeNull()
             afterFkDelete.miruUserId.shouldBeNull()
             afterFkDelete.mediaEntityId shouldBe movieEntityId
 
             // Prune stale request IDs
-            repo.pruneNotIn(setOf(101L)).shouldBeRight() shouldBe 1
-            repo.findAll().shouldBeRight().map { it.requestId } shouldContainExactly listOf(101L)
+            repo.pruneNotInForSource("seerr", "int-seerr", setOf("101")).shouldBeRight() shouldBe 1
+            repo.findAll().shouldBeRight().map { it.legacyNumericRequestId() } shouldContainExactly listOf(101L)
 
             // Empty active set prunes everything
-            repo.pruneNotIn(emptySet()).shouldBeRight() shouldBe 1
+            repo.pruneNotInForSource("seerr", "int-seerr", emptySet()).shouldBeRight() shouldBe 1
             repo.count().shouldBeRight() shouldBe 0L
 
             // deleteAll
             repo.upsertBatch(listOf(rec2.copy(mediaEntityId = null))).shouldBeRight() shouldBe 1
-            repo.deleteAll().shouldBeRight() shouldBe 1
+            repo.deleteBySourceType("seerr").shouldBeRight() shouldBe 1
             repo.count().shouldBeRight() shouldBe 0L
         }
 
         test("findZombieRequests flags movies and TV shows across anyone/requester scopes, linked accounts, and exclusions") {
             val ctx = ctxProvider()
-            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val repo = ExposedMediaRequestRepository(ctx.handle)
             val exclusions = ExposedLibraryExclusionRepository(ctx.handle)
             val dayMs = 86_400_000L
             val nowMs = 1_760_000_000_000L
@@ -9951,7 +10008,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             repo
                 .upsertBatch(
                     listOf(
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 1L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -9965,7 +10022,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = nowMs - 90 * dayMs,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 2L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -9979,7 +10036,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = nowMs - 80 * dayMs,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 3L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -9994,7 +10051,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Two season requests for Show D -> disk space deduplicated in totalReclaimableBytes
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 4L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE,
@@ -10007,7 +10064,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = null, // falls back to MIN(media_items_cache.added_at_ms) = nowMs - 75d
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 5L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10022,7 +10079,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Excluded library request
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 6L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10036,7 +10093,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Too recent (10d < 60d)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 7L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10050,7 +10107,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Declined request -> ignored
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 8L,
                             requestStatus = ExternalRequestStatus.DECLINED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10064,7 +10121,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Unmatched Seerr user: J1 (0 plays) flagged; J2 (watched by Bob) NOT flagged even in requester scope
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 9L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10077,7 +10134,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = nowMs - 120 * dayMs,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 10L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10182,7 +10239,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
 
         test("analyzeRequestFunnel computes monotonic stages, negative-delta guards, time-to-play buckets, and requester stats") {
             val ctx = ctxProvider()
-            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val repo = ExposedMediaRequestRepository(ctx.handle)
             val nowMs = 1_800_000_000_000L
             val hourMs = 3_600_000L
             val dayMs = 86_400_000L
@@ -10372,7 +10429,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     listOf(
                         // 1: Alice 4K Fast Movie — watched by Alice on linked srv-f2 2 minutes BEFORE Seerr available_at_ms
                         //    -> negative lag clamps to 0s (< 24h) and is_watched=true (completed)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 101L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10390,7 +10447,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                         ),
                         // 2: Alice re-requested 4K — has a PRE-REQUEST play 100d ago (must be ignored!) and a real play 3d after available
                         //    -> 1-7d bucket, started only (is_watched=false)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 102L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10407,7 +10464,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // 3: Alice pending request (not yet available -> counts in Requested only)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 103L,
                             requestStatus = ExternalRequestStatus.PENDING,
                             mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
@@ -10424,7 +10481,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // 4: Bob Slow Burn — watched by Bob 35d after available (> 30d bucket), completed
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 104L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10441,7 +10498,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // 5: Bob TV show — watched by Alice (not Bob) 10d after available (8-30d bucket for anyone; never for requester!)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 105L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10458,7 +10515,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // 6: Unmapped Seerr user — Never Watched movie (available, 0 plays, requesterMatched=false)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 106L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10475,7 +10532,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // 7: Declined request — must be excluded completely from funnel
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 107L,
                             requestStatus = ExternalRequestStatus.DECLINED,
                             mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
@@ -10651,7 +10708,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
 
         test("findMediaSeerrContext resolves movie, parent show, non-requested TMDB, and multi-request ordering") {
             val ctx = ctxProvider()
-            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val repo = ExposedMediaRequestRepository(ctx.handle)
             val nowMs = 1_820_000_000_000L
 
             ctx.servers.upsert(sampleServer(id = "srv-ctx", machineId = "mach-ctx")).shouldBeRight()
@@ -10753,7 +10810,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             repo
                 .upsertBatch(
                     listOf(
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 501L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10768,7 +10825,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = nowMs - 40_000L,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 502L,
                             requestStatus = ExternalRequestStatus.COMPLETED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10781,7 +10838,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             availableAtMs = nowMs - 5_000L,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 503L,
                             requestStatus = ExternalRequestStatus.DECLINED,
                             mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
@@ -10793,7 +10850,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             requestedAtMs = nowMs - 1_000L,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 504L,
                             requestStatus = ExternalRequestStatus.FAILED,
                             mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
@@ -10805,7 +10862,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             requestedAtMs = nowMs - 500L,
                             syncedAtMs = nowMs,
                         ),
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 601L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -10820,7 +10877,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Request without media_entity_id matched via ratingKey fallback
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 701L,
                             requestStatus = ExternalRequestStatus.PENDING,
                             mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
@@ -10839,7 +10896,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             // 1. Movie with multiple requests -> DESC order, excludes declined/failed, resolves effective accountId via join
             val movieCtx =
                 repo
-                    .findMediaSeerrContext(
+                    .findMediaRequestContext(
                         MediaSeerrLookupInput(
                             mediaType = ExternalMediaType.MOVIE,
                             serverId = "srv-ctx",
@@ -10849,14 +10906,14 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     ).shouldBeRight()
             movieCtx.mediaEntityId shouldBe movieEntityId
             movieCtx.tmdbId shouldBe 693134L
-            movieCtx.requests.map { it.requestId } shouldContainExactly listOf(502L, 501L)
+            movieCtx.requests.map { it.legacyRequestId } shouldContainExactly listOf(502L, 501L)
             movieCtx.requests[0].is4k shouldBe true
             movieCtx.requests[1].miruAccountId shouldBe "acc-ctx-alice"
 
             // 2. Non-requested movie -> resolves TMDB ID from media_entity_guids with empty requests
             val unreqCtx =
                 repo
-                    .findMediaSeerrContext(
+                    .findMediaRequestContext(
                         MediaSeerrLookupInput(
                             mediaType = ExternalMediaType.MOVIE,
                             serverId = "srv-ctx",
@@ -10870,7 +10927,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             // 3. Episode lookup without rootRatingKey -> resolves parent show entity, show TMDB ID, and show requests
             val episodeCtx =
                 repo
-                    .findMediaSeerrContext(
+                    .findMediaRequestContext(
                         MediaSeerrLookupInput(
                             mediaType = ExternalMediaType.TV,
                             serverId = "srv-ctx",
@@ -10880,12 +10937,12 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     ).shouldBeRight()
             episodeCtx.mediaEntityId shouldBe showEntityId
             episodeCtx.tmdbId shouldBe 1396L
-            episodeCtx.requests.map { it.requestId } shouldContainExactly listOf(601L)
+            episodeCtx.requests.map { it.legacyRequestId } shouldContainExactly listOf(601L)
 
             // 4. Archived season/episode fallback by unambiguous show title
             val titleFallbackCtx =
                 repo
-                    .findMediaSeerrContext(
+                    .findMediaRequestContext(
                         MediaSeerrLookupInput(
                             mediaType = ExternalMediaType.TV,
                             serverId = "srv-ctx",
@@ -10896,12 +10953,12 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     ).shouldBeRight()
             titleFallbackCtx.mediaEntityId shouldBe showEntityId
             titleFallbackCtx.tmdbId shouldBe 1396L
-            titleFallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(601L)
+            titleFallbackCtx.requests.map { it.legacyRequestId } shouldContainExactly listOf(601L)
 
             // 5. Fallback lookup by Seerr rating_key when media_entity_id is null
             val fallbackCtx =
                 repo
-                    .findMediaSeerrContext(
+                    .findMediaRequestContext(
                         MediaSeerrLookupInput(
                             mediaType = ExternalMediaType.MOVIE,
                             serverId = "srv-ctx",
@@ -10911,12 +10968,12 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                     ).shouldBeRight()
             fallbackCtx.mediaEntityId shouldBe null
             fallbackCtx.tmdbId shouldBe 998877L
-            fallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(701L)
+            fallbackCtx.requests.map { it.legacyRequestId } shouldContainExactly listOf(701L)
         }
 
         test("analyzePersonalRequestFunnel scopes to caller plays, preserves hasAnyRequests, and sorts waiting newest-first") {
             val ctx = ctxProvider()
-            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val repo = ExposedMediaRequestRepository(ctx.handle)
             val nowMs = 1_850_000_000_000L
             val dayMs = 86_400_000L
             val hourMs = 3_600_000L
@@ -11039,7 +11096,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                 .upsertBatch(
                     listOf(
                         // Alice watched & completed 2 days after available
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 201L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -11054,7 +11111,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Alice older waiting movie (150d ago; Bob watched it, Alice has NOT -> still waiting for Alice!)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 202L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -11069,7 +11126,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Alice newer waiting TV show (10d ago -> appears AFTER 202)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 203L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -11084,7 +11141,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Alice watched show episode 4 days after available (started, not completed)
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 204L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
@@ -11098,7 +11155,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Alice pending request
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 205L,
                             requestStatus = ExternalRequestStatus.PENDING,
                             mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
@@ -11112,7 +11169,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Alice declined request -> excluded
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 206L,
                             requestStatus = ExternalRequestStatus.DECLINED,
                             mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
@@ -11126,7 +11183,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             syncedAtMs = nowMs,
                         ),
                         // Bob's request -> excluded from Alice's personal funnel
-                        SeerrRequestCacheRecord(
+                        seerrMediaReq(
                             requestId = 207L,
                             requestStatus = ExternalRequestStatus.APPROVED,
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,

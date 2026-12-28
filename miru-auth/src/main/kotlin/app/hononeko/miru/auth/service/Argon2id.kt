@@ -324,12 +324,15 @@ internal object Argon2id {
 
 }
 
-private fun encodeCharsToUtf8(chars: CharArray): ByteArray {
+private val UTF8_REPLACEMENT_BYTES = byteArrayOf(0xEF.toByte(), 0xBF.toByte(), 0xBD.toByte())
+
+internal fun encodeCharsToUtf8(chars: CharArray): ByteArray {
     val encoder =
         StandardCharsets.UTF_8
             .newEncoder()
             .onMalformedInput(CodingErrorAction.REPLACE)
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
+            .replaceWith(UTF8_REPLACEMENT_BYTES)
     val buffer: ByteBuffer = encoder.encode(CharBuffer.wrap(chars))
     return try {
         ByteArray(buffer.remaining()).also { buffer.get(it) }

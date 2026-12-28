@@ -439,6 +439,7 @@ object HardenedHttpClientFactory {
             .proxy(Proxy.NO_PROXY)
             .cookieJar(CookieJar.NO_COOKIES)
             .hostnameVerifier(OkHostnameVerifier)
+            .addInterceptor(literalIpPolicyInterceptor(policy, targetLabel, fieldName))
             .dns(
                 PinnedHostDns(
                     expectedHost = expectedHost,

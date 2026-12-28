@@ -824,6 +824,105 @@ class JdkHttpS3BackupClientTest :
                 server.stop(0)
             }
         }
+
+        test("caps PUT and metadata response bodies and omits raw exception causes in parseXmlSecure and mapTransportError") {
+            val oversizedLen = JdkHttpS3BackupClient.MAX_METADATA_RESPONSE_BYTES + 64
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/cap-bkt") { ex ->
+                when (ex.requestURI.path) {
+                    "/cap-bkt/put-ok.db.gz" -> {
+                        ex.requestBody.readAllBytes()
+                        sendResponse(ex, 200, "x".repeat(32_768))
+                    }
+                    "/cap-bkt/put-err.db.gz" -> {
+                        ex.requestBody.readAllBytes()
+                        sendResponse(ex, 500, "<Error><Code>InternalError</Code><Message>${"e".repeat(32_768)}</Message></Error>")
+                    }
+                    "/cap-bkt/too-big-header" -> {
+                        val payload = ByteArray(oversizedLen) { 'a'.code.toByte() }
+                        ex.sendResponseHeaders(200, payload.size.toLong())
+                        ex.responseBody.use { out ->
+                            arrow.core.Either.catch { out.write(payload) }
+                        }
+                    }
+                    "/cap-bkt/too-big-chunked" -> {
+                        val chunk = ByteArray(64 * 1024) { 'b'.code.toByte() }
+                        ex.sendResponseHeaders(200, 0L)
+                        ex.responseBody.use { out ->
+                            var written = 0
+                            while (written < oversizedLen) {
+                                val next = minOf(chunk.size, oversizedLen - written)
+                                try {
+                                    out.write(chunk, 0, next)
+                                } catch (_: java.io.IOException) {
+                                    break
+                                }
+                                written += next
+                            }
+                        }
+                    }
+                    "/cap-bkt/bad-xml" -> sendResponse(ex, 200, "<broken", "application/xml")
+                    "/cap-bkt/drop" -> ex.close()
+                    else -> sendResponse(ex, 404, "")
+                }
+            }
+            server.start()
+            val tempFile = Files.createTempFile("miru-s3-cap-test-", ".db.gz")
+            try {
+                Files.write(tempFile, "payload".toByteArray(StandardCharsets.UTF_8))
+                JdkHttpS3BackupClient(allowLoopbackForTests = true).use { client ->
+                    val target =
+                        S3TargetSettings(
+                            enabled = true,
+                            envManaged = false,
+                            endpoint = "http://127.0.0.1:${server.address.port}",
+                            region = "us-east-1",
+                            bucket = "cap-bkt",
+                            prefix = "",
+                            accessKeyId = TestCredentials.s3AccessKeyId("s3-cap"),
+                            secretAccessKey = TestCredentials.s3SecretKey("s3-cap"),
+                            forcePathStyle = true,
+                        )
+
+                    client.uploadFile(target, "put-ok.db.gz", tempFile, "application/gzip", "").shouldBeRight()
+                    client
+                        .uploadFile(target, "put-err.db.gz", tempFile, "application/gzip", "")
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+                    val tooBigHeaderErr =
+                        client
+                            .downloadBytes(target, "too-big-header")
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    tooBigHeaderErr.reason shouldBe UpstreamFailureReason.PAYLOAD_TOO_LARGE
+
+                    val tooBigChunkedErr =
+                        client
+                            .downloadBytes(target, "too-big-chunked")
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    tooBigChunkedErr.reason shouldBe UpstreamFailureReason.PAYLOAD_TOO_LARGE
+
+                    val badXmlErr =
+                        client
+                            .listBackups(target.copy(endpoint = "http://127.0.0.1:${server.address.port}"))
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    badXmlErr.cause shouldBe null
+
+                    val dropErr =
+                        client
+                            .downloadBytes(target, "drop")
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    dropErr.cause shouldBe null
+                }
+            } finally {
+                Files.deleteIfExists(tempFile)
+                server.stop(0)
+            }
+        }
     })
 
 private fun sendResponse(

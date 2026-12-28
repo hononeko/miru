@@ -494,10 +494,10 @@ private fun Route.registerStreamsRoutes(
                 "during a rolling update; please retry shortly.",
         ) {
             route("/events") {
-                install(SseServerIdValidationPlugin) {
-                    this.streamsAndUsersService = streamsAndUsersService
-                }
                 method(HttpMethod.Get) {
+                    install(SseServerIdValidationPlugin) {
+                        this.streamsAndUsersService = streamsAndUsersService
+                    }
                     sse {
                     val sseShutdownJob = application.ensureSseShutdownJob()
                     if (sseShutdownJob.isCompleted) {

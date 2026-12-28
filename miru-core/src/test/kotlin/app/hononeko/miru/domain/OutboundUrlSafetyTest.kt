@@ -62,6 +62,71 @@ class OutboundUrlSafetyTest :
                     OutboundUrlSafety.isAllowedIpv6(compatImds, policy) shouldBe false
                     OutboundUrlSafety.isAllowedIpv6(mappedAlibabaImds, policy) shouldBe false
                 }
+
+                // Teredo (2001:0000::/32) client IPv4 is stored XOR 0xFF in bytes 12..15
+                val teredoImds =
+                    byteArrayOf(
+                        0x20, 0x01, 0x00, 0x00, 0x41, 0x36, 0xE3.toByte(), 0x78,
+                        0x80.toByte(), 0x00, 0x63, 0xBF.toByte(),
+                        (169 xor 0xFF).toByte(), (254 xor 0xFF).toByte(),
+                        (169 xor 0xFF).toByte(), (254 xor 0xFF).toByte(),
+                    )
+                val teredoLoopback =
+                    byteArrayOf(
+                        0x20, 0x01, 0x00, 0x00, 0x41, 0x36, 0xE3.toByte(), 0x78,
+                        0x80.toByte(), 0x00, 0x63, 0xBF.toByte(),
+                        (127 xor 0xFF).toByte(), 0xFF.toByte(), 0xFF.toByte(), (1 xor 0xFF).toByte(),
+                    )
+                val teredoPublic =
+                    byteArrayOf(
+                        0x20, 0x01, 0x00, 0x00, 0x41, 0x36, 0xE3.toByte(), 0x78,
+                        0x80.toByte(), 0x00, 0x63, 0xBF.toByte(),
+                        (1 xor 0xFF).toByte(), (1 xor 0xFF).toByte(),
+                        (1 xor 0xFF).toByte(), (1 xor 0xFF).toByte(),
+                    )
+                for (policy in OutboundIpPolicy.entries) {
+                    OutboundUrlSafety.isAllowedIpv6(teredoImds, policy) shouldBe false
+                    OutboundUrlSafety.isAllowedIpv6(teredoPublic, policy) shouldBe true
+                }
+                OutboundUrlSafety.isAllowedIpv6(teredoLoopback, OutboundIpPolicy.PUBLIC_ONLY) shouldBe false
+                OutboundUrlSafety.isAllowedIpv6(teredoLoopback, OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK) shouldBe false
+                OutboundUrlSafety.isAllowedIpv6(teredoLoopback, OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK) shouldBe true
+
+                // IPv4-translated (::ffff:0:0:0/96)
+                val translatedImds =
+                    byteArrayOf(
+                        0, 0, 0, 0, 0, 0, 0, 0,
+                        0xFF.toByte(), 0xFF.toByte(), 0, 0,
+                        169.toByte(), 254.toByte(), 169.toByte(), 254.toByte(),
+                    )
+                val translatedLoopback =
+                    byteArrayOf(
+                        0, 0, 0, 0, 0, 0, 0, 0,
+                        0xFF.toByte(), 0xFF.toByte(), 0, 0,
+                        127, 0, 0, 1,
+                    )
+                val translatedPrivate =
+                    byteArrayOf(
+                        0, 0, 0, 0, 0, 0, 0, 0,
+                        0xFF.toByte(), 0xFF.toByte(), 0, 0,
+                        10, 0, 0, 5,
+                    )
+                val translatedPublic =
+                    byteArrayOf(
+                        0, 0, 0, 0, 0, 0, 0, 0,
+                        0xFF.toByte(), 0xFF.toByte(), 0, 0,
+                        1, 1, 1, 1,
+                    )
+                for (policy in OutboundIpPolicy.entries) {
+                    OutboundUrlSafety.isAllowedIpv6(translatedImds, policy) shouldBe false
+                    OutboundUrlSafety.isAllowedIpv6(translatedPublic, policy) shouldBe true
+                }
+                OutboundUrlSafety.isAllowedIpv6(translatedLoopback, OutboundIpPolicy.PUBLIC_ONLY) shouldBe false
+                OutboundUrlSafety.isAllowedIpv6(translatedLoopback, OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK) shouldBe false
+                OutboundUrlSafety.isAllowedIpv6(translatedLoopback, OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK) shouldBe true
+                OutboundUrlSafety.isAllowedIpv6(translatedPrivate, OutboundIpPolicy.PUBLIC_ONLY) shouldBe false
+                OutboundUrlSafety.isAllowedIpv6(translatedPrivate, OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK) shouldBe true
+                OutboundUrlSafety.isAllowedIpv6(translatedPrivate, OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK) shouldBe true
             }
 
             test("enforces distinct loopback, RFC 1918, CGNAT, ULA, and NAT64 rules per policy") {

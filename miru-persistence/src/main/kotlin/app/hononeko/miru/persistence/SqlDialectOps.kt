@@ -171,6 +171,49 @@ internal class SqlDialectOps private constructor(
         }
     }
 
+    /** Acquires a transaction-scoped exclusive advisory lock on PostgreSQL; no-op on SQLite. */
+    fun acquireAdvisoryXactLock(
+        conn: Connection,
+        key: Long,
+    ) {
+        if (!isPostgres) return
+        conn.prepareStatement("SELECT pg_advisory_xact_lock(?)").use { stmt ->
+            stmt.setLong(1, key)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    // Drain result to keep JDBC statement/result lifecycle clean.
+                }
+            }
+        }
+    }
+
+    /** Acquires a transaction-scoped shared advisory lock on PostgreSQL; no-op on SQLite. */
+    fun acquireAdvisoryXactLockShared(
+        conn: Connection,
+        key: Long,
+    ) {
+        if (!isPostgres) return
+        conn.prepareStatement("SELECT pg_advisory_xact_lock_shared(?)").use { stmt ->
+            stmt.setLong(1, key)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    // Drain result to keep JDBC statement/result lifecycle clean.
+                }
+            }
+        }
+    }
+
+    /** Null-safe equality predicate (`IS NOT DISTINCT FROM` on PostgreSQL, `IS` on SQLite). */
+    fun nullSafeEquals(
+        columnExpr: String,
+        valuePlaceholder: String = "?",
+    ): String =
+        if (isPostgres) {
+            "$columnExpr IS NOT DISTINCT FROM $valuePlaceholder"
+        } else {
+            "$columnExpr IS $valuePlaceholder"
+        }
+
     fun caseInsensitiveLike(
         columnExpr: String,
         patternPlaceholder: String = "?",

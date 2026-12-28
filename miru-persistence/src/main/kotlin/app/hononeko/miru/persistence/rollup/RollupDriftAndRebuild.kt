@@ -250,6 +250,7 @@ fun reconcileStatsRollupsInTransaction(
     nowMs: Long,
     flushThreshold: Int = REBUILD_FLUSH_THRESHOLD,
 ): Boolean {
+    acquireRollupRebuildExclusiveLock()
     if (isStatsRollupStateInSync()) {
         return false
     }

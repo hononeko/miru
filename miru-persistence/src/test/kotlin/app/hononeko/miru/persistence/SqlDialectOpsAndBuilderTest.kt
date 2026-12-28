@@ -22,7 +22,10 @@ import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import java.lang.reflect.Proxy
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.ResultSet
 
 class SqlDialectOpsAndBuilderTest :
     FunSpec({
@@ -98,6 +101,9 @@ class SqlDialectOpsAndBuilderTest :
                     "ph.external_import_key GLOB 'plex-native:*'"
                 pg.caseSensitivePrefixMatch("ph.external_import_key", "plex-native:") shouldBe
                     "ph.external_import_key LIKE 'plex-native:%'"
+
+                sqlite.nullSafeEquals("external_import_key") shouldBe "external_import_key IS ?"
+                pg.nullSafeEquals("external_import_key") shouldBe "external_import_key IS NOT DISTINCT FROM ?"
             }
 
             shouldThrow<IllegalArgumentException> {
@@ -295,12 +301,64 @@ class SqlDialectOpsAndBuilderTest :
                     val dialect = SqlDialectOps.forTransaction(this)
                     val jdbc = connection.connection as Connection
                     dialect.lockRowForUpdate(jdbc, "SELECT id FROM stats_rollup_state WHERE id = 1")
+                    dialect.acquireAdvisoryXactLock(jdbc, 0x4D495255524C5550L)
+                    dialect.acquireAdvisoryXactLockShared(jdbc, 0x4D495255524C5550L)
                     val q = StatsRollupStateTable.selectAll()
                     dialect.applyForUpdate(q) shouldBe q
                 }
             } finally {
                 handle.close()
             }
+
+            // PostgreSQL advisory xact lock helpers issue parameterized pg_advisory_xact_lock[_shared](?) calls and drain ResultSet
+            val executedSql = mutableListOf<String>()
+            val boundLongs = mutableListOf<Pair<Int, Long>>()
+            val pgConn =
+                Proxy.newProxyInstance(
+                    Connection::class.java.classLoader,
+                    arrayOf(Connection::class.java),
+                ) { _, method, args ->
+                    if (method.name == "prepareStatement") {
+                        executedSql += args[0] as String
+                        var nextCalls = 0
+                        val rs =
+                            Proxy.newProxyInstance(
+                                ResultSet::class.java.classLoader,
+                                arrayOf(ResultSet::class.java),
+                            ) { _, rsMethod, _ ->
+                                when (rsMethod.name) {
+                                    "next" -> nextCalls++ == 0
+                                    "close" -> Unit
+                                    else -> null
+                                }
+                            } as ResultSet
+                        Proxy.newProxyInstance(
+                            PreparedStatement::class.java.classLoader,
+                            arrayOf(PreparedStatement::class.java),
+                        ) { _, psMethod, psArgs ->
+                            when (psMethod.name) {
+                                "setLong" -> {
+                                    boundLongs += (psArgs[0] as Int) to (psArgs[1] as Long)
+                                    Unit
+                                }
+                                "executeQuery" -> rs
+                                "close" -> Unit
+                                else -> null
+                            }
+                        } as PreparedStatement
+                    } else {
+                        null
+                    }
+                } as Connection
+
+            SqlDialectOps.POSTGRES.acquireAdvisoryXactLock(pgConn, 1234L)
+            SqlDialectOps.POSTGRES.acquireAdvisoryXactLockShared(pgConn, 5678L)
+            executedSql shouldContainExactly
+                listOf(
+                    "SELECT pg_advisory_xact_lock(?)",
+                    "SELECT pg_advisory_xact_lock_shared(?)",
+                )
+            boundLongs shouldContainExactly listOf(1 to 1234L, 1 to 5678L)
         }
 
         test(

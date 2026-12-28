@@ -3,13 +3,31 @@ package app.hononeko.miru.persistence
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SessionFinalizationRequest
+import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
+import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsInTransaction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -467,6 +485,330 @@ class PostgresRepositoryIntegrationTest :
                 }
             } finally {
                 benchHandle.close()
+            }
+        }
+
+        test(
+            "concurrent PG live inserts, batch imports, sparse upgrades, max-timestamp deletes, " +
+                "server delete, and chunked rebuild stay deadlock-free and in sync",
+        ) {
+            val stressHandle =
+                DatabaseFactory
+                    .createAndMigrate(SharedPostgresContainer.createDatabaseConfig("miru_rollup_concurrency_stress", maxPoolSize = 8))
+                    .shouldBeRight()
+            try {
+                val servers = ExposedMediaServerRepository(stressHandle)
+                val users = ExposedUserRepository(stressHandle)
+                val sessions = ExposedActiveSessionRepository(stressHandle)
+                val history = ExposedPlaybackHistoryRepository(stressHandle)
+
+                val serverIds = listOf("stress-srv-1", "stress-srv-2", "stress-srv-3", "stress-srv-delete")
+                for ((idx, srvId) in serverIds.withIndex()) {
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = srvId,
+                                name = "Stress Server $idx",
+                                serverType = if (idx % 2 == 0) "PLEX" else "JELLYFIN",
+                                machineId = "stress-mach-$idx",
+                                baseUrl = "http://stress-$idx.local:32400",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    for (u in 1..2) {
+                        users
+                            .upsert(
+                                UserRecord(
+                                    id = "$srvId-u$u",
+                                    serverId = srvId,
+                                    externalUserId = "ext-$srvId-u$u",
+                                    username = "user-$srvId-$u",
+                                    displayName = "User $u",
+                                    createdAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ).shouldBeRight()
+                    }
+                }
+
+                val baseMs = Instant.parse("2026-05-01T12:00:00Z").toEpochMilli()
+                val keeperPlay =
+                    PlaybackHistoryRecord(
+                        id = "stress-keeper-1",
+                        serverId = "stress-srv-1",
+                        userId = "stress-srv-1-u1",
+                        externalImportKey = "tautulli:stress:keeper",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-shared-1",
+                                mediaType = "movie",
+                                title = "Shared Stress Movie",
+                                year = 2024,
+                                durationMs = 7_200_000L,
+                                librarySectionKey = "1",
+                            ),
+                        viewOffsetMs = 6_500_000L,
+                        watchedDurationSec = 6_500,
+                        completionPercent = 90.2,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS", playerMachineId = "dev-shared"),
+                        startedAtMs = baseMs - 6_500_000L,
+                        stoppedAtMs = baseMs,
+                    )
+                history.insert(keeperPlay).shouldBeRight()
+
+                // Seed rows on stress-srv-delete + sparse upgrade targets + deletable max-timestamp duplicates
+                val sparseTargets =
+                    (1..20).map { i ->
+                        keeperPlay.copy(
+                            id = "stress-sparse-$i",
+                            serverId = if (i % 2 == 0) "stress-srv-1" else "stress-srv-2",
+                            userId = if (i % 2 == 0) "stress-srv-1-u1" else "stress-srv-2-u1",
+                            externalImportKey = if (i % 2 == 0) "jellyfin-native:stress:$i" else "plex-native:stress:$i",
+                            watchedDurationSec = 600 + i * 10,
+                            startedAtMs = baseMs + i * 1_000L - 600_000L,
+                            stoppedAtMs = baseMs + i * 1_000L,
+                        )
+                    }
+                val serverDeleteSeed =
+                    (1..15).map { i ->
+                        keeperPlay.copy(
+                            id = "stress-del-srv-$i",
+                            serverId = "stress-srv-delete",
+                            userId = "stress-srv-delete-u1",
+                            externalImportKey = "tautulli:stress-del:$i",
+                            startedAtMs = baseMs + i * 500L - 300_000L,
+                            stoppedAtMs = baseMs + i * 500L,
+                        )
+                    }
+                history.insertBatchIfAbsentByImportKey(sparseTargets + serverDeleteSeed).shouldBeRight() shouldBe 35
+
+                val startGate = CountDownLatch(1)
+                val idCounter = AtomicInteger(0)
+
+                // Phase 1: Heavy multi-threaded concurrent writes across servers (zero upfront FOR UPDATE lock!)
+                coroutineScope {
+                    val liveFinalizers =
+                        (1..4).map { worker ->
+                            async(Dispatchers.IO) {
+                                startGate.await()
+                                val srvId = if (worker <= 3) "stress-srv-$worker" else "stress-srv-delete"
+                                val userId = "$srvId-u${(worker % 2) + 1}"
+                                repeat(18) { iter ->
+                                    val stopMs = baseMs + 500_000L + iter * 10_000L + worker * 100L
+                                    val sessionKey = "sess-w$worker-$iter"
+                                    val active =
+                                        ActiveSessionRecord(
+                                            serverId = srvId,
+                                            sessionKey = sessionKey,
+                                            userId = userId,
+                                            media = keeperPlay.media.copy(ratingKey = "rk-shared-${iter % 3}"),
+                                            viewOffsetMs = 1_200_000L,
+                                            state = "playing",
+                                            streamTech =
+                                                StreamTechRecord(
+                                                    streamDecision = if (iter % 2 == 0) "direct_play" else "transcode",
+                                                    hwTranscode = iter % 2 == 1,
+                                                ),
+                                            player = keeperPlay.player.copy(playerMachineId = "dev-w$worker-${iter % 2}"),
+                                            startedAtMs = stopMs - 1_200_000L,
+                                            lastSeenAtMs = stopMs,
+                                        )
+                                    val upsertRes = sessions.upsert(active)
+                                    if (srvId != "stress-srv-delete") {
+                                        upsertRes.shouldBeRight()
+                                    }
+                                    if (upsertRes.isRight()) {
+                                        val finalizeRes =
+                                            history.finalizeActiveSession(
+                                                request =
+                                                    SessionFinalizationRequest(
+                                                        session = active,
+                                                        watchedDurationSec = 1_200,
+                                                        pausedDurationSec = 0,
+                                                        completionPercent = 50.0,
+                                                        isWatched = false,
+                                                        peakStreamTech = active.streamTech,
+                                                        stoppedAtMs = stopMs,
+                                                        minPlayDurationSeconds = 10,
+                                                        resumeMergeWindowSeconds = 60,
+                                                        watchedThresholdPercent = 85,
+                                                    ),
+                                                historyIdGenerator = { "stress-live-${idCounter.incrementAndGet()}" },
+                                            )
+                                        if (srvId != "stress-srv-delete") {
+                                            finalizeRes.shouldBeRight()
+                                        } else {
+                                            // Either succeeded before server delete or saw AlreadyFinalized after cascade delete
+                                            finalizeRes.shouldBeRight()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                    val directInserters =
+                        (1..3).map { worker ->
+                            async(Dispatchers.IO) {
+                                startGate.await()
+                                val srvId = "stress-srv-$worker"
+                                repeat(25) { iter ->
+                                    val stopMs = baseMs + 1_000_000L + iter * 20_000L + worker * 50L
+                                    history
+                                        .insert(
+                                            keeperPlay.copy(
+                                                id = "stress-ins-$worker-$iter",
+                                                serverId = srvId,
+                                                userId = "$srvId-u1",
+                                                externalImportKey = null,
+                                                watchedDurationSec = 900 + iter * 5,
+                                                startedAtMs = stopMs - 900_000L,
+                                                stoppedAtMs = stopMs,
+                                            ),
+                                        ).shouldBeRight()
+                                }
+                            }
+                        }
+
+                    val batchImporters =
+                        (1..2).map { worker ->
+                            async(Dispatchers.IO) {
+                                startGate.await()
+                                repeat(6) { batchIdx ->
+                                    val rows =
+                                        (1..10).map { j ->
+                                            val srvId = "stress-srv-${((batchIdx + j) % 3) + 1}"
+                                            val stopMs = baseMs + 200_000L + (batchIdx * 10 + j) * 7_500L + worker
+                                            keeperPlay.copy(
+                                                id = "stress-imp-$worker-$batchIdx-$j",
+                                                serverId = srvId,
+                                                userId = "$srvId-u2",
+                                                externalImportKey = "tautulli:imp:$worker:$batchIdx:$j",
+                                                media = keeperPlay.media.copy(ratingKey = "rk-shared-${j % 3}"),
+                                                watchedDurationSec = 1_500 + j * 10,
+                                                startedAtMs = stopMs - 1_500_000L,
+                                                stoppedAtMs = stopMs,
+                                            )
+                                        }
+                                    history.insertBatchIfAbsentByImportKey(rows).shouldBeRight() shouldBe 10
+                                }
+                            }
+                        }
+
+                    // Max-timestamp deleter racing directly against concurrent live inserts on READ COMMITTED
+                    val maxTimestampDeleter =
+                        async(Dispatchers.IO) {
+                            startGate.await()
+                            repeat(20) { iter ->
+                                val peakStopMs = baseMs + 5_000_000L + iter * 50_000L
+                                val peakId = "stress-peak-$iter"
+                                history
+                                    .insert(
+                                        keeperPlay.copy(
+                                            id = peakId,
+                                            serverId = "stress-srv-1",
+                                            userId = "stress-srv-1-u1",
+                                            externalImportKey = "tautulli:peak:$iter",
+                                            watchedDurationSec = 1_800,
+                                            startedAtMs = peakStopMs - 1_800_000L,
+                                            stoppedAtMs = peakStopMs,
+                                        ),
+                                    ).shouldBeRight()
+                                history
+                                    .deleteDuplicatesBatch(listOf(DuplicateRemovalSpec(loserId = peakId, keeperId = keeperPlay.id)))
+                                    .shouldBeRight() shouldBe 1
+                            }
+                        }
+
+                    val sparseUpgrader =
+                        async(Dispatchers.IO) {
+                            startGate.await()
+                            for (chunk in sparseTargets.chunked(5)) {
+                                val upgrades =
+                                    chunk.reversed().mapIndexed { idx, row ->
+                                        PlaybackHistoryUpgrade(
+                                            targetId = row.id,
+                                            upgradedRecord =
+                                                row.copy(
+                                                    externalImportKey = "tautulli:upgraded:${row.id}",
+                                                    watchedDurationSec = row.watchedDurationSec + 500,
+                                                    completionPercent = 92.0,
+                                                    isWatched = true,
+                                                    stoppedAtMs = if (idx % 2 == 0) row.stoppedAtMs + 5_000L else row.stoppedAtMs - 500L,
+                                                ),
+                                        )
+                                    }
+                                history.upgradeSparseBatch(upgrades).shouldBeRight() shouldBe chunk.size
+                            }
+                        }
+
+                    val serverDeleter =
+                        async(Dispatchers.IO) {
+                            startGate.await()
+                            kotlinx.coroutines.delay(15)
+                            servers.delete("stress-srv-delete").shouldBeRight() shouldBe true
+                        }
+
+                    startGate.countDown()
+                    val allJobs =
+                        liveFinalizers + directInserters + batchImporters + listOf(maxTimestampDeleter, sparseUpgrader, serverDeleter)
+                    allJobs.awaitAll()
+                }
+
+                // Exact invariant check after Phase 1 concurrent storm
+                withClue("stats_rollup_state must remain strictly in sync after concurrent PG writes, max deletes, and server delete") {
+                    transaction(stressHandle.database) { isStatsRollupStateInSync() } shouldBe true
+                }
+
+                // Phase 2: Concurrent writes racing against an active chunked rebuild (exclusive vs shared advisory lock!)
+                stressHandle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { st ->
+                        st.executeUpdate("UPDATE stats_rollup_state SET rollup_version = 0 WHERE id = 1")
+                    }
+                }
+                val phase2Gate = CountDownLatch(1)
+                coroutineScope {
+                    val rebuildJob =
+                        async(Dispatchers.IO) {
+                            phase2Gate.await()
+                            history.reconcileStatsRollupsChunked(nowMs = baseMs + 10_000_000L, chunkSize = 15).shouldBeRight()
+                        }
+                    val writers =
+                        (1..3).map { worker ->
+                            async(Dispatchers.IO) {
+                                phase2Gate.await()
+                                repeat(10) { iter ->
+                                    val stopMs = baseMs + 8_000_000L + iter * 5_000L + worker
+                                    history
+                                        .insert(
+                                            keeperPlay.copy(
+                                                id = "stress-p2-$worker-$iter",
+                                                serverId = "stress-srv-$worker",
+                                                userId = "stress-srv-$worker-u1",
+                                                externalImportKey = null,
+                                                watchedDurationSec = 700,
+                                                startedAtMs = stopMs - 700_000L,
+                                                stoppedAtMs = stopMs,
+                                            ),
+                                        ).shouldBeRight()
+                                }
+                            }
+                        }
+                    phase2Gate.countDown()
+                    (writers + rebuildJob).awaitAll()
+                }
+
+                withClue("stats_rollup_state must be strictly in sync after concurrent writes during chunked PG rebuild") {
+                    transaction(stressHandle.database) { isStatsRollupStateInSync() } shouldBe true
+                }
+                // Verify zero drift by ensuring full reconcile is a no-op
+                transaction(stressHandle.database) {
+                    reconcileStatsRollupsInTransaction(nowMs = baseMs + 11_000_000L)
+                } shouldBe false
+            } finally {
+                stressHandle.close()
             }
         }
 

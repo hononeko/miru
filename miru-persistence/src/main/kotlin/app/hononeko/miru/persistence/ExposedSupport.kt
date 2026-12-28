@@ -121,6 +121,7 @@ class ActiveDbTransactionContext(
     override val isReadOnly: Boolean,
     val postCommitHooks: MutableList<() -> Unit> = mutableListOf(),
     @Volatile var rollbackOnly: Boolean = false,
+    @Volatile var rollbackCause: Throwable? = null,
 ) : AbstractCoroutineContextElement(Key),
     PostCommitHookRegistry {
     companion object Key : CoroutineContext.Key<ActiveDbTransactionContext>
@@ -207,102 +208,186 @@ class ExposedTransactionRunner(
         )
     }
 
-    @OptIn(InternalApi::class)
-    @Suppress("CyclomaticComplexMethod")
+    private data class TopLevelAttemptOutcome<T>(
+        val result: Either<MiruError, T>,
+        val postCommitHooks: List<() -> Unit>,
+        val shouldRunHooks: Boolean,
+        val retryableBusyCause: Throwable? = null,
+    )
+
     private suspend fun <T> runTopLevelTransaction(
         targetDb: Database,
         isReadOnly: Boolean,
         operation: String,
         block: suspend Raise<MiruError>.() -> T,
     ): Either<MiruError, T> {
-        var postCommitHooks: List<() -> Unit> = emptyList()
+        val telemetry = DatabaseTelemetryRegistry.forDatabase(targetDb)
+        val canRetryBusy = !isReadOnly && SqlDialectOps.forDatabase(targetDb).retriesTransientBusyErrors
+        var attempt = 0
+        var totalExecNanos = 0L
+        var executed = false
+        var finalHooks: List<() -> Unit> = emptyList()
         var shouldRunHooks = false
-        var execStartNanos = -1L
 
         try {
-            return withWriteGateIfApplicable(database = targetDb, isReadOnly = isReadOnly) {
-                execStartNanos = System.nanoTime()
-                withContext(Dispatchers.IO) {
-                    val tx =
-                        openTransaction(targetDb = targetDb, isReadOnly = isReadOnly, operation = operation).fold(
-                            ifLeft = { return@withContext Either.Left(it) },
-                            ifRight = { it },
-                        )
-
-                    val activeCtx =
-                        ActiveDbTransactionContext(
-                            transaction = tx,
-                            writeDatabase = writeDatabase,
-                            readDatabase = readDatabase,
-                            isReadOnly = isReadOnly,
-                        )
-
-                    try {
-                        withContext(activeCtx + PostCommitCoroutineContext(activeCtx) + TransactionContextElement(tx)) {
-                            when (val outcome = either { block() }) {
-                                is Either.Right -> {
-                                    if (!isReadOnly && activeCtx.rollbackOnly) {
-                                        tx.rollback()
-                                        Either.Left(
-                                            MiruError.PersistenceError(
-                                                operation = operation,
-                                                message = "Transaction marked rollback-only after database error",
-                                            ),
-                                        )
-                                    } else {
-                                        try {
-                                            tx.commit()
-                                            shouldRunHooks = true
-                                            outcome
-                                        } catch (ex: Throwable) {
-                                            // Commit outcome may be uncertain; conservatively run invalidation hooks.
-                                            shouldRunHooks = true
-                                            throw ex
-                                        }
-                                    }
-                                }
-
-                                is Either.Left -> {
-                                    tx.rollback()
-                                    outcome
-                                }
-                            }
+            while (true) {
+                val canRetryThisAttempt = canRetryBusy && attempt < MAX_SQLITE_BUSY_RETRIES
+                val attemptOutcome =
+                    withWriteGateIfApplicable(database = targetDb, isReadOnly = isReadOnly) {
+                        val attemptStartNanos = System.nanoTime()
+                        executed = true
+                        try {
+                            executeTopLevelAttempt(
+                                targetDb = targetDb,
+                                isReadOnly = isReadOnly,
+                                operation = operation,
+                                canRetryBusy = canRetryThisAttempt,
+                                block = block,
+                            )
+                        } finally {
+                            totalExecNanos += (System.nanoTime() - attemptStartNanos).coerceAtLeast(0L)
                         }
-                    } catch (ex: CancellationException) {
-                        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
-                        throw ex
-                    } catch (ex: ExposedSQLException) {
-                        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
-                        persistenceError(operation, ex)
-                    } catch (ex: SQLException) {
-                        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
-                        persistenceError(operation, ex)
-                    } catch (ex: IllegalStateException) {
-                        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
-                        persistenceError(operation, ex)
-                    } catch (ex: Throwable) {
-                        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
-                        throw ex
-                    } finally {
-                        postCommitHooks = activeCtx.drainPostCommitHooks()
-                        Either.catch { tx.closeExecutedStatements() }.fold(ifLeft = {}, ifRight = {})
-                        Either.catch { tx.close() }.fold(ifLeft = {}, ifRight = {})
+                    }
+
+                val isBusyFailure = canRetryBusy && isSqliteBusyException(attemptOutcome.retryableBusyCause)
+                if (isBusyFailure) {
+                    withContext(Dispatchers.IO) { resetPoisonedSqliteConnectionAfterBusy(targetDb) }
+                    if (canRetryThisAttempt) {
+                        attempt++
+                        telemetry?.recordBusyRetry()
+                        delay(SQLITE_BUSY_BASE_BACKOFF_MS * attempt)
+                        continue
                     }
                 }
+
+                finalHooks = attemptOutcome.postCommitHooks
+                shouldRunHooks = attemptOutcome.shouldRunHooks
+                return attemptOutcome.result
             }
         } finally {
-            if (execStartNanos >= 0L) {
-                val elapsedNanos = (System.nanoTime() - execStartNanos).coerceAtLeast(0L)
-                DatabaseTelemetryRegistry.forDatabase(targetDb)?.recordDatabaseOperation(
+            if (executed) {
+                telemetry?.recordDatabaseOperation(
                     operation = operation,
                     isReadOnly = isReadOnly,
-                    durationNanos = elapsedNanos,
+                    durationNanos = totalExecNanos,
                 )
             }
-            if (shouldRunHooks && postCommitHooks.isNotEmpty()) {
-                runPostCommitHooks(operation, postCommitHooks)
+            if (shouldRunHooks && finalHooks.isNotEmpty()) {
+                runPostCommitHooks(operation, finalHooks)
             }
         }
+    }
+
+    @OptIn(InternalApi::class)
+    @Suppress("CyclomaticComplexMethod")
+    private suspend fun <T> executeTopLevelAttempt(
+        targetDb: Database,
+        isReadOnly: Boolean,
+        operation: String,
+        canRetryBusy: Boolean,
+        block: suspend Raise<MiruError>.() -> T,
+    ): TopLevelAttemptOutcome<T> =
+        withContext(Dispatchers.IO) {
+            val tx =
+                openTransaction(targetDb = targetDb, isReadOnly = isReadOnly, operation = operation).fold(
+                    ifLeft = { err ->
+                        return@withContext TopLevelAttemptOutcome(
+                            result = Either.Left(err),
+                            postCommitHooks = emptyList(),
+                            shouldRunHooks = false,
+                            retryableBusyCause = err.cause,
+                        )
+                    },
+                    ifRight = { it },
+                )
+
+            val activeCtx =
+                ActiveDbTransactionContext(
+                    transaction = tx,
+                    writeDatabase = writeDatabase,
+                    readDatabase = readDatabase,
+                    isReadOnly = isReadOnly,
+                )
+            var shouldRunHooks = false
+            var retryableBusyCause: Throwable? = null
+            var result: Either<MiruError, T>? = null
+
+            try {
+                result =
+                    withContext(activeCtx + PostCommitCoroutineContext(activeCtx) + TransactionContextElement(tx)) {
+                        when (val outcome = either { block() }) {
+                            is Either.Right -> {
+                                if (!isReadOnly && activeCtx.rollbackOnly) {
+                                    rollbackSafely(tx)
+                                    val rollbackCause = activeCtx.rollbackCause
+                                    retryableBusyCause = rollbackCause
+                                    Either.Left(
+                                        MiruError.PersistenceError(
+                                            operation = operation,
+                                            message = "Transaction marked rollback-only after database error",
+                                            cause = rollbackCause,
+                                        ),
+                                    )
+                                } else {
+                                    try {
+                                        tx.commit()
+                                        shouldRunHooks = true
+                                        outcome
+                                    } catch (ex: Throwable) {
+                                        if (!(canRetryBusy && isSqliteBusyException(ex))) {
+                                            // Commit outcome may be uncertain; conservatively run invalidation hooks.
+                                            shouldRunHooks = true
+                                        }
+                                        throw ex
+                                    }
+                                }
+                            }
+
+                            is Either.Left -> {
+                                rollbackSafely(tx)
+                                retryableBusyCause = (outcome.value as? MiruError.PersistenceError)?.cause
+                                outcome
+                            }
+                        }
+                    }
+            } catch (ex: CancellationException) {
+                rollbackSafely(tx)
+                throw ex
+            } catch (ex: ExposedSQLException) {
+                rollbackSafely(tx)
+                retryableBusyCause = ex
+                result = persistenceError(operation, ex)
+            } catch (ex: SQLException) {
+                rollbackSafely(tx)
+                retryableBusyCause = ex
+                result = persistenceError(operation, ex)
+            } catch (ex: IllegalStateException) {
+                rollbackSafely(tx)
+                retryableBusyCause = ex
+                result = persistenceError(operation, ex)
+            } catch (ex: Throwable) {
+                rollbackSafely(tx)
+                val drainedOnThrow = activeCtx.drainPostCommitHooks()
+                if (shouldRunHooks && drainedOnThrow.isNotEmpty()) {
+                    runPostCommitHooks(operation, drainedOnThrow)
+                }
+                throw ex
+            } finally {
+                Either.catch { tx.closeExecutedStatements() }.fold(ifLeft = {}, ifRight = {})
+                Either.catch { tx.close() }.fold(ifLeft = {}, ifRight = {})
+            }
+
+            val drainedHooks = activeCtx.drainPostCommitHooks()
+            TopLevelAttemptOutcome(
+                result = checkNotNull(result),
+                postCommitHooks = if (shouldRunHooks) drainedHooks else emptyList(),
+                shouldRunHooks = shouldRunHooks,
+                retryableBusyCause = retryableBusyCause,
+            )
+        }
+
+    private fun rollbackSafely(tx: JdbcTransaction) {
+        Either.catch { tx.rollback() }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun openTransaction(
@@ -401,12 +486,15 @@ private suspend fun <T> runInActiveTransaction(
             throw ex
         } catch (ex: ExposedSQLException) {
             active.rollbackOnly = true
+            if (active.rollbackCause == null) active.rollbackCause = ex
             persistenceError(operation, ex)
         } catch (ex: SQLException) {
             active.rollbackOnly = true
+            if (active.rollbackCause == null) active.rollbackCause = ex
             persistenceError(operation, ex)
         } catch (ex: IllegalStateException) {
             active.rollbackOnly = true
+            if (active.rollbackCause == null) active.rollbackCause = ex
             persistenceError(operation, ex)
         }
     }
@@ -447,12 +535,14 @@ private suspend fun <T> runStandaloneTransaction(
                     }
                 }
             val busyCause = (result as? Either.Left)?.value?.cause
-            val shouldRetryBusy = canRetryBusy && attempt < MAX_SQLITE_BUSY_RETRIES && isSqliteBusyException(busyCause)
-            if (shouldRetryBusy) {
-                attempt++
-                telemetry?.recordBusyRetry()
-                delay(SQLITE_BUSY_BASE_BACKOFF_MS * attempt)
-                continue
+            if (canRetryBusy && isSqliteBusyException(busyCause)) {
+                withContext(Dispatchers.IO) { resetPoisonedSqliteConnectionAfterBusy(database) }
+                if (attempt < MAX_SQLITE_BUSY_RETRIES) {
+                    attempt++
+                    telemetry?.recordBusyRetry()
+                    delay(SQLITE_BUSY_BASE_BACKOFF_MS * attempt)
+                    continue
+                }
             }
             return result
         }
@@ -465,6 +555,30 @@ private suspend fun <T> runStandaloneTransaction(
             )
         }
     }
+}
+
+private fun resetPoisonedSqliteConnectionAfterBusy(database: Database) {
+    // sqlite-jdbc with transaction_mode=IMMEDIATE flips connectionConfig.autoCommit=false BEFORE
+    // executing BEGIN IMMEDIATE. If BEGIN IMMEDIATE throws SQLITE_BUSY, HikariProxyConnection
+    // never marks autoCommit dirty, returning the connection to the pool with raw.autoCommit=false
+    // and no active SQLite transaction. Flipping raw.autoCommit=true restores the flag in sync.
+    Either.catch {
+        val exposedConn = database.connector()
+        try {
+            val jdbc = exposedConn.connection as java.sql.Connection
+            val raw =
+                if (jdbc.isWrapperFor(java.sql.Connection::class.java)) {
+                    jdbc.unwrap(java.sql.Connection::class.java)
+                } else {
+                    jdbc
+                }
+            if (!raw.autoCommit) {
+                Either.catch { raw.autoCommit = true }.fold(ifLeft = {}, ifRight = {})
+            }
+        } finally {
+            Either.catch { exposedConn.close() }.fold(ifLeft = {}, ifRight = {})
+        }
+    }.fold(ifLeft = {}, ifRight = {})
 }
 
 private fun persistenceError(

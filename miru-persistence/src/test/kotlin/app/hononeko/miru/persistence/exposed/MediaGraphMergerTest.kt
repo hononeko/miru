@@ -42,7 +42,7 @@ class MediaGraphMergerTest :
             uf.toMergeMap().keys.toList() shouldContainExactly listOf(20L, 30L)
         }
 
-        test("mergeDuplicateEntities acquires stats_rollup_state FOR UPDATE before touching entity or rollup tables on PostgreSQL") {
+        test("mergeDuplicateEntities acquires shared rollup advisory lock before touching entity or rollup tables on PostgreSQL") {
             val dbFile = Files.createTempFile("miru-graph-merger-pg-lock-", ".db")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString())).shouldBeRight()
             try {
@@ -79,6 +79,7 @@ class MediaGraphMergerTest :
                                 // Translate PostgreSQL-only syntax so SQLite executes the same path end-to-end
                                 effectiveArgs[0] =
                                     rawSql
+                                        .replace("SELECT pg_advisory_xact_lock_shared(?)", "SELECT ?")
                                         .replace(" FOR UPDATE", "")
                                         .replace("ON CONFLICT (media_type, provider_guid) DO NOTHING", "")
                                         .replace(
@@ -105,7 +106,7 @@ class MediaGraphMergerTest :
                         )
                     survivors.toList() shouldContainExactly listOf(10L, 30L)
 
-                    val lockIdx = recordedSql.indexOfFirst { it == "SELECT id FROM stats_rollup_state WHERE id = 1 FOR UPDATE" }
+                    val lockIdx = recordedSql.indexOfFirst { it == "SELECT pg_advisory_xact_lock_shared(?)" }
                     val firstWriteIdx = recordedSql.indexOfFirst { it.startsWith("UPDATE ") || it.startsWith("DELETE ") }
                     lockIdx shouldBe 0
                     lockIdx shouldBeLessThan firstWriteIdx

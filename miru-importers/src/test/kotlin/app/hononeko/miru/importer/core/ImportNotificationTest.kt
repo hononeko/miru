@@ -16,6 +16,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 
 class ImportNotificationTest :
@@ -111,6 +112,9 @@ class ImportNotificationTest :
                 while (registry.get(okJob.jobId).shouldBeRight().status.isActive) {
                     delay(10)
                 }
+                withTimeout(2_000) {
+                    while (emitted.size < 1) delay(10)
+                }
                 emitted shouldHaveSize 1
                 emitted[0].title shouldBe "Done 42"
 
@@ -143,6 +147,9 @@ class ImportNotificationTest :
 
                 while (registry.get(failedJob.jobId).shouldBeRight().status.isActive) {
                     delay(10)
+                }
+                withTimeout(2_000) {
+                    while (emitted.size < 2) delay(10)
                 }
                 emitted shouldHaveSize 2
                 emitted[1].kind shouldBe UserNotificationKind.IMPORT_FAILED

@@ -400,6 +400,7 @@ class MediaRequestQueryService(
                     when {
                         provider == null -> CanonicalAccessMode.UNAVAILABLE
                         statusRecord != null -> statusRecord.accessMode
+                        provider.capabilities.supportedDecisions.isEmpty() -> CanonicalAccessMode.READ_ONLY
                         else -> CanonicalAccessMode.FULL
                     }
                 val effectiveDecisions =
@@ -408,7 +409,7 @@ class MediaRequestQueryService(
                         statusRecord != null -> statusRecord.effectiveDecisions
                         else -> provider.capabilities.supportedDecisions
                     }
-                val availableDecisions = computeAllowedDecisionsForRequest(merged.requestStatus, effectiveDecisions)
+                val availableDecisions = computeAllowedDecisionsForRequest(merged, effectiveDecisions)
                 val liveServerId = meta?.liveServerId
                 val liveRatingKey = meta?.liveRatingKey
                 val thumbUrl =
@@ -508,7 +509,12 @@ class MediaRequestQueryService(
                 displayName = src.displayName,
                 serverId = src.serverId,
                 requestsEnabled = status?.requestsEnabled ?: true,
-                accessMode = status?.accessMode ?: CanonicalAccessMode.FULL,
+                accessMode =
+                    status?.accessMode ?: if (provider.capabilities.supportedDecisions.isEmpty()) {
+                        CanonicalAccessMode.READ_ONLY
+                    } else {
+                        CanonicalAccessMode.FULL
+                    },
                 effectiveDecisions = status?.effectiveDecisions ?: provider.capabilities.supportedDecisions,
                 supportedDecisions = provider.capabilities.supportedDecisions,
                 supportsDeclineReason = provider.capabilities.supportsDeclineReason,
@@ -666,27 +672,36 @@ private fun computeQueueCounts(entries: List<DeduplicatedMediaRequest>): MediaRe
     )
 }
 
+private val NON_ACTIVE_TARGET_STATUSES =
+    setOf("failed", "error", "pending", "cancelled", "canceled", "declined")
+
 private fun computeAllowedDecisionsForRequest(
-    status: CanonicalRequestStatus,
+    record: MediaRequestCacheRecord,
     effectiveDecisions: Set<CanonicalRequestDecisionKind>,
 ): Set<CanonicalRequestDecisionKind> {
     if (effectiveDecisions.isEmpty()) return emptySet()
+    val hasActiveTarget =
+        record.detail.targets.any { target ->
+            val st = target.status.trim().lowercase(Locale.ROOT)
+            st.isNotEmpty() && st !in NON_ACTIVE_TARGET_STATUSES
+        }
     val stateApplicable =
-        when (status) {
+        when (record.requestStatus) {
             CanonicalRequestStatus.PENDING ->
                 setOf(
                     CanonicalRequestDecisionKind.APPROVE,
                     CanonicalRequestDecisionKind.DECLINE,
                     CanonicalRequestDecisionKind.CANCEL,
                 )
-            CanonicalRequestStatus.APPROVED,
+            CanonicalRequestStatus.APPROVED ->
+                if (hasActiveTarget) {
+                    emptySet()
+                } else {
+                    setOf(CanonicalRequestDecisionKind.CANCEL)
+                }
             CanonicalRequestStatus.QUEUED,
             CanonicalRequestStatus.DOWNLOADING,
-            ->
-                setOf(
-                    CanonicalRequestDecisionKind.RETRY,
-                    CanonicalRequestDecisionKind.CANCEL,
-                )
+            -> emptySet()
             CanonicalRequestStatus.FAILED ->
                 setOf(
                     CanonicalRequestDecisionKind.RETRY,

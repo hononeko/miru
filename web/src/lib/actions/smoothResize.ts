@@ -6,6 +6,8 @@ export interface SmoothResizeOptions {
 	duration?: number;
 	/** Optional faster duration in milliseconds when shrinking height (defaults to 75% of `duration`, e.g. 180ms for 240ms). */
 	collapseDuration?: number;
+	/** Optional delay in milliseconds before shrinking height begins (default 0; useful to stay in lockstep with delayed FLIP collapses). */
+	collapseDelay?: number;
 	/** CSS easing function (default Miru ease-out-quart). */
 	easing?: string;
 	/** Optional CSS easing function when shrinking height (defaults to `easing`). */
@@ -101,9 +103,11 @@ export const smoothResize: Action<HTMLElement, SmoothResizeOptions | undefined> 
 		const shrinking = toHeight < fromHeight;
 		const expandDuration = options.duration ?? 240;
 		const shrinkDuration = options.collapseDuration ?? Math.round(expandDuration * 0.75);
+		const collapseDelay = shrinking ? (options.collapseDelay ?? 0) : 0;
 		const anim = node.animate(
 			[{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
 			{
+				delay: collapseDelay,
 				duration: shrinking ? shrinkDuration : expandDuration,
 				easing: shrinking
 					? (options.collapseEasing ?? options.easing ?? 'cubic-bezier(0.22, 1, 0.36, 1)')

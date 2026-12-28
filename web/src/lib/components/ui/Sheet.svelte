@@ -250,8 +250,16 @@
 					{@render headerLeading()}
 				{/if}
 				<div class="min-w-0 flex-1">
-					<Dialog.Title class={cn('font-heading text-base font-semibold text-fg-primary', titleClass)}>
-						{renderedTitle}
+					<Dialog.Title level={2}>
+						{#snippet child({ props })}
+							{@const { role: _role, 'aria-level': _level, ...headingProps } = props}
+							<h2
+								{...headingProps}
+								class={cn('font-heading text-base font-semibold text-fg-primary', titleClass)}
+							>
+								{renderedTitle}
+							</h2>
+						{/snippet}
 					</Dialog.Title>
 					{#if renderedDescription}
 						<Dialog.Description class={cn('mt-0.5 text-xs text-fg-secondary', descriptionClass)}>

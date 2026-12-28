@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildSourceFilterKey,
+	formatDownloadMetrics,
 	formatDownloadSummary,
 	formatEventTypeLabel,
 	formatRequestStatus,
 	formatSeasonSummary,
 	formatSourceActionLabel,
 	formatSourceTypeLabel,
+	formatTargetStatus,
+	formatTimelineActor,
 	hasDecision,
 	isRequestSort,
 	isRequestViewFilter,
+	latestSyncTimestampMs,
 	readOnlyReasonForSource,
 	requesterProfileHref,
 	safeRequestExternalUrl,
+	selectSmartLandingView,
 	sourceSettingsHref,
 	unconfiguredSourceHref
 } from './requestHelpers';
@@ -32,11 +37,21 @@ describe('requestHelpers', () => {
 		expect(formatRequestStatus('approved', 'downloading')).toEqual({
 			label: 'Downloading',
 			tone: 'accent',
-			pulse: true
+			pulse: false
+		});
+		expect(formatRequestStatus('approved', 'processing')).toEqual({
+			label: 'Processing',
+			tone: 'accent',
+			pulse: false
 		});
 		expect(formatRequestStatus('completed', 'available')).toEqual({
 			label: 'Available',
 			tone: 'success',
+			pulse: false
+		});
+		expect(formatRequestStatus('completed', 'partially_available')).toEqual({
+			label: 'Partially Available',
+			tone: 'accent',
 			pulse: false
 		});
 		expect(formatRequestStatus('declined', 'unknown').label).toBe('Declined');
@@ -54,6 +69,15 @@ describe('requestHelpers', () => {
 	it('formats download progress summary and ignores missing download payloads', () => {
 		expect(formatDownloadSummary(null)).toBeNull();
 		expect(
+			formatDownloadMetrics({
+				phase: 'downloading',
+				downloads: 2,
+				percent: 64.6,
+				bytesLeft: 1_500_000_000,
+				bytesTotal: 4_000_000_000
+			})
+		).toMatch(/^65% · /);
+		expect(
 			formatDownloadSummary({
 				phase: 'downloading',
 				downloads: 2,
@@ -62,6 +86,38 @@ describe('requestHelpers', () => {
 				bytesTotal: 4_000_000_000
 			})
 		).toContain('Downloading · 65%');
+	});
+
+	it('selects smart landing view and formats target/timeline labels cleanly', () => {
+		expect(
+			selectSmartLandingView({ needsApproval: 2, failed: 1, inProgress: 3, total: 6 })
+		).toBe('needs_approval');
+		expect(
+			selectSmartLandingView({ needsApproval: 0, failed: 1, inProgress: 3, total: 4 })
+		).toBe('failed');
+		expect(
+			selectSmartLandingView({ needsApproval: 0, failed: 0, inProgress: 3, total: 3 })
+		).toBe('in_progress');
+		expect(
+			selectSmartLandingView({ needsApproval: 0, failed: 0, inProgress: 0, total: 2 })
+		).toBe('all');
+		expect(
+			selectSmartLandingView({ needsApproval: 0, failed: 0, inProgress: 0, total: 0 })
+		).toBe('needs_approval');
+
+		expect(latestSyncTimestampMs([{ lastSyncedAtMs: 100 }, { lastSyncedAtMs: 500 }, { lastSyncedAtMs: null }])).toBe(500);
+		expect(latestSyncTimestampMs([{ lastSyncedAtMs: null }])).toBeNull();
+
+		expect(formatTargetStatus('completed')).toEqual({ label: 'Completed', tone: 'success' });
+		expect(formatTargetStatus('downloading')).toEqual({ label: 'Downloading', tone: 'accent' });
+		expect(formatTargetStatus('failed')).toEqual({ label: 'Failed', tone: 'danger' });
+
+		expect(formatEventTypeLabel('created')).toBe('Requested');
+		expect(formatEventTypeLabel('status_queued')).toBe('Queued for download');
+		expect(formatEventTypeLabel('status_downloading')).toBe('Download started');
+		expect(formatTimelineActor('dianalnn', 'created', 'Alice')).toBe('Alice (dianalnn)');
+		expect(formatTimelineActor('alice', 'created', 'Alice')).toBe('alice');
+		expect(formatTimelineActor('vehkiya', 'status_approved', 'Alice')).toBe('vehkiya');
 	});
 
 	it('rejects unsafe external URLs and allows valid http/https links', () => {
@@ -83,7 +139,11 @@ describe('requestHelpers', () => {
 		expect(unconfiguredSourceHref('seerr')).toBe('/admin#integrations');
 		expect(unconfiguredSourceHref('silo')).toBe('/admin#servers');
 		expect(buildSourceFilterKey('silo', 'srv-1')).toBe('silo:srv-1');
-		expect(readOnlyReasonForSource('silo')).toContain('unscoped admin API key');
+		expect(readOnlyReasonForSource('silo', false)).toContain('view-only in Miru');
+		expect(readOnlyReasonForSource('silo', false)).not.toContain('unscoped');
+		expect(readOnlyReasonForSource('silo', true)).toContain('Admin → Servers');
+		expect(readOnlyReasonForSource('silo', true)).not.toContain('unscoped');
+		expect(readOnlyReasonForSource('seerr', false)).toContain('view-only in Miru');
 		expect(formatEventTypeLabel('status_changed')).toBe('Status changed');
 	});
 

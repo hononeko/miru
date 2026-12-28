@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.canonical.CanonicalExternalUrl
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.domain.error.UpstreamFailureReason
@@ -17,6 +18,7 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareDelete
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.statement.HttpResponse
@@ -147,6 +149,63 @@ class KtorSeerrClient(
                     context = "$actionSegment request '$requestId'",
                     notFoundResource = "Seerr media request",
                     notFoundId = requestId,
+                ).bind()
+            }
+        }
+
+    internal suspend fun deleteRequest(
+        baseUrl: String,
+        apiKey: String,
+        requestId: String,
+    ): Either<MiruError, Unit> =
+        either {
+            val trimmedKey = validateApiKey(apiKey).bind()
+            val encodedId = CanonicalExternalUrl.encodeComponent(requestId)
+            val http = createHttpClient(baseUrl).bind()
+            http.use { client ->
+                val url = client.buildUrl("/api/v1/request/$encodedId").bind()
+                client
+                    .executeStreamingWithRateLimitBackoff(
+                        secretsToRedact = listOf(trimmedKey),
+                        prepareRequest = { httpClient ->
+                            httpClient.prepareDelete(url) {
+                                header(HEADER_SEERR_API_KEY, trimmedKey)
+                                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                            }
+                        },
+                        onResponse = { response ->
+                            ensureSuccessResponse(
+                                response = response,
+                                context = "delete request '$requestId'",
+                                notFoundResource = "Seerr media request",
+                                notFoundId = requestId,
+                                mapClientStateErrors = true,
+                            )
+                        },
+                    ).bind()
+            }
+        }
+
+    internal suspend fun fetchMediaDetails(
+        baseUrl: String,
+        apiKey: String,
+        mediaType: CanonicalRequestMediaType,
+        tmdbId: Long,
+    ): Either<MiruError, SeerrMediaDetailsDto> =
+        either {
+            val trimmedKey = validateApiKey(apiKey).bind()
+            val http = createHttpClient(baseUrl).bind()
+            http.use { client ->
+                val segment = if (mediaType == CanonicalRequestMediaType.TV) "tv" else "movie"
+                val url = client.buildUrl("/api/v1/$segment/$tmdbId").bind()
+                executeGetJson<SeerrMediaDetailsDto>(
+                    client = client,
+                    url = url,
+                    apiKey = trimmedKey,
+                    context = "fetching $segment metadata '$tmdbId'",
+                    maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                    notFoundResource = "Seerr $segment",
+                    notFoundId = tmdbId.toString(),
                 ).bind()
             }
         }

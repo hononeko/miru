@@ -37,6 +37,7 @@ import app.hononeko.miru.requests.CanonicalMediaRequest
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
 import app.hononeko.miru.requests.CanonicalRequestDecision
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestEvent
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
@@ -71,7 +72,7 @@ import java.nio.file.Files
 private class RouteTestCanonicalProvider(
     override val source: CanonicalSourceRef,
     var items: MutableList<CanonicalMediaRequest>,
-    var onDecision: ((CanonicalRequestDecision) -> Either<MiruError, CanonicalMediaRequest>)? = null,
+    var onDecision: ((CanonicalRequestDecision) -> Either<MiruError, CanonicalRequestDecisionOutcome>)? = null,
 ) : CanonicalRequestProvider {
     override val capabilities =
         CanonicalRequestCapabilities(
@@ -119,7 +120,9 @@ private class RouteTestCanonicalProvider(
             if (externalRequestId != null) "$base/admin/requests/$externalRequestId" else "$base/admin/requests"
         }
 
-    override suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> {
+    override suspend fun applyDecision(
+        decision: CanonicalRequestDecision,
+    ): Either<MiruError, CanonicalRequestDecisionOutcome> {
         onDecision?.let { return it(decision) }
         val existing = items.firstOrNull { it.externalId == decision.externalRequestId }
             ?: return MiruError.NotFound("Request", decision.externalRequestId).left()
@@ -133,7 +136,7 @@ private class RouteTestCanonicalProvider(
                     existing.copy(status = CanonicalRequestStatus.CANCELLED, outcomeReason = decision.reason)
             }
         items.replaceAll { if (it.externalId == existing.externalId) updated else it }
-        return updated.right()
+        return CanonicalRequestDecisionOutcome.Updated(updated).right()
     }
 }
 

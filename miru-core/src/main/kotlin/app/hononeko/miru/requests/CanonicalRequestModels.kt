@@ -249,3 +249,27 @@ sealed interface CanonicalRequestDecision {
         override val kind: CanonicalRequestDecisionKind = CanonicalRequestDecisionKind.CANCEL
     }
 }
+
+/**
+ * Result of dispatching a [CanonicalRequestDecision] to an upstream provider.
+ *
+ * Providers that transition a request in place (e.g., Silo `POST /cancel`, Seerr `POST /approve`)
+ * return [Updated]; providers whose action permanently deletes the upstream record (e.g., Seerr
+ * `DELETE /api/v1/request/{id}` returning HTTP 204) return [Removed].
+ */
+sealed interface CanonicalRequestDecisionOutcome {
+    data class Updated(
+        val request: CanonicalMediaRequest,
+    ) : CanonicalRequestDecisionOutcome
+
+    data object Removed : CanonicalRequestDecisionOutcome
+}
+
+/**
+ * Lightweight title/year metadata returned by [CanonicalRequestProvider.fetchMediaTitleInfo] when
+ * a provider's list endpoint omits title fields for items not yet present in `media_entities`.
+ */
+data class CanonicalMediaTitleInfo(
+    val title: String,
+    val year: Int? = null,
+)

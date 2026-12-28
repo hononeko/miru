@@ -295,7 +295,13 @@
 		}
 		items.push({ href: '/libraries', label: 'Libraries', icon: Library, badge: null });
 		if (authStore.isAdmin && hasRequestSources) {
-			items.push({ href: '/requests', label: 'Requests', icon: Inbox, badge: pendingRequestsBadge });
+			items.push({
+				href: '/requests',
+				label: 'Requests',
+				icon: Inbox,
+				badge: pendingRequestsBadge,
+				badgeLabel: pendingRequestsBadge ? 'awaiting approval' : undefined
+			});
 		}
 		if (wrappedSeason) {
 			items.push({
@@ -592,6 +598,7 @@
 		{singleServerDisplay}
 		{manageRouteActive}
 		{manageSheetOpen}
+		{pendingRequestsBadge}
 		{updateAvailable}
 		{updateTitle}
 		{profileRouteActive}

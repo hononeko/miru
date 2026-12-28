@@ -119,11 +119,6 @@ internal data class SiloAdminRequestEventCollectionDto(
     val page: SiloPageInfoDto? = null,
 )
 
-@Serializable
-internal data class SiloAdminRequestActionBodyDto(
-    val reason: String? = null,
-)
-
 internal fun SiloMediaRequestDto.toCanonicalMediaRequest(): CanonicalMediaRequest? {
     val trimmedId = id.trim().takeIf(String::isNotEmpty) ?: return null
     val resolvedMediaType = CanonicalRequestMediaType.parse(mediaType) ?: return null

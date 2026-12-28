@@ -21,7 +21,8 @@ vi.mock('$app/state', () => ({
 }));
 
 vi.mock('$app/navigation', () => ({
-	replaceState: vi.fn()
+	replaceState: vi.fn(),
+	pushState: vi.fn()
 }));
 
 function makeItem(overrides: Partial<MediaRequestItemDto> = {}): MediaRequestItemDto {
@@ -142,6 +143,7 @@ describe('/requests route', () => {
 		clearRouteCache();
 		toastsStore.reset();
 		mediaDetailsModal.reset();
+		window.localStorage.removeItem('miru:requests:dismissed-unconfigured');
 		window.history.replaceState({}, '', '/requests');
 		authStore.loading = false;
 		authStore.principal = {
@@ -307,10 +309,24 @@ describe('/requests route', () => {
 		expect(screen.getByTestId('requests-readonly-callout')).toBeTruthy();
 		expect(screen.getByTestId('requests-unconfigured-callout')).toBeTruthy();
 		expect(screen.getByText('Mirrored in Seerr')).toBeTruthy();
-		expect(screen.getByText('Read-only key')).toBeTruthy();
+		// Compact list cards no longer repeat the inaccessible Read-only key pill (callout + detail sheet cover it)
+		expect(screen.queryByText('Read-only key')).toBeNull();
 
-		// Approve inline
-		await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+		// Approve stages a 3-second undo window before dispatching upstream
+		vi.useFakeTimers();
+		try {
+			await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+			expect(screen.getByTestId('request-approve-pending')).toBeTruthy();
+			expect(postSpy).not.toHaveBeenCalledWith(
+				'/api/v1/admin/requests/{id}/approve',
+				expect.anything()
+			);
+
+			await vi.advanceTimersByTimeAsync(3_000);
+		} finally {
+			vi.useRealTimers();
+		}
+
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith(
 				'/api/v1/admin/requests/{id}/approve',
@@ -434,5 +450,185 @@ describe('/requests route', () => {
 		const openSheetBody = screen.getByTestId('request-detail-sheet-body');
 		expect(openSheetBody).toBeTruthy();
 		expect(await within(openSheetBody).findByText('Already owned on disc')).toBeTruthy();
+	});
+
+	it('cancels staged approval when Undo is clicked within the 3-second window', async () => {
+		const item = makeItem();
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({ items: [item], totalCount: 1 }),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		const postSpy = vi.spyOn(api, 'POST');
+
+		render(RequestsPage);
+		await waitFor(() => {
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+
+		vi.useFakeTimers();
+		try {
+			await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+			const undoBtn = screen.getByRole('button', { name: 'Undo' });
+			await fireEvent.click(undoBtn);
+			await vi.advanceTimersByTimeAsync(4_000);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		expect(postSpy).not.toHaveBeenCalled();
+		expect(screen.queryByTestId('request-approve-pending')).toBeNull();
+	});
+
+	it('preserves typed decline reason and renders inline error inside popover when decline fails', async () => {
+		const item = makeItem();
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({ items: [item], totalCount: 1 }),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		vi.spyOn(api, 'POST').mockRejectedValue(new Error('Upstream timeout'));
+
+		render(RequestsPage);
+		await waitFor(() => {
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Decline' }));
+		const reasonBox = (await screen.findByPlaceholderText(
+			/Explain why this request was declined/i
+		)) as HTMLTextAreaElement;
+		await fireEvent.input(reasonBox, { target: { value: 'Already grabbed the 1080p remux' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Decline request' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Try again in a moment.');
+		});
+		expect(reasonBox.value).toBe('Already grabbed the 1080p remux');
+	});
+
+	it('smart-lands on in_progress when needsApproval is 0 and exposes tabpanel on empty views', async () => {
+		const inProgressItem = makeItem({
+			id: 'silo-ip-1',
+			title: 'Interstellar',
+			requestStatus: 'approved',
+			mediaStatus: 'processing',
+			queueView: 'in_progress',
+			availableDecisions: ['cancel']
+		});
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_path: string, opts?: { params?: { query?: { view?: string } } }) => {
+			const requestedView = opts?.params?.query?.view;
+			if (requestedView === 'in_progress') {
+				return {
+					data: makeListResponse({
+						items: [inProgressItem],
+						totalCount: 1,
+						counts: { needsApproval: 0, inProgress: 1, failed: 0, done: 0, total: 1 }
+					}),
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [],
+					totalCount: 0,
+					counts: { needsApproval: 0, inProgress: 1, failed: 0, done: 0, total: 1 }
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Interstellar')).toBeTruthy();
+		});
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/requests',
+			expect.objectContaining({
+				params: expect.objectContaining({
+					query: expect.objectContaining({ view: 'in_progress' })
+				})
+			})
+		);
+
+		// Switching back to empty Pending tab still keeps a valid role="tabpanel"
+		await fireEvent.click(screen.getByRole('tab', { name: /Pending/i }));
+		await waitFor(() => {
+			expect(screen.getByRole('tabpanel')).toBeTruthy();
+			expect(screen.getByText('All caught up')).toBeTruthy();
+		});
+	});
+
+	it('treats view-only Silo sources (supportedDecisions=[]) calmly without Update key in Admin warning', async () => {
+		const siloItem = makeItem({
+			id: 'silo-view-only-1',
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-silo-ro',
+			sourceDisplayName: 'Home Silo',
+			title: 'Blade Runner 2049',
+			availableDecisions: [],
+			sourceAccessMode: 'READ_ONLY',
+			mirroredSources: [],
+			download: undefined
+		});
+		const detailResponse: MediaRequestDetailResponse = {
+			item: siloItem,
+			eventsSupported: true,
+			eventsError: null,
+			events: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: detailResponse,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [siloItem],
+					totalCount: 1,
+					counts: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 },
+					sources: [
+						{
+							sourceType: 'silo',
+							sourceInstanceId: 'srv-silo-ro',
+							displayName: 'Home Silo',
+							serverId: 'srv-silo-ro',
+							requestsEnabled: true,
+							accessMode: 'READ_ONLY',
+							effectiveDecisions: [],
+							supportedDecisions: [],
+							supportsDeclineReason: false,
+							supportsCancelReason: false,
+							supportsEvents: true,
+							externalUrl: 'https://silo.example.com/admin/requests',
+							lastSyncedAtMs: 1_700_000_200_000,
+							lastError: null
+						}
+					]
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Blade Runner 2049')).toBeTruthy();
+		});
+		expect(screen.queryByTestId('requests-readonly-callout')).toBeNull();
+
+		await fireEvent.click(screen.getByText('Blade Runner 2049'));
+		await waitFor(() => {
+			const notice = screen.getByTestId('request-readonly-notice');
+			expect(notice.textContent).toContain('view-only in Miru');
+			expect(notice.textContent).not.toContain('Update key in Admin');
+		});
 	});
 });

@@ -13,8 +13,10 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalMediaRequest
 import app.hononeko.miru.requests.CanonicalRequestDecision
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -96,7 +98,7 @@ class MediaRequestTriageService(
                         )
                 }
 
-            val updatedCanonical =
+            val decisionOutcome =
                 when (val outcome = provider.applyDecision(decision)) {
                     is Either.Right -> outcome.value
                     is Either.Left -> {
@@ -105,30 +107,47 @@ class MediaRequestTriageService(
                     }
                 }
 
-            val mediaEntityId = resolveSingleEntityId(updatedCanonical).bind() ?: existing.mediaEntityId
-            val entityMeta =
-                if (mediaEntityId != null) {
-                    mediaRequestRepository.resolveMediaMetadataForEntities(listOf(mediaEntityId)).bind()
-                } else {
-                    emptyMap()
-                }
-            val actorLookup = buildActorLookup().bind()
             val nowMs = clock()
-            val recordToPersist =
-                toCacheRecord(
-                    provider = provider,
-                    req = updatedCanonical,
-                    mediaEntityId = mediaEntityId,
-                    entityMetadata = entityMeta,
-                    actorLookup = actorLookup,
-                    syncedAtMs = nowMs,
-                    idGenerator = { existing.id.ifBlank { UUID.randomUUID().toString() } },
-                    existingRecord = existing,
-                )
-            val persisted = mediaRequestRepository.upsertOne(recordToPersist).bind()
-            restoreSourceStatusIfDegraded(provider, nowMs).bind()
-            onMutationCompleted()
-            queryService.hydrateSingleRecord(persisted).bind()
+            when (decisionOutcome) {
+                is CanonicalRequestDecisionOutcome.Removed -> {
+                    mediaRequestRepository.deleteById(existing.id).map {}.bind()
+                    restoreSourceStatusIfDegraded(provider, nowMs).bind()
+                    onMutationCompleted()
+                    val removedSnapshot =
+                        existing.copy(
+                            requestStatus = CanonicalRequestStatus.CANCELLED,
+                            updatedAtMs = nowMs,
+                            syncedAtMs = nowMs,
+                        )
+                    queryService.hydrateSingleRecord(removedSnapshot).bind()
+                }
+                is CanonicalRequestDecisionOutcome.Updated -> {
+                    val updatedCanonical = decisionOutcome.request
+                    val mediaEntityId = resolveSingleEntityId(updatedCanonical).bind() ?: existing.mediaEntityId
+                    val entityMeta =
+                        if (mediaEntityId != null) {
+                            mediaRequestRepository.resolveMediaMetadataForEntities(listOf(mediaEntityId)).bind()
+                        } else {
+                            emptyMap()
+                        }
+                    val actorLookup = buildActorLookup().bind()
+                    val recordToPersist =
+                        toCacheRecord(
+                            provider = provider,
+                            req = updatedCanonical,
+                            mediaEntityId = mediaEntityId,
+                            entityMetadata = entityMeta,
+                            actorLookup = actorLookup,
+                            syncedAtMs = nowMs,
+                            idGenerator = { existing.id.ifBlank { UUID.randomUUID().toString() } },
+                            existingRecord = existing,
+                        )
+                    val persisted = mediaRequestRepository.upsertOne(recordToPersist).bind()
+                    restoreSourceStatusIfDegraded(provider, nowMs).bind()
+                    onMutationCompleted()
+                    queryService.hydrateSingleRecord(persisted).bind()
+                }
+            }
         }
 
     private suspend fun handleUpstreamAuthFailure(

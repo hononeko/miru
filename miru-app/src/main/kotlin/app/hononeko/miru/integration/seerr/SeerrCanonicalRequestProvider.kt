@@ -8,9 +8,11 @@ import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
 import app.hononeko.miru.requests.CanonicalRequestDecision
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceStatus
 import arrow.core.Either
@@ -139,6 +141,24 @@ class SeerrCanonicalRequestProvider(
             )
         }
 
+    override suspend fun fetchMediaTitleInfo(
+        mediaType: CanonicalRequestMediaType,
+        tmdbId: Long,
+    ): Either<MiruError, CanonicalMediaTitleInfo?> =
+        either {
+            if (tmdbId <= 0L) return@either null
+            ensureEnabled().bind()
+            val creds = credentialsResolver().bind()
+            client
+                .fetchMediaDetails(
+                    baseUrl = creds.baseUrl,
+                    apiKey = creds.apiKey,
+                    mediaType = mediaType,
+                    tmdbId = tmdbId,
+                ).bind()
+                .toCanonicalTitleInfo()
+        }
+
     override fun buildDeepLinkUrl(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
@@ -151,7 +171,9 @@ class SeerrCanonicalRequestProvider(
         return "$externalBase/requests"
     }
 
-    override suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> =
+    override suspend fun applyDecision(
+        decision: CanonicalRequestDecision,
+    ): Either<MiruError, CanonicalRequestDecisionOutcome> =
         either {
             if (decision.kind !in capabilities.supportedDecisions) {
                 raise(
@@ -165,6 +187,15 @@ class SeerrCanonicalRequestProvider(
             val validId = CanonicalInputValidation.validateExternalId(decision.externalRequestId, "externalRequestId").bind()
             ensureEnabled().bind()
             val creds = credentialsResolver().bind()
+            if (decision is CanonicalRequestDecision.Cancel) {
+                client
+                    .deleteRequest(
+                        baseUrl = creds.baseUrl,
+                        apiKey = creds.apiKey,
+                        requestId = validId,
+                    ).bind()
+                return@either CanonicalRequestDecisionOutcome.Removed
+            }
             val updated =
                 client
                     .applyRequestAction(
@@ -173,14 +204,16 @@ class SeerrCanonicalRequestProvider(
                         requestId = validId,
                         actionSegment = decision.kind.wireValue,
                     ).bind()
-            updated.toCanonicalMediaRequest()
-                ?: raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = source.providerType,
-                        message = "Seerr returned an invalid media request payload after ${decision.kind.wireValue}",
-                        reason = UpstreamFailureReason.INVALID_RESPONSE,
-                    ),
-                )
+            val mapped =
+                updated.toCanonicalMediaRequest()
+                    ?: raise(
+                        MiruError.UpstreamUnavailable(
+                            provider = source.providerType,
+                            message = "Seerr returned an invalid media request payload after ${decision.kind.wireValue}",
+                            reason = UpstreamFailureReason.INVALID_RESPONSE,
+                        ),
+                    )
+            CanonicalRequestDecisionOutcome.Updated(mapped)
         }
 
     private fun ensureEnabled(): Either<MiruError, Unit> =
@@ -201,6 +234,7 @@ class SeerrCanonicalRequestProvider(
                         CanonicalRequestDecisionKind.APPROVE,
                         CanonicalRequestDecisionKind.DECLINE,
                         CanonicalRequestDecisionKind.RETRY,
+                        CanonicalRequestDecisionKind.CANCEL,
                     ),
                 supportsDeclineReason = false,
                 supportsCancelReason = false,

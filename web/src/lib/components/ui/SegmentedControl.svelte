@@ -234,6 +234,7 @@
 		if (typeof requestAnimationFrame === 'function') {
 			const id = requestAnimationFrame(() => {
 				measureIndicator(false);
+				scrollSelectedIntoView(false);
 				updateOverflow();
 			});
 			return () => {
@@ -246,9 +247,15 @@
 		const el = containerEl;
 		if (!el) return;
 		let cancelled = false;
+		let hadOverflow = false;
 		const sync = () => {
 			if (cancelled) return;
 			measureIndicator(false);
+			const nowHasOverflow = !fullWidth && el.scrollWidth - el.clientWidth > OVERFLOW_EPSILON_PX;
+			if (nowHasOverflow && !hadOverflow) {
+				scrollSelectedIntoView(false);
+			}
+			hadOverflow = nowHasOverflow;
 			updateOverflow();
 		};
 		let observer: ResizeObserver | null = null;

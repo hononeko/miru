@@ -226,7 +226,9 @@
 						: item.seasonalYear
 							? `${item.label} (${item.seasonalYear})`
 							: item.badge
-								? `${item.label} ${item.badge}`
+								? item.badgeLabel
+									? `${item.label}, ${item.badge} ${item.badgeLabel}`
+									: `${item.label} ${item.badge}`
 								: item.label}
 				{#if item.href === '/admin'}
 					<div class="my-1 h-px w-full bg-border"></div>
@@ -280,7 +282,7 @@
 						{#if !isCollapsed}
 							{#if item.badge}
 								<span class="shrink-0 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-accent-fg tabular-nums">
-									{item.badge}
+									{item.badge}{#if item.badgeLabel}<span class="sr-only"> {item.badgeLabel}</span>{/if}
 								</span>
 							{:else if item.seasonalYear}
 								<span

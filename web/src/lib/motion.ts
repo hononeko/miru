@@ -79,6 +79,11 @@ export function motionDuration(ms: number): number {
 	return prefersReducedMotion() ? 0 : ms;
 }
 
+/** Smooth quadratic deceleration curve for balanced list crossfades. */
+export function easeOutQuad(t: number): number {
+	return 1 - (1 - t) ** 2;
+}
+
 /** Smooth cubic deceleration curve for fluid UI crossfades. */
 export function easeOutCubic(t: number): number {
 	return 1 - (1 - t) ** 3;
@@ -211,9 +216,11 @@ export interface LogEventTransitionOptions {
  */
 export function miruFlip(
 	duration: number | ((distance: number) => number) = FLIP_DEFAULT_MS,
-	enabled = true
+	enabled = true,
+	delay = 0
 ): FlipParams {
 	return {
+		delay: enabled ? motionDuration(delay) : 0,
 		duration: (distance) => {
 			if (!enabled) return 0;
 			const resolved = typeof duration === 'function' ? duration(distance) : duration;
@@ -551,6 +558,86 @@ export function modeCrossfadeOut(
 		duration: requested,
 		easing: easeOutQuart,
 		css: (t) => `opacity: ${t};`
+	};
+}
+
+/**
+ * Calm entrance for a filtered request queue view settling in after an outgoing list departs;
+ * opacity-only with zero spatial movement under reduced motion.
+ */
+export function requestListIn(
+	_node: Element,
+	options: ModeCrossfadeOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 180;
+	const y = options.y ?? 6;
+	return {
+		delay: reduced ? 0 : (options.delay ?? 35),
+		duration: reduced ? Math.min(requested, 90) : requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			reduced
+				? `opacity: ${(0.8 + 0.2 * t).toFixed(4)};`
+				: `opacity: ${t}; transform: translateY(${(u * y).toFixed(2)}px);`
+	};
+}
+
+/**
+ * Crisp upward-lifting dissolve for an outgoing filtered request list when switching tabs or filters.
+ * Uses pure vertical translation (no container scale, so tall 25-card lists lift upward identically
+ * to 3-card lists) and `easeOutQuad` over `95ms` paired with `requestListIn`'s `35ms` lead-in,
+ * keeping combined opacity >= 0.50 with zero dark-trough blink and zero double-text muddiness.
+ * Unmounts immediately under reduced motion.
+ */
+export function requestListOut(
+	node: Element,
+	options: Pick<ModeCrossfadeOptions, 'duration' | 'y'> = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	if (reduced) {
+		return { duration: 0 };
+	}
+	const el = node as HTMLElement;
+	el.style.position = 'absolute';
+	el.style.top = '0';
+	el.style.left = '0';
+	el.style.right = '0';
+	el.style.pointerEvents = 'none';
+	el.style.transformOrigin = '50% 0';
+	const requested = options.duration ?? 95;
+	const y = options.y ?? 6;
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeOutQuad,
+		css: (t, u) => `opacity: ${t}; transform: translateY(${(-u * y).toFixed(2)}px);`
+	};
+}
+
+/**
+ * Front-loaded exit for a single request card leaving a FLIP-animated queue (Approve/Decline/Cancel/Sync).
+ * Drops opacity quickly via `easeOutCubic` (`t = (1 - p)^3`) over `100ms` with `transform-origin: 50% 0`
+ * so the card lifts upward cleanly before delayed sibling FLIP cards cross its lower half.
+ * Unmounts immediately under reduced motion (where FLIP is 0ms) so exiting cards never overlap snapped siblings.
+ */
+export function requestCardOut(
+	node: Element,
+	options: StreamCardTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	if (reduced) {
+		return { duration: 0 };
+	}
+	const requested = options.duration ?? 100;
+	const base = existingTransform(node);
+	const prefix = base ? `${base} ` : '';
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeOutCubic,
+		css: (t, u) =>
+			`transform-origin: 50% 0; opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 4).toFixed(2)}px) scale(${(0.98 + 0.02 * t).toFixed(4)});`
 	};
 }
 

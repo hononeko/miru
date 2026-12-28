@@ -31,6 +31,15 @@ interface CanonicalRequestProvider {
         emptyList<CanonicalRequestEvent>().right()
 
     /**
+     * Optional best-effort title/year lookup for providers whose request list payload omits titles
+     * (e.g. Seerr `/api/v1/request`) when a requested title is not yet in Miru's `media_entities`.
+     */
+    suspend fun fetchMediaTitleInfo(
+        mediaType: CanonicalRequestMediaType,
+        tmdbId: Long,
+    ): Either<MiruError, CanonicalMediaTitleInfo?> = null.right()
+
+    /**
      * Builds a validated browser-reachable deep-link URL using [CanonicalSourceRef.validatedExternalBaseUrl],
      * or returns `null` when no validated external URL is configured (never falls back to internal `baseUrl`).
      */
@@ -40,7 +49,7 @@ interface CanonicalRequestProvider {
         tmdbId: Long? = null,
     ): String?
 
-    suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> =
+    suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalRequestDecisionOutcome> =
         MiruError
             .UpstreamUnavailable(
                 provider = source.providerType,

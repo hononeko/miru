@@ -1,4 +1,5 @@
 import type {
+	MediaRequestQueueCountsDto,
 	MediaRequestDownloadDto,
 	MediaRequestItemDto,
 	MediaRequestQueueSort,
@@ -11,6 +12,13 @@ import { safeHttpUrl } from '$lib/utils';
 
 export type RequestDecisionKind = 'approve' | 'decline' | 'retry' | 'cancel';
 
+export type RequestDecisionResult =
+	| { ok: true; item?: MediaRequestItemDto }
+	| { ok: false; error: string };
+
+/** Undo delay in milliseconds before dispatching an inline or drawer Approve decision upstream. */
+export const APPROVE_UNDO_DELAY_MS = 3_000;
+
 export interface RequestStatusDisplay {
 	label: string;
 	tone: BadgeTone;
@@ -22,10 +30,10 @@ export const REQUEST_VIEW_TABS: ReadonlyArray<{
 	label: string;
 	countKey: 'needsApproval' | 'inProgress' | 'failed' | 'done' | 'total';
 }> = [
-	{ value: 'needs_approval', label: 'Needs Approval', countKey: 'needsApproval' },
+	{ value: 'needs_approval', label: 'Pending', countKey: 'needsApproval' },
 	{ value: 'in_progress', label: 'In Progress', countKey: 'inProgress' },
 	{ value: 'failed', label: 'Failed', countKey: 'failed' },
-	{ value: 'done', label: 'Completed & Closed', countKey: 'done' },
+	{ value: 'done', label: 'Done', countKey: 'done' },
 	{ value: 'all', label: 'All', countKey: 'total' }
 ];
 
@@ -79,17 +87,17 @@ export function formatRequestStatus(
 	if (req === 'cancelled') {
 		return { label: 'Cancelled', tone: 'neutral', pulse: false };
 	}
-	if (req === 'completed' || media === 'available') {
-		return { label: 'Available', tone: 'success', pulse: false };
-	}
 	if (media === 'partially_available') {
 		return { label: 'Partially Available', tone: 'accent', pulse: false };
 	}
+	if (req === 'completed' || media === 'available') {
+		return { label: 'Available', tone: 'success', pulse: false };
+	}
 	if (media === 'downloading') {
-		return { label: 'Downloading', tone: 'accent', pulse: true };
+		return { label: 'Downloading', tone: 'accent', pulse: false };
 	}
 	if (media === 'processing') {
-		return { label: 'Processing', tone: 'accent', pulse: true };
+		return { label: 'Processing', tone: 'accent', pulse: false };
 	}
 	if (req === 'approved') {
 		return { label: 'Approved', tone: 'primary', pulse: false };
@@ -158,9 +166,9 @@ export function formatDownloadPhaseLabel(phase: string): string {
 	}
 }
 
-export function formatDownloadSummary(download: MediaRequestDownloadDto | null | undefined): string | null {
+export function formatDownloadMetrics(download: MediaRequestDownloadDto | null | undefined): string | null {
 	if (!download) return null;
-	const parts: string[] = [formatDownloadPhaseLabel(download.phase)];
+	const parts: string[] = [];
 	if (typeof download.percent === 'number' && Number.isFinite(download.percent)) {
 		parts.push(`${Math.max(0, Math.min(100, Math.round(download.percent)))}%`);
 	}
@@ -177,13 +185,140 @@ export function formatDownloadSummary(download: MediaRequestDownloadDto | null |
 	) {
 		parts.push(formatBytes(download.bytesTotal));
 	}
-	return parts.join(' · ');
+	return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export function formatDownloadSummary(download: MediaRequestDownloadDto | null | undefined): string | null {
+	if (!download) return null;
+	const phase = formatDownloadPhaseLabel(download.phase);
+	const metrics = formatDownloadMetrics(download);
+	return metrics ? `${phase} · ${metrics}` : phase;
+}
+
+export function selectSmartLandingView(
+	counts: Pick<MediaRequestQueueCountsDto, 'needsApproval' | 'inProgress' | 'failed' | 'total'>
+): MediaRequestQueueViewFilter {
+	if (counts.needsApproval > 0) return 'needs_approval';
+	if (counts.failed > 0) return 'failed';
+	if (counts.inProgress > 0) return 'in_progress';
+	if (counts.total > 0) return 'all';
+	return 'needs_approval';
+}
+
+export function latestSyncTimestampMs(
+	sources: ReadonlyArray<Pick<MediaRequestSourceInfoDto, 'lastSyncedAtMs'>>
+): number | null {
+	let latest: number | null = null;
+	for (const src of sources) {
+		const ts = src.lastSyncedAtMs;
+		if (typeof ts === 'number' && Number.isFinite(ts) && (latest === null || ts > latest)) {
+			latest = ts;
+		}
+	}
+	return latest;
+}
+
+export function formatTargetStatus(status: string): { label: string; tone: BadgeTone } {
+	const normalized = status.trim().toLowerCase().replace(/[\s-]+/g, '_');
+	switch (normalized) {
+		case 'available':
+			return { label: 'Available', tone: 'success' };
+		case 'completed':
+			return { label: 'Completed', tone: 'success' };
+		case 'downloading':
+			return { label: 'Downloading', tone: 'accent' };
+		case 'queued':
+			return { label: 'Queued', tone: 'accent' };
+		case 'processing':
+			return { label: 'Processing', tone: 'accent' };
+		case 'partially_available':
+			return { label: 'Partially Available', tone: 'accent' };
+		case 'pending':
+		case 'requested':
+			return { label: 'Pending', tone: 'warning' };
+		case 'failed':
+		case 'error':
+			return { label: 'Failed', tone: 'danger' };
+		case 'declined':
+			return { label: 'Declined', tone: 'neutral' };
+		case 'cancelled':
+		case 'canceled':
+			return { label: 'Cancelled', tone: 'neutral' };
+		default: {
+			const clean = normalized.replace(/_/g, ' ').trim();
+			if (!clean) return { label: 'Unknown', tone: 'neutral' };
+			return { label: clean.charAt(0).toUpperCase() + clean.slice(1), tone: 'neutral' };
+		}
+	}
 }
 
 export function formatEventTypeLabel(type: string): string {
-	const normalized = type.trim().replace(/[_-]+/g, ' ');
-	if (!normalized) return 'Event';
-	return normalized.charAt(0).toUpperCase() + normalized.slice(1);
+	const normalized = type.trim().toLowerCase().replace(/[\s-]+/g, '_');
+	switch (normalized) {
+		case 'created':
+		case 'requested':
+			return 'Requested';
+		case 'approved':
+		case 'status_approved':
+			return 'Approved';
+		case 'declined':
+		case 'status_declined':
+			return 'Declined';
+		case 'cancelled':
+		case 'canceled':
+		case 'status_cancelled':
+		case 'status_canceled':
+			return 'Cancelled';
+		case 'retried':
+		case 'status_retried':
+			return 'Retried';
+		case 'queued':
+		case 'status_queued':
+			return 'Queued for download';
+		case 'downloading':
+		case 'status_downloading':
+			return 'Download started';
+		case 'processing':
+		case 'status_processing':
+			return 'Processing';
+		case 'partially_available':
+		case 'status_partially_available':
+			return 'Partially available';
+		case 'available':
+		case 'completed':
+		case 'status_available':
+		case 'status_completed':
+			return 'Available in library';
+		case 'failed':
+		case 'status_failed':
+			return 'Request failed';
+		case 'status_changed':
+			return 'Status changed';
+		default: {
+			const stripped = normalized.replace(/^status_/, '').replace(/_/g, ' ').trim();
+			if (!stripped) return 'Event';
+			return stripped.charAt(0).toUpperCase() + stripped.slice(1);
+		}
+	}
+}
+
+export function formatTimelineActor(
+	actorUsername: string | null | undefined,
+	eventType: string,
+	requesterDisplayName: string
+): string | null {
+	const actor = actorUsername?.trim();
+	if (!actor) return null;
+	const normType = eventType.trim().toLowerCase();
+	const requester = requesterDisplayName.trim();
+	if (
+		(normType === 'created' || normType === 'requested') &&
+		requester.length > 0 &&
+		requester.toLowerCase() !== actor.toLowerCase()
+	) {
+		return `${requester} (${actor})`;
+	}
+	return actor;
 }
 
 export function requesterProfileHref(
@@ -205,9 +340,16 @@ export function hasDecision(
 	return item.availableDecisions.includes(kind);
 }
 
-export function readOnlyReasonForSource(sourceType: string): string {
-	if (sourceType.trim().toLowerCase() === 'silo') {
-		return 'Your Silo API key is read-only. Update it in Admin → Servers to an unscoped admin API key to approve, decline, retry, or cancel requests.';
+export function readOnlyReasonForSource(sourceType: string, supportsDecisions = true): string {
+	const normalized = sourceType.trim().toLowerCase();
+	if (!supportsDecisions) {
+		if (normalized === 'silo') {
+			return 'Silo requests are view-only in Miru. Manage approvals and changes directly in Silo.';
+		}
+		return 'This request source is view-only in Miru. Manage requests directly in the upstream app.';
+	}
+	if (normalized === 'silo') {
+		return 'Your Silo API key is read-only. Update its permissions in Admin → Servers to manage requests from Miru.';
 	}
 	return 'This request source is connected in read-only mode. Update its credentials in Admin to manage requests from Miru.';
 }

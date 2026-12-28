@@ -4,6 +4,7 @@ import {
 	blurCrossfade,
 	easeInQuad,
 	easeOutCubic,
+	easeOutQuad,
 	easeOutQuart,
 	logEventIn,
 	logEventInOptions,
@@ -16,6 +17,9 @@ import {
 	motionDuration,
 	prefersReducedMotion,
 	quickScrollToElement,
+	requestCardOut,
+	requestListIn,
+	requestListOut,
 	runThemeTransition,
 	streamCardIn,
 	streamCardOut,
@@ -60,6 +64,45 @@ describe('motion helpers', () => {
 		expect(reducedExit.duration).toBe(80);
 		expect(reducedExit.css?.(0.5, 0.5)).toBe('opacity: 0.5; pointer-events: none;');
 		expect(motionDuration(220)).toBe(0);
+	});
+
+	it('requestListIn, requestListOut, and requestCardOut front-load exits cleanly and degrade under reduced motion', () => {
+		const el = document.createElement('div');
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);
+
+		const exit = requestListOut(el);
+		expect(exit.duration).toBe(95);
+		expect(exit.easing).toBe(easeOutQuad);
+		expect(el.style.position).toBe('absolute');
+		expect(el.style.pointerEvents).toBe('none');
+		expect(el.style.transformOrigin).toBe('50% 0');
+		expect(exit.css?.(0, 1)).toContain('translateY(-6.00px)');
+		expect(exit.css?.(0, 1)).not.toContain('scale(');
+
+		const enter = requestListIn(el);
+		expect(enter.delay).toBe(35);
+		expect(enter.duration).toBe(180);
+		expect(enter.easing).toBe(easeOutQuart);
+		expect(enter.css?.(0, 1)).toContain('translateY(6.00px)');
+
+		const cardExit = requestCardOut(el);
+		expect(cardExit.duration).toBe(100);
+		expect(cardExit.easing).toBe(easeOutCubic);
+		expect(cardExit.css?.(0, 1)).toContain('transform-origin: 50% 0');
+		expect(cardExit.css?.(0, 1)).toContain('pointer-events: none');
+		expect(cardExit.css?.(0, 1)).toContain('translateY(-4.00px)');
+
+		const delayedFlip = miruFlip(220, true, 40);
+		expect(delayedFlip.delay).toBe(40);
+
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+		expect(requestListOut(el).duration).toBe(0);
+		expect(requestCardOut(el).duration).toBe(0);
+		expect(miruFlip(220, true, 40).delay).toBe(0);
+		const reducedEnter = requestListIn(el);
+		expect(reducedEnter.delay).toBe(0);
+		expect(reducedEnter.duration).toBe(90);
+		expect(reducedEnter.css?.(0.5, 0.5)).toBe('opacity: 0.9000;');
 	});
 
 	it('quickScrollToElement animates with easeOutQuart honoring scroll-margin-top, yields on wheel, and snaps under reduced motion', () => {

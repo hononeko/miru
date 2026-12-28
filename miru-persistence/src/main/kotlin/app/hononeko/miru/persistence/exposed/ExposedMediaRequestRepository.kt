@@ -108,6 +108,11 @@ class ExposedMediaRequestRepository(
             upsertRecordInTx(record)
         }
 
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("media_requests_delete_by_id") {
+            MediaRequestsCacheTable.deleteWhere { MediaRequestsCacheTable.id eq id } > 0
+        }
+
     override suspend fun pruneNotInForSource(
         sourceType: String,
         sourceInstanceId: String,

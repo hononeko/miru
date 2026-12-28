@@ -34,14 +34,17 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
 import app.hononeko.miru.requests.CanonicalRequestDecision
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestEvent
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.requests.CanonicalRequestSourceStatus
 import app.hononeko.miru.requests.CanonicalRequestStatus
+import app.hononeko.miru.requests.CanonicalRequestTarget
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -96,6 +99,8 @@ private class InMemoryMediaRequestRepository(
         this.records[effective.id] = effective
         return effective.right()
     }
+
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> = (records.remove(id) != null).right()
 
     override suspend fun pruneNotInForSource(
         sourceType: String,
@@ -193,7 +198,8 @@ private class FakeCanonicalRequestProvider(
         ).right(),
     var pages: Map<String?, Either<MiruError, CanonicalPage<CanonicalMediaRequest>>> = emptyMap(),
     var eventsResult: Either<MiruError, List<CanonicalRequestEvent>> = emptyList<CanonicalRequestEvent>().right(),
-    var decisionHandler: (CanonicalRequestDecision) -> Either<MiruError, CanonicalMediaRequest> = {
+    var titleLookupHandler: (CanonicalRequestMediaType, Long) -> Either<MiruError, CanonicalMediaTitleInfo?> = { _, _ -> null.right() },
+    var decisionHandler: (CanonicalRequestDecision) -> Either<MiruError, CanonicalRequestDecisionOutcome> = {
         MiruError.UpstreamUnavailable(source.providerType, "not stubbed").left()
     },
 ) : CanonicalRequestProvider {
@@ -205,6 +211,11 @@ private class FakeCanonicalRequestProvider(
     ) = pages[cursor] ?: CanonicalPage<CanonicalMediaRequest>(emptyList()).right()
 
     override suspend fun fetchRequestEvents(externalRequestId: String) = eventsResult
+
+    override suspend fun fetchMediaTitleInfo(
+        mediaType: CanonicalRequestMediaType,
+        tmdbId: Long,
+    ) = titleLookupHandler(mediaType, tmdbId)
 
     override fun buildDeepLinkUrl(
         externalRequestId: String?,
@@ -580,17 +591,20 @@ class MediaRequestServicesTest :
 
             // 3. Successful approve updates cache immediately, restores FULL status, and invalidates stats cache
             provider.decisionHandler = {
-                CanonicalMediaRequest(
-                    externalId = "silo-1",
-                    status = CanonicalRequestStatus.APPROVED,
-                    mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
-                    mediaType = CanonicalRequestMediaType.MOVIE,
-                    title = "Dune",
-                    year = 2021,
-                    requestedAtMs = 1_000L,
-                    approvedAtMs = 20_000L,
-                    updatedAtMs = 20_000L,
-                ).right()
+                CanonicalRequestDecisionOutcome
+                    .Updated(
+                        CanonicalMediaRequest(
+                            externalId = "silo-1",
+                            status = CanonicalRequestStatus.APPROVED,
+                            mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                            mediaType = CanonicalRequestMediaType.MOVIE,
+                            title = "Dune",
+                            year = 2021,
+                            requestedAtMs = 1_000L,
+                            approvedAtMs = 20_000L,
+                            updatedAtMs = 20_000L,
+                        ),
+                    ).right()
             }
             val approved = triageService.applyDecision(admin, "req-1", CanonicalRequestDecisionKind.APPROVE).shouldBeRight()
             approved.id shouldBe "req-1"
@@ -599,7 +613,15 @@ class MediaRequestServicesTest :
             val restoredStatus = repo.findSourceStatus("silo", "srv-silo").shouldBeRight().shouldNotBeNull()
             restoredStatus.accessMode shouldBe CanonicalAccessMode.FULL
 
-            // 4. Non-admin gets Forbidden
+            // 4. Removed outcome (e.g. Seerr DELETE /request/{id}) prunes row from cache and returns CANCELLED snapshot
+            provider.decisionHandler = { CanonicalRequestDecisionOutcome.Removed.right() }
+            val removed = triageService.applyDecision(admin, "req-1", CanonicalRequestDecisionKind.CANCEL).shouldBeRight()
+            removed.requestStatus shouldBe CanonicalRequestStatus.CANCELLED
+            removed.availableDecisions shouldBe emptySet()
+            repo.findById("req-1").shouldBeRight() shouldBe null
+            invalidations shouldBe 2
+
+            // 5. Non-admin gets Forbidden
             triageService.applyDecision(viewer, "req-1", CanonicalRequestDecisionKind.DECLINE).shouldBeLeft()
         }
 
@@ -737,5 +759,141 @@ class MediaRequestServicesTest :
             val countsStatus = repo.findSourceStatus("silo", "srv-counts").shouldBeRight().shouldNotBeNull()
             countsStatus.accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
             countsStatus.needsApprovalCount shouldBe 3
+        }
+
+        test("decision gating hides Cancel/Retry on in-flight requests and sync backfills missing Seerr titles once") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val serverRepo = mockk<MediaServerRepository>()
+            coEvery { serverRepo.resolveOptionalServerId(any()) } returns null.right()
+            val repo = InMemoryMediaRequestRepository()
+
+            val siloProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Silo", serverId = "srv-silo"),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            CanonicalMediaRequest(
+                                                externalId = "silo-dl",
+                                                status = CanonicalRequestStatus.DOWNLOADING,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Sunrise on the Reaping",
+                                                year = 2026,
+                                                externalIds = CanonicalExternalIds(tmdbId = 1300968L),
+                                                targets = listOf(CanonicalRequestTarget(id = "t-1", status = "downloading")),
+                                                requestedAtMs = 5_000L,
+                                            ),
+                                            CanonicalMediaRequest(
+                                                externalId = "silo-approved-sent",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Sent Movie",
+                                                year = 2025,
+                                                targets = listOf(CanonicalRequestTarget(id = "t-2", status = "queued")),
+                                                requestedAtMs = 4_000L,
+                                            ),
+                                            CanonicalMediaRequest(
+                                                externalId = "silo-failed",
+                                                status = CanonicalRequestStatus.FAILED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Failed Movie",
+                                                requestedAtMs = 3_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                )
+
+            var titleLookupCalls = 0
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Seerr"),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            // Shares tmdbId 1300968 with Silo -> resolved from cross-source cache (0 lookups)
+                                            CanonicalMediaRequest(
+                                                externalId = "60",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = null,
+                                                year = null,
+                                                externalIds = CanonicalExternalIds(tmdbId = 1300968L),
+                                                requestedAtMs = 6_000L,
+                                            ),
+                                            // Unique tmdbId 1170608 not in library or Silo -> resolved via fetchMediaTitleInfo
+                                            CanonicalMediaRequest(
+                                                externalId = "4",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = null,
+                                                year = null,
+                                                externalIds = CanonicalExternalIds(tmdbId = 1170608L),
+                                                requestedAtMs = 2_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                    titleLookupHandler = { _, tmdbId ->
+                        titleLookupCalls += 1
+                        if (tmdbId == 1170608L) {
+                            CanonicalMediaTitleInfo(title = "The Odyssey", year = 2026).right()
+                        } else {
+                            null.right()
+                        }
+                    },
+                )
+
+            val registry = FakeRequestSourceRegistry(providers = listOf(siloProvider, seerrProvider))
+            val syncService =
+                MediaRequestSyncService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            syncService.syncAll().shouldBeRight()
+            // Only TMDB 1170608 needed an upstream lookup; 1300968 was filled from Silo's cached row
+            titleLookupCalls shouldBe 1
+
+            // Second sync reuses persisted titles with zero additional lookups
+            syncService.syncAll().shouldBeRight()
+            titleLookupCalls shouldBe 1
+
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            val all = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            val byExt = all.items.associateBy { it.externalRequestId }
+
+            byExt.getValue("60").title shouldBe "Sunrise on the Reaping"
+            byExt.getValue("60").year shouldBe 2026
+            byExt.getValue("60").availableDecisions shouldContainExactlyInAnyOrder listOf(CanonicalRequestDecisionKind.CANCEL)
+
+            byExt.getValue("4").title shouldBe "The Odyssey"
+            byExt.getValue("4").year shouldBe 2026
+            byExt.getValue("4").availableDecisions shouldContainExactlyInAnyOrder listOf(CanonicalRequestDecisionKind.CANCEL)
+
+            byExt.getValue("silo-dl").availableDecisions shouldBe emptySet()
+            byExt.getValue("silo-approved-sent").availableDecisions shouldBe emptySet()
+            byExt.getValue("silo-failed").availableDecisions shouldContainExactlyInAnyOrder
+                listOf(CanonicalRequestDecisionKind.RETRY, CanonicalRequestDecisionKind.CANCEL)
         }
     })

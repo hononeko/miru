@@ -41,6 +41,8 @@ interface MediaRequestRepository {
      */
     suspend fun upsertOne(record: MediaRequestCacheRecord): Either<MiruError.PersistenceError, MediaRequestCacheRecord>
 
+    suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean>
+
     suspend fun pruneNotInForSource(
         sourceType: String,
         sourceInstanceId: String,

@@ -12,8 +12,10 @@ import app.hononeko.miru.issues.CanonicalIssueSourceStatus
 import app.hononeko.miru.issues.CanonicalMediaIssue
 import app.hononeko.miru.issues.CanonicalMediaIssueDetail
 import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
 import app.hononeko.miru.requests.CanonicalRequestDecision
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestEvent
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceStatus
@@ -285,6 +287,12 @@ class DelegatingMediaServerAdapter(
         override suspend fun fetchRequestEvents(externalRequestId: String): Either<MiruError, List<CanonicalRequestEvent>> =
             currentProvider()?.fetchRequestEvents(externalRequestId) ?: notConfiguredError().left()
 
+        override suspend fun fetchMediaTitleInfo(
+            mediaType: CanonicalRequestMediaType,
+            tmdbId: Long,
+        ): Either<MiruError, CanonicalMediaTitleInfo?> =
+            currentProvider()?.fetchMediaTitleInfo(mediaType, tmdbId) ?: notConfiguredError().left()
+
         override fun buildDeepLinkUrl(
             externalRequestId: String?,
             mediaType: CanonicalRequestMediaType?,
@@ -296,7 +304,9 @@ class DelegatingMediaServerAdapter(
                 tmdbId = tmdbId,
             )
 
-        override suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> =
+        override suspend fun applyDecision(
+            decision: CanonicalRequestDecision,
+        ): Either<MiruError, CanonicalRequestDecisionOutcome> =
             currentProvider()?.applyDecision(decision) ?: notConfiguredError().left()
     }
 

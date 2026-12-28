@@ -7,10 +7,14 @@
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import Tv from '@lucide/svelte/icons/tv';
 	import { api, unwrap } from '$api/client';
-	import type { MediaRequestDetailResponse, MediaRequestItemDto } from '$api/types';
+	import type {
+		MediaRequestDetailResponse,
+		MediaRequestItemDto,
+		MediaRequestSourceInfoDto
+	} from '$api/types';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
-	import Button from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -18,37 +22,49 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { formatBytes, statBarScale } from '$lib/format/numbers';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { cn } from '$lib/utils';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import RequestActionControls from './RequestActionControls.svelte';
 	import {
+		formatDownloadMetrics,
 		formatDownloadPhaseLabel,
-		formatDownloadSummary,
 		formatEventTypeLabel,
 		formatRequestStatus,
 		formatSeasonSummary,
 		formatSourceActionLabel,
+		formatTargetStatus,
+		formatTimelineActor,
 		requesterProfileHref,
 		safeRequestExternalUrl,
-		type RequestDecisionKind
+		type RequestDecisionKind,
+		type RequestDecisionResult
 	} from './requestHelpers';
 
 	type Props = {
 		requestId: string | null;
 		fallbackItem?: MediaRequestItemDto | null;
-		busy?: boolean;
+		sources?: ReadonlyArray<MediaRequestSourceInfoDto>;
+		busyAction?: RequestDecisionKind | null;
+		pendingApproval?: boolean;
 		onClose: () => void;
+		onCloseAutoFocus?: (e: Event) => void;
+		onUndoApproval?: (id: string) => void;
 		onDecision: (
 			item: MediaRequestItemDto,
 			kind: RequestDecisionKind,
 			reason?: string
-		) => Promise<MediaRequestItemDto | void> | MediaRequestItemDto | void;
+		) => Promise<RequestDecisionResult | void> | RequestDecisionResult | void;
 	};
 
 	let {
 		requestId,
 		fallbackItem = null,
-		busy = false,
+		sources = [],
+		busyAction = null,
+		pendingApproval = false,
 		onClose,
+		onCloseAutoFocus,
+		onUndoApproval,
 		onDecision
 	}: Props = $props();
 
@@ -73,13 +89,51 @@
 	});
 
 	const item = $derived(detailQuery.data?.item ?? fallbackItem ?? null);
+	const sourceInfo = $derived(
+		item
+			? (sources.find(
+					(src) =>
+						src.sourceType === item.sourceType &&
+						src.sourceInstanceId === item.sourceInstanceId
+				) ?? null)
+			: null
+	);
+	const sourceSupportsDecisions = $derived(
+		sourceInfo ? sourceInfo.supportedDecisions.length > 0 : item?.sourceType !== 'silo'
+	);
 	const status = $derived(item ? formatRequestStatus(item.requestStatus, item.mediaStatus) : null);
 	const seasonSummary = $derived(
 		item && item.mediaType === 'tv' ? formatSeasonSummary(item.seasons) : null
 	);
 	const profileHref = $derived(item ? requesterProfileHref(item) : null);
 	const primaryExternalUrl = $derived(item ? safeRequestExternalUrl(item.externalUrl) : null);
-	const downloadSummary = $derived(item ? formatDownloadSummary(item.download) : null);
+	const mirroredExternalLinks = $derived(
+		item
+			? item.mirroredSources
+					.map((mirrored) => ({
+						mirrored,
+						url: safeRequestExternalUrl(mirrored.externalUrl)
+					}))
+					.filter((entry): entry is { mirrored: (typeof item.mirroredSources)[number]; url: string } => entry.url !== null)
+			: []
+	);
+	const hasLibraryLink = $derived(Boolean(item?.liveRatingKey && item?.liveServerId));
+	const hasLinks = $derived(
+		hasLibraryLink || primaryExternalUrl !== null || mirroredExternalLinks.length > 0
+	);
+	const hasDecisions = $derived(
+		Boolean(
+			item &&
+				(pendingApproval ||
+					item.availableDecisions.length > 0 ||
+					(item.sourceAccessMode === 'READ_ONLY' &&
+						(item.queueView === 'needs_approval' ||
+							item.queueView === 'in_progress' ||
+							item.queueView === 'failed')))
+		)
+	);
+	const hasActionsOrLinks = $derived(hasDecisions || hasLinks);
+	const downloadMetrics = $derived(item ? formatDownloadMetrics(item.download) : null);
 	const downloadPercent = $derived(
 		item?.download &&
 			typeof item.download.percent === 'number' &&
@@ -98,18 +152,24 @@
 		});
 	}
 
-	async function handleDecision(kind: RequestDecisionKind, reason?: string) {
+	async function handleDecision(
+		kind: RequestDecisionKind,
+		reason?: string
+	): Promise<RequestDecisionResult | void> {
 		if (!item) return;
-		const updated = await onDecision(item, kind, reason);
-		if (updated) {
+		const res = await onDecision(item, kind, reason);
+		if (res && res.ok && res.item) {
+			const updated = res.item;
 			detailQuery.setData((prev) => (prev ? { ...prev, item: updated } : prev));
 		}
+		return res;
 	}
 </script>
 
 <Sheet
 	{open}
 	ignoreOutsideAndEscape={nestedPopoverOpen}
+	{onCloseAutoFocus}
 	onOpenChange={(next) => {
 		if (!next) onClose();
 	}}
@@ -154,7 +214,7 @@
 					<ProxiedImage
 						src={item.thumbUrl}
 						serverId={item.liveServerId}
-						alt={item.title}
+						alt=""
 						fallbackLabel={item.title}
 						variant="poster"
 						width={64}
@@ -232,56 +292,70 @@
 							<dt class="text-fg-muted">Seasons</dt>
 							<dd class="font-mono text-fg-primary tabular-nums">{seasonSummary}</dd>
 						{/if}
+
+						{#if item.mirroredSources.length > 0}
+							<dt class="text-fg-muted">Also in</dt>
+							<dd class="text-fg-primary">
+								{item.mirroredSources.map((m) => m.displayName).join(', ')}
+							</dd>
+						{/if}
 					</dl>
 				</div>
 			</div>
 
 			<!-- Actions & Links -->
-			<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated/50 p-3.5">
-				<RequestActionControls
-					{item}
-					{busy}
-					onDecision={handleDecision}
-					onPopoverOpenChange={(isOpen) => (nestedPopoverOpen = isOpen)}
-				/>
-
-				<div class="flex flex-wrap items-center gap-2">
-					{#if item.liveRatingKey && item.liveServerId}
-						<Button variant="secondary" size="sm" onclick={openInLibrary}>
-							<Library class="h-3.5 w-3.5" aria-hidden="true" />
-							View in Library
-						</Button>
+			{#if hasActionsOrLinks}
+				<div class="flex flex-col gap-2.5 rounded-2xl border border-border bg-elevated/50 p-3">
+					{#if hasDecisions}
+						<RequestActionControls
+							{item}
+							{sourceSupportsDecisions}
+							{busyAction}
+							{pendingApproval}
+							popoverAlign="start"
+							onDecision={handleDecision}
+							onUndoApproval={() => onUndoApproval?.(item.id)}
+							onPopoverOpenChange={(isOpen) => (nestedPopoverOpen = isOpen)}
+						/>
 					{/if}
 
-					{#if primaryExternalUrl}
-						<a
-							href={primaryExternalUrl}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
-						>
-							<span>{formatSourceActionLabel(item.sourceType, item.sourceDisplayName)}</span>
-							<ExternalLink class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-						</a>
-					{/if}
+					{#if hasLinks}
+						<div class={cn('flex flex-wrap items-center gap-2', hasDecisions && 'border-t border-border/70 pt-2.5')}>
+							{#if hasLibraryLink}
+								<Button variant="outline" size="sm" class="min-h-11 bg-surface sm:min-h-8" onclick={openInLibrary}>
+									<Library class="h-3.5 w-3.5" aria-hidden="true" />
+									View in Library
+								</Button>
+							{/if}
 
-					{#each item.mirroredSources as mirrored (`${mirrored.sourceType}:${mirrored.sourceInstanceId}:${mirrored.externalRequestId}`)}
-						{@const mirroredUrl = safeRequestExternalUrl(mirrored.externalUrl)}
-						{#if mirroredUrl}
-							<a
-								href={mirroredUrl}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
-							>
-								<Link2 class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span>{formatSourceActionLabel(mirrored.sourceType, mirrored.displayName)}</span>
-								<ExternalLink class="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
-							</a>
-						{/if}
-					{/each}
+							{#if primaryExternalUrl}
+								<a
+									href={primaryExternalUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 bg-surface sm:min-h-8')}
+								>
+									<span>{formatSourceActionLabel(item.sourceType, item.sourceDisplayName)}</span>
+									<ExternalLink class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+								</a>
+							{/if}
+
+							{#each mirroredExternalLinks as { mirrored, url } (`${mirrored.sourceType}:${mirrored.sourceInstanceId}:${mirrored.externalRequestId}`)}
+								<a
+									href={url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 bg-surface text-fg-secondary sm:min-h-8')}
+								>
+									<Link2 class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+									<span>{formatSourceActionLabel(mirrored.sourceType, mirrored.displayName)}</span>
+									<ExternalLink class="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+								</a>
+							{/each}
+						</div>
+					{/if}
 				</div>
-			</div>
+			{/if}
 
 			{#if item.outcomeReason}
 				<div class="rounded-xl border border-border bg-elevated/40 px-3.5 py-3 text-xs">
@@ -294,10 +368,10 @@
 				<section aria-label="Download progress" class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-3.5">
 					<div class="flex items-center justify-between gap-2">
 						<h3 class="font-heading text-xs font-semibold text-fg-primary">Download Progress</h3>
-						<Tag tone="accent" mono>{formatDownloadPhaseLabel(item.download.phase)}</Tag>
+						<Tag tone="accent">{formatDownloadPhaseLabel(item.download.phase)}</Tag>
 					</div>
-					{#if downloadSummary}
-						<p class="font-mono text-xs text-fg-secondary tabular-nums">{downloadSummary}</p>
+					{#if downloadMetrics}
+						<p class="font-mono text-xs text-fg-secondary tabular-nums">{downloadMetrics}</p>
 					{/if}
 					{#if downloadPercent !== null}
 						<div aria-hidden="true" class="h-2 w-full overflow-hidden rounded-full bg-subtle">
@@ -326,6 +400,7 @@
 					<h3 class="font-heading text-xs font-semibold text-fg-primary">Fulfillment Targets</h3>
 					<ul class="flex flex-col gap-2">
 						{#each item.targets as target (target.id)}
+							{@const targetStatus = formatTargetStatus(target.status)}
 							<li class="flex flex-col gap-1.5 rounded-xl border border-border bg-elevated/40 p-3 text-xs">
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex flex-wrap items-center gap-1.5">
@@ -339,9 +414,9 @@
 											<Tag tone="primary">Anime</Tag>
 										{/if}
 									</div>
-									<Tag tone={target.status === 'failed' ? 'danger' : target.status === 'available' ? 'success' : 'neutral'}>
-										{target.status}
-									</Tag>
+									<StatusBadge tone={targetStatus.tone}>
+										{targetStatus.label}
+									</StatusBadge>
 								</div>
 								{#if target.lastError}
 									<p class="text-xs text-danger">{target.lastError}</p>
@@ -381,6 +456,7 @@
 					{:else}
 						<ol class="flex flex-col gap-2 border-l border-border pl-3.5">
 							{#each detailQuery.data.events as ev (ev.id)}
+								{@const actorLabel = formatTimelineActor(ev.actorUsername, ev.type, item.requesterDisplayName)}
 								<li class="relative flex flex-col gap-0.5 text-xs">
 									<span
 										aria-hidden="true"
@@ -389,8 +465,8 @@
 									<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
 										<span class="font-heading font-semibold text-fg-primary">
 											{formatEventTypeLabel(ev.type)}
-											{#if ev.actorUsername}
-												<span class="font-normal text-fg-secondary"> by {ev.actorUsername}</span>
+											{#if actorLabel}
+												<span class="font-normal text-fg-secondary"> by {actorLabel}</span>
 											{/if}
 										</span>
 										<Timestamp at={ev.createdAtMs} class="text-fg-muted" />

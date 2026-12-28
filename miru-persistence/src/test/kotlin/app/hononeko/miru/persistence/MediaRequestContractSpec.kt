@@ -160,6 +160,9 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
             repo.pruneNotInForSource("silo", serverId, emptySet()).shouldBeRight() shouldBe 1
             repo.findById("mr-uuid-1").shouldBeRight().shouldBeNull()
             repo.findById("mr-seerr-42").shouldBeRight().shouldNotBeNull()
+            repo.deleteById("mr-seerr-42").shouldBeRight() shouldBe true
+            repo.deleteById("mr-seerr-42").shouldBeRight() shouldBe false
+            repo.findById("mr-seerr-42").shouldBeRight().shouldBeNull()
 
             // Cleanup
             repo.deleteBySourceType("seerr").shouldBeRight()

@@ -200,34 +200,6 @@ private val SILO_REQUEST_PAGE_2 =
     }
     """.trimIndent()
 
-private fun siloDecisionResponse(
-    status: String,
-    outcome: String,
-    state: String,
-    reason: String? = null,
-): String =
-    """
-    {
-      "id": "req-101",
-      "provider": "tmdb",
-      "media_type": "movie",
-      "tmdb_id": 693134,
-      "title": "Dune: Part Two",
-      "year": 2024,
-      "status": "$status",
-      "outcome": "$outcome",
-      ${if (reason != null) """"outcome_reason": "$reason",""" else ""}
-      "state": "$state",
-      "seasons": [],
-      "season_progress": [],
-      "source": "direct",
-      "is_anime": false,
-      "targets": [],
-      "created_at": "2026-12-20T10:00:00.000Z",
-      "updated_at": "2026-12-20T10:10:00.000Z"
-    }
-    """.trimIndent()
-
 private val SILO_ISSUES_PAGE_1 =
     """
     {
@@ -445,8 +417,6 @@ private object SiloRequestContractHarness : CanonicalRequestProviderContractSpec
                 when {
                     path == "/api/v2/admin/requests/counts" ->
                         respondJson("""{"requests_enabled":true,"needs_approval":1,"in_progress":1,"failed":0,"done":1}""")
-                    path == "/api/v2/admin/request-settings" ->
-                        respondJson("""{"requests_enabled":true}""")
                     path == "/api/v2/admin/requests" && req.url.parameters["cursor"] == null ->
                         respondJson(SILO_REQUEST_PAGE_1)
                     path == "/api/v2/admin/requests" && req.url.parameters["cursor"] == "cur-page-2" ->
@@ -466,14 +436,6 @@ private object SiloRequestContractHarness : CanonicalRequestProviderContractSpec
                             }
                             """.trimIndent(),
                         )
-                    path == "/api/v2/admin/requests/req-101/approve" ->
-                        respondJson(siloDecisionResponse("approved", "active", "approved"))
-                    path == "/api/v2/admin/requests/req-101/decline" ->
-                        respondJson(siloDecisionResponse("pending", "declined", "declined", "Duplicate"))
-                    path == "/api/v2/admin/requests/req-101/retry" ->
-                        respondJson(siloDecisionResponse("queued", "active", "processing"))
-                    path == "/api/v2/admin/requests/req-101/cancel" ->
-                        respondJson(siloDecisionResponse("pending", "cancelled", "cancelled", "Withdrawn"))
                     else -> respond("", HttpStatusCode.NotFound)
                 }
             }
@@ -608,16 +570,16 @@ class SiloCanonicalProvidersContractTest :
             severance.externalIds.contentId shouldBe "series:95396"
         }
 
-        test("Silo requests fetchStatus classifies admin:monitor:read (403) as READ_ONLY, disabled as DISABLED, and propagates 503") {
-            val readOnly =
+        test("Silo requests fetchStatus returns READ_ONLY in one call, DISABLED when off, and propagates 503") {
+            val (readOnlyAdapter, readOnlyRecorded) =
                 buildSiloAdapter { req ->
                     when (req.url.encodedPath) {
                         "/api/v2/admin/requests/counts" ->
                             respondJson("""{"requests_enabled":true,"needs_approval":2,"in_progress":1,"failed":1,"done":5}""")
-                        "/api/v2/admin/request-settings" -> respond("", HttpStatusCode.Forbidden)
-                        else -> respond("", HttpStatusCode.NotFound)
+                        else -> respond("", HttpStatusCode.InternalServerError)
                     }
-                }.first.bindMediaRequests(siloSource())
+                }
+            val readOnly = readOnlyAdapter.bindMediaRequests(siloSource())
 
             val roStatus = readOnly.fetchStatus().shouldBeRight()
             roStatus.enabled shouldBe true
@@ -625,6 +587,7 @@ class SiloCanonicalProvidersContractTest :
             roStatus.effectiveDecisions shouldBe emptySet()
             roStatus.needsApproval shouldBe 2
             roStatus.total shouldBe 9
+            readOnlyRecorded() shouldHaveSize 1
 
             val (disabledAdapter, disabledRecorded) =
                 buildSiloAdapter { req ->
@@ -642,17 +605,15 @@ class SiloCanonicalProvidersContractTest :
             disabledStatus.effectiveDecisions shouldBe emptySet()
             disabledRecorded() shouldHaveSize 1
 
-            val probeError =
+            val countsError =
                 buildSiloAdapter { req ->
                     when (req.url.encodedPath) {
-                        "/api/v2/admin/requests/counts" ->
-                            respondJson("""{"requests_enabled":true,"needs_approval":0,"in_progress":0,"failed":0,"done":0}""")
-                        "/api/v2/admin/request-settings" -> respond("", HttpStatusCode.ServiceUnavailable)
+                        "/api/v2/admin/requests/counts" -> respond("", HttpStatusCode.ServiceUnavailable)
                         else -> respond("", HttpStatusCode.NotFound)
                     }
                 }.first.bindMediaRequests(siloSource())
 
-            probeError.fetchStatus().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
+            countsError.fetchStatus().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
                 UpstreamFailureReason.SERVER_ERROR
         }
 

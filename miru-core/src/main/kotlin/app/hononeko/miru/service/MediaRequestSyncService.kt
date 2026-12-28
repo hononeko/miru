@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import arrow.core.Either
@@ -28,6 +29,7 @@ import java.util.UUID
 private const val DEFAULT_MEDIA_REQUEST_SYNC_MAX_PAGES = 200
 private const val MEDIA_REQUEST_COMPACT_UUID_LENGTH = 32
 private const val MAX_REDACT_ERROR_LEN = 240
+private const val MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC = 25
 
 /**
  * Per-source outcome of one [MediaRequestSyncService] run.
@@ -209,10 +211,31 @@ class MediaRequestSyncService(
             val mediaEntityLookup = buildMediaEntityLookup(canonicalRequests).bind()
             val matchedEntityIds = canonicalRequests.mapNotNullTo(LinkedHashSet()) { mediaEntityLookup.resolve(it) }
             val entityMetadata = mediaRequestRepository.resolveMediaMetadataForEntities(matchedEntityIds).bind()
+            val allCachedRecords = mediaRequestRepository.findAll().bind()
+            val normalizedSourceType = source.providerType.trim().lowercase(Locale.ROOT)
+            val existingByExternalId =
+                allCachedRecords
+                    .asSequence()
+                    .filter {
+                        it.sourceType.equals(normalizedSourceType, ignoreCase = true) &&
+                            it.sourceInstanceId == source.instanceId
+                    }.associateBy { it.externalRequestId }
+            val crossSourceTitles = buildCrossSourceTitleIndex(allCachedRecords)
+            val fallbackTitles =
+                resolveMissingProviderTitles(
+                    provider = provider,
+                    requests = canonicalRequests,
+                    mediaEntityLookup = mediaEntityLookup,
+                    entityMetadata = entityMetadata,
+                    existingByExternalId = existingByExternalId,
+                    crossSourceTitles = crossSourceTitles,
+                )
             val syncedAtMs = clock()
 
             val records =
                 canonicalRequests.map { req ->
+                    val tmdbKey = req.externalIds.tmdbId?.let { req.mediaType to it }
+                    val fallbackTitleInfo = tmdbKey?.let { crossSourceTitles[it] ?: fallbackTitles[it] }
                     toCacheRecord(
                         provider = provider,
                         req = req,
@@ -221,6 +244,8 @@ class MediaRequestSyncService(
                         actorLookup = actorLookup,
                         syncedAtMs = syncedAtMs,
                         idGenerator = idGenerator,
+                        existingRecord = existingByExternalId[req.externalId],
+                        fallbackTitleInfo = fallbackTitleInfo,
                     )
                 }
 
@@ -448,6 +473,52 @@ class MediaRequestSyncService(
             CanonicalMediaEntityLookup(guidsByType = guidsByType, keysByType = keysByType)
         }
 
+    private fun buildCrossSourceTitleIndex(
+        cachedRecords: List<MediaRequestCacheRecord>,
+    ): Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo> {
+        val index = HashMap<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>()
+        for (record in cachedRecords) {
+            val tmdbId = record.tmdbId ?: continue
+            val title = record.title?.trim()?.takeIf(String::isNotEmpty) ?: continue
+            val key = record.mediaType to tmdbId
+            val existing = index[key]
+            if (existing == null || (existing.year == null && record.year != null)) {
+                index[key] = CanonicalMediaTitleInfo(title = title, year = record.year)
+            }
+        }
+        return index
+    }
+
+    private suspend fun resolveMissingProviderTitles(
+        provider: CanonicalRequestProvider,
+        requests: List<CanonicalMediaRequest>,
+        mediaEntityLookup: CanonicalMediaEntityLookup,
+        entityMetadata: Map<Long, MediaRequestEntityMetadata>,
+        existingByExternalId: Map<String, MediaRequestCacheRecord>,
+        crossSourceTitles: Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>,
+    ): Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo> {
+        val missingKeys = LinkedHashSet<Pair<CanonicalRequestMediaType, Long>>()
+        for (req in requests) {
+            if (!req.title.isNullOrBlank()) continue
+            val entityId = mediaEntityLookup.resolve(req)
+            if (!entityId?.let { entityMetadata[it]?.title }.isNullOrBlank()) continue
+            if (!existingByExternalId[req.externalId]?.title.isNullOrBlank()) continue
+            val tmdbId = req.externalIds.tmdbId ?: continue
+            val key = req.mediaType to tmdbId
+            if (key in crossSourceTitles) continue
+            missingKeys += key
+            if (missingKeys.size >= MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC) break
+        }
+        if (missingKeys.isEmpty()) return emptyMap()
+        val resolved = HashMap<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>(missingKeys.size)
+        for ((mediaType, tmdbId) in missingKeys) {
+            val info = provider.fetchMediaTitleInfo(mediaType, tmdbId).getOrNull() ?: continue
+            val cleanTitle = info.title.trim().takeIf(String::isNotEmpty) ?: continue
+            resolved[mediaType to tmdbId] = CanonicalMediaTitleInfo(title = cleanTitle, year = info.year)
+        }
+        return resolved
+    }
+
     private suspend fun buildActorLookup(): Either<MiruError, CanonicalActorIdentityLookup> =
         either {
             val users = userRepository.findAll().bind()
@@ -470,6 +541,7 @@ internal fun toCacheRecord(
     syncedAtMs: Long,
     idGenerator: () -> String,
     existingRecord: MediaRequestCacheRecord? = null,
+    fallbackTitleInfo: CanonicalMediaTitleInfo? = null,
 ): MediaRequestCacheRecord {
     val source = provider.source
     val meta = mediaEntityId?.let { entityMetadata[it] }
@@ -491,8 +563,8 @@ internal fun toCacheRecord(
         mediaStatus = req.mediaStatus,
         is4k = req.is4k,
         mediaType = req.mediaType,
-        title = req.title ?: meta?.title ?: existingRecord?.title,
-        year = req.year ?: meta?.year ?: existingRecord?.year,
+        title = req.title ?: meta?.title ?: existingRecord?.title ?: fallbackTitleInfo?.title,
+        year = req.year ?: meta?.year ?: existingRecord?.year ?: fallbackTitleInfo?.year,
         seasons = req.seasons,
         tmdbId = req.externalIds.tmdbId ?: existingRecord?.tmdbId,
         tvdbId = req.externalIds.tvdbId ?: existingRecord?.tvdbId,

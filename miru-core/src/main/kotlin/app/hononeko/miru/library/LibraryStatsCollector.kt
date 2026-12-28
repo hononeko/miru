@@ -12,7 +12,6 @@ import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -28,7 +27,6 @@ import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
-import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +83,7 @@ class LibraryStatsCollector(
     private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     maxPendingDirtySections: Int = DirtySectionTracker.DEFAULT_MAX_PENDING_SECTIONS,
+    private val maxNewlyAddedGroups: Int = BoundedNewlyAddedAggregator.DEFAULT_MAX_GROUPS,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     constructor(
@@ -109,6 +108,7 @@ class LibraryStatsCollector(
         excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
         featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
         maxPendingDirtySections: Int = DirtySectionTracker.DEFAULT_MAX_PENDING_SECTIONS,
+        maxNewlyAddedGroups: Int = BoundedNewlyAddedAggregator.DEFAULT_MAX_GROUPS,
     ) : this(
         adapter = adapter,
         serverIdProvider = serverIdProvider,
@@ -134,6 +134,7 @@ class LibraryStatsCollector(
         excludedSectionsProvider = excludedSectionsProvider,
         featurePolicy = featurePolicy,
         maxPendingDirtySections = maxPendingDirtySections,
+        maxNewlyAddedGroups = maxNewlyAddedGroups,
     )
     init {
         require(deepScanInterval.isPositive()) { "deepScanInterval must be positive" }
@@ -144,6 +145,7 @@ class LibraryStatsCollector(
         require(incrementalMaxPages > 0) { "incrementalMaxPages must be positive" }
         require(snapshotRetentionDays > 0) { "snapshotRetentionDays must be positive" }
         require(compactionInterval.isPositive()) { "compactionInterval must be positive" }
+        require(maxNewlyAddedGroups > 0) { "maxNewlyAddedGroups must be positive" }
     }
 
     private data class DeepSectionOutcome(
@@ -157,10 +159,10 @@ class LibraryStatsCollector(
     )
 
     private val logger = LoggerFactory.getLogger(LibraryStatsCollector::class.java)
-    private val catalogSyncMutex = Mutex()
     private val accessSyncMutex = Mutex()
     private val lifecycleLock = Any()
     private val dirtyTracker = DirtySectionTracker(maxPendingSections = maxPendingDirtySections)
+    private val catalogSync = CatalogSyncCoordinator(dirtyTracker)
     private val lastSyncGenerationMs = AtomicLong(0L)
     private var job: Job? = null
     private var lastCompactionAtMs: Long? = null
@@ -205,6 +207,9 @@ class LibraryStatsCollector(
             syncFastCounts(sectionKeyFilter = sectionKey, allowSkipDisabled = allowSkipDisabled)
         }
 
+    private fun deepSyncInProgressConflict(): MiruError.Conflict =
+        MiruError.Conflict("A deep library sync is already in progress for this server")
+
     suspend fun syncFastCounts(
         sectionKeyFilter: String? = null,
         allowSkipDisabled: Boolean = false,
@@ -212,7 +217,10 @@ class LibraryStatsCollector(
         var resolvedServerId: String? = null
         var shouldNotifySynced = false
         val outcome =
-            catalogSyncMutex.withLock {
+            catalogSync.withLock(
+                initialMode = ActiveCatalogSync.FAST,
+                onDeepActive = { Either.Left(deepSyncInProgressConflict()) },
+            ) {
                 withBackgroundWritePriority {
                     syncFastCountsLocked(
                         sectionKeyFilter = sectionKeyFilter,
@@ -238,7 +246,10 @@ class LibraryStatsCollector(
         var resolvedServerId: String? = null
         var shouldNotifySynced = false
         val outcome =
-            catalogSyncMutex.withLock {
+            catalogSync.withLock(
+                initialMode = ActiveCatalogSync.DEEP,
+                onDeepActive = { Either.Left(deepSyncInProgressConflict()) },
+            ) {
                 withBackgroundWritePriority {
                     syncDeepLocked(
                         sectionKeyFilter = sectionKeyFilter,
@@ -259,13 +270,17 @@ class LibraryStatsCollector(
 
     /**
      * Checks whether this server has cached media items with unsynced metadata (`metadata_synced_at_ms IS NULL`)
-     * and runs a deep sync scoped to only those sections. Returns `null` when all cached items are already enriched.
+     * and runs a deep sync scoped to only those sections. Returns `null` when all cached items are already enriched
+     * or when a deep sync is already active on this server.
      */
     suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> {
         var resolvedServerId: String? = null
         var shouldNotifySynced = false
         val outcome: Either<MiruError, LibrarySyncSummary?> =
-            catalogSyncMutex.withLock {
+            catalogSync.withLock(
+                initialMode = ActiveCatalogSync.FAST,
+                onDeepActive = { Either.Right(null) },
+            ) {
                 if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(null)
                 }
@@ -276,6 +291,7 @@ class LibraryStatsCollector(
                         if (pendingSections.isEmpty()) {
                             null
                         } else {
+                            catalogSync.promoteToDeep()
                             syncDeepLocked(
                                 sectionKeyFilter = null,
                                 sectionKeysFilter = pendingSections,
@@ -296,14 +312,20 @@ class LibraryStatsCollector(
     }
 
     suspend fun syncTimelineIncremental(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
-        catalogSyncMutex.withLock {
+        catalogSync.withLock(
+            initialMode = ActiveCatalogSync.FAST,
+            onDeepActive = {
+                catalogSync.deferTimelineDuringDeepSync(sectionKeyFilter)
+                Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
+            },
+        ) {
             withBackgroundWritePriority {
                 syncTimelineIncrementalLocked(sectionKeyFilter)
             }
         }
 
     suspend fun compactOldSnapshots(): Either<MiruError, Int> =
-        catalogSyncMutex.withLock {
+        catalogSync.withLock(initialMode = ActiveCatalogSync.FAST) {
             withBackgroundWritePriority {
                 compactOldSnapshotsLocked()
             }
@@ -321,7 +343,7 @@ class LibraryStatsCollector(
         var fastSyncedNonEmptyKeys = emptySet<String>()
         var shouldNotifyFastSynced = false
         val fastOutcome: Either<MiruError, LibrarySyncSummary> =
-            catalogSyncMutex.withLock {
+            catalogSync.withLock(initialMode = ActiveCatalogSync.FAST) {
                 if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
                 }
@@ -363,7 +385,7 @@ class LibraryStatsCollector(
     ): Either<MiruError, LibrarySyncSummary> {
         var shouldNotifyDeepSynced = false
         val deepOutcome: Either<MiruError, LibrarySyncSummary> =
-            catalogSyncMutex.withLock {
+            catalogSync.withLock(initialMode = ActiveCatalogSync.FAST) {
                 if (adapter.libraryCatalog == null) {
                     return@withLock Either.Right(fastSummary)
                 }
@@ -379,6 +401,7 @@ class LibraryStatsCollector(
                                         libraryCatalogRepository.lacksEpisodeIndices(serverId).bind()
                                 )
                         if (needsUpgradeBackfill) {
+                            catalogSync.promoteToDeep()
                             syncDeepLocked(
                                 sectionKeyFilter = null,
                                 deferSuccessNotification = { shouldNotifyDeepSynced = true },
@@ -395,6 +418,7 @@ class LibraryStatsCollector(
                                     unsnapshottedSections.size,
                                     kv("serverId", serverId),
                                 )
+                                catalogSync.promoteToDeep()
                                 syncDeepLocked(
                                     sectionKeyFilter = null,
                                     sectionKeysFilter = unsnapshottedSections,
@@ -786,7 +810,7 @@ class LibraryStatsCollector(
             val leafItemType = leafLibraryItemType(section.type)
             val lookbackThresholdMs = (existingSection.lastSyncedAtMs ?: 0L) - TIMELINE_LOOKBACK_OVERLAP_MS
             val seenKeys = linkedSetOf<String>()
-            val newlyAddedItems = mutableListOf<LibraryItemInfo>()
+            val newlyAdded = BoundedNewlyAddedAggregator(maxGroups = maxNewlyAddedGroups)
             var itemsSynced = 0
 
             var start = 0
@@ -823,7 +847,7 @@ class LibraryStatsCollector(
                     val existingKeys = libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
                     for ((item, cacheRecord) in uniquePageItems) {
                         if (item.ratingKey !in existingKeys) {
-                            newlyAddedItems += item
+                            newlyAdded.record(item)
                             allCachedAndOlderThanLookback = false
                         } else if (cacheRecord.addedAtMs >= lookbackThresholdMs) {
                             allCachedAndOlderThanLookback = false
@@ -890,7 +914,7 @@ class LibraryStatsCollector(
                     0
                 }
 
-            emitLibraryItemAddedEvents(serverId, section, newlyAddedItems, completedAtMs)
+            emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
 
             IncrementalSectionOutcome(
                 itemsSynced = itemsSynced,
@@ -956,7 +980,7 @@ class LibraryStatsCollector(
                     .findRecentlyAdded(serverId, section.sectionKey, limit = 1)
                     .getOrNull()
                     ?.isNotEmpty() == true
-            val newlyAddedItems = mutableListOf<LibraryItemInfo>()
+            val newlyAdded = BoundedNewlyAddedAggregator(maxGroups = maxNewlyAddedGroups)
 
             val syncGenerationMs = nextSyncGenerationMs()
             val seenRatingKeys = CompactRatingKeySet(initialCapacity = maxOf(64, counts.leafCount.coerceAtMost(4_096)))
@@ -999,7 +1023,7 @@ class LibraryStatsCollector(
                 val pageItems = ArrayList<MediaItemCacheRecord>(uniqueRawItems.size)
                 for (item in uniqueRawItems) {
                     if (trackNewlyAdded && item.ratingKey !in existingPageKeys) {
-                        newlyAddedItems += item
+                        newlyAdded.record(item)
                     }
                     totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
                     totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
@@ -1061,7 +1085,7 @@ class LibraryStatsCollector(
                     ),
             ).bind()
 
-            emitLibraryItemAddedEvents(serverId, section, newlyAddedItems, completedAtMs)
+            emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
 
             DeepSectionOutcome(
                 itemsSynced = itemsSynced,
@@ -1118,170 +1142,161 @@ class LibraryStatsCollector(
         sectionKeysFilter: Set<String>? = null,
         allowSkipDisabledSectionFilter: Boolean = false,
     ): Either<MiruError, List<LibrarySectionInfo>> =
-        either {
-            val normalizedFilter = sectionKeyFilter?.trim()?.takeIf { it.isNotEmpty() }
-            val excludedKeys = excludedSectionsProvider(serverId)
-            if (normalizedFilter != null && normalizedFilter in excludedKeys) {
-                raise(MiruError.Conflict("Library section '$normalizedFilter' is excluded from syncing"))
-            }
-            val allSections = catalog.fetchLibrarySections().bind()
-            val nonExcluded =
-                if (excludedKeys.isEmpty()) {
-                    allSections
-                } else {
-                    allSections.filterNot { it.sectionKey in excludedKeys }
-                }
-            when {
-                normalizedFilter != null -> {
-                    val matched = nonExcluded.filter { it.sectionKey == normalizedFilter }
-                    ensure(matched.isNotEmpty()) {
-                        MiruError.NotFound(resource = "Library section", id = normalizedFilter)
-                    }
-                    val enabled = matched.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
-                    if (enabled.isEmpty()) {
-                        if (allowSkipDisabledSectionFilter) {
-                            return@either emptyList()
-                        }
-                        raise(
-                            MiruError.Conflict(
-                                "Music is disabled (ENABLE_MUSIC=false); library section '$normalizedFilter' cannot be synced",
-                            ),
-                        )
-                    }
-                    enabled
-                }
-                sectionKeysFilter != null ->
-                    nonExcluded.filter { it.sectionKey in sectionKeysFilter && featurePolicy.isLibrarySectionEnabled(it.type) }
-                else -> nonExcluded.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
-            }
-        }
+        resolveTargetLibrarySections(
+            catalog = catalog,
+            serverId = serverId,
+            sectionKeyFilter = sectionKeyFilter,
+            sectionKeysFilter = sectionKeysFilter,
+            allowSkipDisabledSectionFilter = allowSkipDisabledSectionFilter,
+            excludedSectionsProvider = excludedSectionsProvider,
+            featurePolicy = featurePolicy,
+        )
 
     private suspend fun run() {
-        supervisorScope {
-            val dirtyEvents = Channel<Unit>(Channel.CONFLATED)
-            val timelineSignals = Channel<Unit>(Channel.CONFLATED)
-            val deepScanSignals = Channel<Unit>(Channel.CONFLATED)
-
-            launch(CoroutineName("library-timeline-events")) {
-                val events =
-                    (adapter as? DelegatingMediaServerAdapter)?.stableEvents()
-                        ?: adapter.realtimeEvents?.events()
-                        ?: emptyFlow()
-                events
-                    .filterIsInstance<MediaServerEvent.TimelineEvent>()
-                    .catch { e -> logger.warn("Timeline event stream failed: {}", e.message) }
-                    .collect { event ->
-                        val sectionId = event.sectionId?.trim()?.takeIf { it.isNotEmpty() }
-                        if (sectionId != null) {
-                            val serverId = serverIdProvider().getOrNull()
-                            if (serverId != null && sectionId in excludedSectionsProvider(serverId)) {
-                                return@collect
-                            }
-                        }
-                        dirtyTracker.record(sectionId)
-                        dirtyEvents.trySend(Unit)
-                    }
-            }
-
-            launch(CoroutineName("library-timeline-debounce")) {
-                debounceTimeline(dirtyEvents, timelineSignals)
-            }
-
-            if (enablePeriodicLoop) {
-                launch(CoroutineName("library-periodic-deep-scan")) {
-                    while (true) {
-                        delay(deepScanInterval)
-                        deepScanSignals.send(Unit)
-                    }
+        val dirtyEvents = Channel<Unit>(Channel.CONFLATED)
+        val timelineSignals = Channel<Unit>(Channel.CONFLATED)
+        val deepScanSignals = Channel<Unit>(Channel.CONFLATED)
+        catalogSync.timelineWakeupCallback = { timelineSignals.trySend(Unit) }
+        try {
+            supervisorScope {
+                launch(CoroutineName("library-timeline-events")) {
+                    collectTimelineEvents(dirtyEvents)
                 }
 
-                if (adapter.capabilities.supportsLibraryAccess) {
-                    // Runs independently of catalogSyncMutex so user-library access sync never
-                    // stalls behind long deep catalog scans.
-                    launch(CoroutineName("library-periodic-access-sync")) {
+                launch(CoroutineName("library-timeline-debounce")) {
+                    debounceTimeline(dirtyEvents, timelineSignals)
+                }
+
+                if (enablePeriodicLoop) {
+                    launch(CoroutineName("library-periodic-deep-scan")) {
                         while (true) {
-                            delay(accessSyncInterval)
-                            runSafeAccessSync("periodic library access sync") { syncLibraryAccess() }
+                            delay(deepScanInterval)
+                            deepScanSignals.send(Unit)
+                        }
+                    }
+
+                    if (adapter.capabilities.supportsLibraryAccess) {
+                        // Runs independently of catalog sync so user-library access sync never
+                        // stalls behind long deep catalog scans.
+                        launch(CoroutineName("library-periodic-access-sync")) {
+                            while (true) {
+                                delay(accessSyncInterval)
+                                runSafeAccessSync("periodic library access sync") { syncLibraryAccess() }
+                            }
                         }
                     }
                 }
+
+                launch(CoroutineName("library-sync-actor")) {
+                    runSyncActor(deepScanSignals = deepScanSignals, timelineSignals = timelineSignals)
+                }
             }
+        } finally {
+            catalogSync.timelineWakeupCallback = null
+        }
+    }
 
-            launch(CoroutineName("library-sync-actor")) {
-                var consecutiveTimelineFailures = 0
-                var timelineBackoffUntilMs = 0L
-                var retryWakeupJob: Job? = null
+    private suspend fun collectTimelineEvents(dirtyEvents: Channel<Unit>) {
+        val events =
+            (adapter as? DelegatingMediaServerAdapter)?.stableEvents()
+                ?: adapter.realtimeEvents?.events()
+                ?: emptyFlow()
+        events
+            .filterIsInstance<MediaServerEvent.TimelineEvent>()
+            .catch { e -> logger.warn("Timeline event stream failed: {}", e.message) }
+            .collect { event ->
+                val sectionId = event.sectionId?.trim()?.takeIf { it.isNotEmpty() }
+                if (sectionId != null) {
+                    val serverId = serverIdProvider().getOrNull()
+                    if (serverId != null && sectionId in excludedSectionsProvider(serverId)) {
+                        return@collect
+                    }
+                }
+                dirtyTracker.record(sectionId)
+                dirtyEvents.trySend(Unit)
+            }
+    }
 
-                fun scheduleBackoffRetry(delayMs: Long) {
-                    if (retryWakeupJob?.isActive == true) return
-                    retryWakeupJob =
-                        launch(CoroutineName("library-timeline-backoff-retry")) {
-                            delay(delayMs.coerceAtLeast(1L))
-                            if (dirtyTracker.hasPending()) {
-                                timelineSignals.trySend(Unit)
+    private suspend fun CoroutineScope.runSyncActor(
+        deepScanSignals: ReceiveChannel<Unit>,
+        timelineSignals: Channel<Unit>,
+    ) {
+        var consecutiveTimelineFailures = 0
+        var timelineBackoffUntilMs = 0L
+        var retryWakeupJob: Job? = null
+
+        fun scheduleBackoffRetry(delayMs: Long) {
+            if (retryWakeupJob?.isActive == true) return
+            retryWakeupJob =
+                launch(CoroutineName("library-timeline-backoff-retry")) {
+                    delay(delayMs.coerceAtLeast(1L))
+                    if (dirtyTracker.hasPending()) {
+                        timelineSignals.trySend(Unit)
+                    }
+                }
+        }
+
+        if (runSafeSync("initial sync") { syncInitial() }) {
+            consecutiveTimelineFailures = 0
+            timelineBackoffUntilMs = 0L
+        }
+        while (true) {
+            select {
+                deepScanSignals.onReceive {
+                    if (runSafeSync("periodic deep scan") { syncDeep(sectionKeyFilter = null) }) {
+                        consecutiveTimelineFailures = 0
+                        timelineBackoffUntilMs = 0L
+                        retryWakeupJob?.cancel()
+                        retryWakeupJob = null
+                    }
+                }
+                timelineSignals.onReceive {
+                    if (catalogSync.isDeepSyncActive()) {
+                        catalogSync.markDeferredTimelineAfterDeepSync()
+                        return@onReceive
+                    }
+                    val nowMs = clock()
+                    if (nowMs < timelineBackoffUntilMs) {
+                        val remainingMs = timelineBackoffUntilMs - nowMs
+                        logger.debug(
+                            "Deferring library timeline sync during failure backoff (remainingMs={})",
+                            remainingMs,
+                        )
+                        scheduleBackoffRetry(remainingMs)
+                    } else {
+                        val batch = dirtyTracker.drain()
+                        if (batch.isEmpty) return@onReceive
+                        val failedSections = linkedSetOf<String>()
+                        var failedAll = false
+                        if (batch.allSections) {
+                            if (
+                                !runSafeSync("timeline incremental sync (all sections)") {
+                                    syncTimelineIncremental(sectionKeyFilter = null)
+                                }
+                            ) {
+                                failedAll = true
+                            }
+                        } else {
+                            for (sectionKey in batch.sectionKeys) {
+                                val ok =
+                                    runSafeSync("timeline incremental sync ($sectionKey)") {
+                                        syncTimelineIncremental(sectionKeyFilter = sectionKey)
+                                    }
+                                if (!ok) {
+                                    failedSections += sectionKey
+                                }
                             }
                         }
-                }
-
-                if (runSafeSync("initial sync") { syncInitial() }) {
-                    consecutiveTimelineFailures = 0
-                    timelineBackoffUntilMs = 0L
-                }
-                while (true) {
-                    select {
-                        deepScanSignals.onReceive {
-                            if (runSafeSync("periodic deep scan") { syncDeep(sectionKeyFilter = null) }) {
-                                consecutiveTimelineFailures = 0
-                                timelineBackoffUntilMs = 0L
-                                retryWakeupJob?.cancel()
-                                retryWakeupJob = null
-                            }
-                        }
-                        timelineSignals.onReceive {
-                            val nowMs = clock()
-                            if (nowMs < timelineBackoffUntilMs) {
-                                val remainingMs = timelineBackoffUntilMs - nowMs
-                                logger.debug(
-                                    "Deferring library timeline sync during failure backoff (remainingMs={})",
-                                    remainingMs,
-                                )
-                                scheduleBackoffRetry(remainingMs)
-                            } else {
-                                val batch = dirtyTracker.drain()
-                                if (batch.isEmpty) return@onReceive
-                                val failedSections = linkedSetOf<String>()
-                                var failedAll = false
-                                if (batch.allSections) {
-                                    if (
-                                        !runSafeSync("timeline incremental sync (all sections)") {
-                                            syncTimelineIncremental(sectionKeyFilter = null)
-                                        }
-                                    ) {
-                                        failedAll = true
-                                    }
-                                } else {
-                                    for (sectionKey in batch.sectionKeys) {
-                                        val ok =
-                                            runSafeSync("timeline incremental sync ($sectionKey)") {
-                                                syncTimelineIncremental(sectionKeyFilter = sectionKey)
-                                            }
-                                        if (!ok) {
-                                            failedSections += sectionKey
-                                        }
-                                    }
-                                }
-                                if (!failedAll && failedSections.isEmpty()) {
-                                    consecutiveTimelineFailures = 0
-                                    timelineBackoffUntilMs = 0L
-                                } else {
-                                    // Preserve failed sections across backoff so they are never silently dropped.
-                                    dirtyTracker.requeue(allSections = failedAll, sectionKeys = failedSections)
-                                    consecutiveTimelineFailures++
-                                    val backoffMs = computeTimelineBackoffMs(consecutiveTimelineFailures)
-                                    timelineBackoffUntilMs = clock() + backoffMs
-                                    scheduleBackoffRetry(backoffMs)
-                                }
-                            }
+                        if (!failedAll && failedSections.isEmpty()) {
+                            consecutiveTimelineFailures = 0
+                            timelineBackoffUntilMs = 0L
+                        } else {
+                            // Preserve failed sections across backoff so they are never silently dropped.
+                            dirtyTracker.requeue(allSections = failedAll, sectionKeys = failedSections)
+                            consecutiveTimelineFailures++
+                            val backoffMs = computeTimelineBackoffMs(consecutiveTimelineFailures)
+                            timelineBackoffUntilMs = clock() + backoffMs
+                            scheduleBackoffRetry(backoffMs)
                         }
                     }
                 }
@@ -1304,10 +1319,8 @@ class LibraryStatsCollector(
         }
     }
 
-    private fun computeTimelineBackoffMs(consecutiveFailures: Int): Long {
-        val shift = minOf((consecutiveFailures - 1).coerceAtLeast(0), MAX_TIMELINE_BACKOFF_SHIFT)
-        return minOf(MAX_TIMELINE_FAILURE_BACKOFF_MS, BASE_TIMELINE_FAILURE_BACKOFF_MS shl shift)
-    }
+    private fun computeTimelineBackoffMs(consecutiveFailures: Int): Long =
+        computeTimelineFailureBackoffMs(consecutiveFailures)
 
     private suspend fun runSafeSync(
         label: String,
@@ -1405,28 +1418,27 @@ class LibraryStatsCollector(
         )
     }
 
-    private fun isNotConfiguredError(error: MiruError): Boolean =
-        error is MiruError.UpstreamUnavailable && error.reason == UpstreamFailureReason.NOT_CONFIGURED
+    private fun isNotConfiguredError(error: MiruError): Boolean = isNotConfiguredSyncError(error)
 
     private fun emitLibraryItemAddedEvents(
         serverId: String,
         section: LibrarySectionInfo,
-        newlyAdded: List<LibraryItemInfo>,
+        newlyAdded: BoundedNewlyAddedAggregator,
         timestampMs: Long,
     ) {
-        buildLibraryItemAddedEvents(serverId, section, newlyAdded, timestampMs).forEach(webhookEmitter::emit)
+        if (newlyAdded.omittedItemCount > 0) {
+            logger.debug(
+                "Capped newly-added webhook aggregation {} {} {}",
+                kv("sectionKey", section.sectionKey),
+                kv("maxGroups", newlyAdded.maxGroups),
+                kv("omittedItems", newlyAdded.omittedItemCount),
+            )
+        }
+        newlyAdded.buildEvents(serverId, section, timestampMs).forEach(webhookEmitter::emit)
     }
 
     private fun emptySyncSummary(mode: LibrarySyncMode): LibrarySyncSummary =
-        LibrarySyncSummary(
-            mode = mode,
-            syncedSections = 0,
-            failedSections = 0,
-            totalItemsSynced = 0,
-            snapshotsCreated = 0,
-            prunedItems = 0,
-            syncedAtMs = clock(),
-        )
+        emptyLibrarySyncSummary(mode = mode, syncedAtMs = clock())
 
     companion object {
         val DEFAULT_DEEP_SCAN_INTERVAL: Duration = 6.hours
@@ -1442,8 +1454,5 @@ class LibraryStatsCollector(
         private const val MILLIS_PER_DAY = 86_400_000L
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
-        private const val BASE_TIMELINE_FAILURE_BACKOFF_MS = 30_000L
-        private const val MAX_TIMELINE_FAILURE_BACKOFF_MS = 300_000L
-        private const val MAX_TIMELINE_BACKOFF_SHIFT = 4
     }
 }

@@ -147,6 +147,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V83 hot and partial indexes eliminate sequential scans on SQLite query plans") {
+            val dir = Files.createTempDirectory("miru-sqlite-hot-plans-")
+            try {
+                assertHotIndexQueryPlans(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("V41 backfills deterministic unique slugs for existing media servers") {
             val dir = Files.createTempDirectory("miru-sqlite-server-slug-")
             try {

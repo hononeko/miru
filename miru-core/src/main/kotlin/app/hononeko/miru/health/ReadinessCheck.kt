@@ -9,6 +9,8 @@ import kotlinx.serialization.Serializable
 
 fun interface ReadinessCheck {
     suspend fun check(): Either<MiruError, Unit>
+
+    fun healthyDetail(): String? = null
 }
 
 data class NamedReadinessCheck(
@@ -58,12 +60,12 @@ class ReadinessService(
                                         },
                                         ifRight = { it },
                                     )
-                            named.name to outcome
+                            Triple(named.name, named.check, outcome)
                         }
                     }.awaitAll()
 
             val checkStatuses =
-                results.associate { (name, outcome) ->
+                results.associate { (name, check, outcome) ->
                     name to
                         outcome.fold(
                             ifLeft = { error ->
@@ -73,12 +75,15 @@ class ReadinessService(
                                 )
                             },
                             ifRight = {
-                                DependencyCheckStatus(status = "healthy")
+                                DependencyCheckStatus(
+                                    status = "healthy",
+                                    detail = check.healthyDetail(),
+                                )
                             },
                         )
                 }
 
-            val allReady = results.all { (_, outcome) -> outcome.isRight() }
+            val allReady = results.all { (_, _, outcome) -> outcome.isRight() }
             allReady to
                 ReadinessResponse(
                     status = if (allReady) "ready" else "not_ready",

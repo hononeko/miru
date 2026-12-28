@@ -31,6 +31,7 @@ class DatabaseHandle(
     val writeGate: SqliteWritePriorityGate? = if (dialect == DatabaseDialect.SQLITE) SqliteWritePriorityGate() else null,
     val slowQueryThresholdMs: Long = DatabaseConfig.DEFAULT_SLOW_QUERY_MS,
     telemetryListener: DatabaseTelemetryListener? = null,
+    val historySearchTrgmStatus: HistorySearchTrgmStatus? = null,
 ) : AutoCloseable {
     val telemetry: DatabaseTelemetry =
         DatabaseTelemetry(
@@ -222,6 +223,7 @@ object DatabaseFactory {
             val database = Database.connect(datasource = dataSource)
             val resolvedReadDataSource: HikariDataSource
             val resolvedReadDatabase: Database
+            var historySearchTrgmStatus: HistorySearchTrgmStatus? = null
             when (config) {
                 is DatabaseConfig.Sqlite -> {
                     if (!isInMemorySqlite(config.path)) {
@@ -241,6 +243,7 @@ object DatabaseFactory {
                         enabled = config.brinIndexEnabled,
                         statementTimeoutMs = config.statementTimeoutMs,
                     )
+                    historySearchTrgmStatus = PostgresStorageTuning.checkHistorySearchTrgmIndex(dataSource = dataSource)
                     val reader = HikariDataSource(buildPostgresReadHikariConfig(config))
                     readDataSource = reader
                     resolvedReadDataSource = reader
@@ -266,6 +269,7 @@ object DatabaseFactory {
                     readDatabase = resolvedReadDatabase,
                     slowQueryThresholdMs = config.slowQueryMs,
                     telemetryListener = telemetryListener,
+                    historySearchTrgmStatus = historySearchTrgmStatus,
                 ),
             )
         } catch (ex: Exception) {

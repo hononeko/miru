@@ -1,9 +1,19 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.domain.logging.kv
+import arrow.core.Either
+import arrow.core.getOrElse
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import javax.sql.DataSource
 import kotlin.math.abs
+
+enum class HistorySearchTrgmStatus {
+    INDEX_PRESENT,
+    EXTENSION_MISSING,
+    INDEX_MISSING,
+    CHECK_FAILED,
+}
 
 /**
  * Opt-in PostgreSQL physical storage tuning helpers (see `docs/architecture/adr-002-postgres-brin-and-partitioning.md`).
@@ -17,9 +27,20 @@ internal object PostgresStorageTuning {
     private val logger = LoggerFactory.getLogger(PostgresStorageTuning::class.java)
 
     internal const val BRIN_INDEX_NAME = "idx_playback_history_stopped_at_brin"
+    internal const val SEARCH_TRGM_INDEX_NAME = "idx_history_media_dim_search_trgm"
     internal const val MIN_RECOMMENDED_CORRELATION = 0.5
     // Distinct from LEADER_ELECTION_LOCK_KEY ("MIRULEAD"): ASCII "MIRUBRIN" = 0x4D4952554252494E
     internal const val BRIN_TUNING_LOCK_KEY = 0x4D4952554252494EL
+
+    private const val READ_HISTORY_SEARCH_TRGM_STATUS_SQL =
+        "SELECT " +
+            "EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'), " +
+            "EXISTS (" +
+            "SELECT 1 FROM pg_indexes " +
+            "WHERE schemaname = ANY (current_schemas(false)) " +
+            "AND tablename = 'history_media_dim' " +
+            "AND indexname = '$SEARCH_TRGM_INDEX_NAME'" +
+            ")"
 
     private const val CREATE_BRIN_INDEX_SQL =
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS $BRIN_INDEX_NAME " +
@@ -259,6 +280,84 @@ internal object PostgresStorageTuning {
                 }
             }
         }
+
+    fun checkHistorySearchTrgmIndex(dataSource: DataSource): HistorySearchTrgmStatus {
+        val status =
+            Either
+                .catch {
+                    dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            stmt.executeQuery(READ_HISTORY_SEARCH_TRGM_STATUS_SQL).use { rs ->
+                                if (!rs.next()) {
+                                    HistorySearchTrgmStatus.CHECK_FAILED
+                                } else {
+                                    val hasExtension = rs.getBoolean(1)
+                                    val hasIndex = rs.getBoolean(2)
+                                    when {
+                                        hasIndex -> HistorySearchTrgmStatus.INDEX_PRESENT
+                                        !hasExtension -> HistorySearchTrgmStatus.EXTENSION_MISSING
+                                        else -> HistorySearchTrgmStatus.INDEX_MISSING
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }.getOrElse { ex ->
+                    logger.warn(
+                        "Failed to inspect PostgreSQL pg_trgm history search index {} ({})",
+                        SEARCH_TRGM_INDEX_NAME,
+                        ex.message ?: ex.javaClass.simpleName,
+                        kv("pg_trgm_index", SEARCH_TRGM_INDEX_NAME),
+                        kv("pg_trgm_status", HistorySearchTrgmStatus.CHECK_FAILED.name.lowercase()),
+                    )
+                    return HistorySearchTrgmStatus.CHECK_FAILED
+                }
+
+        logHistorySearchTrgmStatus(status)
+        return status
+    }
+
+    private fun logHistorySearchTrgmStatus(status: HistorySearchTrgmStatus) {
+        when (status) {
+            HistorySearchTrgmStatus.INDEX_PRESENT ->
+                logger.info(
+                    "PostgreSQL trigram history search index {} is present",
+                    SEARCH_TRGM_INDEX_NAME,
+                    kv("pg_trgm_extension", true),
+                    kv("pg_trgm_index", SEARCH_TRGM_INDEX_NAME),
+                    kv("pg_trgm_index_present", true),
+                )
+            HistorySearchTrgmStatus.EXTENSION_MISSING ->
+                logger.warn(
+                    "PostgreSQL pg_trgm extension is missing; {} was not created and history substring search " +
+                        "will fall back to sequential ILIKE scans. Remediation: enable pg_trgm " +
+                        "('CREATE EXTENSION IF NOT EXISTS pg_trgm;') and create {} concurrently on " +
+                        "history_media_dim using gin_trgm_ops on LOWER(title), LOWER(parent_title), " +
+                        "and LOWER(grandparent_title).",
+                    SEARCH_TRGM_INDEX_NAME,
+                    SEARCH_TRGM_INDEX_NAME,
+                    kv("pg_trgm_extension", false),
+                    kv("pg_trgm_index", SEARCH_TRGM_INDEX_NAME),
+                    kv("pg_trgm_index_present", false),
+                    kv("pg_trgm_status", status.name.lowercase()),
+                )
+            HistorySearchTrgmStatus.INDEX_MISSING ->
+                logger.warn(
+                    "PostgreSQL pg_trgm extension is installed, but {} is missing on history_media_dim; " +
+                        "history substring search will fall back to sequential ILIKE scans. Remediation: " +
+                        "CREATE INDEX CONCURRENTLY IF NOT EXISTS {} ON history_media_dim USING gin " +
+                        "(LOWER(title) gin_trgm_ops, LOWER(parent_title) gin_trgm_ops, " +
+                        "LOWER(grandparent_title) gin_trgm_ops).",
+                    SEARCH_TRGM_INDEX_NAME,
+                    SEARCH_TRGM_INDEX_NAME,
+                    kv("pg_trgm_extension", true),
+                    kv("pg_trgm_index", SEARCH_TRGM_INDEX_NAME),
+                    kv("pg_trgm_index_present", false),
+                    kv("pg_trgm_status", status.name.lowercase()),
+                )
+            HistorySearchTrgmStatus.CHECK_FAILED -> Unit
+        }
+    }
 
     private fun logBrinStatus(correlation: Double?) {
         if (correlation != null && abs(correlation) < MIN_RECOMMENDED_CORRELATION) {

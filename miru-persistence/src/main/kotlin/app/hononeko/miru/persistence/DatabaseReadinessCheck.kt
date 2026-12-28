@@ -12,11 +12,26 @@ import javax.sql.DataSource
 class DatabaseReadinessCheck(
     private val dataSource: DataSource,
     private val readDataSource: DataSource = dataSource,
+    private val historySearchTrgmStatus: HistorySearchTrgmStatus? = null,
 ) : ReadinessCheck {
     constructor(handle: DatabaseHandle) : this(
         dataSource = handle.dataSource,
         readDataSource = handle.readDataSource,
+        historySearchTrgmStatus = handle.historySearchTrgmStatus,
     )
+
+    override fun healthyDetail(): String? =
+        when (historySearchTrgmStatus) {
+            HistorySearchTrgmStatus.EXTENSION_MISSING ->
+                "pg_trgm extension missing; history search is degraded (missing ${PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME})"
+            HistorySearchTrgmStatus.INDEX_MISSING ->
+                "pg_trgm index ${PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME} missing; history search is degraded"
+            HistorySearchTrgmStatus.CHECK_FAILED ->
+                "pg_trgm search index status check failed at startup"
+            HistorySearchTrgmStatus.INDEX_PRESENT,
+            null,
+            -> null
+        }
 
     override suspend fun check(): Either<MiruError, Unit> =
         withContext(Dispatchers.IO) {

@@ -41,4 +41,26 @@ class ReadinessServiceTest :
             response.checks["throwing"] shouldBe DependencyCheckStatus(status = "unhealthy", detail = "Internal dependency check failed")
             response.checks["db"] shouldBe DependencyCheckStatus(status = "unhealthy", detail = "Database check 'ping' failed")
         }
+
+        test("surfaces healthyDetail on healthy checks when provided and omits it by default") {
+            val checkWithDetail =
+                object : ReadinessCheck {
+                    override suspend fun check(): Either<MiruError, Unit> = Either.Right(Unit)
+
+                    override fun healthyDetail(): String = "degraded optional index"
+                }
+            val service =
+                ReadinessService(
+                    listOf(
+                        NamedReadinessCheck("plain") { Either.Right(Unit) },
+                        NamedReadinessCheck("database", checkWithDetail),
+                    ),
+                )
+
+            val (ready, response) = service.evaluate()
+            ready shouldBe true
+            response.status shouldBe "ready"
+            response.checks["plain"] shouldBe DependencyCheckStatus(status = "healthy", detail = null)
+            response.checks["database"] shouldBe DependencyCheckStatus(status = "healthy", detail = "degraded optional index")
+        }
     })

@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.http.historyStatsRoutes
 import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
+import app.hononeko.miru.artwork.runtime.ArtworkProxyRuntimeOptions
 import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.runtime.NativeImageTranscoder
 import app.hononeko.miru.artwork.runtime.TieredArtworkCache
@@ -286,6 +287,7 @@ private fun createSharedCoreResources(
             imageTranscoder = imageTranscoder,
             tieredCache = artworkCache,
             mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            runtimeOptions = ArtworkProxyRuntimeOptions.fromConfig(appConfig.artworkCache),
         )
     val artworkProxyHandle = cleanup.registerCloseable("artwork-proxy-service", artworkProxyService)
     val webhookBundle =

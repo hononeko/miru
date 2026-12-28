@@ -22,6 +22,7 @@ import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -1375,6 +1376,187 @@ class ArtworkRoutesTest :
                 }
             } finally {
                 diskDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("multi-server artwork route enforces per-server RBAC and duplicate ratingKey disambiguation on warm L1 hits") {
+            val srv1Jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x11)
+            val srv2Jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x22)
+            createArtworkHarness().use { harness ->
+                val (adminKey, _) = seedAuthAndUsers(harness)
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            name = "Second Plex",
+                            serverType = "plex",
+                            machineId = "mach-2",
+                            baseUrl = "http://plex-2.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "user-srv1-only",
+                            serverId = "srv-1",
+                            externalUserId = "ext-srv1",
+                            username = "srv1user",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "user-srv2-only",
+                            serverId = "srv-2",
+                            externalUserId = "ext-srv2",
+                            username = "srv2user",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-1", "1", "Movies 1", "movie", 1, updatedAtMs = 1_000L))
+                    .shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-2", "2", "Movies 2", "movie", 1, updatedAtMs = 1_000L))
+                    .shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-1",
+                        listOf(UserLibraryAccessRecord("srv-1", "ext-srv1", false, setOf("1"), 1_000L)),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-2",
+                        listOf(UserLibraryAccessRecord("srv-2", "ext-srv2", false, setOf("2"), 1_000L)),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "12345",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "Server 1 Movie",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-2",
+                                ratingKey = "12345",
+                                sectionKey = "2",
+                                mediaType = "movie",
+                                title = "Server 2 Movie",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val srv1User =
+                    harness.authService.createAccount("srv1only", TestCredentials.password(), role = MiruRole.USER).shouldBeRight()
+                harness.authService.setLinkedMediaUsers(srv1User.account.id, setOf("user-srv1-only")).shouldBeRight()
+                val srv1Key =
+                    harness.authService
+                        .createApiKey(accountId = srv1User.account.id, name = "srv1-key", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+
+                val srv2User =
+                    harness.authService.createAccount("srv2only", TestCredentials.password(), role = MiruRole.USER).shouldBeRight()
+                harness.authService.setLinkedMediaUsers(srv2User.account.id, setOf("user-srv2-only")).shouldBeRight()
+                val srv2Key =
+                    harness.authService
+                        .createApiKey(accountId = srv2User.account.id, name = "srv2-key", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+
+                val srv1Reqs = mutableListOf<String>()
+                val srv2Reqs = mutableListOf<String>()
+                val adapter1 =
+                    PlexMediaServerAdapter(
+                        config = PlexConfig(baseUrl = TEST_PLEX_URL, token = TEST_PLEX_TOKEN),
+                        httpClient =
+                            createPlexHttpClient(
+                                engine =
+                                    MockEngine { req ->
+                                        srv1Reqs += req.url.encodedPath
+                                        respond(srv1Jpeg, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                    },
+                            ),
+                    )
+                val adapter2 =
+                    PlexMediaServerAdapter(
+                        config = PlexConfig(baseUrl = "http://plex-2.local:32400", token = TEST_PLEX_TOKEN),
+                        httpClient =
+                            createPlexHttpClient(
+                                engine =
+                                    MockEngine { req ->
+                                        srv2Reqs += req.url.encodedPath
+                                        respond(srv2Jpeg, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                    },
+                            ),
+                    )
+                val resolver =
+                    ServerAdapterResolver.of(
+                        adapterForServer = { sid -> if (sid == "srv-2") adapter2 else adapter1 },
+                        activeServerAdapters = { listOf("srv-1" to adapter1, "srv-2" to adapter2) },
+                    )
+                val checker = MediaSectionAccessChecker(libraryRepository = harness.libraryRepo, adapterResolver = resolver)
+                val service =
+                    ArtworkProxyService(
+                        adapterResolver = resolver,
+                        userRepository = harness.userRepo,
+                        libraryRepository = harness.libraryRepo,
+                        sectionAccessChecker = checker,
+                        mediaServerRepository = harness.serverRepo,
+                    )
+                try {
+                    testApplication {
+                        application {
+                            miruModule(
+                                config = harness.appConfig,
+                                auth = AuthRouteDeps(authService = harness.authService),
+                                media = MediaRouteDeps(artworkProxyService = service),
+                            )
+                        }
+
+                        // Admin warms srv-2's "12345" in L1
+                        val adminWarm =
+                            client.get("/api/v1/media/12345/thumb?serverId=srv-2") {
+                                header("X-Api-Key", adminKey)
+                            }
+                        adminWarm.status shouldBe HttpStatusCode.OK
+                        adminWarm.bodyAsBytes() shouldBe srv2Jpeg
+                        srv2Reqs shouldHaveSize 1
+
+                        // srv-2 user omits serverId -> gets srv-2's warm L1 hit with zero extra upstream calls
+                        val srv2Hit =
+                            client.get("/api/v1/media/12345/thumb") {
+                                header("X-Api-Key", srv2Key)
+                            }
+                        srv2Hit.status shouldBe HttpStatusCode.OK
+                        srv2Hit.bodyAsBytes() shouldBe srv2Jpeg
+                        srv2Reqs shouldHaveSize 1
+                        srv1Reqs shouldHaveSize 0
+
+                        // srv-1 user omits serverId -> MUST NOT receive srv-2's cached artwork; fetches srv-1
+                        val srv1Resp =
+                            client.get("/api/v1/media/12345/thumb") {
+                                header("X-Api-Key", srv1Key)
+                            }
+                        srv1Resp.status shouldBe HttpStatusCode.OK
+                        srv1Resp.bodyAsBytes() shouldBe srv1Jpeg
+                        srv1Reqs shouldHaveSize 1
+                    }
+                } finally {
+                    service.close()
+                }
             }
         }
     })

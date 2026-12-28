@@ -1,12 +1,18 @@
 package app.hononeko.miru.artwork.runtime
 
+import app.hononeko.miru.artwork.ArtworkCacheStore
+import app.hononeko.miru.artwork.BoundedArtworkCache
+import app.hononeko.miru.artwork.CachedArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -23,11 +29,9 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.PriorityQueue
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
-import app.hononeko.miru.artwork.ArtworkCacheStore
-import app.hononeko.miru.artwork.BoundedArtworkCache
-import app.hononeko.miru.artwork.CachedArtwork
 
 private const val DEFAULT_DISK_MAX_BYTES = 128L * 1024 * 1024
 private const val DEFAULT_DISK_TTL_MS = 7L * 24 * 60 * 60 * 1000
@@ -42,6 +46,8 @@ private const val ERROR_LOG_THROTTLE_MS = 60_000L
 private const val INITIAL_INDEX_CAPACITY = 256
 private const val INDEX_LOAD_FACTOR = 0.75f
 private const val WALK_MAX_DEPTH = 2
+private const val EXPIRY_HEAP_COMPACT_FACTOR = 2
+private const val UNSIGNED_SHORT_MASK = 0xFFFF
 
 private val ENVELOPE_MAGIC = byteArrayOf('M'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 1)
 private val OWNER_DIR_PERMS = PosixFilePermissions.fromString("rwx------")
@@ -55,10 +61,12 @@ private val CREATE_NEW_WRITE_OPTIONS = setOf(StandardOpenOption.CREATE_NEW, Stan
  *
  * Stores compressed artwork blobs in 256-bucket SHA-256 sharded flat files (`<ab>/<sha256>.mac`)
  * with atomic `.tmp` -> rename writes, owner-only permissions, compact in-memory LRU metadata
- * indexing (~120 bytes per entry), asynchronous eviction unlinks, and fail-open I/O handling.
+ * indexing (~120 bytes per entry), O(1)-peek min-expiry heap expiration with bounded tombstone
+ * compaction, asynchronous startup hydration with direct on-disk fallback until hydrated,
+ * asynchronous eviction unlinks, and fail-open I/O handling.
  *
- * Construct via [open] so directory initialization, orphan cleanup, and startup indexing complete
- * safely before serving requests.
+ * Construct via [open] so root directory validation completes synchronously and background
+ * hydration starts cleanly on a lifecycle-managed scope.
  */
 class DiskArtworkCache private constructor(
     private val rootDir: Path,
@@ -69,53 +77,95 @@ class DiskArtworkCache private constructor(
     private val clock: () -> Long,
     private val onError: (() -> Unit)?,
 ) : ArtworkCacheStore {
+    private class ExpiryNode(
+        val hash: String,
+        val expiresAtMs: Long,
+        var active: Boolean = true,
+    ) : Comparable<ExpiryNode> {
+        override fun compareTo(other: ExpiryNode): Int = expiresAtMs.compareTo(other.expiresAtMs)
+    }
+
     private data class DiskEntryMeta(
         val path: Path,
         val sizeBytes: Long,
         val expiresAtMs: Long,
+        val expiryNode: ExpiryNode,
+    )
+
+    private data class DiscoveredFile(
+        val hash: String,
+        val path: Path,
+        val sizeBytes: Long,
+        val expiresAtMs: Long,
+        val lastModifiedMs: Long,
     )
 
     private val lock = Any()
     private val index = LinkedHashMap<String, DiskEntryMeta>(INITIAL_INDEX_CAPACITY, INDEX_LOAD_FACTOR, true)
+    private var expiryQueue = PriorityQueue<ExpiryNode>(INITIAL_INDEX_CAPACITY)
     private var currentBytes: Long = 0L
+    private var clearGeneration: Long = 0L
+    private val removedBeforeHydration = HashSet<String>()
     private val lastErrorLogMs = AtomicLong(0L)
-    private val cleanupScope = CoroutineScope(SupervisorJob() + ioDispatcher + CoroutineName("miru-artwork-disk-evict"))
+    private val backgroundScope =
+        CoroutineScope(SupervisorJob() + ioDispatcher + CoroutineName("miru-artwork-disk-cache"))
+
+    @Volatile
+    private var hydrated: Boolean = false
+
+    @Volatile
+    private var hydrationJob: Job? = null
+
+    internal val isHydrated: Boolean
+        get() = hydrated
+
+    internal suspend fun awaitHydration() {
+        hydrationJob?.join()
+    }
+
+    internal fun expiryQueueSize(): Int = synchronized(lock) { expiryQueue.size }
 
     override suspend fun get(key: String): CachedArtwork? {
         if (maxBytes <= 0L) return null
         val hash = BoundedArtworkCache.sha256Hex(key)
         val now = clock()
+        var fallbackProbe = false
+        var startGeneration = 0L
         val entryPath =
             synchronized(lock) {
-                val meta = index[hash] ?: return null
-                if (now >= meta.expiresAtMs) {
-                    index.remove(hash)
-                    currentBytes -= meta.sizeBytes
-                    scheduleDelete(listOf(meta.path))
+                val meta = index[hash]
+                if (meta != null) {
+                    if (now >= meta.expiresAtMs) {
+                        index.remove(hash)
+                        meta.expiryNode.active = false
+                        currentBytes -= meta.sizeBytes
+                        if (!hydrated) {
+                            removedBeforeHydration.add(hash)
+                        }
+                        compactExpiryQueueIfNeededLocked()
+                        scheduleDelete(listOf(meta.path))
+                        return null
+                    }
+                    meta.path
+                } else if (!hydrated) {
+                    fallbackProbe = true
+                    startGeneration = clearGeneration
+                    resolveFilePath(hash)
+                } else {
                     return null
                 }
-                meta.path
             }
 
         return withContext(ioDispatcher) {
-            try {
-                val raw = Files.readAllBytes(entryPath)
-                val decoded = decodeEnvelope(raw)
-                if (decoded == null || now >= decoded.expiresAtMs) {
-                    removeFromIndexAndDelete(hash, entryPath)
-                    if (decoded == null) {
-                        recordIoError("Corrupt artwork cache envelope removed", null)
-                    }
-                    null
-                } else {
-                    decoded
-                }
-            } catch (_: NoSuchFileException) {
-                removeFromIndexOnly(hash)
-                null
-            } catch (e: IOException) {
-                recordIoError("Failed reading artwork cache file", e)
-                null
+            if (fallbackProbe) {
+                probeUnindexedFileOnDisk(
+                    hash = hash,
+                    probePath = entryPath,
+                    now = now,
+                    startGeneration = startGeneration,
+                )
+            } else {
+                readIndexedFileOnDisk(hash = hash, entryPath = entryPath, now = now)
             }
         }
     }
@@ -146,20 +196,27 @@ class DiskArtworkCache private constructor(
 
         val evictedPaths =
             synchronized(lock) {
-                index.remove(hash)?.let { prev -> currentBytes -= prev.sizeBytes }
+                index.remove(hash)?.let { prev ->
+                    prev.expiryNode.active = false
+                    currentBytes -= prev.sizeBytes
+                }
+                if (!hydrated) {
+                    removedBeforeHydration.remove(hash)
+                }
                 val toDelete = mutableListOf<Path>()
                 evictExpiredLocked(now, toDelete)
-                val iterator = index.entries.iterator()
-                while (iterator.hasNext() && currentBytes + fileSize > maxBytes) {
-                    val eldest = iterator.next()
-                    iterator.remove()
-                    currentBytes -= eldest.value.sizeBytes
-                    if (eldest.value.path != targetPath) {
-                        toDelete.add(eldest.value.path)
-                    }
-                }
-                index[hash] = DiskEntryMeta(path = targetPath, sizeBytes = fileSize, expiresAtMs = diskEntry.expiresAtMs)
+                evictLruLocked(incomingBytes = fileSize, excludePath = targetPath, toDelete = toDelete)
+                val node = ExpiryNode(hash = hash, expiresAtMs = diskEntry.expiresAtMs)
+                index[hash] =
+                    DiskEntryMeta(
+                        path = targetPath,
+                        sizeBytes = fileSize,
+                        expiresAtMs = diskEntry.expiresAtMs,
+                        expiryNode = node,
+                    )
+                expiryQueue.add(node)
                 currentBytes += fileSize
+                compactExpiryQueueIfNeededLocked()
                 toDelete
             }
 
@@ -173,30 +230,279 @@ class DiskArtworkCache private constructor(
     override fun entryCount(): Int = synchronized(lock) { index.size }
 
     override suspend fun clear() {
+        val wasHydrated: Boolean
         val pathsToDelete =
             synchronized(lock) {
+                wasHydrated = hydrated
+                clearGeneration++
                 val paths = index.values.map { it.path }
                 index.clear()
+                expiryQueue.clear()
+                removedBeforeHydration.clear()
                 currentBytes = 0L
+                hydrated = true
                 paths
             }
+        hydrationJob?.cancel()
         withContext(ioDispatcher) {
             for (path in pathsToDelete) {
                 deleteQuietly(path)
+            }
+            if (!wasHydrated) {
+                deleteAllCacheFilesOnDisk()
             }
         }
     }
 
     override fun close() {
-        cleanupScope.cancel()
+        backgroundScope.cancel()
     }
 
-    private fun initializeFromDisk() {
-        createOwnerOnlyDirectories(rootDir)
+    private fun startAsyncHydration() {
+        val startGen = synchronized(lock) { clearGeneration }
+        hydrationJob =
+            backgroundScope.launch(CoroutineName("miru-artwork-disk-hydrate")) {
+                hydrateFromDisk(startGen)
+            }
+    }
 
-        val now = clock()
-        val discovered = mutableListOf<Triple<String, DiskEntryMeta, Long>>()
+    private suspend fun hydrateFromDisk(startGeneration: Long) {
+        val discovered = scanDiskFilesForHydration(clock())
+        currentCoroutineContext().ensureActive()
+        // Insert oldest first so LinkedHashMap access-order preserves approximate LRU across restarts.
+        discovered.sortBy { it.lastModifiedMs }
 
+        val excessPaths = mergeHydratedFiles(discovered = discovered, startGeneration = startGeneration)
+        for (path in excessPaths) {
+            currentCoroutineContext().ensureActive()
+            deleteQuietly(path)
+        }
+        logger.info(
+            "Artwork disk cache hydrated at {} ({} entries, {} bytes, cap={} bytes)",
+            rootDir,
+            entryCount(),
+            sizeBytes(),
+            maxBytes,
+        )
+    }
+
+    private suspend fun scanDiskFilesForHydration(now: Long): MutableList<DiscoveredFile> {
+        val discovered = mutableListOf<DiscoveredFile>()
+        try {
+            Files.walk(rootDir, WALK_MAX_DEPTH).use { stream ->
+                val iterator = stream.iterator()
+                while (iterator.hasNext()) {
+                    currentCoroutineContext().ensureActive()
+                    inspectStartupPath(path = iterator.next(), now = now)?.let { discovered += it }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            recordIoError("Startup scan of artwork disk cache failed", e)
+        } catch (e: UncheckedIOException) {
+            recordIoError("Startup scan of artwork disk cache failed", e.cause ?: e)
+        }
+        return discovered
+    }
+
+    private fun inspectStartupPath(
+        path: Path,
+        now: Long,
+    ): DiscoveredFile? {
+        if (path == rootDir) return null
+        val fileName = path.fileName?.toString() ?: return null
+        if (fileName.endsWith(TEMP_FILE_SUFFIX)) {
+            deleteQuietly(path)
+            return null
+        }
+        if (!fileName.endsWith(CACHE_FILE_EXTENSION)) return null
+        val attrs =
+            try {
+                Files.readAttributes(path, BasicFileAttributes::class.java)
+            } catch (_: IOException) {
+                return null
+            }
+        if (!attrs.isRegularFile) return null
+
+        val expiresAtMs = readHeaderExpiryMs(path)
+        val sizeBytes = attrs.size()
+        if (isInvalidStartupFile(expiresAtMs = expiresAtMs, now = now, sizeBytes = sizeBytes)) {
+            deleteQuietly(path)
+            return null
+        }
+        return DiscoveredFile(
+            hash = fileName.removeSuffix(CACHE_FILE_EXTENSION),
+            path = path,
+            sizeBytes = sizeBytes,
+            expiresAtMs = requireNotNull(expiresAtMs),
+            lastModifiedMs = attrs.lastModifiedTime().toMillis(),
+        )
+    }
+
+    private fun isInvalidStartupFile(
+        expiresAtMs: Long?,
+        now: Long,
+        sizeBytes: Long,
+    ): Boolean = expiresAtMs == null || now >= expiresAtMs || sizeBytes > minOf(maxEntryBytes, maxBytes)
+
+    private fun mergeHydratedFiles(
+        discovered: List<DiscoveredFile>,
+        startGeneration: Long,
+    ): List<Path> {
+        val excessPaths = mutableListOf<Path>()
+        synchronized(lock) {
+            if (clearGeneration != startGeneration) {
+                removedBeforeHydration.clear()
+                hydrated = true
+                return emptyList()
+            }
+            val liveEntries =
+                if (index.isNotEmpty()) {
+                    ArrayList<Map.Entry<String, DiskEntryMeta>>(index.entries)
+                } else {
+                    emptyList()
+                }
+            val liveHashes = liveEntries.mapTo(HashSet(liveEntries.size)) { it.key }
+            if (liveEntries.isNotEmpty()) {
+                index.clear()
+            }
+
+            val mergeNow = clock()
+            for (file in discovered) {
+                if (file.hash in liveHashes || file.hash in removedBeforeHydration || index.containsKey(file.hash)) {
+                    continue
+                }
+                if (mergeNow >= file.expiresAtMs) {
+                    excessPaths.add(file.path)
+                    continue
+                }
+                val node = ExpiryNode(hash = file.hash, expiresAtMs = file.expiresAtMs)
+                index[file.hash] =
+                    DiskEntryMeta(
+                        path = file.path,
+                        sizeBytes = file.sizeBytes,
+                        expiresAtMs = file.expiresAtMs,
+                        expiryNode = node,
+                    )
+                expiryQueue.add(node)
+                currentBytes += file.sizeBytes
+            }
+            for (entry in liveEntries) {
+                index[entry.key] = entry.value
+            }
+
+            evictLruLocked(incomingBytes = 0L, excludePath = null, toDelete = excessPaths)
+            compactExpiryQueueIfNeededLocked()
+            removedBeforeHydration.clear()
+            hydrated = true
+        }
+        return excessPaths
+    }
+
+    private fun readIndexedFileOnDisk(
+        hash: String,
+        entryPath: Path,
+        now: Long,
+    ): CachedArtwork? =
+        try {
+            val raw = Files.readAllBytes(entryPath)
+            val decoded = decodeEnvelope(raw)
+            if (decoded == null || now >= decoded.expiresAtMs) {
+                removeFromIndexAndDelete(hash, entryPath)
+                if (decoded == null) {
+                    recordIoError("Corrupt artwork cache envelope removed", null)
+                }
+                null
+            } else {
+                decoded
+            }
+        } catch (_: NoSuchFileException) {
+            removeFromIndexOnly(hash)
+            null
+        } catch (e: IOException) {
+            recordIoError("Failed reading artwork cache file", e)
+            null
+        }
+
+    private fun probeUnindexedFileOnDisk(
+        hash: String,
+        probePath: Path,
+        now: Long,
+        startGeneration: Long,
+    ): CachedArtwork? =
+        try {
+            val fileSize = Files.size(probePath)
+            if (fileSize > maxEntryBytes || fileSize > maxBytes) {
+                markRemovedBeforeHydration(hash)
+                deleteQuietly(probePath)
+                null
+            } else {
+                val raw = Files.readAllBytes(probePath)
+                val decoded = decodeEnvelope(raw)
+                if (decoded == null || now >= decoded.expiresAtMs) {
+                    markRemovedBeforeHydration(hash)
+                    deleteQuietly(probePath)
+                    if (decoded == null) {
+                        recordIoError("Corrupt artwork cache envelope removed", null)
+                    }
+                    null
+                } else {
+                    insertProbedEntry(
+                        hash = hash,
+                        path = probePath,
+                        sizeBytes = raw.size.toLong(),
+                        expiresAtMs = decoded.expiresAtMs,
+                        now = now,
+                        startGeneration = startGeneration,
+                    )
+                    decoded
+                }
+            }
+        } catch (_: NoSuchFileException) {
+            null
+        } catch (e: IOException) {
+            recordIoError("Failed reading artwork cache file", e)
+            null
+        }
+
+    private fun insertProbedEntry(
+        hash: String,
+        path: Path,
+        sizeBytes: Long,
+        expiresAtMs: Long,
+        now: Long,
+        startGeneration: Long,
+    ) {
+        val evictedPaths =
+            synchronized(lock) {
+                if (clearGeneration != startGeneration || index.containsKey(hash)) {
+                    return
+                }
+                val toDelete = mutableListOf<Path>()
+                evictExpiredLocked(now, toDelete)
+                evictLruLocked(incomingBytes = sizeBytes, excludePath = path, toDelete = toDelete)
+                val node = ExpiryNode(hash = hash, expiresAtMs = expiresAtMs)
+                index[hash] = DiskEntryMeta(path = path, sizeBytes = sizeBytes, expiresAtMs = expiresAtMs, expiryNode = node)
+                expiryQueue.add(node)
+                currentBytes += sizeBytes
+                compactExpiryQueueIfNeededLocked()
+                toDelete
+            }
+        if (evictedPaths.isNotEmpty()) {
+            scheduleDelete(evictedPaths)
+        }
+    }
+
+    private fun markRemovedBeforeHydration(hash: String) {
+        synchronized(lock) {
+            if (!hydrated) {
+                removedBeforeHydration.add(hash)
+            }
+        }
+    }
+
+    private fun deleteAllCacheFilesOnDisk() {
         try {
             Files.walk(rootDir, WALK_MAX_DEPTH).use { stream ->
                 val iterator = stream.iterator()
@@ -204,58 +510,15 @@ class DiskArtworkCache private constructor(
                     val path = iterator.next()
                     if (path == rootDir) continue
                     val fileName = path.fileName?.toString() ?: continue
-                    if (fileName.endsWith(TEMP_FILE_SUFFIX)) {
+                    if (fileName.endsWith(CACHE_FILE_EXTENSION) || fileName.endsWith(TEMP_FILE_SUFFIX)) {
                         deleteQuietly(path)
-                        continue
                     }
-                    if (!fileName.endsWith(CACHE_FILE_EXTENSION)) continue
-                    val attrs =
-                        try {
-                            Files.readAttributes(path, BasicFileAttributes::class.java)
-                        } catch (_: IOException) {
-                            continue
-                        }
-                    if (!attrs.isRegularFile) continue
-
-                    val hash = fileName.removeSuffix(CACHE_FILE_EXTENSION)
-                    val expiresAtMs = readHeaderExpiryMs(path)
-                    if (expiresAtMs == null || now >= expiresAtMs || attrs.size() > maxEntryBytes) {
-                        deleteQuietly(path)
-                        continue
-                    }
-                    discovered +=
-                        Triple(
-                            hash,
-                            DiskEntryMeta(path = path, sizeBytes = attrs.size(), expiresAtMs = expiresAtMs),
-                            attrs.lastModifiedTime().toMillis(),
-                        )
                 }
             }
-        } catch (e: IOException) {
-            recordIoError("Startup scan of artwork disk cache failed", e)
-        } catch (e: UncheckedIOException) {
-            recordIoError("Startup scan of artwork disk cache failed", e.cause ?: e)
-        }
-
-        // Insert oldest first so LinkedHashMap access-order preserves approximate LRU across restarts.
-        discovered.sortBy { it.third }
-
-        val excessPaths = mutableListOf<Path>()
-        synchronized(lock) {
-            for ((hash, meta, _) in discovered) {
-                index[hash] = meta
-                currentBytes += meta.sizeBytes
-            }
-            val iterator = index.entries.iterator()
-            while (iterator.hasNext() && currentBytes > maxBytes) {
-                val eldest = iterator.next()
-                iterator.remove()
-                currentBytes -= eldest.value.sizeBytes
-                excessPaths.add(eldest.value.path)
-            }
-        }
-        for (path in excessPaths) {
-            deleteQuietly(path)
+        } catch (_: IOException) {
+            // Best-effort clear on disk
+        } catch (_: UncheckedIOException) {
+            // Best-effort clear on disk
         }
     }
 
@@ -293,20 +556,67 @@ class DiskArtworkCache private constructor(
         nowMs: Long,
         toDelete: MutableList<Path>,
     ) {
-        val iterator = index.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (nowMs >= entry.value.expiresAtMs) {
-                iterator.remove()
-                currentBytes -= entry.value.sizeBytes
-                toDelete.add(entry.value.path)
+        while (true) {
+            val head = expiryQueue.peek() ?: break
+            if (!head.active) {
+                expiryQueue.poll()
+                continue
             }
+            if (nowMs < head.expiresAtMs) {
+                break
+            }
+            expiryQueue.poll()
+            head.active = false
+            val removed = index.remove(head.hash)
+            if (removed != null) {
+                currentBytes -= removed.sizeBytes
+                toDelete.add(removed.path)
+            }
+        }
+    }
+
+    private fun evictLruLocked(
+        incomingBytes: Long,
+        excludePath: Path?,
+        toDelete: MutableList<Path>,
+    ) {
+        val iterator = index.entries.iterator()
+        while (iterator.hasNext() && currentBytes + incomingBytes > maxBytes) {
+            val eldest = iterator.next()
+            iterator.remove()
+            eldest.value.expiryNode.active = false
+            currentBytes -= eldest.value.sizeBytes
+            if (eldest.value.path != excludePath) {
+                toDelete.add(eldest.value.path)
+            }
+        }
+    }
+
+    private fun compactExpiryQueueIfNeededLocked() {
+        val liveCount = index.size
+        if (liveCount == 0) {
+            expiryQueue.clear()
+            return
+        }
+        if (expiryQueue.size > liveCount * EXPIRY_HEAP_COMPACT_FACTOR) {
+            val liveNodes = ArrayList<ExpiryNode>(liveCount)
+            for (meta in index.values) {
+                liveNodes.add(meta.expiryNode)
+            }
+            expiryQueue = PriorityQueue(liveNodes)
         }
     }
 
     private fun removeFromIndexOnly(hash: String) {
         synchronized(lock) {
-            index.remove(hash)?.let { prev -> currentBytes -= prev.sizeBytes }
+            index.remove(hash)?.let { prev ->
+                prev.expiryNode.active = false
+                currentBytes -= prev.sizeBytes
+                if (!hydrated) {
+                    removedBeforeHydration.add(hash)
+                }
+                compactExpiryQueueIfNeededLocked()
+            }
         }
     }
 
@@ -318,7 +628,12 @@ class DiskArtworkCache private constructor(
             val prev = index[hash]
             if (prev != null && prev.path == path) {
                 index.remove(hash)
+                prev.expiryNode.active = false
                 currentBytes -= prev.sizeBytes
+                if (!hydrated) {
+                    removedBeforeHydration.add(hash)
+                }
+                compactExpiryQueueIfNeededLocked()
             }
         }
         deleteQuietly(path)
@@ -326,7 +641,7 @@ class DiskArtworkCache private constructor(
 
     private fun scheduleDelete(paths: List<Path>) {
         if (paths.isEmpty()) return
-        cleanupScope.launch {
+        backgroundScope.launch(CoroutineName("miru-artwork-disk-evict")) {
             for (path in paths) {
                 deleteQuietly(path)
             }
@@ -361,9 +676,9 @@ class DiskArtworkCache private constructor(
         private val logger = LoggerFactory.getLogger(DiskArtworkCache::class.java)
 
         /**
-         * Opens and initializes a [DiskArtworkCache] at [rootDir], performing startup orphan cleanup
-         * and LRU indexing. Returns `null` (fail-open) if [maxBytes] <= 0 or the directory cannot be
-         * created/written.
+         * Opens a [DiskArtworkCache] at [rootDir], synchronously ensuring the root directory exists
+         * and starting asynchronous background hydration for orphan cleanup and LRU indexing.
+         * Returns `null` (fail-open) if [maxBytes] <= 0 or the directory cannot be created/written.
          */
         fun open(
             rootDir: Path,
@@ -380,9 +695,11 @@ class DiskArtworkCache private constructor(
 
             var cache: DiskArtworkCache? = null
             return try {
+                val normalizedRoot = rootDir.toAbsolutePath().normalize()
+                createOwnerOnlyDirectories(normalizedRoot)
                 val created =
                     DiskArtworkCache(
-                        rootDir = rootDir.toAbsolutePath().normalize(),
+                        rootDir = normalizedRoot,
                         maxBytes = maxBytes,
                         ttlMs = ttlMs,
                         maxEntryBytes = maxEntryBytes,
@@ -391,12 +708,10 @@ class DiskArtworkCache private constructor(
                         onError = onError,
                     )
                 cache = created
-                created.initializeFromDisk()
+                created.startAsyncHydration()
                 logger.info(
-                    "Artwork disk cache initialized at {} ({} entries, {} bytes, cap={} bytes)",
+                    "Artwork disk cache opened at {} (cap={} bytes; background hydration started)",
                     created.rootDir,
-                    created.entryCount(),
-                    created.sizeBytes(),
                     maxBytes,
                 )
                 created
@@ -434,23 +749,30 @@ class DiskArtworkCache private constructor(
                 if (raw[i] != ENVELOPE_MAGIC[i]) return null
             }
             val buf = ByteBuffer.wrap(raw)
-            buf.position(ENVELOPE_MAGIC.size)
-            val cachedAtMs = buf.long
-            val expiresAtMs = buf.long
-            val ctLen = buf.short.toInt() and 0xFFFF
-            if (ctLen == 0 || ctLen > MAX_HEADER_FIELD_BYTES || buf.remaining() < ctLen + 2) return null
-            val ctBytes = ByteArray(ctLen)
-            buf.get(ctBytes)
-            val etagLen = buf.short.toInt() and 0xFFFF
-            if (etagLen == 0 || etagLen > MAX_HEADER_FIELD_BYTES || buf.remaining() < etagLen + 1) return null
-            val etagBytes = ByteArray(etagLen)
-            buf.get(etagBytes)
-            val payload = ByteArray(buf.remaining())
-            buf.get(payload)
+            var offset = ENVELOPE_MAGIC.size
+            val cachedAtMs = buf.getLong(offset)
+            offset += Long.SIZE_BYTES
+            val expiresAtMs = buf.getLong(offset)
+            offset += Long.SIZE_BYTES
+            val ctLen = buf.getShort(offset).toInt() and UNSIGNED_SHORT_MASK
+            offset += Short.SIZE_BYTES
+            if (ctLen == 0 || ctLen > MAX_HEADER_FIELD_BYTES || raw.size - offset < ctLen + Short.SIZE_BYTES) {
+                return null
+            }
+            val contentType = String(raw, offset, ctLen, StandardCharsets.UTF_8)
+            offset += ctLen
+            val etagLen = buf.getShort(offset).toInt() and UNSIGNED_SHORT_MASK
+            offset += Short.SIZE_BYTES
+            if (etagLen == 0 || etagLen > MAX_HEADER_FIELD_BYTES || raw.size - offset < etagLen + 1) {
+                return null
+            }
+            val etag = String(raw, offset, etagLen, StandardCharsets.UTF_8)
+            offset += etagLen
+            val payload = raw.copyOfRange(offset, raw.size)
             return CachedArtwork(
                 bytes = payload,
-                contentType = String(ctBytes, StandardCharsets.UTF_8),
-                etag = String(etagBytes, StandardCharsets.UTF_8),
+                contentType = contentType,
+                etag = etag,
                 cachedAtMs = cachedAtMs,
                 expiresAtMs = expiresAtMs,
             )

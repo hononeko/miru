@@ -11,6 +11,7 @@ import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.config.ArtworkCacheConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -30,7 +31,18 @@ private const val DEFAULT_CONTENT_TYPE = "application/octet-stream"
 data class ArtworkProxyRuntimeOptions(
     val singleflightScope: CoroutineScope? = null,
     val originalCache: BoundedArtworkCache = MediaArtworkProxy.defaultOriginalCache(),
-)
+) {
+    companion object {
+        fun fromConfig(
+            config: ArtworkCacheConfig,
+            singleflightScope: CoroutineScope? = null,
+        ): ArtworkProxyRuntimeOptions =
+            ArtworkProxyRuntimeOptions(
+                singleflightScope = singleflightScope,
+                originalCache = MediaArtworkProxy.defaultOriginalCache(maxMegabytes = config.maxMegabytes),
+            )
+    }
+}
 
 /**
  * Thin facade coordinating [MediaArtworkProxy], [AvatarProxy], [AvatarUrlPolicy], and
@@ -100,6 +112,12 @@ class ArtworkProxyService(
 
     internal val isSingleflightScopeActive: Boolean
         get() = singleflight.isScopeActive
+
+    internal val originalCacheMaxBytes: Long
+        get() = mediaArtworkProxy.originalCacheMaxBytes
+
+    internal val originalCacheEntryCount: Int
+        get() = mediaArtworkProxy.originalCacheEntryCount
 
     override suspend fun getMediaArtwork(
         principal: MiruPrincipal,

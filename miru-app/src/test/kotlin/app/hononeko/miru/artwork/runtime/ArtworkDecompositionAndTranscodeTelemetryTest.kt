@@ -5,6 +5,8 @@ import app.hononeko.miru.adapter.FullMediaServerAdapter
 import app.hononeko.miru.adapter.ImageScaleMode
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.artwork.ArtworkCacheLookupResult
+import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.BoundedArtworkCache
 import app.hononeko.miru.artwork.ImageOutputFormat
@@ -15,9 +17,26 @@ import app.hononeko.miru.artwork.TranscodedImage
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.ArtworkCacheConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -39,6 +58,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -48,6 +68,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
+import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
@@ -510,6 +531,527 @@ class ArtworkDecompositionAndTranscodeTelemetryTest :
             } finally {
                 singleflight.close()
                 cache.close()
+            }
+        }
+
+        test("ARTWORK_CACHE_MAX_MB=0 disables both tieredCache L1 and originalCache, and scales/caps when > 0") {
+            val disabledCfg = ArtworkCacheConfig(maxMegabytes = 0, diskMaxMegabytes = 0)
+            val appConfig =
+                AppConfig(
+                    server = ServerConfig(host = "127.0.0.1", port = 8080),
+                    database = DatabaseConfig.Sqlite(":memory:"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(),
+                    artworkCache = disabledCfg,
+                )
+            val tiered = TieredArtworkCache.fromConfig(appConfig)
+            val runtimeOpts = ArtworkProxyRuntimeOptions.fromConfig(disabledCfg)
+
+            tiered.l1.maxBytes shouldBe 0L
+            runtimeOpts.originalCache.maxBytes shouldBe 0L
+
+            // Proportional/capped sizing when > 0
+            ArtworkProxyRuntimeOptions.fromConfig(ArtworkCacheConfig(maxMegabytes = 4)).originalCache.maxBytes shouldBe
+                BoundedArtworkCache.megabytes(4)
+            ArtworkProxyRuntimeOptions.fromConfig(ArtworkCacheConfig(maxMegabytes = 16)).originalCache.maxBytes shouldBe
+                BoundedArtworkCache.megabytes(16)
+            ArtworkProxyRuntimeOptions.fromConfig(ArtworkCacheConfig(maxMegabytes = 128)).originalCache.maxBytes shouldBe
+                BoundedArtworkCache.megabytes(16)
+
+            val rawOriginal = ByteArray(1_024) { 0x22 }
+            val upstreamFetches = AtomicInteger(0)
+            val adapter = mockk<FullMediaServerAdapter>(relaxed = true)
+            every { adapter.serverType } returns "jellyfin"
+            every { adapter.imageScaling } returns adapter
+            every { adapter.mediaArtworkPath("rk-nocache", false) } returns "/Items/rk-nocache/Images/Primary"
+            coEvery { adapter.fetchArtwork("/Items/rk-nocache/Images/Primary", null, null) } coAnswers {
+                upstreamFetches.incrementAndGet()
+                ArtworkData(rawOriginal, "image/jpeg").right()
+            }
+            val transcoder =
+                object : ImageTranscoder {
+                    override val isAvailable: Boolean = true
+
+                    override suspend fun transcode(
+                        input: ByteArray,
+                        maxWidth: Int?,
+                        maxHeight: Int?,
+                        format: ImageOutputFormat,
+                        quality: Int,
+                    ): Either<MiruError, TranscodedImage> =
+                        TranscodedImage("out-${maxWidth ?: 0}".toByteArray(), format.contentType, maxWidth ?: 320, 480).right()
+                }
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter, serverId = "srv-jf"),
+                    userRepository = mockk(relaxed = true),
+                    imageTranscoder = transcoder,
+                    tieredCache = tiered,
+                    runtimeOptions = runtimeOpts,
+                )
+            try {
+                service.originalCacheMaxBytes shouldBe 0L
+                service
+                    .getMediaArtwork(
+                        principal = artworkAdmin,
+                        ratingKey = "rk-nocache",
+                        kind = ArtworkKind.THUMB,
+                        width = 160,
+                        serverId = "srv-jf",
+                        preferredFormat = ImageOutputFormat.WEBP,
+                    ).shouldBeRight()
+                service
+                    .getMediaArtwork(
+                        principal = artworkAdmin,
+                        ratingKey = "rk-nocache",
+                        kind = ArtworkKind.THUMB,
+                        width = 640,
+                        serverId = "srv-jf",
+                        preferredFormat = ImageOutputFormat.WEBP,
+                    ).shouldBeRight()
+
+                // Neither tiered L1 nor originalCache retained anything -> 2 upstream fetches
+                tiered.l1.entryCount() shouldBe 0
+                service.originalCacheEntryCount shouldBe 0
+                upstreamFetches.get() shouldBe 2
+            } finally {
+                service.close()
+                tiered.close()
+            }
+        }
+
+        test("ArtworkSingleflight isolates follower cancellation, propagates leader errors/cancellations, and cleans up inFlight") {
+            val cache = TieredArtworkCache(l1 = BoundedArtworkCache())
+            val singleflight = ArtworkSingleflight(tieredCache = cache)
+            try {
+                // 1. Follower cancellation does not cancel leader or sibling follower
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val fetchCalls = AtomicInteger(0)
+                coroutineScope {
+                    val leader =
+                        async {
+                            singleflight.coalesceOriginal("orig:follower-cancel") {
+                                fetchCalls.incrementAndGet()
+                                entered.complete(Unit)
+                                release.await()
+                                ArtworkData(byteArrayOf(7, 8, 9), "image/jpeg").right()
+                            }
+                        }
+                    withTimeout(2.seconds) { entered.await() }
+                    val cancelledFollower =
+                        async {
+                            singleflight.coalesceOriginal("orig:follower-cancel") {
+                                fetchCalls.incrementAndGet()
+                                ArtworkData(byteArrayOf(0), "image/jpeg").right()
+                            }
+                        }
+                    val survivingFollower =
+                        async {
+                            singleflight.coalesceOriginal("orig:follower-cancel") {
+                                fetchCalls.incrementAndGet()
+                                ArtworkData(byteArrayOf(0), "image/jpeg").right()
+                            }
+                        }
+                    delay(20.milliseconds)
+                    cancelledFollower.cancelAndJoin()
+                    release.complete(Unit)
+
+                    leader.await().shouldBeRight().bytes shouldBe byteArrayOf(7, 8, 9)
+                    survivingFollower.await().shouldBeRight().bytes shouldBe byteArrayOf(7, 8, 9)
+                }
+                fetchCalls.get() shouldBe 1
+                singleflight.inFlightCount() shouldBe 0
+
+                // 2. Leader runtime exception propagates to both leader and follower without hanging and cleans up slot
+                val errEntered = CompletableDeferred<Unit>()
+                val errRelease = CompletableDeferred<Unit>()
+                coroutineScope {
+                    val leader =
+                        async {
+                            shouldThrow<IllegalStateException> {
+                                singleflight.coalesceOriginal("orig:leader-boom") {
+                                    errEntered.complete(Unit)
+                                    errRelease.await()
+                                    throw IllegalStateException("upstream boom")
+                                }
+                            }
+                        }
+                    withTimeout(2.seconds) { errEntered.await() }
+                    val follower =
+                        async {
+                            shouldThrow<IllegalStateException> {
+                                singleflight.coalesceOriginal("orig:leader-boom") {
+                                    ArtworkData(byteArrayOf(1), "image/jpeg").right()
+                                }
+                            }
+                        }
+                    delay(20.milliseconds)
+                    errRelease.complete(Unit)
+                    leader.await().message shouldBe "upstream boom"
+                    follower.await().message shouldBe "upstream boom"
+                }
+                singleflight.inFlightCount() shouldBe 0
+
+                // Subsequent request on same key succeeds after leader failure cleanup
+                val recovered =
+                    singleflight
+                        .coalesceOriginal("orig:leader-boom") {
+                            ArtworkData(byteArrayOf(4, 2), "image/jpeg").right()
+                        }.shouldBeRight()
+                recovered.bytes shouldBe byteArrayOf(4, 2)
+                singleflight.inFlightCount() shouldBe 0
+
+                // 3. Leader internal CancellationException while scope active lets follower retry cleanly
+                val cancelEntered = CompletableDeferred<Unit>()
+                val cancelRelease = CompletableDeferred<Unit>()
+                val attempts = AtomicInteger(0)
+                coroutineScope {
+                    val leader =
+                        async {
+                            shouldThrow<CancellationException> {
+                                singleflight.coalesceOriginal("orig:inner-cancel") {
+                                    attempts.incrementAndGet()
+                                    cancelEntered.complete(Unit)
+                                    cancelRelease.await()
+                                    throw CancellationException("transient inner cancel")
+                                }
+                            }
+                        }
+                    withTimeout(2.seconds) { cancelEntered.await() }
+                    val follower =
+                        async {
+                            singleflight.coalesceOriginal("orig:inner-cancel") {
+                                attempts.incrementAndGet()
+                                ArtworkData(byteArrayOf(9, 9), "image/jpeg").right()
+                            }
+                        }
+                    delay(20.milliseconds)
+                    cancelRelease.complete(Unit)
+                    leader.await()
+                    follower.await().shouldBeRight().bytes shouldBe byteArrayOf(9, 9)
+                }
+                attempts.get() shouldBe 2
+                singleflight.inFlightCount() shouldBe 0
+
+                // 4. Closing singleflight cancels active flights and wakes waiting followers cleanly
+                val closeEntered = CompletableDeferred<Unit>()
+                coroutineScope {
+                    val leader =
+                        async {
+                            shouldThrow<CancellationException> {
+                                singleflight.coalesceOriginal("orig:close-flight") {
+                                    closeEntered.complete(Unit)
+                                    CompletableDeferred<Unit>().await()
+                                    ArtworkData(byteArrayOf(1), "image/jpeg").right()
+                                }
+                            }
+                        }
+                    withTimeout(2.seconds) { closeEntered.await() }
+                    val follower =
+                        async {
+                            shouldThrow<CancellationException> {
+                                singleflight.coalesceOriginal("orig:close-flight") {
+                                    ArtworkData(byteArrayOf(2), "image/jpeg").right()
+                                }
+                            }
+                        }
+                    delay(20.milliseconds)
+                    singleflight.close()
+                    withTimeout(2.seconds) {
+                        leader.await()
+                        follower.await()
+                    }
+                }
+                singleflight.inFlightCount() shouldBe 0
+
+                // Calling on already-closed singleflight fails fast without hanging or leaking inFlight
+                shouldThrow<CancellationException> {
+                    withTimeout(2.seconds) {
+                        singleflight.coalesceOriginal("orig:after-close") {
+                            ArtworkData(byteArrayOf(1), "image/jpeg").right()
+                        }
+                    }
+                }
+                singleflight.inFlightCount() shouldBe 0
+            } finally {
+                singleflight.close()
+                cache.close()
+            }
+        }
+
+        test("MediaArtworkProxy multi-server L1 warm hit enforces unique ownership, RBAC, and duplicate ratingKey disambiguation") {
+            val tempDir = Files.createTempDirectory("miru-mru350-multiserver-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(tempDir.resolve("miru.db").toString())).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(db)
+                val userRepo = ExposedUserRepository(db)
+                val rawLibraryRepo = ExposedLibraryRepository(db)
+                val dbSectionLookups = AtomicInteger(0)
+                val countingLibraryRepo =
+                    object : LibraryRepository by rawLibraryRepo {
+                        override suspend fun findSectionKeysByRatingKey(ratingKey: String) =
+                            rawLibraryRepo.findSectionKeysByRatingKey(ratingKey).also { dbSectionLookups.incrementAndGet() }
+                    }
+
+                serverRepo
+                    .upsert(MediaServerRecord("srv-1", "Plex 1", "plex", "m-1", "http://plex1:32400", createdAtMs = 1L, updatedAtMs = 1L))
+                    .shouldBeRight()
+                serverRepo
+                    .upsert(MediaServerRecord("srv-2", "Plex 2", "plex", "m-2", "http://plex2:32400", createdAtMs = 1L, updatedAtMs = 1L))
+                    .shouldBeRight()
+                userRepo.upsert(UserRecord("u-alice", "srv-1", "ext-alice", "alice", createdAtMs = 1L, updatedAtMs = 1L)).shouldBeRight()
+                userRepo.upsert(UserRecord("u-bob", "srv-2", "ext-bob", "bob", createdAtMs = 1L, updatedAtMs = 1L)).shouldBeRight()
+
+                rawLibraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-1", "sec-1", "Movies 1", "movie", 1, updatedAtMs = 1L))
+                    .shouldBeRight()
+                rawLibraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-2", "sec-2", "Movies 2", "movie", 1, updatedAtMs = 1L))
+                    .shouldBeRight()
+                rawLibraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-1",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-1",
+                                externalUserId = "ext-alice",
+                                allLibraries = false,
+                                sectionKeys = setOf("sec-1"),
+                                updatedAtMs = 1L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                rawLibraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-2",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-2",
+                                externalUserId = "ext-bob",
+                                allLibraries = false,
+                                sectionKeys = setOf("sec-2"),
+                                updatedAtMs = 1L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                // rk-only-2 lives uniquely on srv-2; 12345 exists on BOTH srv-1 and srv-2
+                rawLibraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord("srv-2", "rk-only-2", "sec-2", "movie", "Only On 2", addedAtMs = 1L, updatedAtMs = 1L),
+                            MediaItemCacheRecord("srv-1", "12345", "sec-1", "movie", "Movie One", addedAtMs = 1L, updatedAtMs = 1L),
+                            MediaItemCacheRecord("srv-2", "12345", "sec-2", "movie", "Movie Two", addedAtMs = 1L, updatedAtMs = 1L),
+                        ),
+                    ).shouldBeRight()
+
+                val srv1Bytes = "srv1-artwork".toByteArray()
+                val srv2Bytes = "srv2-artwork".toByteArray()
+                val srv2UniqueBytes = "srv2-unique-artwork".toByteArray()
+                val srv1Fetches = AtomicInteger(0)
+                val srv2Fetches = AtomicInteger(0)
+
+                val adapter1 = mockk<MediaServerAdapter>(relaxed = true)
+                every { adapter1.serverType } returns "plex"
+                every { adapter1.mediaArtworkPath(any(), any()) } answers { "/library/metadata/${firstArg<String>()}/thumb" }
+                coEvery { adapter1.fetchArtwork("/library/metadata/12345/thumb", any(), any()) } coAnswers {
+                    srv1Fetches.incrementAndGet()
+                    ArtworkData(srv1Bytes, "image/jpeg").right()
+                }
+                coEvery { adapter1.fetchArtwork("/library/metadata/rk-only-2/thumb", any(), any()) } returns
+                    MiruError.NotFound("Artwork", "rk-only-2").left()
+
+                val adapter2 = mockk<MediaServerAdapter>(relaxed = true)
+                every { adapter2.serverType } returns "plex"
+                every { adapter2.mediaArtworkPath(any(), any()) } answers { "/library/metadata/${firstArg<String>()}/thumb" }
+                coEvery { adapter2.fetchArtwork("/library/metadata/12345/thumb", any(), any()) } coAnswers {
+                    srv2Fetches.incrementAndGet()
+                    ArtworkData(srv2Bytes, "image/jpeg").right()
+                }
+                coEvery { adapter2.fetchArtwork("/library/metadata/rk-only-2/thumb", any(), any()) } coAnswers {
+                    srv2Fetches.incrementAndGet()
+                    ArtworkData(srv2UniqueBytes, "image/jpeg").right()
+                }
+
+                val resolver =
+                    ServerAdapterResolver.of(
+                        adapterForServer = { sid ->
+                            when (sid) {
+                                "srv-1" -> adapter1
+                                "srv-2" -> adapter2
+                                else -> null
+                            }
+                        },
+                        activeServerAdapters = { listOf("srv-1" to adapter1, "srv-2" to adapter2) },
+                    )
+                val checker = MediaSectionAccessChecker(libraryRepository = countingLibraryRepo, adapterResolver = resolver)
+                val metricEvents = CopyOnWriteArrayList<Pair<ArtworkCacheTier, ArtworkCacheLookupResult>>()
+                val tiered =
+                    TieredArtworkCache(
+                        l1 = BoundedArtworkCache(maxBytes = 1024L * 1024L),
+                        metricsListener = { tier, result -> metricEvents += tier to result },
+                    )
+                val service =
+                    ArtworkProxyService(
+                        adapterResolver = resolver,
+                        userRepository = userRepo,
+                        libraryRepository = countingLibraryRepo,
+                        sectionAccessChecker = checker,
+                        tieredCache = tiered,
+                    )
+                val alice = MiruPrincipal("acc-alice", "alice", null, MiruRole.USER, setOf("u-alice"), AuthSource.SESSION_COOKIE)
+                val bob = MiruPrincipal("acc-bob", "bob", null, MiruRole.USER, setOf("u-bob"), AuthSource.SESSION_COOKIE)
+
+                try {
+                    // 1. Warm rk-only-2 on srv-2 via explicit serverId
+                    service.getMediaArtwork(artworkAdmin, "rk-only-2", ArtworkKind.THUMB, serverId = "srv-2").shouldBeRight().bytes shouldBe
+                        srv2UniqueBytes
+                    srv2Fetches.get() shouldBe 1
+                    metricEvents.clear()
+                    dbSectionLookups.set(0)
+
+                    // 2. Admin omits serverId -> unique DB owner srv-2 serves L1 warm hit (0 upstream fetches)
+                    service.getMediaArtwork(artworkAdmin, "rk-only-2", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                        srv2UniqueBytes
+                    srv1Fetches.get() shouldBe 0
+                    srv2Fetches.get() shouldBe 1
+                    dbSectionLookups.get() shouldBe 1
+                    metricEvents shouldBe listOf(ArtworkCacheTier.L1 to ArtworkCacheLookupResult.HIT)
+                    metricEvents.clear()
+
+                    // Second warm call uses dbSectionKeysCache -> 0 additional DB queries
+                    service.getMediaArtwork(artworkAdmin, "rk-only-2", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                        srv2UniqueBytes
+                    dbSectionLookups.get() shouldBe 1
+
+                    // 3. Authorized user Bob omits serverId -> per-server RBAC passes and serves L1 warm hit
+                    service.getMediaArtwork(bob, "rk-only-2", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                        srv2UniqueBytes
+                    srv2Fetches.get() shouldBe 1
+
+                    // 4. Unauthorized user Alice omits serverId -> MUST be Forbidden (never receives srv-2 artwork)
+                    service
+                        .getMediaArtwork(alice, "rk-only-2", ArtworkKind.THUMB, serverId = null)
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.Forbidden>()
+
+                    // 5. Duplicate ratingKey "12345": warm ONLY srv-2 first, leaving srv-1 cold
+                    service.getMediaArtwork(artworkAdmin, "12345", ArtworkKind.THUMB, serverId = "srv-2").shouldBeRight().bytes shouldBe
+                        srv2Bytes
+                    srv1Fetches.get() shouldBe 0
+                    srv2Fetches.get() shouldBe 2
+
+                    // Alice (allowed ONLY srv-1) omits serverId -> MUST NOT receive srv-2's cached artwork; fetches srv-1
+                    service.getMediaArtwork(alice, "12345", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe srv1Bytes
+                    srv1Fetches.get() shouldBe 1
+
+                    // Now BOTH srv-1 and srv-2 are warm in L1:
+                    // Bob (allowed ONLY srv-2) omits serverId -> unique accessible owner srv-2 serves L1 warm hit (0 upstream)
+                    service.getMediaArtwork(bob, "12345", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe srv2Bytes
+                    srv1Fetches.get() shouldBe 1
+                    srv2Fetches.get() shouldBe 2
+
+                    // Alice (allowed ONLY srv-1) omits serverId -> unique accessible owner srv-1 serves L1 warm hit (0 upstream)
+                    service.getMediaArtwork(alice, "12345", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe srv1Bytes
+                    srv1Fetches.get() shouldBe 1
+                    srv2Fetches.get() shouldBe 2
+
+                    // Admin with ambiguous duplicate ratingKey (only srv-2 warm after clearing srv-1):
+                    // MUST NOT blindly return srv-2 when srv-1 also owns "12345"
+                    tiered.l1.clear()
+                    service.getMediaArtwork(artworkAdmin, "12345", ArtworkKind.THUMB, serverId = "srv-2").shouldBeRight().bytes shouldBe
+                        srv2Bytes
+                    srv2Fetches.get() shouldBe 3
+                    val adminAmbiguous = service.getMediaArtwork(artworkAdmin, "12345", ArtworkKind.THUMB, serverId = null).shouldBeRight()
+                    adminAmbiguous.bytes shouldBe srv1Bytes
+                    srv1Fetches.get() shouldBe 2
+                } finally {
+                    service.close()
+                    tiered.close()
+                }
+            } finally {
+                db.close()
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("MediaArtworkProxy unsynced multi-server L1 probe requires unique hit with all sibling servers negatively ruled out") {
+            val srv1Bytes = "unsynced-1".toByteArray()
+            val srv2Bytes = "unsynced-2".toByteArray()
+            val srv1Fetches = AtomicInteger(0)
+            val srv2Fetches = AtomicInteger(0)
+
+            val adapter1 = mockk<MediaServerAdapter>(relaxed = true)
+            every { adapter1.serverType } returns "plex"
+            every { adapter1.mediaArtworkPath(any(), any()) } answers { "/library/metadata/${firstArg<String>()}/thumb" }
+            coEvery { adapter1.fetchArtwork("/library/metadata/rk-neg-1/thumb", any(), any()) } coAnswers {
+                srv1Fetches.incrementAndGet()
+                MiruError.NotFound("Artwork", "rk-neg-1").left()
+            }
+            coEvery { adapter1.fetchArtwork("/library/metadata/rk-both/thumb", any(), any()) } coAnswers {
+                srv1Fetches.incrementAndGet()
+                ArtworkData(srv1Bytes, "image/jpeg").right()
+            }
+
+            val adapter2 = mockk<MediaServerAdapter>(relaxed = true)
+            every { adapter2.serverType } returns "plex"
+            every { adapter2.mediaArtworkPath(any(), any()) } answers { "/library/metadata/${firstArg<String>()}/thumb" }
+            coEvery { adapter2.fetchArtwork("/library/metadata/rk-neg-1/thumb", any(), any()) } coAnswers {
+                srv2Fetches.incrementAndGet()
+                ArtworkData(srv2Bytes, "image/jpeg").right()
+            }
+            coEvery { adapter2.fetchArtwork("/library/metadata/rk-both/thumb", any(), any()) } coAnswers {
+                srv2Fetches.incrementAndGet()
+                ArtworkData(srv2Bytes, "image/jpeg").right()
+            }
+
+            val resolver =
+                ServerAdapterResolver.of(
+                    adapterForServer = { sid -> if (sid == "srv-1") adapter1 else adapter2 },
+                    activeServerAdapters = { listOf("srv-1" to adapter1, "srv-2" to adapter2) },
+                )
+            val metricEvents = CopyOnWriteArrayList<Pair<ArtworkCacheTier, ArtworkCacheLookupResult>>()
+            val tiered =
+                TieredArtworkCache(
+                    l1 = BoundedArtworkCache(maxBytes = 1024L * 1024L, negativeTtlMs = 60_000L),
+                    metricsListener = { tier, result -> metricEvents += tier to result },
+                )
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = resolver,
+                    userRepository = mockk(relaxed = true),
+                    libraryRepository = null,
+                    tieredCache = tiered,
+                )
+            try {
+                // 1. Unscoped fetch caches NegativeHit on srv-1 and Hit on srv-2
+                service.getMediaArtwork(artworkAdmin, "rk-neg-1", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                    srv2Bytes
+                srv1Fetches.get() shouldBe 1
+                srv2Fetches.get() shouldBe 1
+                metricEvents.clear()
+
+                // 2. Subsequent unscoped fetch hits multi-server fast-path (srv-1 NegativeHit + srv-2 Hit) with exactly 1 L1 HIT metric
+                service.getMediaArtwork(artworkAdmin, "rk-neg-1", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                    srv2Bytes
+                srv1Fetches.get() shouldBe 1
+                srv2Fetches.get() shouldBe 1
+                metricEvents shouldBe listOf(ArtworkCacheTier.L1 to ArtworkCacheLookupResult.HIT)
+
+                // 3. If srv-2 is warmed via explicit serverId while srv-1 is Miss (not negatively ruled out),
+                //    fast-path MUST NOT blindly return srv-2; normal path fetches srv-1
+                service.getMediaArtwork(artworkAdmin, "rk-both", ArtworkKind.THUMB, serverId = "srv-2").shouldBeRight().bytes shouldBe
+                    srv2Bytes
+                srv1Fetches.get() shouldBe 1
+                srv2Fetches.get() shouldBe 2
+
+                service.getMediaArtwork(artworkAdmin, "rk-both", ArtworkKind.THUMB, serverId = null).shouldBeRight().bytes shouldBe
+                    srv1Bytes
+                srv1Fetches.get() shouldBe 2
+            } finally {
+                service.close()
+                tiered.close()
             }
         }
     })

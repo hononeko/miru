@@ -9,15 +9,25 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.resolveArtworkDiskCacheDir
 import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
@@ -85,6 +95,7 @@ class DiskAndTieredArtworkCacheTest :
                             clock = clockMs::get,
                         ).shouldNotBeNull()
                 try {
+                    cache2.awaitHydration()
                     Files.exists(orphanTmp) shouldBe false
                     Files.exists(corruptMac) shouldBe false
                     cache2.entryCount() shouldBe 1
@@ -156,6 +167,7 @@ class DiskAndTieredArtworkCacheTest :
                             clock = clockMs::get,
                         ).shouldNotBeNull()
                 try {
+                    trimmed.awaitHydration()
                     trimmed.entryCount() shouldBe 1
                     trimmed.get("k:1").shouldBeNull()
                     trimmed.get("k:3").shouldNotBeNull()
@@ -464,6 +476,7 @@ class DiskAndTieredArtworkCacheTest :
                             )
                         try {
                             tiered.l2.shouldNotBeNull()
+                            (tiered.l2 as DiskArtworkCache).awaitHydration()
                         } finally {
                             tiered.close()
                         }
@@ -474,5 +487,294 @@ class DiskAndTieredArtworkCacheTest :
             } finally {
                 tempRoot.toFile().deleteRecursively()
             }
+        }
+
+        test("DiskArtworkCache hydrates asynchronously and probes disk directly on get() while not yet hydrated") {
+            val tempDir = Files.createTempDirectory("miru-disk-async-hydrate-")
+            val clockMs = AtomicLong(1_000_000L)
+            val errors = AtomicInteger(0)
+            try {
+                // Seed disk files using an initial cache instance
+                val seeder =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 20_000L,
+                            clock = clockMs::get,
+                        ).shouldNotBeNull()
+                try {
+                    seeder.put("k:probed-valid", sampleEntry("probed-valid-bytes".toByteArray(), nowMs = clockMs.get()))
+                    seeder.put("k:hydrated-only", sampleEntry("hydrated-only-bytes".toByteArray(), nowMs = clockMs.get()))
+                    seeder.put("k:will-expire", sampleEntry("expired-bytes".toByteArray(), nowMs = clockMs.get()))
+                } finally {
+                    seeder.close()
+                }
+
+                // Write a corrupt .mac file, an oversized .mac file, and an orphan .tmp file
+                fun pathForKey(key: String): java.nio.file.Path {
+                    val hash = BoundedArtworkCache.sha256Hex(key)
+                    return tempDir.resolve(hash.substring(0, 2)).resolve("$hash.mac")
+                }
+                val corruptPath = pathForKey("k:corrupt")
+                Files.createDirectories(corruptPath.parent)
+                Files.write(corruptPath, byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05))
+
+                val oversizedPath = pathForKey("k:oversized")
+                Files.createDirectories(oversizedPath.parent)
+                Files.write(oversizedPath, ByteArray(2_048) { 0x55 })
+
+                val orphanTmp = tempDir.resolve("ff").resolve("stale.tmp")
+                Files.createDirectories(orphanTmp.parent)
+                Files.writeString(orphanTmp, "partial-tmp")
+
+                // Rewrite k:will-expire with an already-expired timestamp relative to clock = 1_010_000
+                val expiredPath = pathForKey("k:will-expire")
+                Files.write(
+                    expiredPath,
+                    DiskArtworkCache.encodeEnvelope(
+                        sampleEntry("expired-bytes".toByteArray(), nowMs = 900_000L, ttlMs = 10_000L),
+                    ),
+                )
+                clockMs.set(1_010_000L)
+
+                // Dispatcher that holds the background hydration task until released, while running get/put immediately
+                val hydrationHeld = AtomicBoolean(true)
+                val heldHydrationTasks = CopyOnWriteArrayList<Pair<CoroutineContext, Runnable>>()
+                val gatingDispatcher =
+                    object : CoroutineDispatcher() {
+                        override fun dispatch(
+                            context: CoroutineContext,
+                            block: Runnable,
+                        ) {
+                            if (hydrationHeld.get() && context[CoroutineName]?.name == "miru-artwork-disk-hydrate") {
+                                heldHydrationTasks += context to block
+                            } else {
+                                Dispatchers.IO.dispatch(context, block)
+                            }
+                        }
+
+                        fun releaseHydration() {
+                            hydrationHeld.set(false)
+                            for ((ctx, task) in heldHydrationTasks) {
+                                Dispatchers.IO.dispatch(ctx, task)
+                            }
+                            heldHydrationTasks.clear()
+                        }
+                    }
+
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 60_000L,
+                            maxEntryBytes = 1_024L,
+                            ioDispatcher = gatingDispatcher,
+                            clock = clockMs::get,
+                            onError = { errors.incrementAndGet() },
+                        ).shouldNotBeNull()
+                try {
+                    // Hydration has NOT run yet
+                    cache.isHydrated.shouldBeFalse()
+                    cache.entryCount() shouldBe 0
+
+                    // 1. Direct on-disk fallback while !hydrated serves valid file and populates index
+                    val probed = cache.get("k:probed-valid").shouldNotBeNull()
+                    probed.bytes shouldBe "probed-valid-bytes".toByteArray()
+                    cache.entryCount() shouldBe 1
+
+                    // 2. Probing expired file deletes it and returns null
+                    cache.get("k:will-expire").shouldBeNull()
+                    Files.exists(expiredPath) shouldBe false
+
+                    // 3. Probing corrupt file deletes it, reports error, and returns null
+                    cache.get("k:corrupt").shouldBeNull()
+                    Files.exists(corruptPath) shouldBe false
+                    errors.get() shouldBe 1
+
+                    // 4. Probing oversized file deletes it and returns null
+                    cache.get("k:oversized").shouldBeNull()
+                    Files.exists(oversizedPath) shouldBe false
+
+                    // 5. Probing nonexistent key returns null cleanly
+                    cache.get("k:does-not-exist").shouldBeNull()
+
+                    // 6. Live put while !hydrated coexists with hydration merge
+                    cache.put("k:live-put", sampleEntry("live-put-bytes".toByteArray(), nowMs = clockMs.get()))
+                    cache.entryCount() shouldBe 2
+
+                    // Now release background hydration and await completion
+                    gatingDispatcher.releaseHydration()
+                    cache.awaitHydration()
+
+                    cache.isHydrated.shouldBeTrue()
+                    Files.exists(orphanTmp) shouldBe false
+                    // 3 distinct entries: k:probed-valid, k:live-put, k:hydrated-only (no duplicates or expired/corrupt re-adds)
+                    cache.entryCount() shouldBe 3
+                    cache.get("k:hydrated-only")?.bytes shouldBe "hydrated-only-bytes".toByteArray()
+                    cache.get("k:probed-valid")?.bytes shouldBe "probed-valid-bytes".toByteArray()
+                    cache.get("k:live-put")?.bytes shouldBe "live-put-bytes".toByteArray()
+                } finally {
+                    cache.close()
+                }
+
+                // Clear while !hydrated cancels hydration, sweeps disk files, and leaves cache empty
+                val heldAgain = AtomicBoolean(true)
+                val pausedDispatcher =
+                    object : CoroutineDispatcher() {
+                        override fun dispatch(
+                            context: CoroutineContext,
+                            block: Runnable,
+                        ) {
+                            if (heldAgain.get() && context[CoroutineName]?.name == "miru-artwork-disk-hydrate") {
+                                // Intentionally hold until clear() cancels it
+                            } else {
+                                Dispatchers.IO.dispatch(context, block)
+                            }
+                        }
+                    }
+                val cacheForClear =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 60_000L,
+                            ioDispatcher = pausedDispatcher,
+                            clock = clockMs::get,
+                        ).shouldNotBeNull()
+                try {
+                    cacheForClear.isHydrated.shouldBeFalse()
+                    cacheForClear.clear()
+                    cacheForClear.isHydrated.shouldBeTrue()
+                    cacheForClear.entryCount() shouldBe 0
+                    cacheForClear.sizeBytes() shouldBe 0L
+                    cacheForClear.get("k:hydrated-only").shouldBeNull()
+                } finally {
+                    cacheForClear.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache min-expiry PriorityQueue evicts expired entries in O(log N) and compacts tombstones") {
+            val tempDir = Files.createTempDirectory("miru-disk-heap-")
+            val clockMs = AtomicLong(1_000_000L)
+            try {
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 10_000L,
+                            clock = clockMs::get,
+                        ).shouldNotBeNull()
+                try {
+                    cache.awaitHydration()
+
+                    // Insert 4 entries with staggered expiries: k1@+10s, k2@+12s, k3@+18s, k4@+20s
+                    cache.put("k:1", sampleEntry("v1".toByteArray()))
+                    clockMs.set(1_002_000L)
+                    cache.put("k:2", sampleEntry("v2".toByteArray()))
+                    clockMs.set(1_008_000L)
+                    cache.put("k:3", sampleEntry("v3".toByteArray()))
+                    clockMs.set(1_010_000L)
+                    cache.put("k:4", sampleEntry("v4".toByteArray()))
+
+                    // k:1 expired at 1_010_000 -> evicted during k:4's put; k:2, k:3, k:4 live
+                    cache.entryCount() shouldBe 3
+                    cache.get("k:1").shouldBeNull()
+                    cache.get("k:2").shouldNotBeNull()
+
+                    // Repeatedly overwrite k:2, k:3, k:4 -> tombstones trigger bounded compaction (heap <= 2 * live)
+                    repeat(20) { i ->
+                        clockMs.addAndGet(10L)
+                        cache.put("k:2", sampleEntry("v2-$i".toByteArray()))
+                        cache.put("k:3", sampleEntry("v3-$i".toByteArray()))
+                        cache.put("k:4", sampleEntry("v4-$i".toByteArray()))
+                        cache.expiryQueueSize() shouldBeLessThanOrEqual (cache.entryCount() * 2)
+                    }
+                    cache.entryCount() shouldBe 3
+
+                    // Advance past all expiries -> next put evicts all 3 old entries and leaves only k:5
+                    clockMs.addAndGet(50_000L)
+                    cache.put("k:5", sampleEntry("v5".toByteArray()))
+                    cache.entryCount() shouldBe 1
+                    cache.expiryQueueSize() shouldBe 1
+                    cache.get("k:2").shouldBeNull()
+                    cache.get("k:3").shouldBeNull()
+                    cache.get("k:4").shouldBeNull()
+                    cache.get("k:5")?.bytes shouldBe "v5".toByteArray()
+
+                    // Expire last entry via get() -> heap cleared to 0
+                    clockMs.addAndGet(20_000L)
+                    cache.get("k:5").shouldBeNull()
+                    cache.entryCount() shouldBe 0
+                    cache.expiryQueueSize() shouldBe 0
+                } finally {
+                    cache.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache encodeEnvelope and decodeEnvelope round-trip cleanly without mutating decoded payload") {
+            val originalPayload = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42)
+            val entry =
+                CachedArtwork(
+                    bytes = originalPayload,
+                    contentType = "image/webp",
+                    etag = "\"abcdef0123456789abcdef0123456789\"",
+                    cachedAtMs = 1_700_000_000_000L,
+                    expiresAtMs = 1_700_086_400_000L,
+                )
+            val encoded = DiskArtworkCache.encodeEnvelope(entry)
+            val decoded = DiskArtworkCache.decodeEnvelope(encoded).shouldNotBeNull()
+            decoded shouldBe entry
+
+            // Mutating raw envelope buffer after decode must not corrupt decoded payload
+            encoded.fill(0)
+            decoded.bytes shouldBe originalPayload
+
+            // Valid magic ("MAC\x01") with malformed field lengths / zero payload returns null
+            val validMagicZeroCt =
+                java.nio.ByteBuffer
+                    .allocate(28)
+                    .put(byteArrayOf('M'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 1))
+                    .putLong(1_000L)
+                    .putLong(2_000L)
+                    .putShort(0)
+                    .putShort(1)
+                    .put(byteArrayOf(1, 2, 3, 4))
+                    .array()
+            DiskArtworkCache.decodeEnvelope(validMagicZeroCt).shouldBeNull()
+
+            val validMagicZeroEtag =
+                java.nio.ByteBuffer
+                    .allocate(34)
+                    .put(byteArrayOf('M'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 1))
+                    .putLong(1_000L)
+                    .putLong(2_000L)
+                    .putShort(9)
+                    .put("image/png".toByteArray())
+                    .putShort(0)
+                    .put(byteArrayOf(1))
+                    .array()
+            DiskArtworkCache.decodeEnvelope(validMagicZeroEtag).shouldBeNull()
+
+            val validMagicEmptyPayload =
+                java.nio.ByteBuffer
+                    .allocate(36)
+                    .put(byteArrayOf('M'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 1))
+                    .putLong(1_000L)
+                    .putLong(2_000L)
+                    .putShort(9)
+                    .put("image/png".toByteArray())
+                    .putShort(3)
+                    .put("\"a\"".toByteArray())
+                    .array()
+            DiskArtworkCache.decodeEnvelope(validMagicEmptyPayload).shouldBeNull()
         }
     })

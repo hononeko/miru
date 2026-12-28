@@ -106,6 +106,12 @@ internal class MediaArtworkProxy(
             ).bind()
         }
 
+    internal val originalCacheMaxBytes: Long
+        get() = originalCache.maxBytes
+
+    internal val originalCacheEntryCount: Int
+        get() = originalCache.entryCount()
+
     fun clearOriginals() {
         originalCache.clear()
     }
@@ -120,16 +126,149 @@ internal class MediaArtworkProxy(
         preferredFormat: ImageOutputFormat?,
         normalizedVersion: String?,
     ): Either<MiruError, CachedArtwork>? {
-        val fastScope =
-            normalizedServerId
-                ?: if (principal.isAdmin()) {
-                    adapterResolver.activeServerAdapters().singleOrNull()?.first?.trim()?.takeIf { it.isNotEmpty() }
-                } else {
-                    null
+        if (normalizedServerId != null) {
+            val key =
+                buildMediaCacheKey(normalizedServerId, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
+            return checkL1Outcome(key, ratingKey)
+        }
+
+        val activeServers = adapterResolver.activeServerAdapters()
+        if (activeServers.isEmpty()) return null
+        if (activeServers.size == 1) {
+            val singleServerId = activeServers.single().first?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (!principal.isAdmin() &&
+                sectionAccessChecker.requireAccessForRatingKey(principal, ratingKey, singleServerId).isLeft()
+            ) {
+                return null
+            }
+            val key = buildMediaCacheKey(singleServerId, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
+            return checkL1Outcome(key, ratingKey)
+        }
+
+        return checkMultiServerFastWarmHit(
+            principal = principal,
+            activeServers = activeServers,
+            ratingKey = ratingKey,
+            kind = kind,
+            bucketW = bucketW,
+            bucketH = bucketH,
+            preferredFormat = preferredFormat,
+            normalizedVersion = normalizedVersion,
+        )
+    }
+
+    private suspend fun checkMultiServerFastWarmHit(
+        principal: MiruPrincipal,
+        activeServers: List<Pair<String?, MediaServerAdapter>>,
+        ratingKey: String,
+        kind: ArtworkKind,
+        bucketW: Int?,
+        bucketH: Int?,
+        preferredFormat: ImageOutputFormat?,
+        normalizedVersion: String?,
+    ): Either<MiruError, CachedArtwork>? {
+        if (tieredCache.l1.entryCount() == 0) return null
+
+        val activeServerIds = activeServers.mapNotNull { it.first?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+        val activeServerIdSet = activeServerIds.toHashSet()
+        val activeKnownOwners = resolveKnownServerIds(ratingKey).filter { it in activeServerIdSet }
+
+        if (activeKnownOwners.isNotEmpty()) {
+            val uniqueOwner =
+                resolveUniqueOwnerForPrincipal(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    activeKnownOwners = activeKnownOwners,
+                ) ?: return null
+            val key = buildMediaCacheKey(uniqueOwner, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
+            return checkL1PositiveHit(key)
+        }
+
+        val allActiveServersNamed = activeServers.all { !it.first.isNullOrBlank() }
+        if (!allActiveServersNamed) return null
+
+        return probeUniqueL1MultiServerHit(
+            principal = principal,
+            activeServerIds = activeServerIds,
+            ratingKey = ratingKey,
+            kind = kind,
+            bucketW = bucketW,
+            bucketH = bucketH,
+            preferredFormat = preferredFormat,
+            normalizedVersion = normalizedVersion,
+        )
+    }
+
+    private suspend fun resolveUniqueOwnerForPrincipal(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        activeKnownOwners: List<String>,
+    ): String? {
+        if (principal.isAdmin()) {
+            return activeKnownOwners.singleOrNull()
+        }
+        return activeKnownOwners.singleOrNull { sid ->
+            sectionAccessChecker.requireAccessForRatingKey(principal, ratingKey, sid).isRight()
+        }
+    }
+
+    private suspend fun probeUniqueL1MultiServerHit(
+        principal: MiruPrincipal,
+        activeServerIds: List<String>,
+        ratingKey: String,
+        kind: ArtworkKind,
+        bucketW: Int?,
+        bucketH: Int?,
+        preferredFormat: ImageOutputFormat?,
+        normalizedVersion: String?,
+    ): Either<MiruError, CachedArtwork>? {
+        var matchedServerId: String? = null
+        var matchedArtwork: CachedArtwork? = null
+        for (sid in activeServerIds) {
+            val key = buildMediaCacheKey(sid, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
+            when (val outcome = tieredCache.peekL1Only(key)) {
+                is TieredArtworkCache.LookupOutcome.Hit -> {
+                    if (matchedServerId != null) return null
+                    matchedServerId = sid
+                    matchedArtwork = outcome.artwork
                 }
-        if (fastScope == null) return null
-        val key = buildMediaCacheKey(fastScope, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
-        return checkL1Outcome(key, ratingKey)
+                TieredArtworkCache.LookupOutcome.NegativeHit -> Unit
+                TieredArtworkCache.LookupOutcome.Miss -> return null
+            }
+        }
+        val uniqueServerId = matchedServerId ?: return null
+        val artwork = matchedArtwork ?: return null
+        if (!principal.isAdmin() &&
+            sectionAccessChecker.requireAccessForRatingKey(principal, ratingKey, uniqueServerId).isLeft()
+        ) {
+            return null
+        }
+        tieredCache.recordL1Hit()
+        return Either.Right(artwork)
+    }
+
+    private fun checkL1PositiveHit(cacheKey: String): Either<MiruError, CachedArtwork>? =
+        when (val l1 = tieredCache.peekL1Only(cacheKey)) {
+            is TieredArtworkCache.LookupOutcome.Hit -> {
+                tieredCache.recordL1Hit()
+                Either.Right(l1.artwork)
+            }
+            TieredArtworkCache.LookupOutcome.NegativeHit,
+            TieredArtworkCache.LookupOutcome.Miss,
+            -> null
+        }
+
+    private suspend fun resolveKnownServerIds(ratingKey: String): List<String> {
+        val fromChecker = sectionAccessChecker.findKnownServerIdsForRatingKey(ratingKey).getOrNull()
+        if (fromChecker != null) {
+            return fromChecker.toList()
+        }
+        return libraryRepository
+            ?.findSectionKeysByRatingKey(ratingKey)
+            ?.getOrNull()
+            .orEmpty()
+            .map { it.first }
+            .distinct()
     }
 
     private fun checkL1Outcome(
@@ -383,13 +522,7 @@ internal class MediaArtworkProxy(
             val targets = mutableListOf<Pair<String?, MediaServerAdapter>>()
             val seenServerIds = hashSetOf<String>()
             val seenAdapters = Collections.newSetFromMap(IdentityHashMap<MediaServerAdapter, Boolean>())
-            val dbServerIds =
-                libraryRepository
-                    ?.findSectionKeysByRatingKey(ratingKey)
-                    ?.getOrNull()
-                    .orEmpty()
-                    .map { it.first }
-                    .distinct()
+            val dbServerIds = resolveKnownServerIds(ratingKey)
             for (dbServerId in dbServerIds) {
                 val candidateAdapter = adapterResolver.adapterForServer(dbServerId) ?: continue
                 if (seenServerIds.add(dbServerId)) {
@@ -477,13 +610,16 @@ internal class MediaArtworkProxy(
     companion object {
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
 
-        fun defaultOriginalCache(): BoundedArtworkCache =
-            BoundedArtworkCache(
-                maxBytes = BoundedArtworkCache.megabytes(ORIGINAL_CACHE_MAX_MIB),
+        fun defaultOriginalCache(maxMegabytes: Int = ORIGINAL_CACHE_MAX_MIB): BoundedArtworkCache {
+            val effectiveMegabytes = maxMegabytes.coerceIn(0, ORIGINAL_CACHE_MAX_MIB)
+            val maxBytes = BoundedArtworkCache.megabytes(effectiveMegabytes)
+            return BoundedArtworkCache(
+                maxBytes = maxBytes,
                 ttlMs = ORIGINAL_CACHE_TTL_MS,
-                maxEntryBytes = MAX_ARTWORK_BYTES.toLong(),
+                maxEntryBytes = minOf(MAX_ARTWORK_BYTES.toLong(), maxBytes),
                 negativeTtlMs = 0L,
                 maxNegativeEntries = 0,
             )
+        }
     }
 }

@@ -48,6 +48,24 @@ class TieredArtworkCache(
     }
 
     /**
+     * Side-effect-free L1 lookup used when probing candidate keys in multi-server fast paths.
+     * Callers must invoke [recordL1Hit] only if the returned hit is actually served.
+     */
+    internal fun peekL1Only(key: String): LookupOutcome {
+        l1.get(key)?.let { hit ->
+            return LookupOutcome.Hit(hit)
+        }
+        if (l1.isNegativeCached(key)) {
+            return LookupOutcome.NegativeHit
+        }
+        return LookupOutcome.Miss
+    }
+
+    internal fun recordL1Hit() {
+        metricsListener?.onLookup(ArtworkCacheTier.L1, ArtworkCacheLookupResult.HIT)
+    }
+
+    /**
      * Full tiered lookup: checks L1 positive -> L1 negative -> L2 store (promoting hits into L1).
      */
     suspend fun get(key: String): LookupOutcome {

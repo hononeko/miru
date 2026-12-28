@@ -1534,4 +1534,88 @@ describe('Libraries page', () => {
 			expect(screen.queryByRole('tab', { name: 'Zombie Requests' })).toBeNull();
 		});
 	});
+
+	it('shows Request Funnel & Zombie Requests tabs for admins when Silo supportsMediaRequests even if Seerr feature flag is off', async () => {
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false
+		};
+		capabilitiesStore.loaded = true;
+		serversStore.servers = [
+			{
+				id: 'srv-silo',
+				slug: 'home-silo',
+				name: 'Home Silo',
+				serverType: 'silo',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: true,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: true,
+					supportsMediaChildren: false,
+					supportsMediaDetails: false,
+					supportsPlaybackProgress: false,
+					supportsUserIdentity: true,
+					supportsMediaRequests: true,
+					supportsReportedIssues: false,
+					supportedMediaTypes: ['movie', 'show'],
+					historyExportMode: 'NONE'
+				}
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: { libraries: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(LibrariesPage);
+		expect(await screen.findByRole('tab', { name: 'Request Funnel' })).toBeTruthy();
+		expect(screen.getByRole('tab', { name: 'Zombie Requests' })).toBeTruthy();
+	});
 });

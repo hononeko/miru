@@ -12,6 +12,7 @@ import app.hononeko.miru.issues.CanonicalMediaIssue
 import app.hononeko.miru.issues.CanonicalMediaIssueDetail
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalMediaRequest
+import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import kotlinx.serialization.Serializable
@@ -70,6 +71,34 @@ internal data class SeerrIssuesPageDto(
     val pageInfo: SeerrPageInfoDto? = null,
     val results: List<SeerrIssueDto> = emptyList(),
 )
+
+@Serializable
+internal data class SeerrMediaDetailsDto(
+    val title: String? = null,
+    val originalTitle: String? = null,
+    val name: String? = null,
+    val originalName: String? = null,
+    val releaseDate: String? = null,
+    val firstAirDate: String? = null,
+)
+
+private const val SEERR_YEAR_PREFIX_LENGTH = 4
+
+internal fun SeerrMediaDetailsDto.toCanonicalTitleInfo(): CanonicalMediaTitleInfo? {
+    val resolvedTitle =
+        title.trimmedOrNull()
+            ?: name.trimmedOrNull()
+            ?: originalTitle.trimmedOrNull()
+            ?: originalName.trimmedOrNull()
+            ?: return null
+    val rawDate = releaseDate.trimmedOrNull() ?: firstAirDate.trimmedOrNull()
+    val resolvedYear =
+        rawDate
+            ?.take(SEERR_YEAR_PREFIX_LENGTH)
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
+    return CanonicalMediaTitleInfo(title = resolvedTitle, year = resolvedYear)
+}
 
 private const val SEERR_REQ_PENDING = 1
 private const val SEERR_REQ_APPROVED = 2

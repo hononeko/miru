@@ -18,6 +18,8 @@ import kotlinx.serialization.Serializable
 import java.util.Locale
 
 private val SILO_4K_QUALITIES = setOf("4k", "2160p", "uhd")
+private val SILO_SEERR_INTEGRATION_KINDS = setOf("seerr", "overseerr", "jellyseerr")
+private val SILO_NON_MIRROR_INTEGRATION_KINDS = setOf("radarr", "sonarr", "lidarr", "readarr", "whisparr")
 
 @Serializable
 internal data class SiloAdminRequestCountsDto(
@@ -119,11 +121,6 @@ internal data class SiloAdminRequestEventCollectionDto(
     val page: SiloPageInfoDto? = null,
 )
 
-@Serializable
-internal data class SiloAdminRequestActionBodyDto(
-    val reason: String? = null,
-)
-
 internal fun SiloMediaRequestDto.toCanonicalMediaRequest(): CanonicalMediaRequest? {
     val trimmedId = id.trim().takeIf(String::isNotEmpty) ?: return null
     val resolvedMediaType = CanonicalRequestMediaType.parse(mediaType) ?: return null
@@ -135,25 +132,17 @@ internal fun SiloMediaRequestDto.toCanonicalMediaRequest(): CanonicalMediaReques
             target.quality?.trim()?.lowercase(Locale.ROOT) in SILO_4K_QUALITIES
         }
     val targetMirrorRefs =
-        mappedTargets
-            .filter { it.integrationKind.equals("seerr", ignoreCase = true) }
-            .mapNotNull { target ->
-                CanonicalMirrorRef.of(
-                    providerHint = "seerr",
-                    externalId = target.externalId,
-                    rawExternalUrl = null,
-                )
-            }
-    val topLevelMirrorRef =
-        if (integrationKind.equals("seerr", ignoreCase = true)) {
-            CanonicalMirrorRef.of(
-                providerHint = "seerr",
-                externalId = externalId,
-                rawExternalUrl = null,
+        mappedTargets.mapNotNull { target ->
+            resolveSiloMirrorRef(
+                integrationKind = target.integrationKind,
+                externalId = target.externalId,
             )
-        } else {
-            null
         }
+    val topLevelMirrorRef =
+        resolveSiloMirrorRef(
+            integrationKind = integrationKind,
+            externalId = externalId,
+        )
     val mirrorRefs = (targetMirrorRefs + listOfNotNull(topLevelMirrorRef)).distinct()
 
     val requester =
@@ -281,5 +270,24 @@ private fun mapSiloMediaAvailability(
                 else -> CanonicalMediaAvailabilityStatus.UNKNOWN
             }
     }
+
+private fun resolveSiloMirrorRef(
+    integrationKind: String?,
+    externalId: String?,
+): CanonicalMirrorRef? {
+    val normalizedKind = integrationKind?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+    val providerHint =
+        when {
+            normalizedKind == null -> null
+            normalizedKind in SILO_SEERR_INTEGRATION_KINDS -> "seerr"
+            normalizedKind in SILO_NON_MIRROR_INTEGRATION_KINDS -> return null
+            else -> normalizedKind
+        }
+    return CanonicalMirrorRef.of(
+        providerHint = providerHint,
+        externalId = externalId,
+        rawExternalUrl = null,
+    )
+}
 
 private fun String?.trimmedOrNull(): String? = this?.trim()?.takeIf(String::isNotEmpty)

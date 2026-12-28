@@ -14,6 +14,8 @@ import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueProviderContractSpec
 import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
+import app.hononeko.miru.requests.CanonicalRequestDecision
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestProviderContractSpec
 import app.hononeko.miru.requests.CanonicalRequestStatus
@@ -301,6 +303,11 @@ private object SeerrRequestContractHarness : CanonicalRequestProviderContractSpe
                     path == "/api/v1/request/42/approve" -> respondJson(seerrRequestDecisionJson(2))
                     path == "/api/v1/request/42/decline" -> respondJson(seerrRequestDecisionJson(3))
                     path == "/api/v1/request/42/retry" -> respondJson(seerrRequestDecisionJson(2))
+                    path == "/api/v1/request/42" && req.method.value == "DELETE" -> respond("", HttpStatusCode.NoContent)
+                    path == "/api/v1/movie/693134" ->
+                        respondJson("""{"title":"Dune: Part Two","releaseDate":"2024-02-27"}""")
+                    path == "/api/v1/tv/95396" ->
+                        respondJson("""{"name":"Severance","firstAirDate":"2022-02-17"}""")
                     else -> respond("", HttpStatusCode.NotFound)
                 }
             }
@@ -614,5 +621,23 @@ class SeerrCanonicalProvidersContractTest :
                 .fetchIssueDetail("77")
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("Seerr cancel dispatches DELETE returning Removed and fetchMediaTitleInfo resolves movie/tv metadata") {
+            val (provider, recorded) = SeerrRequestContractHarness.createHealthyProvider()
+
+            val cancelled = provider.applyDecision(CanonicalRequestDecision.Cancel("42")).shouldBeRight()
+            cancelled shouldBe CanonicalRequestDecisionOutcome.Removed
+            recorded().any { it.method == "DELETE" && it.url.endsWith("/api/v1/request/42") } shouldBe true
+
+            val movieInfo = provider.fetchMediaTitleInfo(CanonicalRequestMediaType.MOVIE, 693134L).shouldBeRight().shouldNotBeNull()
+            movieInfo.title shouldBe "Dune: Part Two"
+            movieInfo.year shouldBe 2024
+
+            val tvInfo = provider.fetchMediaTitleInfo(CanonicalRequestMediaType.TV, 95396L).shouldBeRight().shouldNotBeNull()
+            tvInfo.title shouldBe "Severance"
+            tvInfo.year shouldBe 2022
+
+            provider.fetchMediaTitleInfo(CanonicalRequestMediaType.MOVIE, 0L).shouldBeRight().shouldBeNull()
         }
     })

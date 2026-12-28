@@ -1441,6 +1441,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List deduplicated media requests across all configured sources (admin only) */
+        get: operations["listMediaRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get lightweight deduplicated request queue counts and source availability for navigation badges (admin only) */
+        get: operations["getMediaRequestsSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger an immediate multi-source media request synchronization run (admin only, leader only) */
+        post: operations["syncMediaRequests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch one deduplicated media request with targets, download progress, season progress, and on-demand upstream event timeline (admin only) */
+        get: operations["getMediaRequestDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a media request on its owning upstream provider and refresh cached state (admin only, leader only) */
+        post: operations["approveMediaRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decline a media request on its owning upstream provider with an optional reason (admin only, leader only) */
+        post: operations["declineMediaRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a failed or stalled media request on its owning upstream provider (admin only, leader only) */
+        post: operations["retryMediaRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel a media request on its owning upstream provider when supported (admin only, leader only) */
+        post: operations["cancelMediaRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups/{id}/download": {
         parameters: {
             query?: never;
@@ -5628,6 +5764,11 @@ export interface components {
         MediaSeerrRequestDto: {
             /** Format: int64 */
             requestId: number;
+            id?: string | null;
+            sourceType?: string | null;
+            sourceDisplayName?: string | null;
+            externalRequestId?: string | null;
+            externalUrl?: string | null;
             is4k: boolean;
             requestStatus: string;
             mediaStatus: string;
@@ -6287,11 +6428,16 @@ export interface components {
         ZombieRequestItemResponse: {
             /** Format: int64 */
             requestId: number;
+            id?: string | null;
+            sourceType?: string | null;
+            sourceName?: string | null;
+            externalRequestId?: string | null;
             mediaType: components["schemas"]["ZombieRequestMediaType"];
             is4k: boolean;
             /** Format: int64 */
             tmdbId?: number | null;
             seerrUrl?: string | null;
+            externalUrl?: string | null;
             title: string;
             /** Format: int32 */
             year?: number | null;
@@ -6449,6 +6595,9 @@ export interface components {
         PersonalWaitingRequestDto: {
             /** Format: int64 */
             requestId: number;
+            id?: string | null;
+            sourceType?: string | null;
+            sourceName?: string | null;
             /** @enum {string} */
             mediaType: "movie" | "tv";
             title: string;
@@ -6491,6 +6640,228 @@ export interface components {
             /** Format: int32 */
             waitingToWatchTotalCount: number;
             waitingToWatch: components["schemas"]["PersonalWaitingRequestDto"][];
+        };
+        /** @enum {string} */
+        MediaRequestQueueViewFilter: "needs_approval" | "in_progress" | "failed" | "done" | "all";
+        /** @enum {string} */
+        MediaRequestQueueSort: "requested_desc" | "updated_desc";
+        MediaRequestQueueCountsDto: {
+            /** Format: int32 */
+            needsApproval: number;
+            /** Format: int32 */
+            inProgress: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            done: number;
+            /** Format: int32 */
+            total: number;
+        };
+        MediaRequestSummaryResponse: {
+            hasSources: boolean;
+            /** Format: int32 */
+            configuredSourceCount: number;
+            /** Format: int32 */
+            enabledSourceCount: number;
+            /** Format: int32 */
+            needsApproval: number;
+            /** Format: int32 */
+            inProgress: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            done: number;
+            /** Format: int32 */
+            total: number;
+        };
+        MediaRequestSourceInfoDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            serverId?: string | null;
+            requestsEnabled: boolean;
+            /** @enum {string} */
+            accessMode: "FULL" | "READ_ONLY" | "COUNTS_ONLY" | "DISABLED" | "UNAVAILABLE";
+            effectiveDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            supportedDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            supportsDeclineReason: boolean;
+            supportsCancelReason: boolean;
+            supportsEvents: boolean;
+            externalUrl?: string | null;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            lastError?: string | null;
+        };
+        UnconfiguredRequestSourceDto: {
+            providerType: string;
+            displayName: string;
+        };
+        MediaRequestDownloadDto: {
+            phase: string;
+            /** Format: int32 */
+            downloads: number;
+            /** Format: int32 */
+            percent?: number | null;
+            /** Format: int64 */
+            bytesLeft?: number | null;
+            /** Format: int64 */
+            bytesTotal?: number | null;
+            /** Format: int64 */
+            estimatedCompletionAtMs?: number | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+        };
+        MediaRequestTargetDto: {
+            id: string;
+            quality?: string | null;
+            isAnime: boolean;
+            status: string;
+            integrationKind?: string | null;
+            instanceName?: string | null;
+            routeName?: string | null;
+            externalId?: string | null;
+            externalStatus?: string | null;
+            lastError?: string | null;
+            download?: components["schemas"]["MediaRequestDownloadDto"];
+        };
+        MediaRequestSeasonProgressDto: {
+            /** Format: int32 */
+            seasonNumber: number;
+            /** Format: int32 */
+            episodesAired: number;
+            /** Format: int32 */
+            episodesAvailable: number;
+        };
+        MediaRequestMirroredSourceDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            externalRequestId: string;
+            externalUrl?: string | null;
+        };
+        MediaRequestEventDto: {
+            id: string;
+            type: string;
+            actorUserId?: string | null;
+            actorUsername?: string | null;
+            message?: string | null;
+            /** Format: int64 */
+            createdAtMs: number;
+        };
+        MediaRequestItemDto: {
+            id: string;
+            sourceType: string;
+            sourceInstanceId: string;
+            sourceDisplayName: string;
+            serverId?: string | null;
+            externalRequestId: string;
+            requestStatus: string;
+            /** @enum {string} */
+            queueView: "needs_approval" | "in_progress" | "failed" | "done";
+            mediaStatus: string;
+            is4k: boolean;
+            /** @enum {string} */
+            mediaType: "movie" | "tv";
+            title: string;
+            /** Format: int32 */
+            year?: number | null;
+            seasons: number[];
+            seasonProgress: components["schemas"]["MediaRequestSeasonProgressDto"][];
+            /** Format: int64 */
+            tmdbId?: number | null;
+            /** Format: int64 */
+            tvdbId?: number | null;
+            /** Format: int64 */
+            mediaEntityId?: number | null;
+            liveServerId?: string | null;
+            liveRatingKey?: string | null;
+            thumbUrl?: string | null;
+            mediaAvailable: boolean;
+            requesterDisplayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            requesterMatched: boolean;
+            sourceOrigin: string;
+            outcomeReason?: string | null;
+            targets: components["schemas"]["MediaRequestTargetDto"][];
+            download?: components["schemas"]["MediaRequestDownloadDto"];
+            externalUrl?: string | null;
+            mirroredSources: components["schemas"]["MediaRequestMirroredSourceDto"][];
+            availableDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            /** @enum {string} */
+            sourceAccessMode: "FULL" | "READ_ONLY" | "COUNTS_ONLY" | "DISABLED" | "UNAVAILABLE";
+            supportsDeclineReason: boolean;
+            supportsCancelReason: boolean;
+            /** Format: int64 */
+            requestedAtMs: number;
+            /** Format: int64 */
+            approvedAtMs?: number | null;
+            /** Format: int64 */
+            availableAtMs?: number | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            /** Format: int64 */
+            syncedAtMs: number;
+        };
+        MediaRequestListResponse: {
+            items: components["schemas"]["MediaRequestItemDto"][];
+            /** Format: int32 */
+            totalCount: number;
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            pageSize: number;
+            counts: components["schemas"]["MediaRequestQueueCountsDto"];
+            sources: components["schemas"]["MediaRequestSourceInfoDto"][];
+            unconfiguredSources: components["schemas"]["UnconfiguredRequestSourceDto"][];
+        };
+        MediaRequestDetailResponse: {
+            item: components["schemas"]["MediaRequestItemDto"];
+            events: components["schemas"]["MediaRequestEventDto"][];
+            eventsSupported: boolean;
+            eventsError?: string | null;
+        };
+        MediaRequestDecisionRequest: {
+            reason?: string | null;
+        };
+        MediaRequestSourceSyncOutcomeDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            accessMode: string;
+            /** Format: int32 */
+            syncedCount: number;
+            /** Format: int32 */
+            matchedMediaCount: number;
+            /** Format: int32 */
+            matchedUserCount: number;
+            /** Format: int32 */
+            prunedCount: number;
+            /** Format: int32 */
+            pagesFetched: number;
+            skipped: boolean;
+            error?: string | null;
+        };
+        MediaRequestSyncResponse: {
+            /** Format: int32 */
+            syncedCount: number;
+            /** Format: int32 */
+            matchedMediaCount: number;
+            /** Format: int32 */
+            matchedUserCount: number;
+            /** Format: int32 */
+            prunedCount: number;
+            /** Format: int32 */
+            pagesFetched: number;
+            /** Format: int32 */
+            sourcesAttempted: number;
+            /** Format: int32 */
+            sourcesSucceeded: number;
+            /** Format: int32 */
+            sourcesFailed: number;
+            skippedReason?: string | null;
+            summary: string;
+            sources: components["schemas"]["MediaRequestSourceSyncOutcomeDto"][];
         };
     };
     responses: {
@@ -12133,6 +12504,544 @@ export interface operations {
                 };
             };
             /** @description Seerr rejected the API key or was unreachable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listMediaRequests: {
+        parameters: {
+            query?: {
+                view?: components["schemas"]["MediaRequestQueueViewFilter"];
+                source?: string;
+                serverId?: string;
+                mediaType?: "movie" | "tv";
+                requesterId?: string;
+                q?: string;
+                sort?: components["schemas"]["MediaRequestQueueSort"];
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated unified media request queue */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestListResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMediaRequestsSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Media requests summary */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestSummaryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    syncMediaRequests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Multi-source request synchronization summary */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestSyncResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request sync is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMediaRequestDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Media request detail */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestDetailResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    approveMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated media request item */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestItemDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source not configured or decision unsupported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream provider rejected credentials, lacked required scope, or was unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    declineMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaRequestDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated media request item */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestItemDto"];
+                };
+            };
+            /** @description Invalid decision payload or reason */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source not configured or decision unsupported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream provider rejected credentials, lacked required scope, or was unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    retryMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated media request item */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestItemDto"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source not configured or decision unsupported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream provider rejected credentials, lacked required scope, or was unavailable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    cancelMediaRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaRequestDecisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated media request item */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestItemDto"];
+                };
+            };
+            /** @description Invalid decision payload or reason */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Source not configured or decision unsupported */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream provider rejected credentials, lacked required scope, or was unavailable */
             502: {
                 headers: {
                     [name: string]: unknown;

@@ -6,6 +6,7 @@ export interface AppShellNavItem {
 	label: string;
 	icon: Component<{ class?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
 	badge: string | null;
+	badgeLabel?: string;
 	updateAvailable?: boolean;
 	seasonalYear?: number;
 }

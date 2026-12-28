@@ -303,6 +303,24 @@ export type RequestFunnelRequestersResponse = Schemas['RequestFunnelRequestersRe
 export type PersonalWaitingRequestDto = Schemas['PersonalWaitingRequestDto'];
 export type PersonalRequestFunnelResponse = Schemas['PersonalRequestFunnelResponse'];
 
+export type MediaRequestQueueViewFilter = Schemas['MediaRequestQueueViewFilter'];
+export type MediaRequestQueueSort = Schemas['MediaRequestQueueSort'];
+export type MediaRequestQueueCountsDto = Schemas['MediaRequestQueueCountsDto'];
+export type MediaRequestSummaryResponse = Schemas['MediaRequestSummaryResponse'];
+export type MediaRequestSourceInfoDto = Schemas['MediaRequestSourceInfoDto'];
+export type UnconfiguredRequestSourceDto = Schemas['UnconfiguredRequestSourceDto'];
+export type MediaRequestDownloadDto = Schemas['MediaRequestDownloadDto'];
+export type MediaRequestTargetDto = Schemas['MediaRequestTargetDto'];
+export type MediaRequestSeasonProgressDto = Schemas['MediaRequestSeasonProgressDto'];
+export type MediaRequestMirroredSourceDto = Schemas['MediaRequestMirroredSourceDto'];
+export type MediaRequestEventDto = Schemas['MediaRequestEventDto'];
+export type MediaRequestItemDto = Schemas['MediaRequestItemDto'];
+export type MediaRequestListResponse = Schemas['MediaRequestListResponse'];
+export type MediaRequestDetailResponse = Schemas['MediaRequestDetailResponse'];
+export type MediaRequestDecisionRequest = Schemas['MediaRequestDecisionRequest'];
+export type MediaRequestSourceSyncOutcomeDto = Schemas['MediaRequestSourceSyncOutcomeDto'];
+export type MediaRequestSyncResponse = Schemas['MediaRequestSyncResponse'];
+
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];
 export type TimeFormatPreference = UserPreferencesResponse['timeFormat'];

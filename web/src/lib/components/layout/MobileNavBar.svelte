@@ -22,6 +22,7 @@
 		singleServerDisplay: SingleServerDisplay;
 		manageRouteActive: boolean;
 		manageSheetOpen: boolean;
+		pendingRequestsBadge?: string | null;
 		updateAvailable: boolean;
 		updateTitle: string | undefined;
 		profileRouteActive: boolean;
@@ -38,6 +39,7 @@
 		singleServerDisplay,
 		manageRouteActive,
 		manageSheetOpen,
+		pendingRequestsBadge = null,
 		updateAvailable,
 		updateTitle,
 		profileRouteActive,
@@ -150,6 +152,14 @@
 					)}
 				>
 					<ShieldCheck aria-hidden="true" class="h-[18px] w-[18px]" />
+					{#if pendingRequestsBadge}
+						<span
+							data-testid="mobile-manage-requests-badge"
+							class="absolute -top-0.5 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-xs leading-none font-bold text-accent-fg ring-2 ring-surface tabular-nums sm:right-1"
+						>
+							{pendingRequestsBadge}
+						</span>
+					{/if}
 				</span>
 				<span
 					class={cn(
@@ -159,6 +169,9 @@
 				>
 					Manage
 				</span>
+				{#if pendingRequestsBadge}
+					<span class="sr-only">{pendingRequestsBadge} requests awaiting approval</span>
+				{/if}
 				{#if updateAvailable && updateTitle}
 					<span class="sr-only">{updateTitle}</span>
 				{/if}

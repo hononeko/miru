@@ -70,6 +70,10 @@ data class ZombieRequestFilter(
  */
 data class ZombieRequestItemRecord(
     val requestId: Long,
+    val canonicalId: String? = null,
+    val sourceType: String? = null,
+    val sourceInstanceId: String? = null,
+    val externalRequestId: String? = null,
     val mediaEntityId: Long,
     val mediaType: ExternalMediaType,
     val is4k: Boolean,

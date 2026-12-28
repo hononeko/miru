@@ -60,14 +60,20 @@ object CanonicalRequestProviderContractSpec {
         label: String,
         harness: Harness,
     ) = funSpec {
-        test("[$label] fetchStatus reports FULL access, effectiveDecisions, and auth without leaking secrets") {
+        test("[$label] fetchStatus reports expected access mode, effectiveDecisions, and auth without leaking secrets") {
             val (provider, recorded) = harness.createHealthyProvider()
             provider.source.providerType shouldBe harness.expectedProviderType
             provider.capabilities shouldBe harness.expectedCapabilities
 
             val status = provider.fetchStatus().shouldBeRight()
             status.enabled shouldBe true
-            status.accessMode shouldBe CanonicalAccessMode.FULL
+            val expectedHealthyAccessMode =
+                if (harness.expectedCapabilities.supportedDecisions.isEmpty()) {
+                    CanonicalAccessMode.READ_ONLY
+                } else {
+                    CanonicalAccessMode.FULL
+                }
+            status.accessMode shouldBe expectedHealthyAccessMode
             status.effectiveDecisions shouldBe harness.expectedCapabilities.supportedDecisions
             status.needsApproval.shouldNotBeNull()
 
@@ -155,27 +161,57 @@ object CanonicalRequestProviderContractSpec {
             val (provider, recorded) = harness.createHealthyProvider()
             val supported = harness.expectedCapabilities.supportedDecisions
 
+            if (supported.isEmpty()) {
+                val callsBefore = recorded().size
+                listOf(
+                    CanonicalRequestDecision.Approve(harness.sampleRequestId),
+                    CanonicalRequestDecision.Decline(harness.sampleRequestId, reason = "Duplicate"),
+                    CanonicalRequestDecision.Retry(harness.sampleRequestId),
+                    CanonicalRequestDecision.Cancel(harness.sampleRequestId, reason = "Withdrawn"),
+                ).forEach { decision ->
+                    val unsupported =
+                        provider
+                            .applyDecision(decision)
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    unsupported.reason shouldBe UpstreamFailureReason.UNSUPPORTED_CAPABILITY
+                }
+                recorded().size shouldBe callsBefore
+                return@test
+            }
+
             if (CanonicalRequestDecisionKind.APPROVE in supported) {
-                val approved = provider.applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId)).shouldBeRight()
-                approved.status shouldBe CanonicalRequestStatus.APPROVED
+                val approved =
+                    provider
+                        .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
+                        .shouldBeRight()
+                        .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+                approved.request.status shouldBe CanonicalRequestStatus.APPROVED
             }
             if (CanonicalRequestDecisionKind.DECLINE in supported) {
                 val declined =
                     provider
                         .applyDecision(CanonicalRequestDecision.Decline(harness.sampleRequestId, reason = "Duplicate"))
                         .shouldBeRight()
-                declined.status shouldBe CanonicalRequestStatus.DECLINED
+                        .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+                declined.request.status shouldBe CanonicalRequestStatus.DECLINED
             }
             if (CanonicalRequestDecisionKind.RETRY in supported) {
-                val retried = provider.applyDecision(CanonicalRequestDecision.Retry(harness.sampleRequestId)).shouldBeRight()
-                retried.externalId shouldBe harness.sampleRequestId
+                val retried =
+                    provider
+                        .applyDecision(CanonicalRequestDecision.Retry(harness.sampleRequestId))
+                        .shouldBeRight()
+                        .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+                retried.request.externalId shouldBe harness.sampleRequestId
             }
             if (CanonicalRequestDecisionKind.CANCEL in supported) {
                 val cancelled =
                     provider
                         .applyDecision(CanonicalRequestDecision.Cancel(harness.sampleRequestId, reason = "Withdrawn"))
                         .shouldBeRight()
-                cancelled.status shouldBe CanonicalRequestStatus.CANCELLED
+                if (cancelled is CanonicalRequestDecisionOutcome.Updated) {
+                    cancelled.request.status shouldBe CanonicalRequestStatus.CANCELLED
+                }
             } else {
                 val unsupported =
                     provider
@@ -208,32 +244,50 @@ object CanonicalRequestProviderContractSpec {
             err401.reason shouldBe UpstreamAuthReason.INVALID_CREDENTIALS
             err401.httpStatusCode shouldBe 401
 
-            val err403 =
+            val supported = harness.expectedCapabilities.supportedDecisions
+            if (supported.isNotEmpty()) {
+                val err403 =
+                    harness
+                        .createStatusErrorProvider(403)
+                        .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                err403.reason shouldBe UpstreamAuthReason.INSUFFICIENT_SCOPE
+                err403.httpStatusCode shouldBe 403
+
                 harness
-                    .createStatusErrorProvider(403)
+                    .createStatusErrorProvider(404)
                     .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
                     .shouldBeLeft()
-                    .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
-            err403.reason shouldBe UpstreamAuthReason.INSUFFICIENT_SCOPE
-            err403.httpStatusCode shouldBe 403
+                    .shouldBeInstanceOf<MiruError.NotFound>()
 
-            harness
-                .createStatusErrorProvider(404)
-                .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.NotFound>()
+                harness
+                    .createStatusErrorProvider(409)
+                    .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.Conflict>()
 
-            harness
-                .createStatusErrorProvider(409)
-                .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.Conflict>()
+                harness
+                    .createStatusErrorProvider(400)
+                    .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            } else {
+                val err403 =
+                    harness
+                        .createStatusErrorProvider(403)
+                        .fetchRequestsPage()
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                err403.reason shouldBe UpstreamAuthReason.INSUFFICIENT_SCOPE
+                err403.httpStatusCode shouldBe 403
 
-            harness
-                .createStatusErrorProvider(400)
-                .applyDecision(CanonicalRequestDecision.Approve(harness.sampleRequestId))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.ValidationError>()
+                harness
+                    .createStatusErrorProvider(400)
+                    .fetchRequestsPage()
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            }
 
             val err503 =
                 harness

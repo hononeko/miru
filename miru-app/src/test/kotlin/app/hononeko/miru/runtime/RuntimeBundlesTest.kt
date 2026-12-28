@@ -1177,7 +1177,7 @@ class RuntimeBundlesTest :
             coVerify(exactly = 1) { reconcileManager.stop() }
         }
 
-        test("createServerRuntime registers seerr_requests_sync once when enabled and omits it when disabled") {
+        test("createServerRuntime registers unified media_requests_sync once without duplicating legacy seerr_requests_sync") {
             val dir = Files.createTempDirectory("miru-seerr-job-dedup-")
             try {
                 val baseConfig =
@@ -1199,6 +1199,7 @@ class RuntimeBundlesTest :
                 try {
                     val jobs = disabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
                     jobs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+                    jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC } shouldHaveSize 1
                 } finally {
                     cleanupOnStartupFailure(bundles = disabledRuntime.bundles)
                 }
@@ -1218,7 +1219,8 @@ class RuntimeBundlesTest :
                     ).shouldBeRight()
                 try {
                     val jobs = enabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
-                    jobs.filter { it.id == BuiltInScheduledJobs.SEERR_REQUESTS_SYNC } shouldHaveSize 1
+                    jobs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+                    jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC } shouldHaveSize 1
                 } finally {
                     cleanupOnStartupFailure(bundles = enabledRuntime.bundles)
                 }

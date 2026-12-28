@@ -10,6 +10,7 @@ import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.integration.SeerrConfigJson
 import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -49,12 +50,13 @@ class SeerrIntegrationService(
     private val encryptionKey: String?,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val onConfigChanged: () -> Unit = {},
+    private val mediaRequestRepository: MediaRequestRepository? = null,
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
             val summary = externalIntegrationService.get(IntegrationType.SEERR).bind()
             val settings = SeerrConfigJson.parse(summary?.configJson)
-            val cachedCount = seerrRequestRepository.count().bind()
+            val cachedCount = countSeerrRequests().bind()
             SeerrConfigStatus(
                 configured = summary != null,
                 baseUrl = summary?.baseUrl,
@@ -101,7 +103,7 @@ class SeerrIntegrationService(
                         requireSecret = true,
                     ).bind()
             val savedSettings = SeerrConfigJson.parse(saved.configJson)
-            val cachedCount = seerrRequestRepository.count().bind()
+            val cachedCount = countSeerrRequests().bind()
             onConfigChanged()
             SeerrConfigStatus(
                 configured = true,
@@ -123,7 +125,16 @@ class SeerrIntegrationService(
                 transactionRunner
                     .withTransaction("seerr_delete_config") {
                         val deleted = externalIntegrationService.delete(IntegrationType.SEERR).bind()
-                        val cleared = if (clearCache) seerrRequestRepository.deleteAll().bind() else 0
+                        val cleared =
+                            if (clearCache) {
+                                val legacyCleared = seerrRequestRepository.deleteAll().bind()
+                                val unifiedCleared =
+                                    mediaRequestRepository?.deleteBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0
+                                mediaRequestRepository?.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue)?.map {}?.bind()
+                                maxOf(legacyCleared, unifiedCleared)
+                            } else {
+                                0
+                            }
                         SeerrConfigDeleteResult(deletedConfig = deleted, clearedCachedRequests = cleared)
                     }.bind()
             if (result.deletedConfig || result.clearedCachedRequests > 0) {
@@ -157,5 +168,11 @@ class SeerrIntegrationService(
                         ),
                     )
             mediaRequestClient.testConnection(baseUrl = effectiveBaseUrl, apiKey = effectiveApiKey).bind()
+        }
+
+    private suspend fun countSeerrRequests(): Either<MiruError.PersistenceError, Long> =
+        either {
+            val unified = mediaRequestRepository?.countBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0L
+            if (unified > 0L) unified else seerrRequestRepository.count().bind()
         }
 }

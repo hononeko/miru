@@ -1789,4 +1789,50 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 			platformSpy.mockRestore();
 		}
 	});
+
+	it('shows the Requests navigation link with pending badge for admins when request sources exist', async () => {
+		clearRouteCache();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: 'admin@miru.local',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/requests/summary') {
+				return Promise.resolve({
+					data: {
+						hasSources: true,
+						configuredSourceCount: 1,
+						enabledSourceCount: 1,
+						needsApproval: 4,
+						inProgress: 2,
+						failed: 0,
+						done: 1,
+						total: 7
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(AppShell);
+		const sidebar = screen.getByTestId('app-sidebar');
+		const requestsLink = await within(sidebar).findByRole('link', { name: /Requests/ });
+		expect(requestsLink.getAttribute('href')).toBe('/requests');
+		expect(requestsLink.textContent).toContain('4');
+
+		// Non-admin users never see the Requests navigation link
+		authStore.principal = {
+			...authStore.principal,
+			role: 'USER'
+		};
+		await waitFor(() => {
+			expect(within(sidebar).queryByRole('link', { name: /Requests/ })).toBeNull();
+		});
+	});
 });

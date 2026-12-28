@@ -8,12 +8,8 @@ import app.hononeko.miru.canonical.CanonicalPage
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.domain.error.UpstreamAuthReason
-import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.requests.CanonicalMediaRequest
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
-import app.hononeko.miru.requests.CanonicalRequestDecision
-import app.hononeko.miru.requests.CanonicalRequestDecisionKind
 import app.hononeko.miru.requests.CanonicalRequestEvent
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceStatus
@@ -21,19 +17,21 @@ import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.contentType
 
 private const val SILO_REQUESTS_MAX_PAGE_SIZE = 50
-private const val SILO_REQUEST_WRITE_SCOPE_DETAIL =
-    "Silo API key lacks permission to manage media requests; use an unscoped admin API key."
 
 /**
- * Bidirectional [CanonicalRequestProvider] targeting Silo's native `/api/v2/admin/requests*` API.
+ * Read-only [CanonicalRequestProvider] targeting Silo's native `/api/v2/admin/requests*` API under
+ * the `admin:monitor:read` scope.
+ *
+ * Silo's `admin:monitor:read` scope is required for realtime `/api/v2/events/ws` tickets (unscoped
+ * admin keys receive HTTP 403 on `POST /api/v2/events/ws-ticket`; see Silo-Server/silo-server#7221)
+ * and permits read-only request queue access only. Write/triage actions are deferred until Silo
+ * exposes a combinable request-moderation scope or Miru adds multi-key support.
  *
  * Shares [SiloMediaServerAdapter]'s hardened [MediaServerHttpClient] (origin guard, `Redirect.NEVER`,
  * `429 Retry-After`, and secret redaction).
@@ -72,21 +70,10 @@ internal class SiloMediaRequestsAdapter(
                 )
             }
 
-            // Probe write-scope availability via GET /api/v2/admin/request-settings:
-            // admitted for unscoped admin keys (200) and denied for scoped admin:monitor:read keys (403).
-            val writeAccess = probeWriteAccess().bind()
-            val accessMode = if (writeAccess) CanonicalAccessMode.FULL else CanonicalAccessMode.READ_ONLY
-            val effectiveDecisions =
-                if (accessMode == CanonicalAccessMode.FULL) {
-                    capabilities.supportedDecisions
-                } else {
-                    emptySet()
-                }
-
             CanonicalRequestSourceStatus(
                 enabled = true,
-                accessMode = accessMode,
-                effectiveDecisions = effectiveDecisions,
+                accessMode = CanonicalAccessMode.READ_ONLY,
+                effectiveDecisions = emptySet(),
                 needsApproval = counts.needsApproval,
                 inProgress = counts.inProgress,
                 failed = counts.failed,
@@ -158,72 +145,6 @@ internal class SiloMediaRequestsAdapter(
         return "$externalBase/admin/requests"
     }
 
-    override suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalMediaRequest> =
-        either {
-            val validId = CanonicalInputValidation.validateExternalId(decision.externalRequestId, "externalRequestId").bind()
-            val reason =
-                when (decision) {
-                    is CanonicalRequestDecision.Approve,
-                    is CanonicalRequestDecision.Retry,
-                    -> null
-                    is CanonicalRequestDecision.Decline ->
-                        CanonicalInputValidation.validateOptionalText(decision.reason, "reason").bind()
-                    is CanonicalRequestDecision.Cancel ->
-                        CanonicalInputValidation.validateOptionalText(decision.reason, "reason").bind()
-                }
-            val actionSegment = decision.kind.wireValue
-            val encodedId = CanonicalExternalUrl.encodeComponent(validId)
-            val dto =
-                sharedHttp
-                    .executeJson<SiloMediaRequestDto>(
-                        url = "$baseUrl/api/v2/admin/requests/$encodedId/$actionSegment",
-                        method = HttpMethod.Post,
-                        operation = "${decision.kind.wireValue} media request",
-                        notFoundResource = "Silo media request",
-                        notFoundId = validId,
-                        mapStatus = { status -> mapDecisionStatus(status, decision.kind, validId) },
-                    ) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                        contentType(ContentType.Application.Json)
-                        setBody(SiloAdminRequestActionBodyDto(reason = reason))
-                    }.bind()
-
-            dto.toCanonicalMediaRequest()
-                ?: raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = SiloMediaServerAdapter.PROVIDER_NAME,
-                        message = "Silo returned an invalid media request payload after ${decision.kind.wireValue}",
-                        reason = UpstreamFailureReason.INVALID_RESPONSE,
-                    ),
-                )
-        }
-
-    private suspend fun probeWriteAccess(): Either<MiruError, Boolean> =
-        either {
-            val response =
-                sharedHttp
-                    .executeRaw(
-                        url = "$baseUrl/api/v2/admin/request-settings",
-                        method = HttpMethod.Get,
-                        operation = "probe media request write scope",
-                        notFoundResource = "Silo media request settings",
-                    ) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }.bind()
-            when {
-                response.status.value in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX -> true
-                response.status == HttpStatusCode.Forbidden -> false
-                else ->
-                    raise(
-                        sharedHttp.mapStatusError(
-                            status = response.status,
-                            operation = "probe media request write scope",
-                            notFoundResource = "Silo media request settings",
-                        ),
-                    )
-            }
-        }
-
     private fun mapReadStatus(status: HttpStatusCode): MiruError? =
         when (status) {
             HttpStatusCode.BadRequest,
@@ -235,53 +156,15 @@ internal class SiloMediaRequestsAdapter(
             else -> null
         }
 
-    private fun mapDecisionStatus(
-        status: HttpStatusCode,
-        kind: CanonicalRequestDecisionKind,
-        requestId: String,
-    ): MiruError? =
-        when (status) {
-            HttpStatusCode.BadRequest,
-            HttpStatusCode.UnprocessableEntity,
-            ->
-                MiruError.ValidationError(
-                    message = "Silo rejected ${kind.wireValue} for request '$requestId' (HTTP ${status.value})",
-                )
-            HttpStatusCode.Conflict,
-            HttpStatusCode.PreconditionFailed,
-            ->
-                MiruError.Conflict(
-                    message = "Cannot ${kind.wireValue} Silo request '$requestId' in its current state (HTTP ${status.value})",
-                )
-            HttpStatusCode.Forbidden ->
-                MiruError.UpstreamAuthError(
-                    provider = SiloMediaServerAdapter.PROVIDER_NAME,
-                    message = "Silo denied ${kind.wireValue} for request '$requestId' (HTTP 403)",
-                    detail = SILO_REQUEST_WRITE_SCOPE_DETAIL,
-                    reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
-                    httpStatusCode = status.value,
-                )
-            else -> null
-        }
-
     companion object {
-        private const val HTTP_SUCCESS_MIN = 200
-        private const val HTTP_SUCCESS_MAX = 299
-
         val CAPABILITIES: CanonicalRequestCapabilities =
             CanonicalRequestCapabilities(
                 supportsQueueRead = true,
                 supportsCounts = true,
                 supportsEvents = true,
-                supportedDecisions =
-                    setOf(
-                        CanonicalRequestDecisionKind.APPROVE,
-                        CanonicalRequestDecisionKind.DECLINE,
-                        CanonicalRequestDecisionKind.RETRY,
-                        CanonicalRequestDecisionKind.CANCEL,
-                    ),
-                supportsDeclineReason = true,
-                supportsCancelReason = true,
+                supportedDecisions = emptySet(),
+                supportsDeclineReason = false,
+                supportsCancelReason = false,
             )
     }
 }

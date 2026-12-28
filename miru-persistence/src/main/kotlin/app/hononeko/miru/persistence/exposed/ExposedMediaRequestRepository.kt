@@ -1,0 +1,450 @@
+package app.hononeko.miru.persistence.exposed
+
+import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.exposedQuery
+import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
+import app.hononeko.miru.persistence.model.MediaRequestContextRecord
+import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestJsonCodec
+import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
+import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.RequestFunnelFilter
+import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.persistence.table.MediaRequestSourceStatusTable
+import app.hononeko.miru.persistence.table.MediaRequestsCacheTable
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
+import app.hononeko.miru.requests.CanonicalRequestStatus
+import arrow.core.Either
+import org.jetbrains.exposed.v1.core.LongColumnType
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.statements.StatementType
+import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
+import java.util.Locale
+
+private const val MEDIA_REQUEST_DELETE_CHUNK_SIZE = 500
+private const val MEDIA_REQUEST_META_CHUNK_SIZE = 400
+
+class ExposedMediaRequestRepository(
+    private val database: Database,
+    private val readDatabase: Database = database,
+) : MediaRequestRepository {
+    private val zombieQueries = ExposedMediaRequestZombieQueries(readDatabase)
+    private val funnelQueries = ExposedMediaRequestFunnelQueries(readDatabase)
+    private val contextQueries = ExposedMediaRequestContextQueries(readDatabase)
+
+    constructor(handle: DatabaseHandle) : this(
+        database = handle.database,
+        readDatabase = handle.readDatabase,
+    )
+
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> =
+        readDatabase.exposedReadQuery("media_requests_find_all") {
+            MediaRequestsCacheTable
+                .selectAll()
+                .orderBy(MediaRequestsCacheTable.requestedAtMs to SortOrder.DESC, MediaRequestsCacheTable.id to SortOrder.DESC)
+                .map { it.toMediaRequestCacheRecord() }
+        }
+
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> =
+        readDatabase.exposedReadQuery("media_requests_find_by_id") {
+            MediaRequestsCacheTable
+                .selectAll()
+                .where { MediaRequestsCacheTable.id eq id }
+                .singleOrNull()
+                ?.toMediaRequestCacheRecord()
+        }
+
+    override suspend fun findByExternalKey(
+        sourceType: String,
+        sourceInstanceId: String,
+        externalRequestId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> =
+        readDatabase.exposedReadQuery("media_requests_find_by_external_key") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestsCacheTable
+                .selectAll()
+                .where {
+                    (MediaRequestsCacheTable.sourceType eq normType) and
+                        (MediaRequestsCacheTable.sourceInstanceId eq sourceInstanceId) and
+                        (MediaRequestsCacheTable.externalRequestId eq externalRequestId)
+                }.singleOrNull()
+                ?.toMediaRequestCacheRecord()
+        }
+
+    override suspend fun upsertBatch(records: Collection<MediaRequestCacheRecord>): Either<MiruError.PersistenceError, Int> {
+        if (records.isEmpty()) return Either.Right(0)
+        return database.exposedQuery("media_requests_upsert_batch") {
+            var count = 0
+            for (record in records) {
+                upsertRecordInTx(record)
+                count += 1
+            }
+            count
+        }
+    }
+
+    override suspend fun upsertOne(record: MediaRequestCacheRecord): Either<MiruError.PersistenceError, MediaRequestCacheRecord> =
+        database.exposedQuery("media_requests_upsert_one") {
+            upsertRecordInTx(record)
+        }
+
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("media_requests_delete_by_id") {
+            MediaRequestsCacheTable.deleteWhere { MediaRequestsCacheTable.id eq id } > 0
+        }
+
+    override suspend fun pruneNotInForSource(
+        sourceType: String,
+        sourceInstanceId: String,
+        activeExternalIds: Set<String>,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("media_requests_prune_source") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            if (activeExternalIds.isEmpty()) {
+                MediaRequestsCacheTable.deleteWhere {
+                    (MediaRequestsCacheTable.sourceType eq normType) and
+                        (MediaRequestsCacheTable.sourceInstanceId eq sourceInstanceId)
+                }
+            } else {
+                val staleIds =
+                    MediaRequestsCacheTable
+                        .select(MediaRequestsCacheTable.id, MediaRequestsCacheTable.externalRequestId)
+                        .where {
+                            (MediaRequestsCacheTable.sourceType eq normType) and
+                                (MediaRequestsCacheTable.sourceInstanceId eq sourceInstanceId)
+                        }.mapNotNull { row ->
+                            val extId = row[MediaRequestsCacheTable.externalRequestId]
+                            if (extId !in activeExternalIds) row[MediaRequestsCacheTable.id] else null
+                        }
+                var deleted = 0
+                for (chunk in staleIds.chunked(MEDIA_REQUEST_DELETE_CHUNK_SIZE)) {
+                    deleted += MediaRequestsCacheTable.deleteWhere { MediaRequestsCacheTable.id inList chunk }
+                }
+                deleted
+            }
+        }
+
+    override suspend fun deleteBySourceType(sourceType: String): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("media_requests_delete_source_type") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestsCacheTable.deleteWhere { MediaRequestsCacheTable.sourceType eq normType }
+        }
+
+    override suspend fun count(): Either<MiruError.PersistenceError, Long> =
+        readDatabase.exposedReadQuery("media_requests_count") {
+            MediaRequestsCacheTable.selectAll().count()
+        }
+
+    override suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> =
+        readDatabase.exposedReadQuery("media_requests_count_by_type") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestsCacheTable
+                .selectAll()
+                .where { MediaRequestsCacheTable.sourceType eq normType }
+                .count()
+        }
+
+    override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>> =
+        readDatabase.exposedReadQuery("media_request_source_status_find_all") {
+            MediaRequestSourceStatusTable
+                .selectAll()
+                .orderBy(
+                    MediaRequestSourceStatusTable.sourceType to SortOrder.ASC,
+                    MediaRequestSourceStatusTable.sourceInstanceId to SortOrder.ASC,
+                ).map { it.toMediaRequestSourceStatusRecord() }
+        }
+
+    override suspend fun findSourceStatus(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceStatusRecord?> =
+        readDatabase.exposedReadQuery("media_request_source_status_find_one") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceStatusTable
+                .selectAll()
+                .where {
+                    (MediaRequestSourceStatusTable.sourceType eq normType) and
+                        (MediaRequestSourceStatusTable.sourceInstanceId eq sourceInstanceId)
+                }.singleOrNull()
+                ?.toMediaRequestSourceStatusRecord()
+        }
+
+    override suspend fun upsertSourceStatus(
+        status: MediaRequestSourceStatusRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceStatusRecord> =
+        database.exposedQuery("media_request_source_status_upsert") {
+            val normType = status.sourceType.trim().lowercase(Locale.ROOT)
+            val decisionsJson = MediaRequestJsonCodec.encodeDecisions(status.effectiveDecisions)
+            val updated =
+                MediaRequestSourceStatusTable.update({
+                    (MediaRequestSourceStatusTable.sourceType eq normType) and
+                        (MediaRequestSourceStatusTable.sourceInstanceId eq status.sourceInstanceId)
+                }) {
+                    it[serverId] = status.serverId
+                    it[requestsEnabled] = status.requestsEnabled
+                    it[accessMode] = status.accessMode.name
+                    it[effectiveDecisionsJson] = decisionsJson
+                    it[needsApprovalCount] = status.needsApprovalCount
+                    it[inProgressCount] = status.inProgressCount
+                    it[failedCount] = status.failedCount
+                    it[doneCount] = status.doneCount
+                    it[lastSyncedAtMs] = status.lastSyncedAtMs
+                    it[lastError] = status.lastError
+                }
+            if (updated == 0) {
+                MediaRequestSourceStatusTable.insert {
+                    it[sourceType] = normType
+                    it[sourceInstanceId] = status.sourceInstanceId
+                    it[serverId] = status.serverId
+                    it[requestsEnabled] = status.requestsEnabled
+                    it[accessMode] = status.accessMode.name
+                    it[effectiveDecisionsJson] = decisionsJson
+                    it[needsApprovalCount] = status.needsApprovalCount
+                    it[inProgressCount] = status.inProgressCount
+                    it[failedCount] = status.failedCount
+                    it[doneCount] = status.doneCount
+                    it[lastSyncedAtMs] = status.lastSyncedAtMs
+                    it[lastError] = status.lastError
+                }
+            }
+            status.copy(sourceType = normType)
+        }
+
+    override suspend fun deleteSourceStatus(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("media_request_source_status_delete") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceStatusTable.deleteWhere {
+                (MediaRequestSourceStatusTable.sourceType eq normType) and
+                    (MediaRequestSourceStatusTable.sourceInstanceId eq sourceInstanceId)
+            } > 0
+        }
+
+    override suspend fun deleteSourceStatusesByType(sourceType: String): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("media_request_source_status_delete_type") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceStatusTable.deleteWhere { MediaRequestSourceStatusTable.sourceType eq normType }
+        }
+
+    override suspend fun resolveMediaMetadataForEntities(
+        entityIds: Collection<Long>,
+    ): Either<MiruError.PersistenceError, Map<Long, MediaRequestEntityMetadata>> {
+        val uniqueIds = entityIds.distinct()
+        if (uniqueIds.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("media_requests_resolve_entity_metadata") {
+            val out = HashMap<Long, MediaRequestEntityMetadata>(uniqueIds.size)
+            for (chunk in uniqueIds.chunked(MEDIA_REQUEST_META_CHUNK_SIZE)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { LongColumnType() to it }
+                val sql =
+                    """
+                    SELECT id, title, year, live_server_id, live_rating_key, thumb_path, is_available
+                    FROM media_entities
+                    WHERE id IN ($placeholders)
+                    """.trimIndent()
+                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                    while (rs.next()) {
+                        val entityId = rs.getLong("id")
+                        out[entityId] =
+                            MediaRequestEntityMetadata(
+                                entityId = entityId,
+                                title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                                year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                                liveServerId = rs.getString("live_server_id")?.trim()?.takeIf(String::isNotEmpty),
+                                liveRatingKey = rs.getString("live_rating_key")?.trim()?.takeIf(String::isNotEmpty),
+                                thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                                isAvailable = rs.getBoolean("is_available"),
+                            )
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    override suspend fun findZombieRequests(
+        filter: ZombieRequestFilter,
+    ): Either<MiruError.PersistenceError, ZombieRequestReportRecord> = zombieQueries.findZombieRequests(filter)
+
+    override suspend fun analyzeRequestFunnel(
+        filter: RequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> = funnelQueries.analyzeRequestFunnel(filter)
+
+    override suspend fun analyzePersonalRequestFunnel(
+        filter: PersonalRequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> =
+        funnelQueries.analyzePersonalRequestFunnel(filter)
+
+    override suspend fun findMediaRequestContext(
+        input: MediaSeerrLookupInput,
+    ): Either<MiruError.PersistenceError, MediaRequestContextRecord> = contextQueries.findMediaRequestContext(input)
+
+    private fun JdbcTransaction.upsertRecordInTx(record: MediaRequestCacheRecord): MediaRequestCacheRecord {
+        val normType = record.sourceType.trim().lowercase(Locale.ROOT)
+        val seasonsJsonValue = MediaRequestJsonCodec.encodeSeasons(record.seasons)
+        val detailJsonValue = MediaRequestJsonCodec.encodeDetail(record.detail)
+        val existingId =
+            MediaRequestsCacheTable
+                .select(MediaRequestsCacheTable.id)
+                .where {
+                    (MediaRequestsCacheTable.sourceType eq normType) and
+                        (MediaRequestsCacheTable.sourceInstanceId eq record.sourceInstanceId) and
+                        (MediaRequestsCacheTable.externalRequestId eq record.externalRequestId)
+                }.singleOrNull()
+                ?.get(MediaRequestsCacheTable.id)
+
+        if (existingId != null) {
+            MediaRequestsCacheTable.update({ MediaRequestsCacheTable.id eq existingId }) {
+                it[serverId] = record.serverId
+                it[requestStatus] = record.requestStatus.wireValue
+                it[mediaStatus] = record.mediaStatus.wireValue
+                it[is4k] = record.is4k
+                it[mediaType] = record.mediaType.wireValue
+                it[title] = record.title
+                it[year] = record.year
+                it[seasonsJson] = seasonsJsonValue
+                it[tmdbId] = record.tmdbId
+                it[tvdbId] = record.tvdbId
+                it[ratingKey] = record.ratingKey
+                it[ratingKey4k] = record.ratingKey4k
+                it[jellyfinMediaId] = record.jellyfinMediaId
+                it[jellyfinMediaId4k] = record.jellyfinMediaId4k
+                it[mediaEntityId] = record.mediaEntityId
+                it[externalRequesterId] = record.externalRequesterId
+                it[miruUserId] = record.miruUserId
+                it[miruAccountId] = record.miruAccountId
+                it[requesterDisplayName] = record.requesterDisplayName
+                it[sourceOrigin] = record.sourceOrigin.wireValue
+                it[mirroredProviderHint] = record.mirroredProviderHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+                it[mirroredExternalId] = record.mirroredExternalId?.trim()?.takeIf(String::isNotEmpty)
+                it[detailJson] = detailJsonValue
+                it[requestedAtMs] = record.requestedAtMs
+                it[approvedAtMs] = record.approvedAtMs
+                it[availableAtMs] = record.availableAtMs
+                it[updatedAtMs] = record.updatedAtMs
+                it[syncedAtMs] = record.syncedAtMs
+            }
+            return record.copy(id = existingId, sourceType = normType)
+        }
+
+        MediaRequestsCacheTable.insert {
+            it[id] = record.id
+            it[sourceType] = normType
+            it[sourceInstanceId] = record.sourceInstanceId
+            it[serverId] = record.serverId
+            it[externalRequestId] = record.externalRequestId
+            it[requestStatus] = record.requestStatus.wireValue
+            it[mediaStatus] = record.mediaStatus.wireValue
+            it[is4k] = record.is4k
+            it[mediaType] = record.mediaType.wireValue
+            it[title] = record.title
+            it[year] = record.year
+            it[seasonsJson] = seasonsJsonValue
+            it[tmdbId] = record.tmdbId
+            it[tvdbId] = record.tvdbId
+            it[ratingKey] = record.ratingKey
+            it[ratingKey4k] = record.ratingKey4k
+            it[jellyfinMediaId] = record.jellyfinMediaId
+            it[jellyfinMediaId4k] = record.jellyfinMediaId4k
+            it[mediaEntityId] = record.mediaEntityId
+            it[externalRequesterId] = record.externalRequesterId
+            it[miruUserId] = record.miruUserId
+            it[miruAccountId] = record.miruAccountId
+            it[requesterDisplayName] = record.requesterDisplayName
+            it[sourceOrigin] = record.sourceOrigin.wireValue
+            it[mirroredProviderHint] = record.mirroredProviderHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+            it[mirroredExternalId] = record.mirroredExternalId?.trim()?.takeIf(String::isNotEmpty)
+            it[detailJson] = detailJsonValue
+            it[requestedAtMs] = record.requestedAtMs
+            it[approvedAtMs] = record.approvedAtMs
+            it[availableAtMs] = record.availableAtMs
+            it[updatedAtMs] = record.updatedAtMs
+            it[syncedAtMs] = record.syncedAtMs
+        }
+        return record.copy(sourceType = normType)
+    }
+}
+
+internal fun ResultRow.toMediaRequestCacheRecord(): MediaRequestCacheRecord {
+    val rawType = this[MediaRequestsCacheTable.mediaType]
+    val mediaType =
+        CanonicalRequestMediaType.parse(rawType)
+            ?: throw IllegalStateException("Unknown media request type '$rawType'")
+    return MediaRequestCacheRecord(
+        id = this[MediaRequestsCacheTable.id],
+        sourceType = this[MediaRequestsCacheTable.sourceType],
+        sourceInstanceId = this[MediaRequestsCacheTable.sourceInstanceId],
+        serverId = this[MediaRequestsCacheTable.serverId],
+        externalRequestId = this[MediaRequestsCacheTable.externalRequestId],
+        requestStatus = CanonicalRequestStatus.parse(this[MediaRequestsCacheTable.requestStatus]),
+        mediaStatus = CanonicalMediaAvailabilityStatus.parse(this[MediaRequestsCacheTable.mediaStatus]),
+        is4k = this[MediaRequestsCacheTable.is4k],
+        mediaType = mediaType,
+        title = this[MediaRequestsCacheTable.title],
+        year = this[MediaRequestsCacheTable.year],
+        seasons = MediaRequestJsonCodec.decodeSeasons(this[MediaRequestsCacheTable.seasonsJson]),
+        tmdbId = this[MediaRequestsCacheTable.tmdbId],
+        tvdbId = this[MediaRequestsCacheTable.tvdbId],
+        ratingKey = this[MediaRequestsCacheTable.ratingKey],
+        ratingKey4k = this[MediaRequestsCacheTable.ratingKey4k],
+        jellyfinMediaId = this[MediaRequestsCacheTable.jellyfinMediaId],
+        jellyfinMediaId4k = this[MediaRequestsCacheTable.jellyfinMediaId4k],
+        mediaEntityId = this[MediaRequestsCacheTable.mediaEntityId],
+        externalRequesterId = this[MediaRequestsCacheTable.externalRequesterId],
+        miruUserId = this[MediaRequestsCacheTable.miruUserId],
+        miruAccountId = this[MediaRequestsCacheTable.miruAccountId],
+        requesterDisplayName = this[MediaRequestsCacheTable.requesterDisplayName],
+        sourceOrigin = CanonicalRequestSourceOrigin.parse(this[MediaRequestsCacheTable.sourceOrigin]),
+        mirroredProviderHint = this[MediaRequestsCacheTable.mirroredProviderHint],
+        mirroredExternalId = this[MediaRequestsCacheTable.mirroredExternalId],
+        detail = MediaRequestJsonCodec.decodeDetail(this[MediaRequestsCacheTable.detailJson]),
+        requestedAtMs = this[MediaRequestsCacheTable.requestedAtMs],
+        approvedAtMs = this[MediaRequestsCacheTable.approvedAtMs],
+        availableAtMs = this[MediaRequestsCacheTable.availableAtMs],
+        updatedAtMs = this[MediaRequestsCacheTable.updatedAtMs],
+        syncedAtMs = this[MediaRequestsCacheTable.syncedAtMs],
+    )
+}
+
+internal fun ResultRow.toMediaRequestSourceStatusRecord(): MediaRequestSourceStatusRecord {
+    val rawMode = this[MediaRequestSourceStatusTable.accessMode]
+    val mode =
+        CanonicalAccessMode.entries.firstOrNull { it.name.equals(rawMode.trim(), ignoreCase = true) }
+            ?: CanonicalAccessMode.UNAVAILABLE
+    return MediaRequestSourceStatusRecord(
+        sourceType = this[MediaRequestSourceStatusTable.sourceType],
+        sourceInstanceId = this[MediaRequestSourceStatusTable.sourceInstanceId],
+        serverId = this[MediaRequestSourceStatusTable.serverId],
+        requestsEnabled = this[MediaRequestSourceStatusTable.requestsEnabled],
+        accessMode = mode,
+        effectiveDecisions = MediaRequestJsonCodec.decodeDecisions(this[MediaRequestSourceStatusTable.effectiveDecisionsJson]),
+        needsApprovalCount = this[MediaRequestSourceStatusTable.needsApprovalCount],
+        inProgressCount = this[MediaRequestSourceStatusTable.inProgressCount],
+        failedCount = this[MediaRequestSourceStatusTable.failedCount],
+        doneCount = this[MediaRequestSourceStatusTable.doneCount],
+        lastSyncedAtMs = this[MediaRequestSourceStatusTable.lastSyncedAtMs],
+        lastError = this[MediaRequestSourceStatusTable.lastError],
+    )
+}

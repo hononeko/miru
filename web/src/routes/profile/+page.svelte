@@ -109,6 +109,9 @@
 	const personalRequestsLimit = $derived(
 		personalRequestsExpanded ? PERSONAL_REQUESTS_EXPANDED_LIMIT : PERSONAL_REQUESTS_DEFAULT_LIMIT
 	);
+	const requestsFeatureEnabled = $derived(
+		capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer
+	);
 
 	const personalRequestsQuery = createMiruQuery<PersonalRequestFunnelResponse>(() => {
 		const scopeKey = highlightsScopeKey;
@@ -117,10 +120,7 @@
 		const scopePrefix = scopeKey ? `stats:request-funnel-me:${scopeKey}:` : null;
 		return {
 			key: scopeKey ? queryKeys.personalRequestFunnel(scopeKey, range, limit) : null,
-			enabled:
-				!authStore.loading &&
-				scopeKey !== null &&
-				capabilitiesStore.seerrIntegrationEnabled,
+			enabled: !authStore.loading && scopeKey !== null && requestsFeatureEnabled,
 			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			keepPreviousData: scopePrefix
 				? (prevKey, nextKey) => prevKey.startsWith(scopePrefix) && nextKey.startsWith(scopePrefix)
@@ -256,7 +256,7 @@
 		!authStore.isUnlinkedUser &&
 			authStore.authenticated &&
 			highlightsScopeKey !== null &&
-			capabilitiesStore.seerrIntegrationEnabled &&
+			requestsFeatureEnabled &&
 			Boolean(personalRequests?.seerrConfigured && personalRequests.hasAnyRequests)
 	);
 
@@ -269,7 +269,7 @@
 
 	const requestsFailed = $derived(
 		highlightsScopeKey !== null &&
-			capabilitiesStore.seerrIntegrationEnabled &&
+			requestsFeatureEnabled &&
 			!personalRequestsQuery.loading &&
 			Boolean(personalRequestsQuery.error) &&
 			!personalRequests
@@ -294,7 +294,7 @@
 
 	const requestsLoading = $derived(
 		highlightsScopeKey !== null &&
-			capabilitiesStore.seerrIntegrationEnabled &&
+			requestsFeatureEnabled &&
 			!personalRequests &&
 			(personalRequestsQuery.loading ||
 				(!personalRequestsQuery.hasLoaded && !personalRequestsQuery.error))
@@ -364,7 +364,7 @@
 
 	function retryHubQueries() {
 		void highlightsQuery.refetch();
-		if (capabilitiesStore.seerrIntegrationEnabled) {
+		if (requestsFeatureEnabled) {
 			void personalRequestsQuery.refetch();
 		}
 	}
@@ -961,7 +961,7 @@
 							Connect a media server first
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if capabilitiesStore.seerrIntegrationEnabled}
+							{#if requestsFeatureEnabled}
 								Connect a media server in Admin to sync users and unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
 							{:else}
 								Connect a media server in Admin to sync users and unlock Personal Highlights and Year in Review (Dec–Jan).
@@ -993,7 +993,7 @@
 							Link your media server profile
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if capabilitiesStore.seerrIntegrationEnabled}
+							{#if requestsFeatureEnabled}
 								Connect your media server profile to unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
 							{:else}
 								Connect your media server profile to unlock Personal Highlights and Year in Review (Dec–Jan).
@@ -1038,7 +1038,7 @@
 							Account not linked yet
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if capabilitiesStore.seerrIntegrationEnabled}
+							{#if requestsFeatureEnabled}
 								{#if unlinkedUsername}
 									Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights and Your Requests can appear here.
 								{:else}
@@ -1069,7 +1069,7 @@
 							Your personal hub is ready
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if capabilitiesStore.seerrIntegrationEnabled}
+							{#if requestsFeatureEnabled}
 								Personal Highlights and Your Requests will appear here as you watch across your servers.
 							{:else}
 								Personal Highlights will appear here as you watch across your servers.

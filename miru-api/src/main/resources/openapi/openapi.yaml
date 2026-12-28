@@ -4764,6 +4764,508 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/requests:
+    get:
+      tags: [Admin, System]
+      operationId: listMediaRequests
+      summary: List deduplicated media requests across all configured sources (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: view
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/MediaRequestQueueViewFilter'
+            default: needs_approval
+        - name: source
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [movie, tv]
+        - name: requesterId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sort
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/MediaRequestQueueSort'
+            default: requested_desc
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Paginated unified media request queue
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestListResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/summary:
+    get:
+      tags: [Admin, System]
+      operationId: getMediaRequestsSummary
+      summary: Get lightweight deduplicated request queue counts and source availability for navigation badges (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Media requests summary
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestSummaryResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/sync:
+    post:
+      tags: [Admin, System]
+      operationId: syncMediaRequests
+      summary: Trigger an immediate multi-source media request synchronization run (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Multi-source request synchronization summary
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestSyncResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media request sync is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/{id}:
+    get:
+      tags: [Admin, System]
+      operationId: getMediaRequestDetail
+      summary: Fetch one deduplicated media request with targets, download progress, season progress, and on-demand upstream event timeline (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Media request detail
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestDetailResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/{id}/approve:
+    post:
+      tags: [Admin, System]
+      operationId: approveMediaRequest
+      summary: Approve a media request on its owning upstream provider and refresh cached state (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated media request item
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestItemDto'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Source not configured or decision unsupported
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream provider rejected credentials, lacked required scope, or was unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/{id}/decline:
+    post:
+      tags: [Admin, System]
+      operationId: declineMediaRequest
+      summary: Decline a media request on its owning upstream provider with an optional reason (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MediaRequestDecisionRequest'
+      responses:
+        '200':
+          description: Updated media request item
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestItemDto'
+        '400':
+          description: Invalid decision payload or reason
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Source not configured or decision unsupported
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream provider rejected credentials, lacked required scope, or was unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/{id}/retry:
+    post:
+      tags: [Admin, System]
+      operationId: retryMediaRequest
+      summary: Retry a failed or stalled media request on its owning upstream provider (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated media request item
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestItemDto'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Source not configured or decision unsupported
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream provider rejected credentials, lacked required scope, or was unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/{id}/cancel:
+    post:
+      tags: [Admin, System]
+      operationId: cancelMediaRequest
+      summary: Cancel a media request on its owning upstream provider when supported (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MediaRequestDecisionRequest'
+      responses:
+        '200':
+          description: Updated media request item
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestItemDto'
+        '400':
+          description: Invalid decision payload or reason
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Source not configured or decision unsupported
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream provider rejected credentials, lacked required scope, or was unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/backups/{id}/download:
     get:
       tags: [Admin, System]
@@ -16034,6 +16536,21 @@ components:
         requestId:
           type: integer
           format: int64
+        id:
+          type: string
+          nullable: true
+        sourceType:
+          type: string
+          nullable: true
+        sourceDisplayName:
+          type: string
+          nullable: true
+        externalRequestId:
+          type: string
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
         is4k:
           type: boolean
         requestStatus:
@@ -17667,6 +18184,18 @@ components:
         requestId:
           type: integer
           format: int64
+        id:
+          type: string
+          nullable: true
+        sourceType:
+          type: string
+          nullable: true
+        sourceName:
+          type: string
+          nullable: true
+        externalRequestId:
+          type: string
+          nullable: true
         mediaType:
           $ref: '#/components/schemas/ZombieRequestMediaType'
         is4k:
@@ -17676,6 +18205,9 @@ components:
           format: int64
           nullable: true
         seerrUrl:
+          type: string
+          nullable: true
+        externalUrl:
           type: string
           nullable: true
         title:
@@ -18049,6 +18581,15 @@ components:
         requestId:
           type: integer
           format: int64
+        id:
+          type: string
+          nullable: true
+        sourceType:
+          type: string
+          nullable: true
+        sourceName:
+          type: string
+          nullable: true
         mediaType:
           type: string
           enum: [movie, tv]
@@ -18139,3 +18680,572 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PersonalWaitingRequestDto'
+
+    MediaRequestQueueViewFilter:
+      type: string
+      enum: [needs_approval, in_progress, failed, done, all]
+
+    MediaRequestQueueSort:
+      type: string
+      enum: [requested_desc, updated_desc]
+
+    MediaRequestQueueCountsDto:
+      type: object
+      required:
+        - needsApproval
+        - inProgress
+        - failed
+        - done
+        - total
+      properties:
+        needsApproval:
+          type: integer
+          format: int32
+        inProgress:
+          type: integer
+          format: int32
+        failed:
+          type: integer
+          format: int32
+        done:
+          type: integer
+          format: int32
+        total:
+          type: integer
+          format: int32
+
+    MediaRequestSummaryResponse:
+      type: object
+      required:
+        - hasSources
+        - configuredSourceCount
+        - enabledSourceCount
+        - needsApproval
+        - inProgress
+        - failed
+        - done
+        - total
+      properties:
+        hasSources:
+          type: boolean
+        configuredSourceCount:
+          type: integer
+          format: int32
+        enabledSourceCount:
+          type: integer
+          format: int32
+        needsApproval:
+          type: integer
+          format: int32
+        inProgress:
+          type: integer
+          format: int32
+        failed:
+          type: integer
+          format: int32
+        done:
+          type: integer
+          format: int32
+        total:
+          type: integer
+          format: int32
+
+    MediaRequestSourceInfoDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - requestsEnabled
+        - accessMode
+        - effectiveDecisions
+        - supportedDecisions
+        - supportsDeclineReason
+        - supportsCancelReason
+        - supportsEvents
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        serverId:
+          type: string
+          nullable: true
+        requestsEnabled:
+          type: boolean
+        accessMode:
+          type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
+        effectiveDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        supportedDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        supportsDeclineReason:
+          type: boolean
+        supportsCancelReason:
+          type: boolean
+        supportsEvents:
+          type: boolean
+        externalUrl:
+          type: string
+          nullable: true
+        lastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+
+    UnconfiguredRequestSourceDto:
+      type: object
+      required:
+        - providerType
+        - displayName
+      properties:
+        providerType:
+          type: string
+        displayName:
+          type: string
+
+    MediaRequestDownloadDto:
+      type: object
+      required:
+        - phase
+        - downloads
+      properties:
+        phase:
+          type: string
+        downloads:
+          type: integer
+          format: int32
+        percent:
+          type: integer
+          format: int32
+          nullable: true
+        bytesLeft:
+          type: integer
+          format: int64
+          nullable: true
+        bytesTotal:
+          type: integer
+          format: int64
+          nullable: true
+        estimatedCompletionAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    MediaRequestTargetDto:
+      type: object
+      required:
+        - id
+        - isAnime
+        - status
+      properties:
+        id:
+          type: string
+        quality:
+          type: string
+          nullable: true
+        isAnime:
+          type: boolean
+        status:
+          type: string
+        integrationKind:
+          type: string
+          nullable: true
+        instanceName:
+          type: string
+          nullable: true
+        routeName:
+          type: string
+          nullable: true
+        externalId:
+          type: string
+          nullable: true
+        externalStatus:
+          type: string
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+        download:
+          $ref: '#/components/schemas/MediaRequestDownloadDto'
+
+    MediaRequestSeasonProgressDto:
+      type: object
+      required:
+        - seasonNumber
+        - episodesAired
+        - episodesAvailable
+      properties:
+        seasonNumber:
+          type: integer
+          format: int32
+        episodesAired:
+          type: integer
+          format: int32
+        episodesAvailable:
+          type: integer
+          format: int32
+
+    MediaRequestMirroredSourceDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - externalRequestId
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        externalRequestId:
+          type: string
+        externalUrl:
+          type: string
+          nullable: true
+
+    MediaRequestEventDto:
+      type: object
+      required:
+        - id
+        - type
+        - createdAtMs
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        actorUserId:
+          type: string
+          nullable: true
+        actorUsername:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
+
+    MediaRequestItemDto:
+      type: object
+      required:
+        - id
+        - sourceType
+        - sourceInstanceId
+        - sourceDisplayName
+        - externalRequestId
+        - requestStatus
+        - queueView
+        - mediaStatus
+        - is4k
+        - mediaType
+        - title
+        - seasons
+        - seasonProgress
+        - mediaAvailable
+        - requesterDisplayName
+        - requesterMatched
+        - sourceOrigin
+        - targets
+        - mirroredSources
+        - availableDecisions
+        - sourceAccessMode
+        - supportsDeclineReason
+        - supportsCancelReason
+        - requestedAtMs
+        - syncedAtMs
+      properties:
+        id:
+          type: string
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        sourceDisplayName:
+          type: string
+        serverId:
+          type: string
+          nullable: true
+        externalRequestId:
+          type: string
+        requestStatus:
+          type: string
+        queueView:
+          type: string
+          enum: [needs_approval, in_progress, failed, done]
+        mediaStatus:
+          type: string
+        is4k:
+          type: boolean
+        mediaType:
+          type: string
+          enum: [movie, tv]
+        title:
+          type: string
+        year:
+          type: integer
+          format: int32
+          nullable: true
+        seasons:
+          type: array
+          items:
+            type: integer
+            format: int32
+        seasonProgress:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestSeasonProgressDto'
+        tmdbId:
+          type: integer
+          format: int64
+          nullable: true
+        tvdbId:
+          type: integer
+          format: int64
+          nullable: true
+        mediaEntityId:
+          type: integer
+          format: int64
+          nullable: true
+        liveServerId:
+          type: string
+          nullable: true
+        liveRatingKey:
+          type: string
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+        requesterDisplayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        requesterMatched:
+          type: boolean
+        sourceOrigin:
+          type: string
+        outcomeReason:
+          type: string
+          nullable: true
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestTargetDto'
+        download:
+          $ref: '#/components/schemas/MediaRequestDownloadDto'
+        externalUrl:
+          type: string
+          nullable: true
+        mirroredSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestMirroredSourceDto'
+        availableDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        sourceAccessMode:
+          type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
+        supportsDeclineReason:
+          type: boolean
+        supportsCancelReason:
+          type: boolean
+        requestedAtMs:
+          type: integer
+          format: int64
+        approvedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        availableAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        syncedAtMs:
+          type: integer
+          format: int64
+
+    MediaRequestListResponse:
+      type: object
+      required:
+        - items
+        - totalCount
+        - page
+        - pageSize
+        - counts
+        - sources
+        - unconfiguredSources
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestItemDto'
+        totalCount:
+          type: integer
+          format: int32
+        page:
+          type: integer
+          format: int32
+        pageSize:
+          type: integer
+          format: int32
+        counts:
+          $ref: '#/components/schemas/MediaRequestQueueCountsDto'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestSourceInfoDto'
+        unconfiguredSources:
+          type: array
+          items:
+            $ref: '#/components/schemas/UnconfiguredRequestSourceDto'
+
+    MediaRequestDetailResponse:
+      type: object
+      required:
+        - item
+        - events
+        - eventsSupported
+      properties:
+        item:
+          $ref: '#/components/schemas/MediaRequestItemDto'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestEventDto'
+        eventsSupported:
+          type: boolean
+        eventsError:
+          type: string
+          nullable: true
+
+    MediaRequestDecisionRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          nullable: true
+          maxLength: 500
+
+    MediaRequestSourceSyncOutcomeDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - accessMode
+        - syncedCount
+        - matchedMediaCount
+        - matchedUserCount
+        - prunedCount
+        - pagesFetched
+        - skipped
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        accessMode:
+          type: string
+        syncedCount:
+          type: integer
+          format: int32
+        matchedMediaCount:
+          type: integer
+          format: int32
+        matchedUserCount:
+          type: integer
+          format: int32
+        prunedCount:
+          type: integer
+          format: int32
+        pagesFetched:
+          type: integer
+          format: int32
+        skipped:
+          type: boolean
+        error:
+          type: string
+          nullable: true
+
+    MediaRequestSyncResponse:
+      type: object
+      required:
+        - syncedCount
+        - matchedMediaCount
+        - matchedUserCount
+        - prunedCount
+        - pagesFetched
+        - sourcesAttempted
+        - sourcesSucceeded
+        - sourcesFailed
+        - summary
+        - sources
+      properties:
+        syncedCount:
+          type: integer
+          format: int32
+        matchedMediaCount:
+          type: integer
+          format: int32
+        matchedUserCount:
+          type: integer
+          format: int32
+        prunedCount:
+          type: integer
+          format: int32
+        pagesFetched:
+          type: integer
+          format: int32
+        sourcesAttempted:
+          type: integer
+          format: int32
+        sourcesSucceeded:
+          type: integer
+          format: int32
+        sourcesFailed:
+          type: integer
+          format: int32
+        skippedReason:
+          type: string
+          nullable: true
+        summary:
+          type: string
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestSourceSyncOutcomeDto'

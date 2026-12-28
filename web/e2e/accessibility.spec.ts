@@ -14,6 +14,7 @@ const PAGES = [
 	{ path: '/users', ready: (page: Page) => page.getByText('alice').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries/1', ready: (page: Page) => page.getByRole('heading', { name: /Technical Breakdown/ }).waitFor({ state: 'visible' }) },
+	{ path: '/requests', ready: (page: Page) => page.getByRole('heading', { name: 'Requests' }).waitFor({ state: 'visible' }) },
 	{ path: '/wrapped', ready: (page: Page) => page.getByRole('heading', { name: /Monthly (Plays|Watch Time|Listening Time|Activity)/ }).waitFor({ state: 'visible' }) },
 	{ path: '/profile', ready: (page: Page) => page.getByRole('heading', { name: 'Link your media server profile' }).waitFor({ state: 'visible' }) },
 	{ path: '/settings', ready: (page: Page) => page.getByRole('heading', { name: 'Appearance & Motion' }).waitFor({ state: 'visible' }) },

@@ -330,6 +330,9 @@
 										<div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-fg-secondary">
 											<span class="inline-flex min-w-0 items-center gap-1.5">
 												<span>{item.mediaType === 'tv' ? 'TV Show' : 'Movie'}</span>
+												{#if item.sourceName}
+													<Tag tone="neutral" class="shrink-0 px-1.5 py-0.5">{item.sourceName}</Tag>
+												{/if}
 												{#if serversStore.hasMultipleServers && item.serverId}
 													<ServerBadge serverId={item.serverId} compact class="bg-surface" />
 												{/if}

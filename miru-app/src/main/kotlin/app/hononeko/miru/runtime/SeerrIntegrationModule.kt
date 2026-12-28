@@ -5,7 +5,7 @@ import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.externalIntegrationRoutes
+import app.hononeko.miru.http.seerrAdminIntegrationRoutes
 import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
@@ -46,8 +46,7 @@ class SeerrActivatedIntegration(
 ) : ActivatedExternalIntegration {
     override val type: IntegrationType = IntegrationType.SEERR
 
-    override val scheduledJobs: List<ScheduledJobDefinition> =
-        listOfNotNull(seerrRequestSyncService?.let(::createSeerrSyncJobDefinition))
+    override val scheduledJobs: List<ScheduledJobDefinition> = emptyList()
 
     override suspend fun canonicalRequestSources(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> {
         val service = externalIntegrationService ?: return emptyList()
@@ -144,10 +143,8 @@ class SeerrActivatedIntegration(
         route: Route,
         leadershipState: LeadershipState,
     ) {
-        route.externalIntegrationRoutes(
+        route.seerrAdminIntegrationRoutes(
             seerrIntegrationService = seerrIntegrationService,
-            zombieRequestService = zombieRequestService,
-            requestFunnelService = requestFunnelService,
             probeRateLimiter = probeRateLimiter,
             leadershipState = leadershipState,
         )
@@ -174,6 +171,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     encryptionKey = context.appConfig.security.encryptionKey,
                     transactionRunner = context.transactionRunner,
                     onConfigChanged = context.onCacheInvalidated,
+                    mediaRequestRepository = repos.mediaRequestRepository,
                 )
             }
 
@@ -209,7 +207,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
         leadershipState: LeadershipState,
         probeRateLimiter: AdminProbeRateLimiter,
     ) {
-        route.externalIntegrationRoutes(
+        route.seerrAdminIntegrationRoutes(
             probeRateLimiter = probeRateLimiter,
             leadershipState = leadershipState,
         )

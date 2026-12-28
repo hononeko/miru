@@ -41,6 +41,8 @@ import app.hononeko.miru.http.jellyfinQuickConnectRoutes
 import app.hononeko.miru.http.libraryBundleRoutes
 import app.hononeko.miru.http.libraryRoutes
 import app.hononeko.miru.http.mediaDetailsRoutes
+import app.hononeko.miru.http.mediaRequestAnalyticsRoutes
+import app.hononeko.miru.http.mediaRequestRoutes
 import app.hononeko.miru.http.metricsRoutes
 import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.payloadTooLargeErrorForCall
@@ -628,8 +630,11 @@ internal fun Application.installProductionMiruModule(
             IntegrationRouteDeps(
                 integrationRuntime = integrationRuntime,
                 seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
-                zombieRequestService = integrationRuntime?.zombieRequestService,
-                requestFunnelService = integrationRuntime?.requestFunnelService,
+                zombieRequestService = coreRuntime.zombieRequestService ?: integrationRuntime?.zombieRequestService,
+                requestFunnelService = coreRuntime.requestFunnelService ?: integrationRuntime?.requestFunnelService,
+                mediaRequestQueryService = coreRuntime.mediaRequestQueryService,
+                mediaRequestTriageService = coreRuntime.mediaRequestTriageService,
+                mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
             ),
     )
@@ -996,12 +1001,27 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     }
     if (integrations.integrationRuntime != null) {
         integrations.integrationRuntime.registerRoutes(this, leadershipState)
+        mediaRequestAnalyticsRoutes(
+            zombieRequestService = integrations.zombieRequestService ?: integrations.integrationRuntime.zombieRequestService,
+            requestFunnelService = integrations.requestFunnelService ?: integrations.integrationRuntime.requestFunnelService,
+        )
     } else {
         externalIntegrationRoutes(
             seerrIntegrationService = integrations.seerrIntegrationService,
             zombieRequestService = integrations.zombieRequestService,
             requestFunnelService = integrations.requestFunnelService,
             probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
+            leadershipState = leadershipState,
+        )
+    }
+    val reqQuery = integrations.mediaRequestQueryService
+    val reqTriage = integrations.mediaRequestTriageService
+    val reqSync = integrations.mediaRequestSyncService
+    if (reqQuery != null && reqTriage != null && reqSync != null) {
+        mediaRequestRoutes(
+            queryService = reqQuery,
+            triageService = reqTriage,
+            syncService = reqSync,
             leadershipState = leadershipState,
         )
     }

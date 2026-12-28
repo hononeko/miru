@@ -36,6 +36,7 @@ import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
@@ -54,6 +55,7 @@ import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
@@ -109,6 +111,7 @@ internal class PersistenceRuntime(
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val externalIntegrationRepository: ExternalIntegrationRepository,
     val seerrRequestRepository: SeerrRequestRepository,
+    val mediaRequestRepository: MediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
     val guardrailRuleRepository: CachingGuardrailRuleRepository,
     val streamTerminationAuditRepository: ExposedStreamTerminationAuditRepository,
     val webhookTargetRepository: CachingWebhookTargetRepository,
@@ -224,6 +227,7 @@ internal class PersistenceRuntime(
     }
 }
 
+@Suppress("LongMethod")
 internal fun createPersistenceRuntime(
     databaseHandle: DatabaseHandle,
     statsCache: StatsResultCache,
@@ -336,6 +340,7 @@ internal fun createPersistenceRuntime(
         backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle),
         externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle),
         seerrRequestRepository = ExposedSeerrRequestRepository(databaseHandle),
+        mediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
         guardrailRuleRepository = guardrailRuleRepository,
         streamTerminationAuditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         webhookTargetRepository = webhookTargetRepository,

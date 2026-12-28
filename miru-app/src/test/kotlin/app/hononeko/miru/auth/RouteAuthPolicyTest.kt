@@ -279,6 +279,11 @@ class RouteAuthPolicyTest :
                     leadershipByKey["POST /api/v1/admin/api-keys"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/api-keys/{id}/rotate"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["DELETE /api/v1/admin/api-keys/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/requests/{id}/approve"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/requests/{id}/decline"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/requests/{id}/retry"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/requests/{id}/cancel"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     val byKey = audited.associateBy { "${it.method} ${it.path}" }
 
                     // Public routes (no capabilities)
@@ -333,14 +338,18 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["POST /api/v1/admin/integrations/seerr/test"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
-                    byKey["GET /api/v1/libraries/zombie-requests"]?.policy shouldBe
-                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
-                    byKey["GET /api/v1/stats/request-funnel"]?.policy shouldBe
-                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
-                    byKey["GET /api/v1/stats/request-funnel/requesters"]?.policy shouldBe
-                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
-                    byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe
-                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["GET /api/v1/admin/requests"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/requests/summary"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/requests/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/requests/{id}/approve"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/requests/{id}/decline"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/requests/{id}/retry"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/requests/{id}/cancel"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/libraries/zombie-requests"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/stats/request-funnel"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/stats/request-funnel/requesters"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
 
                     // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect, gated by TAUTULLI_COMPAT)
                     byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe

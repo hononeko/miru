@@ -177,6 +177,10 @@ data class PersonalRequestFunnelFilter(
  */
 data class PersonalWaitingRequestRecord(
     val requestId: Long,
+    val canonicalId: String? = null,
+    val sourceType: String? = null,
+    val sourceInstanceId: String? = null,
+    val externalRequestId: String? = null,
     val mediaType: ExternalMediaType,
     val is4k: Boolean,
     val serverId: String,

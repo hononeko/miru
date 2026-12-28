@@ -64,7 +64,7 @@ FROM ${WEB_STAGE} AS web-artifacts
 FROM ${BACKEND_STAGE} AS backend-artifacts
 
 # Pre-extract the target architecture's SQLite native library into a read-only directory and strip
-# unused cross-platform native libraries (other OS/arches + Netty HTTP/3 Quiche) from the container JAR.
+# unused cross-platform native libraries (other OS/arches) from the container JAR.
 # This lets runtime containers mount /tmp with noexec,nosuid,nodev while shrinking the image.
 FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1 AS app-prepare
 ARG TARGETARCH
@@ -81,7 +81,7 @@ RUN set -eu; \
     grep -q "^Main-Class: app.hononeko.miru.ApplicationKt" META-INF/MANIFEST.MF; \
     cp "org/sqlite/native/Linux/${sqlite_arch}/libsqlitejdbc.so" /out/native/libsqlitejdbc.so; \
     chmod 0555 /out/native/libsqlitejdbc.so; \
-    rm -rf org/sqlite/native META-INF/native/libnetty_quiche42_* META-INF/native/netty_quiche42_*; \
+    rm -rf org/sqlite/native; \
     mv META-INF/MANIFEST.MF /tmp/MANIFEST.MF; \
     jar cfm /out/miru-all.jar /tmp/MANIFEST.MF .; \
     chmod 0444 /out/miru-all.jar; \

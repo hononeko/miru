@@ -20,6 +20,7 @@ detekt = "2.0.0-alpha.8"
 kover = "0.9.11"
 bcprov = "1.87"
 micrometer = "1.18.1"
+prometheus-metrics = "1.10.0"
 
 [libraries]
 # Kotlin, Coroutines & Serialization
@@ -37,13 +38,13 @@ bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref 
 
 # Telemetry
 micrometer-registry-prometheus = { module = "io.micrometer:micrometer-registry-prometheus", version.ref = "micrometer" }
+prometheus-metrics-exposition-textformats = { module = "io.prometheus:prometheus-metrics-exposition-textformats", version.ref = "prometheus-metrics" }
 
 # Ktor Server
 ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
 ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }
 ktor-server-content-negotiation = { module = "io.ktor:ktor-server-content-negotiation", version.ref = "ktor" }
 ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages", version.ref = "ktor" }
-ktor-server-call-logging = { module = "io.ktor:ktor-server-call-logging", version.ref = "ktor" }
 ktor-server-cors = { module = "io.ktor:ktor-server-cors", version.ref = "ktor" }
 ktor-server-compression = { module = "io.ktor:ktor-server-compression", version.ref = "ktor" }
 ktor-server-body-limit = { module = "io.ktor:ktor-server-body-limit", version.ref = "ktor" }
@@ -89,7 +90,6 @@ ktor-server = [
     "ktor-server-netty",
     "ktor-server-content-negotiation",
     "ktor-server-status-pages",
-    "ktor-server-call-logging",
     "ktor-server-cors",
     "ktor-server-compression",
     "ktor-server-body-limit",

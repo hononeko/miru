@@ -20,7 +20,11 @@ dependencies {
     implementation(libs.bundles.ktor.server)
     implementation(libs.bundles.ktor.client)
     implementation(libs.bundles.logging)
-    implementation(libs.micrometer.registry.prometheus)
+    implementation(libs.micrometer.registry.prometheus) {
+        // Avoid shading Google Protobuf via prometheus-metrics-exposition-formats; Miru scrapes text format only.
+        exclude(group = "io.prometheus", module = "prometheus-metrics-exposition-formats")
+    }
+    implementation(libs.prometheus.metrics.exposition.textformats)
 
     testImplementation(testFixtures(project(":miru-core")))
     testImplementation(testFixtures(project(":miru-adapters")))
@@ -36,6 +40,31 @@ dependencies {
 
 application {
     mainClass.set("app.hononeko.miru.ApplicationKt")
+}
+
+// Trim unused transitive leaf artifacts from the packaged fat JAR and verify app tests pass without them.
+// Keep ktor-openapi-schema, ktor-server-routing-openapi (required by ContentNegotiation/KotlinxSerializationConverter),
+// okio (required by ktor-client-okhttp), netty-transport-classes-epoll/kqueue, netty-codec-http2,
+// com.typesafe:config, and kotlin-reflect.
+configurations.matching { it.name == "runtimeClasspath" || it.name == "testRuntimeClasspath" }.configureEach {
+    // Unused Ktor OpenAPI leaf transitives (pulled in by ktor-server-content-negotiation & ktor-serialization-kotlinx)
+    exclude(group = "io.ktor", module = "ktor-server-auth")
+    exclude(group = "io.ktor", module = "ktor-server-auth-api-key")
+    exclude(group = "io.ktor", module = "ktor-server-csrf")
+    exclude(group = "io.ktor", module = "ktor-server-sessions")
+    exclude(group = "com.charleskorn.kaml", module = "kaml")
+    exclude(group = "it.krzeminski", module = "snakeyaml-engine-kmp")
+    exclude(group = "net.thauvin.erik.urlencoder", module = "urlencoder-lib")
+    // Unused Netty codecs & legacy ALPN API (Miru serves HTTP/1.1 & HTTP/2 only on JDK 25)
+    exclude(group = "io.netty", module = "netty-codec-native-quic")
+    exclude(group = "io.netty", module = "netty-codec-http3")
+    exclude(group = "io.netty", module = "netty-codec-classes-quic")
+    exclude(group = "io.netty", module = "netty-codec-protobuf")
+    exclude(group = "io.netty", module = "netty-codec-marshalling")
+    exclude(group = "org.eclipse.jetty.alpn", module = "alpn-api")
+    // Unused Flyway database module and compile-only PostgreSQL annotations
+    exclude(group = "org.flywaydb", module = "flyway-database-cockroachdb")
+    exclude(group = "org.checkerframework", module = "checker-qual")
 }
 
 tasks.named<Test>("test") {

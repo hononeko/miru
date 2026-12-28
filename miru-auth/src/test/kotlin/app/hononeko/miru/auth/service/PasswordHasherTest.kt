@@ -1,10 +1,15 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.TestCredentials
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldStartWith
-import app.hononeko.miru.auth.TestCredentials
+import org.bouncycastle.crypto.digests.Blake2bDigest
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
+import java.util.Base64
 
 class PasswordHasherTest :
     FunSpec({
@@ -38,20 +43,177 @@ class PasswordHasherTest :
             hasher.verify(password, h2) shouldBe true
         }
 
-        test("rejects malformed, unsupported, or tampered PHC hashes safely") {
+        test("matches official RFC 9106 Section 5.3 Argon2id test vector") {
+            val password = ByteArray(32) { 0x01 }
+            val salt = ByteArray(16) { 0x02 }
+            val secret = ByteArray(8) { 0x03 }
+            val associatedData = ByteArray(12) { 0x04 }
+
+            val actual =
+                Argon2id.hash(
+                    password = password,
+                    salt = salt,
+                    memoryKb = 32,
+                    iterations = 3,
+                    parallelism = 4,
+                    outputLength = 32,
+                    secret = secret,
+                    associatedData = associatedData,
+                )
+
+            actual.toLowerHex() shouldBe "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+        }
+
+        test("matches BouncyCastle BLAKE2b across block boundaries and output lengths") {
+            val inputLengths = listOf(0, 1, 3, 64, 127, 128, 129, 255, 256, 257)
+            val outputLengths = listOf(1, 16, 32, 48, 64)
+            for (inputLen in inputLengths) {
+                val data = ByteArray(inputLen) { ((it * 31) + 7).toByte() }
+                for (outLen in outputLengths) {
+                    val blake = Blake2b(outLen)
+                    blake.update(data)
+                    val actual = blake.digest()
+                    blake.clear()
+
+                    val bc = Blake2bDigest(outLen * 8)
+                    bc.update(data, 0, data.size)
+                    val expected = ByteArray(outLen)
+                    bc.doFinal(expected, 0)
+
+                    actual shouldBe expected
+                }
+            }
+
+            // Variable-length hash H' for lengths <= 64 and > 64 (including 1024-byte block size)
+            val sampleInput = ByteArray(72) { it.toByte() }
+            val shortOut = ByteArray(32)
+            Argon2id.hashVariableLength(sampleInput, shortOut)
+            shortOut.size shouldBe 32
+            val blockOut = ByteArray(Argon2id.BLOCK_BYTES)
+            Argon2id.hashVariableLength(sampleInput, blockOut)
+            blockOut.size shouldBe Argon2id.BLOCK_BYTES
+        }
+
+        test("matches BouncyCastle Argon2id bit-for-bit across parameter sets and UTF-8 inputs") {
+            val encoder = Base64.getEncoder().withoutPadding()
+            val configs =
+                listOf(
+                    Argon2Params(memoryKb = 8, iterations = 1, parallelism = 1, saltBytes = 8, hashBytes = 16),
+                    Argon2Params(memoryKb = 32, iterations = 3, parallelism = 4, saltBytes = 16, hashBytes = 32),
+                    Argon2Params(memoryKb = 65, iterations = 2, parallelism = 3, saltBytes = 12, hashBytes = 48),
+                    Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1, saltBytes = 16, hashBytes = 32),
+                    Argon2Params(memoryKb = 19_456, iterations = 2, parallelism = 1, saltBytes = 16, hashBytes = 32),
+                )
+            val passwords =
+                listOf(
+                    "",
+                    TestCredentials.password(),
+                    "日本語パスワード🔐🔑",
+                    "x".repeat(200),
+                )
+
+            for (config in configs) {
+                val salt = ByteArray(config.saltBytes) { (it + 17).toByte() }
+                val hasher = Argon2idPasswordHasher(config)
+                for (password in passwords) {
+                    val actual =
+                        Argon2id.hash(
+                            password = password.toCharArray(),
+                            salt = salt,
+                            memoryKb = config.memoryKb,
+                            iterations = config.iterations,
+                            parallelism = config.parallelism,
+                            outputLength = config.hashBytes,
+                        )
+                    val bcHash =
+                        computeBouncyCastleArgon2id(
+                            password = password,
+                            salt = salt,
+                            memoryKb = config.memoryKb,
+                            iterations = config.iterations,
+                            parallelism = config.parallelism,
+                            outputLength = config.hashBytes,
+                        )
+                    actual shouldBe bcHash
+
+                    val bcPhc =
+                        "\$argon2id\$v=19\$m=${config.memoryKb},t=${config.iterations},p=${config.parallelism}" +
+                            "\$${encoder.encodeToString(salt)}\$${encoder.encodeToString(bcHash)}"
+                    hasher.verify(password, bcPhc) shouldBe true
+                    hasher.verify(password + "!", bcPhc) shouldBe false
+                }
+            }
+        }
+
+        test("rejects malformed, unsupported, short-salt, m<8p, or tampered PHC hashes safely") {
             val hasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1))
             val password = TestCredentials.password()
             val valid = hasher.hash(password)
             val parts = valid.split('$')
             val tamperedHash = parts.dropLast(1).joinToString("$") + "\$AAAA"
+            val encoder = Base64.getEncoder().withoutPadding()
+            val validSalt = encoder.encodeToString(ByteArray(16) { 0x05 })
+            val shortSalt = encoder.encodeToString(ByteArray(4) { 0x05 })
+            val validDigest = encoder.encodeToString(ByteArray(32) { 0x09 })
 
             hasher.verify(password, "") shouldBe false
             hasher.verify(password, "not-a-phc-hash") shouldBe false
-            hasher.verify(password, "\$bcrypt\$v=19\$m=1024,t=1,p=1\$c2FsdA\$aGFzaA") shouldBe false
-            hasher.verify(password, "\$argon2id\$v=16\$m=1024,t=1,p=1\$c2FsdA\$aGFzaA") shouldBe false
-            hasher.verify(password, "\$argon2id\$v=19\$m=0,t=1,p=1\$c2FsdA\$aGFzaA") shouldBe false
+            hasher.verify(password, "\$bcrypt\$v=19\$m=1024,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=16\$m=1024,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=0,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=7,t=1,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=15,t=1,p=2\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=0,p=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=0\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$$shortSalt\$$validDigest") shouldBe false
             hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$c2FsdA\$aGFzaA") shouldBe false
-            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$!!!badbase64!!!\$aGFzaA") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,p=1\$!!!badbase64!!!\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1\$$validSalt\$$validDigest") shouldBe false
+            hasher.verify(password, "\$argon2id\$v=19\$m=1024,t=1,x=1\$$validSalt\$$validDigest") shouldBe false
             hasher.verify(password, tamperedHash) shouldBe false
         }
+
+        test("validates Argon2Params and low-level Argon2id preconditions") {
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 7, iterations = 1, parallelism = 1) }
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 15, iterations = 1, parallelism = 2) }
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 0, parallelism = 1) }
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 0) }
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, saltBytes = 7) }
+            shouldThrow<IllegalArgumentException> { Argon2Params(memoryKb = 64, iterations = 1, parallelism = 1, hashBytes = 15) }
+
+            shouldThrow<IllegalArgumentException> { Blake2b(0) }
+            shouldThrow<IllegalArgumentException> { Blake2b(65) }
+            shouldThrow<IllegalArgumentException> {
+                Argon2id.hash(ByteArray(4), ByteArray(4), memoryKb = 8, iterations = 1, parallelism = 1, outputLength = 16)
+            }
+            shouldThrow<IllegalArgumentException> {
+                Argon2id.hash(ByteArray(4), ByteArray(8), memoryKb = 8, iterations = 1, parallelism = 1, outputLength = 3)
+            }
+        }
     })
+
+private fun computeBouncyCastleArgon2id(
+    password: String,
+    salt: ByteArray,
+    memoryKb: Int,
+    iterations: Int,
+    parallelism: Int,
+    outputLength: Int,
+): ByteArray {
+    val parameters =
+        Argon2Parameters
+            .Builder(Argon2Parameters.ARGON2_id)
+            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+            .withMemoryAsKB(memoryKb)
+            .withIterations(iterations)
+            .withParallelism(parallelism)
+            .withSalt(salt)
+            .build()
+    val generator = Argon2BytesGenerator()
+    generator.init(parameters)
+    val output = ByteArray(outputLength)
+    generator.generateBytes(password.toCharArray(), output)
+    return output
+}
+
+private fun ByteArray.toLowerHex(): String = joinToString("") { "%02x".format(it) }

@@ -55,6 +55,7 @@ private const val MAX_ENTRY_SHARE_DIVISOR = 4L
 private const val INITIAL_CAPACITY = 16
 private const val LOAD_FACTOR = 0.75f
 private const val MAX_SCOPED_INVALIDATION_LOG = 512
+private const val MAX_FOLLOWER_CANCELLATION_RETRIES = 3
 
 /** Payloads at or above this threshold are pre-gzipped in the cache (matches Ktor's Compression minimumSize). */
 internal const val PRECOMPRESS_MIN_BYTES = 1024
@@ -463,6 +464,11 @@ class StatsResultCache(
         val value: Any?,
     )
 
+    internal class InFlightEntry(
+        val readGeneration: Long,
+        val deferred: CompletableDeferred<Either<MiruError, InFlightOutcome>>,
+    )
+
     private val generation = AtomicLong(0L)
     private val lock = Any()
     private val entries = LinkedHashMap<StatsCacheKey<*>, Entry>(INITIAL_CAPACITY, LOAD_FACTOR, true)
@@ -471,7 +477,7 @@ class StatsResultCache(
     private var minRetainedSeq = 0L
     private var currentBytes = 0L
     private var minHardExpiryMs = Long.MAX_VALUE
-    internal val inFlight = ConcurrentHashMap<StatsCacheKey<*>, CompletableDeferred<Either<MiruError, InFlightOutcome>>>()
+    internal val inFlight = ConcurrentHashMap<StatsCacheKey<*>, InFlightEntry>()
 
     private val ownsRefreshScope = refreshScope == null && staleWhileRevalidateMs > 0L
     private val effectiveRefreshScope: CoroutineScope? =
@@ -493,15 +499,18 @@ class StatsResultCache(
 
     /** Immediate hard invalidation of every cached entry and cancellation of active SWR refreshes. */
     fun invalidateAll() {
-        synchronized(lock) {
-            val seq = generation.incrementAndGet()
-            globalHardGeneration = seq
-            minRetainedSeq = seq
-            scopedInvalidations.clear()
-            entries.clear()
-            currentBytes = 0L
-            minHardExpiryMs = Long.MAX_VALUE
-        }
+        val seq =
+            synchronized(lock) {
+                val nextSeq = generation.incrementAndGet()
+                globalHardGeneration = nextSeq
+                minRetainedSeq = nextSeq
+                scopedInvalidations.clear()
+                entries.clear()
+                currentBytes = 0L
+                minHardExpiryMs = Long.MAX_VALUE
+                nextSeq
+            }
+        evictStaleInFlight(scope = null, invalidatedAtSeq = seq)
         cancelBackgroundRefreshes()
         listener?.onInvalidation(StatsCacheInvalidationScope.ALL)
     }
@@ -618,53 +627,14 @@ class StatsResultCache(
         key: StatsCacheKey<T>,
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, T> {
-        val logicalKey = key.canonical()
-        val readGeneration = key.generation
-        while (true) {
-            val cacheEnabled = enabled
-            if (cacheEnabled) {
-                when (val found = lookup(logicalKey, nowMs)) {
-                    is LookupResult.Fresh -> {
-                        listener?.onLookup(key.endpoint, true)
-                        return Either.Right(key.endpoint.decode(found.payload))
-                    }
-                    is LookupResult.Stale -> {
-                        listener?.onLookup(key.endpoint, true)
-                        listener?.onStaleHit(key.endpoint)
-                        scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
-                        return Either.Right(key.endpoint.decode(found.payload))
-                    }
-                    LookupResult.Miss -> Unit
-                }
-            }
-            val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
-            val running = inFlight.putIfAbsent(logicalKey, pending)
-            if (running == null) {
-                return lead(
-                    logicalKey = logicalKey,
-                    readGeneration = readGeneration,
-                    nowMs = nowMs,
-                    pending = pending,
-                    compute = compute,
-                    recordMiss = cacheEnabled,
-                    allowStaleStore = false,
-                    encodeAndStore = cacheEnabled,
-                ).map { outcome -> resolveDecoded(key.endpoint, outcome) }
-            }
-            val shared =
-                try {
-                    running.await()
-                } catch (_: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    continue
-                }
-            if (cacheEnabled) {
-                listener?.onLookup(key.endpoint, true)
-            }
-            return shared.map { outcome -> resolveDecoded(key.endpoint, outcome) }
-        }
-    }
+    ): Either<MiruError, T> =
+        getOrComputeInternal(
+            key = key,
+            nowMs = nowMs,
+            compute = compute,
+            onHit = { payload -> key.endpoint.decode(payload) },
+            onOutcome = { outcome, _ -> resolveDecoded(key.endpoint, outcome) },
+        )
 
     /**
      * HTTP fast path: returns pre-serialized/pre-gzipped [EncodedStatsPayload] directly on both hits and misses
@@ -675,51 +645,72 @@ class StatsResultCache(
         key: StatsCacheKey<T>,
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, StatsHttpResponse<T>> {
+    ): Either<MiruError, StatsHttpResponse<T>> =
+        getOrComputeInternal(
+            key = key,
+            nowMs = nowMs,
+            compute = compute,
+            onHit = { payload -> StatsHttpResponse.PreEncoded(payload) },
+            onOutcome = { outcome, cacheEnabled -> resolveHttpResponse(key.endpoint, outcome, preferPreEncoded = cacheEnabled) },
+        )
+
+    private suspend fun <T : Any, R : Any> getOrComputeInternal(
+        key: StatsCacheKey<T>,
+        nowMs: Long,
+        compute: suspend () -> Either<MiruError, T>,
+        onHit: (EncodedStatsPayload) -> R,
+        onOutcome: (InFlightOutcome, Boolean) -> R,
+    ): Either<MiruError, R> {
         val logicalKey = key.canonical()
         val readGeneration = key.generation
+        var cancellationRetries = 0
         while (true) {
             val cacheEnabled = enabled
             if (cacheEnabled) {
                 when (val found = lookup(logicalKey, nowMs)) {
                     is LookupResult.Fresh -> {
                         listener?.onLookup(key.endpoint, true)
-                        return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
+                        return Either.Right(onHit(found.payload))
                     }
                     is LookupResult.Stale -> {
                         listener?.onLookup(key.endpoint, true)
                         listener?.onStaleHit(key.endpoint)
                         scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
-                        return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
+                        return Either.Right(onHit(found.payload))
                     }
                     LookupResult.Miss -> Unit
                 }
             }
-            val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
-            val running = inFlight.putIfAbsent(logicalKey, pending)
-            if (running == null) {
+            val candidate = InFlightEntry(readGeneration = readGeneration, deferred = CompletableDeferred())
+            val running = inFlight.putIfAbsent(logicalKey, candidate)
+            val staleRunning = running != null && isFlightStaleFor(logicalKey, running.readGeneration, readGeneration)
+            if (running == null || (staleRunning && inFlight.replace(logicalKey, running, candidate))) {
                 return lead(
                     logicalKey = logicalKey,
                     readGeneration = readGeneration,
                     nowMs = nowMs,
-                    pending = pending,
+                    entry = candidate,
                     compute = compute,
                     recordMiss = cacheEnabled,
                     allowStaleStore = false,
                     encodeAndStore = cacheEnabled,
-                ).map { outcome -> resolveHttpResponse(key.endpoint, outcome, preferPreEncoded = cacheEnabled) }
+                ).map { outcome -> onOutcome(outcome, cacheEnabled) }
+            }
+            if (staleRunning) {
+                continue
             }
             val shared =
                 try {
-                    running.await()
-                } catch (_: CancellationException) {
+                    running.deferred.await()
+                } catch (ce: CancellationException) {
                     currentCoroutineContext().ensureActive()
+                    if (cancellationRetries++ >= MAX_FOLLOWER_CANCELLATION_RETRIES) throw ce
                     continue
                 }
             if (cacheEnabled) {
                 listener?.onLookup(key.endpoint, true)
             }
-            return shared.map { outcome -> resolveHttpResponse(key.endpoint, outcome, preferPreEncoded = cacheEnabled) }
+            return shared.map { outcome -> onOutcome(outcome, cacheEnabled) }
         }
     }
 
@@ -727,13 +718,14 @@ class StatsResultCache(
         logicalKey: StatsCacheKey<T>,
         readGeneration: Long,
         nowMs: Long,
-        pending: CompletableDeferred<Either<MiruError, InFlightOutcome>>,
+        entry: InFlightEntry,
         compute: suspend () -> Either<MiruError, T>,
         recordMiss: Boolean,
         allowStaleStore: Boolean,
         encodeAndStore: Boolean,
     ): Either<MiruError, InFlightOutcome> {
         var outcome: Either<MiruError, InFlightOutcome>? = null
+        var failure: Throwable? = null
         try {
             val shouldCache = encodeAndStore && enabled
             if (shouldCache) {
@@ -764,10 +756,23 @@ class StatsResultCache(
                 }
             outcome = flightOutcome
             return flightOutcome
+        } catch (ce: CancellationException) {
+            failure = ce
+            throw ce
+        } catch (t: Throwable) {
+            failure = t
+            throw t
         } finally {
+            // Remove from inFlight strictly before waking waiters so retries never observe a completed deferred.
+            inFlight.remove(logicalKey, entry)
             val finished = outcome
-            if (finished != null) pending.complete(finished) else pending.cancel()
-            inFlight.remove(logicalKey, pending)
+            val thrown = failure
+            when {
+                finished != null -> entry.deferred.complete(finished)
+                thrown is CancellationException -> entry.deferred.cancel(thrown)
+                thrown != null -> entry.deferred.completeExceptionally(thrown)
+                else -> entry.deferred.cancel()
+            }
         }
     }
 
@@ -799,7 +804,8 @@ class StatsResultCache(
         val scope = effectiveRefreshScope ?: return
         if (!scope.isActive) return
         val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
-        if (inFlight.putIfAbsent(logicalKey, pending) != null) return
+        val entry = InFlightEntry(readGeneration = readGeneration, deferred = pending)
+        if (inFlight.putIfAbsent(logicalKey, entry) != null) return
 
         val job =
             try {
@@ -809,7 +815,7 @@ class StatsResultCache(
                             logicalKey = logicalKey,
                             readGeneration = readGeneration,
                             nowMs = triggerNowMs,
-                            pending = pending,
+                            entry = entry,
                             compute = compute,
                             recordMiss = false,
                             allowStaleStore = true,
@@ -828,15 +834,21 @@ class StatsResultCache(
                     }
                 }
             } catch (t: Throwable) {
-                pending.cancel()
-                inFlight.remove(logicalKey, pending)
+                inFlight.remove(logicalKey, entry)
+                pending.completeExceptionally(t)
                 throw t
             }
         activeRefreshJobs.add(job)
-        job.invokeOnCompletion {
+        job.invokeOnCompletion { cause ->
             activeRefreshJobs.remove(job)
-            if (!pending.isCompleted) pending.cancel()
-            inFlight.remove(logicalKey, pending)
+            inFlight.remove(logicalKey, entry)
+            if (!pending.isCompleted) {
+                when (cause) {
+                    is CancellationException -> pending.cancel(cause)
+                    null -> pending.cancel(CancellationException("Background stats refresh completed without result"))
+                    else -> pending.completeExceptionally(cause)
+                }
+            }
         }
         if (closed.get()) {
             job.cancel()
@@ -848,40 +860,71 @@ class StatsResultCache(
         hard: Boolean,
         nowMs: Long,
     ) {
-        synchronized(lock) {
-            val seq = generation.incrementAndGet()
-            scopedInvalidations.addLast(ScopedInvalidation(seq = seq, scope = scope, hard = hard, atMs = nowMs))
-            while (scopedInvalidations.size > MAX_SCOPED_INVALIDATION_LOG) {
-                val dropped = scopedInvalidations.removeFirst()
-                if (dropped.seq > minRetainedSeq) {
-                    minRetainedSeq = dropped.seq
+        val seq =
+            synchronized(lock) {
+                val nextSeq = generation.incrementAndGet()
+                scopedInvalidations.addLast(ScopedInvalidation(seq = nextSeq, scope = scope, hard = hard, atMs = nowMs))
+                while (scopedInvalidations.size > MAX_SCOPED_INVALIDATION_LOG) {
+                    val dropped = scopedInvalidations.removeFirst()
+                    if (dropped.seq > minRetainedSeq) {
+                        minRetainedSeq = dropped.seq
+                    }
                 }
-            }
-            val iterator = entries.entries.iterator()
-            while (iterator.hasNext()) {
-                val (entryKey, entry) = iterator.next()
-                if (!scope.matches(entryKey)) continue
-                val allowSoft = !hard && staleWhileRevalidateMs > 0L && entryKey.isStaleWhileRevalidateEligible()
-                if (allowSoft) {
-                    val softDeadline = minOf(entry.expiresAtMs + staleWhileRevalidateMs, nowMs + staleWhileRevalidateMs)
-                    val existingDeadline = entry.mutatedStaleUntilMs
-                    entry.mutatedStaleUntilMs =
-                        if (existingDeadline != null) minOf(existingDeadline, softDeadline) else softDeadline
-                    val hardExpiry = entry.hardExpiryMs(swrEligible = true, swrGraceMs = staleWhileRevalidateMs)
-                    if (nowMs >= hardExpiry) {
+                val iterator = entries.entries.iterator()
+                while (iterator.hasNext()) {
+                    val (entryKey, entry) = iterator.next()
+                    if (!scope.matches(entryKey)) continue
+                    val allowSoft = !hard && staleWhileRevalidateMs > 0L && entryKey.isStaleWhileRevalidateEligible()
+                    if (allowSoft) {
+                        val softDeadline = minOf(entry.expiresAtMs + staleWhileRevalidateMs, nowMs + staleWhileRevalidateMs)
+                        val existingDeadline = entry.mutatedStaleUntilMs
+                        entry.mutatedStaleUntilMs =
+                            if (existingDeadline != null) minOf(existingDeadline, softDeadline) else softDeadline
+                        val hardExpiry = entry.hardExpiryMs(swrEligible = true, swrGraceMs = staleWhileRevalidateMs)
+                        if (nowMs >= hardExpiry) {
+                            iterator.remove()
+                            currentBytes -= entry.weight
+                        } else if (hardExpiry < minHardExpiryMs) {
+                            minHardExpiryMs = hardExpiry
+                        }
+                    } else {
                         iterator.remove()
                         currentBytes -= entry.weight
-                    } else if (hardExpiry < minHardExpiryMs) {
-                        minHardExpiryMs = hardExpiry
                     }
-                } else {
-                    iterator.remove()
-                    currentBytes -= entry.weight
                 }
+                if (entries.isEmpty()) {
+                    minHardExpiryMs = Long.MAX_VALUE
+                }
+                nextSeq
             }
-            if (entries.isEmpty()) {
-                minHardExpiryMs = Long.MAX_VALUE
+        evictStaleInFlight(scope = scope, invalidatedAtSeq = seq)
+    }
+
+    private fun evictStaleInFlight(
+        scope: InvalidationScope?,
+        invalidatedAtSeq: Long,
+    ) {
+        inFlight.entries.removeIf { (entryKey, entry) ->
+            entry.readGeneration < invalidatedAtSeq && (scope == null || scope.matches(entryKey))
+        }
+    }
+
+    private fun isFlightStaleFor(
+        logicalKey: StatsCacheKey<*>,
+        flightReadGeneration: Long,
+        callerReadGeneration: Long,
+    ): Boolean {
+        if (flightReadGeneration >= callerReadGeneration) return false
+        return synchronized(lock) {
+            if (flightReadGeneration < globalHardGeneration || flightReadGeneration < minRetainedSeq) {
+                return@synchronized true
             }
+            for (i in scopedInvalidations.lastIndex downTo 0) {
+                val event = scopedInvalidations[i]
+                if (event.seq <= flightReadGeneration) break
+                if (event.scope.matches(logicalKey)) return@synchronized true
+            }
+            false
         }
     }
 

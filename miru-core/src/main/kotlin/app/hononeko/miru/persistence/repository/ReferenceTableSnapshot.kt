@@ -70,6 +70,7 @@ class ReferenceTableSnapshot<T>(
         if (isInActiveWriteTransaction()) {
             return load().map { it.toList() }
         }
+        var cancellationRetries = 0
         while (true) {
             val active = isCacheActive()
             if (active) {
@@ -81,8 +82,9 @@ class ReferenceTableSnapshot<T>(
                 val shared =
                     try {
                         existing.deferred.await()
-                    } catch (_: CancellationException) {
+                    } catch (ce: CancellationException) {
                         currentCoroutineContext().ensureActive()
+                        if (cancellationRetries++ >= MAX_FOLLOWER_CANCELLATION_RETRIES) throw ce
                         continue
                     }
                 return shared
@@ -122,6 +124,7 @@ class ReferenceTableSnapshot<T>(
         flight: InFlightLoad<T>,
     ): Either<MiruError.PersistenceError, List<T>> {
         var outcome: Either<MiruError.PersistenceError, List<T>>? = null
+        var failure: Throwable? = null
         try {
             if (isCacheActive()) {
                 current()?.let { cached ->
@@ -147,10 +150,23 @@ class ReferenceTableSnapshot<T>(
                 }
             outcome = result
             return result
+        } catch (ce: CancellationException) {
+            failure = ce
+            throw ce
+        } catch (t: Throwable) {
+            failure = t
+            throw t
         } finally {
-            val finished = outcome
-            if (finished != null) flight.deferred.complete(finished) else flight.deferred.cancel()
+            // Clear inFlight strictly before waking waiters so retries never join a completed deferred.
             inFlight.compareAndSet(flight, null)
+            val finished = outcome
+            val thrown = failure
+            when {
+                finished != null -> flight.deferred.complete(finished)
+                thrown is CancellationException -> flight.deferred.cancel(thrown)
+                thrown != null -> flight.deferred.completeExceptionally(thrown)
+                else -> flight.deferred.cancel()
+            }
         }
     }
 
@@ -172,4 +188,8 @@ class ReferenceTableSnapshot<T>(
     }
 
     override fun toString(): String = "ReferenceTableSnapshot(loaded=${current()?.size ?: "no"})"
+
+    private companion object {
+        const val MAX_FOLLOWER_CANCELLATION_RETRIES = 3
+    }
 }

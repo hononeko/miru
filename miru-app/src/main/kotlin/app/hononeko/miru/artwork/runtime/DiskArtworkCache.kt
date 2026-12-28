@@ -33,6 +33,7 @@ import java.util.PriorityQueue
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 private const val DEFAULT_DISK_MAX_BYTES = 128L * 1024 * 1024
 private const val DEFAULT_DISK_TTL_MS = 7L * 24 * 60 * 60 * 1000
@@ -86,11 +87,17 @@ class DiskArtworkCache private constructor(
         override fun compareTo(other: ExpiryNode): Int = expiresAtMs.compareTo(other.expiresAtMs)
     }
 
-    private data class DiskEntryMeta(
+    private class HashLock {
+        val mutex = ReentrantLock()
+        var waiters: Int = 0
+    }
+
+    private class DiskEntryMeta(
         val path: Path,
         val sizeBytes: Long,
         val expiresAtMs: Long,
         val expiryNode: ExpiryNode,
+        val version: Long,
     )
 
     private data class DiscoveredFile(
@@ -106,8 +113,10 @@ class DiskArtworkCache private constructor(
     private var expiryQueue = PriorityQueue<ExpiryNode>(INITIAL_INDEX_CAPACITY)
     private var currentBytes: Long = 0L
     private var clearGeneration: Long = 0L
+    private var nextEntryVersion: Long = 0L
     private val removedBeforeHydration = HashSet<String>()
     private val inFlightWrites = HashMap<String, Int>()
+    private val hashLocks = HashMap<String, HashLock>()
     private val activeTempFiles: MutableSet<Path> = ConcurrentHashMap.newKeySet()
     private val lastErrorLogMs = AtomicLong(0L)
     private val backgroundScope =
@@ -121,6 +130,9 @@ class DiskArtworkCache private constructor(
 
     @Volatile
     internal var onTempFileWritten: ((Path) -> Unit)? = null
+
+    @Volatile
+    internal var onAfterReadIndexedFile: ((Path) -> Unit)? = null
 
     internal val isHydrated: Boolean
         get() = hydrated
@@ -137,6 +149,7 @@ class DiskArtworkCache private constructor(
         val now = clock()
         var fallbackProbe = false
         var startGeneration = 0L
+        var expectedMeta: DiskEntryMeta? = null
         val entryPath =
             synchronized(lock) {
                 val meta = index[hash]
@@ -152,6 +165,7 @@ class DiskArtworkCache private constructor(
                         scheduleDelete(listOf(meta.path))
                         return null
                     }
+                    expectedMeta = meta
                     meta.path
                 } else if (!hydrated) {
                     fallbackProbe = true
@@ -171,7 +185,7 @@ class DiskArtworkCache private constructor(
                     startGeneration = startGeneration,
                 )
             } else {
-                readIndexedFileOnDisk(hash = hash, entryPath = entryPath, now = now)
+                readIndexedFileOnDisk(hash = hash, expectedMeta = requireNotNull(expectedMeta), now = now)
             }
         }
     }
@@ -194,54 +208,66 @@ class DiskArtworkCache private constructor(
         val hash = BoundedArtworkCache.sha256Hex(key)
         val targetPath = resolveFilePath(hash)
 
-        synchronized(lock) {
-            inFlightWrites[hash] = (inFlightWrites[hash] ?: 0) + 1
-        }
-        var released = false
-        try {
-            val written =
-                withContext(ioDispatcher) {
-                    writeAtomically(targetPath, encoded)
-                }
-            if (!written) return
+        val evictedPaths =
+            withContext(ioDispatcher) {
+                withHashLock(hash) {
+                    val startGeneration =
+                        synchronized(lock) {
+                            inFlightWrites[hash] = (inFlightWrites[hash] ?: 0) + 1
+                            clearGeneration
+                        }
+                    var released = false
+                    try {
+                        val written = writeAtomically(targetPath, encoded)
+                        if (!written) return@withHashLock emptyList()
 
-            val evictedPaths =
-                synchronized(lock) {
-                    released = true
-                    releaseInFlightWriteLocked(hash)
-                    index.remove(hash)?.let { prev ->
-                        prev.expiryNode.active = false
-                        currentBytes -= prev.sizeBytes
+                        val (toDelete, deleteSelf) =
+                            synchronized(lock) {
+                                released = true
+                                releaseInFlightWriteLocked(hash)
+                                if (clearGeneration != startGeneration) {
+                                    return@synchronized emptyList<Path>() to !isLiveOrInFlightLocked(hash)
+                                }
+                                index.remove(hash)?.let { prev ->
+                                    prev.expiryNode.active = false
+                                    currentBytes -= prev.sizeBytes
+                                }
+                                if (!hydrated) {
+                                    removedBeforeHydration.remove(hash)
+                                }
+                                val evicted = mutableListOf<Path>()
+                                evictExpiredLocked(now, evicted)
+                                evictLruLocked(incomingBytes = fileSize, excludePath = targetPath, toDelete = evicted)
+                                val node = ExpiryNode(hash = hash, expiresAtMs = diskEntry.expiresAtMs)
+                                index[hash] =
+                                    DiskEntryMeta(
+                                        path = targetPath,
+                                        sizeBytes = fileSize,
+                                        expiresAtMs = diskEntry.expiresAtMs,
+                                        expiryNode = node,
+                                        version = ++nextEntryVersion,
+                                    )
+                                expiryQueue.add(node)
+                                currentBytes += fileSize
+                                compactExpiryQueueIfNeededLocked()
+                                evicted to false
+                            }
+                        if (deleteSelf) {
+                            deleteQuietly(targetPath)
+                        }
+                        toDelete
+                    } finally {
+                        if (!released) {
+                            synchronized(lock) {
+                                releaseInFlightWriteLocked(hash)
+                            }
+                        }
                     }
-                    if (!hydrated) {
-                        removedBeforeHydration.remove(hash)
-                    }
-                    val toDelete = mutableListOf<Path>()
-                    evictExpiredLocked(now, toDelete)
-                    evictLruLocked(incomingBytes = fileSize, excludePath = targetPath, toDelete = toDelete)
-                    val node = ExpiryNode(hash = hash, expiresAtMs = diskEntry.expiresAtMs)
-                    index[hash] =
-                        DiskEntryMeta(
-                            path = targetPath,
-                            sizeBytes = fileSize,
-                            expiresAtMs = diskEntry.expiresAtMs,
-                            expiryNode = node,
-                        )
-                    expiryQueue.add(node)
-                    currentBytes += fileSize
-                    compactExpiryQueueIfNeededLocked()
-                    toDelete
                 }
+            }
 
-            if (evictedPaths.isNotEmpty()) {
-                scheduleDelete(evictedPaths)
-            }
-        } finally {
-            if (!released) {
-                synchronized(lock) {
-                    releaseInFlightWriteLocked(hash)
-                }
-            }
+        if (evictedPaths.isNotEmpty()) {
+            scheduleDelete(evictedPaths)
         }
     }
 
@@ -408,6 +434,7 @@ class DiskArtworkCache private constructor(
                         sizeBytes = file.sizeBytes,
                         expiresAtMs = file.expiresAtMs,
                         expiryNode = node,
+                        version = ++nextEntryVersion,
                     )
                 expiryQueue.add(node)
                 currentBytes += file.sizeBytes
@@ -426,15 +453,16 @@ class DiskArtworkCache private constructor(
 
     private fun readIndexedFileOnDisk(
         hash: String,
-        entryPath: Path,
+        expectedMeta: DiskEntryMeta,
         now: Long,
     ): CachedArtwork? =
         try {
-            val raw = Files.readAllBytes(entryPath)
+            val raw = Files.readAllBytes(expectedMeta.path)
             val decoded = decodeEnvelope(raw)
+            onAfterReadIndexedFile?.invoke(expectedMeta.path)
             if (decoded == null || now >= decoded.expiresAtMs) {
-                removeFromIndexAndDelete(hash, entryPath)
-                if (decoded == null) {
+                val removed = removeFromIndexAndDelete(hash, expectedMeta)
+                if (removed && decoded == null) {
                     recordIoError("Corrupt artwork cache envelope removed", null)
                 }
                 null
@@ -442,7 +470,7 @@ class DiskArtworkCache private constructor(
                 decoded
             }
         } catch (_: NoSuchFileException) {
-            removeFromIndexOnly(hash)
+            removeFromIndexOnly(hash, expectedMeta)
             null
         } catch (e: IOException) {
             recordIoError("Failed reading artwork cache file", e)
@@ -497,19 +525,28 @@ class DiskArtworkCache private constructor(
         startGeneration: Long,
     ) {
         val evictedPaths =
-            synchronized(lock) {
-                if (clearGeneration != startGeneration || isLiveOrInFlightLocked(hash)) {
-                    return
+            withHashLock(hash) {
+                synchronized(lock) {
+                    if (clearGeneration != startGeneration || isLiveOrInFlightLocked(hash)) {
+                        return@withHashLock emptyList()
+                    }
+                    val toDelete = mutableListOf<Path>()
+                    evictExpiredLocked(now, toDelete)
+                    evictLruLocked(incomingBytes = sizeBytes, excludePath = path, toDelete = toDelete)
+                    val node = ExpiryNode(hash = hash, expiresAtMs = expiresAtMs)
+                    index[hash] =
+                        DiskEntryMeta(
+                            path = path,
+                            sizeBytes = sizeBytes,
+                            expiresAtMs = expiresAtMs,
+                            expiryNode = node,
+                            version = ++nextEntryVersion,
+                        )
+                    expiryQueue.add(node)
+                    currentBytes += sizeBytes
+                    compactExpiryQueueIfNeededLocked()
+                    toDelete
                 }
-                val toDelete = mutableListOf<Path>()
-                evictExpiredLocked(now, toDelete)
-                evictLruLocked(incomingBytes = sizeBytes, excludePath = path, toDelete = toDelete)
-                val node = ExpiryNode(hash = hash, expiresAtMs = expiresAtMs)
-                index[hash] = DiskEntryMeta(path = path, sizeBytes = sizeBytes, expiresAtMs = expiresAtMs, expiryNode = node)
-                expiryQueue.add(node)
-                currentBytes += sizeBytes
-                compactExpiryQueueIfNeededLocked()
-                toDelete
             }
         if (evictedPaths.isNotEmpty()) {
             scheduleDelete(evictedPaths)
@@ -529,22 +566,52 @@ class DiskArtworkCache private constructor(
 
     private fun isLiveOrInFlight(hash: String): Boolean = synchronized(lock) { isLiveOrInFlightLocked(hash) }
 
+    private inline fun <T> withHashLock(
+        hash: String,
+        block: () -> T,
+    ): T {
+        val entry =
+            synchronized(lock) {
+                hashLocks.getOrPut(hash) { HashLock() }.also { it.waiters++ }
+            }
+        entry.mutex.lock()
+        try {
+            return block()
+        } finally {
+            entry.mutex.unlock()
+            synchronized(lock) {
+                entry.waiters--
+                if (entry.waiters == 0) {
+                    hashLocks.remove(hash, entry)
+                }
+            }
+        }
+    }
+
     private fun deleteIfNotLiveOrInFlight(
         hash: String,
         path: Path,
         markRemovedIfUnhydrated: Boolean = false,
-    ): Boolean =
-        synchronized(lock) {
-            if (isLiveOrInFlightLocked(hash)) {
-                false
-            } else {
-                if (markRemovedIfUnhydrated && !hydrated) {
-                    removedBeforeHydration.add(hash)
+    ): Boolean {
+        if (isLiveOrInFlight(hash)) return false
+        return withHashLock(hash) {
+            val canDelete =
+                synchronized(lock) {
+                    if (isLiveOrInFlightLocked(hash)) {
+                        false
+                    } else {
+                        if (markRemovedIfUnhydrated && !hydrated) {
+                            removedBeforeHydration.add(hash)
+                        }
+                        true
+                    }
                 }
+            if (canDelete) {
                 deleteQuietly(path)
-                true
             }
+            canDelete
         }
+    }
 
     private fun deleteCacheFileIfIdle(path: Path) {
         val fileName = path.fileName?.toString() ?: return
@@ -662,9 +729,14 @@ class DiskArtworkCache private constructor(
         }
     }
 
-    private fun removeFromIndexOnly(hash: String) {
+    private fun removeFromIndexOnly(
+        hash: String,
+        expectedMeta: DiskEntryMeta,
+    ) {
         synchronized(lock) {
-            index.remove(hash)?.let { prev ->
+            val prev = index[hash]
+            if (prev != null && prev.version == expectedMeta.version) {
+                index.remove(hash)
                 prev.expiryNode.active = false
                 currentBytes -= prev.sizeBytes
                 if (!hydrated) {
@@ -677,28 +749,36 @@ class DiskArtworkCache private constructor(
 
     private fun removeFromIndexAndDelete(
         hash: String,
-        path: Path,
-    ) {
-        synchronized(lock) {
-            val prev = index[hash]
-            if (prev != null && prev.path == path) {
-                index.remove(hash)
-                prev.expiryNode.active = false
-                currentBytes -= prev.sizeBytes
-                if (!hydrated) {
-                    removedBeforeHydration.add(hash)
+        expectedMeta: DiskEntryMeta,
+    ): Boolean =
+        withHashLock(hash) {
+            val shouldDelete =
+                synchronized(lock) {
+                    val prev = index[hash]
+                    if (prev != null && prev.version == expectedMeta.version) {
+                        index.remove(hash)
+                        prev.expiryNode.active = false
+                        currentBytes -= prev.sizeBytes
+                        if (!hydrated) {
+                            removedBeforeHydration.add(hash)
+                        }
+                        compactExpiryQueueIfNeededLocked()
+                        hash !in inFlightWrites
+                    } else {
+                        false
+                    }
                 }
-                compactExpiryQueueIfNeededLocked()
+            if (shouldDelete) {
+                deleteQuietly(expectedMeta.path)
             }
+            shouldDelete
         }
-        deleteQuietly(path)
-    }
 
     private fun scheduleDelete(paths: List<Path>) {
         if (paths.isEmpty()) return
         backgroundScope.launch(CoroutineName("miru-artwork-disk-evict")) {
             for (path in paths) {
-                deleteQuietly(path)
+                deleteCacheFileIfIdle(path)
             }
         }
     }

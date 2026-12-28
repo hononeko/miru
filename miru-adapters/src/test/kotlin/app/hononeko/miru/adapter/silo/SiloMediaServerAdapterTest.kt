@@ -1767,4 +1767,38 @@ class SiloMediaServerAdapterTest :
             roster.complete shouldBe false
             roster.users.map { it.externalId } shouldContainExactly listOf("p-1")
         }
+
+        test("breaks multi-step C1 -> C2 -> C1 cursor cycles in fetchLibraryItems random-offset walk") {
+            val catalogCursors = mutableListOf<String?>()
+            val (adapter, _) =
+                buildAdapter { req ->
+                    req.url.encodedPath shouldBe "/api/v2/admin/catalog/items"
+                    val cursor = req.url.parameters["cursor"]
+                    catalogCursors += cursor
+                    when (cursor) {
+                        null ->
+                            respondJson(
+                                """{"items":[{"content_id":"m-1","type":"movie","title":"M1"}],""" +
+                                    """"page":{"has_more":true,"next_cursor":"C1"}}""",
+                            )
+                        "C1" ->
+                            respondJson(
+                                """{"items":[{"content_id":"m-2","type":"movie","title":"M2"}],""" +
+                                    """"page":{"has_more":true,"next_cursor":"C2"}}""",
+                            )
+                        "C2" ->
+                            respondJson(
+                                """{"items":[{"content_id":"m-3","type":"movie","title":"M3"}],""" +
+                                    """"page":{"has_more":true,"next_cursor":"C1"}}""",
+                            )
+                        else -> error("Unexpected cursor loop: $cursor")
+                    }
+                }
+
+            val page = adapter.fetchLibraryItems("1", start = 2, size = 2, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            catalogCursors shouldContainExactly listOf(null, "C1", "C2")
+            page.offset shouldBe 2
+            page.items.map { it.ratingKey } shouldContainExactly listOf("m-3")
+            page.totalSize shouldBe 3
+        }
     })

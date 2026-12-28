@@ -182,6 +182,11 @@ private class SimpleHoconParser(
                 }
                 ch == '}' -> depth--
                 ch == '=' || ch == ':' -> {
+                    if (ch == ':' && isDoubleSlashAt(idx + 1)) {
+                        hasContent = true
+                        idx += URI_SCHEME_MARKER_LENGTH
+                        continue
+                    }
                     hasContent = true
                     if (depth == 1) hasBlockStructure = true
                 }
@@ -225,9 +230,13 @@ private class SimpleHoconParser(
                 when (val escaped = content[pos++]) {
                     '"' -> sb.append('"')
                     '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    'b' -> sb.append('\b')
+                    'f' -> sb.append('\u000C')
                     'n' -> sb.append('\n')
                     'r' -> sb.append('\r')
                     't' -> sb.append('\t')
+                    'u' -> appendUnicodeEscape(sb)
                     else -> {
                         sb.append('\\')
                         sb.append(escaped)
@@ -239,6 +248,32 @@ private class SimpleHoconParser(
         }
         return sb.toString()
     }
+
+    private fun appendUnicodeEscape(sb: StringBuilder) {
+        if (pos + UNICODE_ESCAPE_HEX_LENGTH <= len) {
+            val hex = content.substring(pos, pos + UNICODE_ESCAPE_HEX_LENGTH)
+            if (hex.all(::isHexDigit)) {
+                sb.append(hex.toInt(HEX_RADIX).toChar())
+                pos += UNICODE_ESCAPE_HEX_LENGTH
+                return
+            }
+        }
+        sb.append("\\u")
+    }
+
+    private fun isHexDigit(ch: Char): Boolean = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+
+    private fun isUriSchemeSlashesAt(
+        buffer: StringBuilder,
+        index: Int,
+    ): Boolean =
+        index > 0 &&
+            content[index - 1] == ':' &&
+            buffer.length >= 2 &&
+            buffer[buffer.length - 1] == ':' &&
+            isSchemeChar(buffer[buffer.length - 2])
+
+    private fun isSchemeChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '+' || ch == '-' || ch == '.'
 
     private fun readUnquotedValue(): String {
         val sb = StringBuilder()
@@ -267,7 +302,7 @@ private class SimpleHoconParser(
                     break
                 }
                 isDoubleSlashAt(pos) -> {
-                    if (sb.isNotEmpty() && sb[sb.length - 1] == ':') {
+                    if (isUriSchemeSlashesAt(sb, pos)) {
                         // Preserve unquoted URI scheme slashes (e.g. https://, jdbc:postgresql://, file:///).
                         while (pos < len && content[pos] == '/') {
                             sb.append('/')
@@ -328,9 +363,12 @@ private class SimpleHoconParser(
     }
 
     private fun isDoubleSlashAt(index: Int): Boolean =
-        content[index] == '/' && index + 1 < len && content[index + 1] == '/'
+        index in 0 until len - 1 && content[index] == '/' && content[index + 1] == '/'
 
     private companion object {
+        const val URI_SCHEME_MARKER_LENGTH = 3
+        const val UNICODE_ESCAPE_HEX_LENGTH = 4
+        const val HEX_RADIX = 16
         val VALUE_STOP_CHARS: Set<Char> = setOf('\n', '\r', ',', '}', '#')
         val BLOCK_FOLLOW_CHARS: Set<Char> = setOf(',', '}', '#')
         val KEY_STOP_CHARS: Set<Char> = setOf('=', ':', '{', '}', ',', '#')

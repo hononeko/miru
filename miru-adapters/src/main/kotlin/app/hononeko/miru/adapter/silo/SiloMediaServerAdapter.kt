@@ -491,6 +491,7 @@ class SiloMediaServerAdapter(
             var hasMoreAfterSlice = false
             var cursor: String? = null
             var pages = 0
+            val seenCursors = HashSet<String>()
             while (pages < MAX_CURSOR_PAGES) {
                 pages++
                 val page =
@@ -508,7 +509,11 @@ class SiloMediaServerAdapter(
                     seen++
                 }
                 val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
-                val pageHasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != cursor
+                val pageHasMore =
+                    page.page?.hasMore == true &&
+                        nextCursor != null &&
+                        nextCursor != cursor &&
+                        seenCursors.add(nextCursor)
                 if (seen >= start + size) {
                     hasMoreAfterSlice = pageHasMore || seen > start + size
                     break

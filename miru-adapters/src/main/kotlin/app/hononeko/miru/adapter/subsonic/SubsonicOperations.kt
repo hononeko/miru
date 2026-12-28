@@ -21,6 +21,7 @@ import arrow.core.raise.ensure
 import io.ktor.http.HttpStatusCode
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -61,6 +62,12 @@ class SubsonicOperations(
             initialCapacity = OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY,
         )
     private val artistListCacheLock = Any()
+    private val artistListGenerationSeq = AtomicLong(0L)
+    private val artistListGenerations =
+        BoundedTtlCache<String, Long>(
+            maxEntries = MAX_GENERATION_CACHE_ENTRIES,
+            initialCapacity = ARTIST_CACHE_INITIAL_CAPACITY,
+        )
     private val artistListCache =
         BoundedTtlCache<String, List<SubsonicArtistDto>>(
             maxEntries = MAX_ARTIST_CACHE_SECTIONS,
@@ -69,6 +76,12 @@ class SubsonicOperations(
             initialCapacity = ARTIST_CACHE_INITIAL_CAPACITY,
         )
     private val trackCursorLock = Any()
+    private val trackCursorGenerationSeq = AtomicLong(0L)
+    private val trackCursorGenerations =
+        BoundedTtlCache<TrackCursorKey, Long>(
+            maxEntries = MAX_GENERATION_CACHE_ENTRIES,
+            initialCapacity = TRACK_CURSOR_INITIAL_CAPACITY,
+        )
     private val trackCursorCache =
         BoundedTtlCache<TrackCursorKey, TrackCursorCheckpoint>(
             maxEntries = MAX_TRACK_CURSOR_ENTRIES,
@@ -95,8 +108,19 @@ class SubsonicOperations(
 
     private fun lookupRememberedCoverArt(ratingKey: String): String? = coverArtByRatingKey.get(ratingKey.trim())
 
-    private fun clearObservedAlbumSongCounts() {
-        observedAlbumSongCounts.clear()
+    private fun <K : Any> resolveKeyGeneration(
+        generations: BoundedTtlCache<K, Long>,
+        seq: AtomicLong,
+        key: K,
+        advance: Boolean,
+    ): Long {
+        if (advance) {
+            val next = seq.incrementAndGet()
+            generations.put(key, next)
+            return next
+        }
+        return generations.get(key)
+            ?: seq.incrementAndGet().also { next -> generations.put(key, next) }
     }
 
     private fun rememberObservedAlbumSongCount(
@@ -483,18 +507,27 @@ class SubsonicOperations(
         start: Int,
     ): Either<MiruError, List<SubsonicArtistDto>> {
         if (start > 0) {
-            artistListCache.get(sectionKey)?.let { return Either.Right(it) }
+            synchronized(artistListCacheLock) {
+                artistListCache.get(sectionKey)
+            }?.let { return Either.Right(it) }
         }
         val expectedGeneration =
             synchronized(artistListCacheLock) {
                 if (start == 0) {
-                    artistListCache.invalidateKey(sectionKey)
+                    artistListCache.remove(sectionKey)
                 }
-                artistListCache.currentGeneration()
+                resolveKeyGeneration(
+                    generations = artistListGenerations,
+                    seq = artistListGenerationSeq,
+                    key = sectionKey,
+                    advance = start == 0,
+                )
             }
         return fetchArtists(sectionKey).onRight { artists ->
             synchronized(artistListCacheLock) {
-                artistListCache.putIfGeneration(expectedGeneration, sectionKey, artists)
+                if (artistListGenerations.get(sectionKey) == expectedGeneration) {
+                    artistListCache.put(sectionKey, artists)
+                }
             }
         }
     }
@@ -636,12 +669,25 @@ class SubsonicOperations(
     ): Pair<Long, TrackCursorCheckpoint?> =
         synchronized(trackCursorLock) {
             if (start == 0) {
-                clearObservedAlbumSongCounts()
-                trackCursorCache.invalidateKey(cursorKey)
-                trackCursorCache.currentGeneration() to null
+                trackCursorCache.remove(cursorKey)
+                val nextGen =
+                    resolveKeyGeneration(
+                        generations = trackCursorGenerations,
+                        seq = trackCursorGenerationSeq,
+                        key = cursorKey,
+                        advance = true,
+                    )
+                nextGen to null
             } else {
+                val expectedGen =
+                    resolveKeyGeneration(
+                        generations = trackCursorGenerations,
+                        seq = trackCursorGenerationSeq,
+                        key = cursorKey,
+                        advance = false,
+                    )
                 val checkpoint = trackCursorCache.get(cursorKey)?.takeIf { it.nextStart == start }
-                trackCursorCache.currentGeneration() to checkpoint
+                expectedGen to checkpoint
             }
         }
 
@@ -651,9 +697,9 @@ class SubsonicOperations(
         nextCheckpoint: TrackCursorCheckpoint?,
     ) {
         synchronized(trackCursorLock) {
-            if (trackCursorCache.currentGeneration() != expectedGeneration) return
+            if (trackCursorGenerations.get(cursorKey) != expectedGeneration) return
             if (nextCheckpoint != null) {
-                trackCursorCache.putIfGeneration(expectedGeneration, cursorKey, nextCheckpoint)
+                trackCursorCache.put(cursorKey, nextCheckpoint)
             } else {
                 trackCursorCache.remove(cursorKey)
             }
@@ -982,6 +1028,7 @@ class SubsonicOperations(
         private const val MAX_ARTIST_CACHE_SECTIONS = 16
         private const val TRACK_CURSOR_INITIAL_CAPACITY = 4
         private const val MAX_TRACK_CURSOR_ENTRIES = 16
+        private const val MAX_GENERATION_CACHE_ENTRIES = 256
         private const val MAX_CACHED_PENDING_ALBUM_SONGS = 500
         private val SYNC_SNAPSHOT_CACHE_TTL_MS: Long = 10.minutes.inWholeMilliseconds
         private val DEFAULT_EXTENSION_PROBE_RETRY_COOLDOWN: Duration = 5.minutes

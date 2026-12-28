@@ -194,6 +194,18 @@ data class DailyPlayStatDto(
 )
 
 @Serializable
+data class DailyMediaResponse(
+    /** Calendar date in `YYYY-MM-DD` format in [timeZone]. */
+    val date: String,
+    /** Effective IANA time zone used to bound this calendar day (e.g. `Europe/Berlin`, `UTC`). */
+    val timeZone: String = "UTC",
+    /** Ranking metric applied to `media` (`plays` or `duration`). */
+    val metric: String = "plays",
+    /** Top 10 titles played on this calendar day. */
+    val media: List<DailyMediaPlayDto> = emptyList(),
+)
+
+@Serializable
 data class TopMediaStatDto(
     val ratingKey: String,
     val title: String,

@@ -213,6 +213,18 @@ interface AnalyticsQueryRepository {
         onBucket: (DailyMediaBucketRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit>
 
+    /**
+     * Aggregates plays within a single calendar-day window `[fromMs, toMs]` by `(serverId, userId, mediaDimId)`,
+     * preserving exact `(maxStoppedAtMs, maxId)` tie-breaking without epoch-division bucketing so it works
+     * identically for UTC, whole-hour, fractional-hour, and DST transition days.
+     */
+    suspend fun listDailyMediaBucketsForWindow(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<DailyMediaBucketRow>>
+
     /** Personal movie plays for Wrapped highlights, left-joined with `media_items_cache` for arrival timestamps. */
     suspend fun listPersonalMoviePlaysForHighlights(
         serverId: String? = null,

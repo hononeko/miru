@@ -23,6 +23,13 @@ export const queryKeys = {
 		tz: string | null
 	) => `history:overview:${range}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
 
+	historyDailyMedia: (
+		date: string,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		tz: string | null
+	) => `history:daily-media:${date}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
+
 	historyClients: (
 		range: StatsRange,
 		metric: AnalyticsMetricPreference,
@@ -73,6 +80,14 @@ export const queryKeys = {
 		serverId: string | null,
 		tz: string | null
 	) => `user:stats:${id}:${range}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
+
+	userDailyMedia: (
+		id: string,
+		date: string,
+		metric: AnalyticsMetricPreference,
+		serverId: string | null,
+		tz: string | null
+	) => `user:daily-media:${id}:${date}:${metric}:${serverId ?? 'all'}:${tz ?? 'utc'}`,
 
 	userWrapped: (
 		id: string,

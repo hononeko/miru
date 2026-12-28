@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DailyPlayStatDto } from '$api/types';
+import { api } from '$api/client';
+import type { DailyMediaResponse, DailyPlayStatDto } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -76,6 +78,7 @@ describe('DailyActivityPanel', () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.restoreAllMocks();
+		clearRouteCache();
 		authStore.principal = null;
 		serversStore.reset();
 		cleanup();
@@ -539,5 +542,222 @@ describe('DailyActivityPanel', () => {
 		const mobileDispDetail = screen.getByTestId('daily-mobile-detail');
 		expect(within(mobileDispDetail).getByText('Elena')).toBeTruthy();
 		expect(within(mobileDispDetail).queryByRole('link', { name: /Elena/ })).toBeNull();
+	});
+
+	it('lazy-fetches, shows loading state, memoizes, and handles retry/empty states for overview daily media on desktop', async () => {
+		vi.useRealTimers();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		let resolveFirst!: (val: { data: DailyMediaResponse; response: Response }) => void;
+		let callCount = 0;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((url, init) => {
+			if (url === '/api/v1/stats/overview/daily-media') {
+				callCount += 1;
+				const query = (init as { params?: { query?: Record<string, unknown> } } | undefined)?.params?.query;
+				if (query?.date === '2026-11-28') {
+					return new Promise((resolve) => {
+						resolveFirst = resolve;
+					}) as ReturnType<typeof api.GET>;
+				}
+				if (query?.date === '2026-11-29') {
+					if (callCount === 2) {
+						return Promise.resolve({
+							error: { type: 'about:blank', title: 'Internal Error', status: 500, detail: 'Daily media lookup failed' },
+							response: new Response(null, { status: 500 })
+						}) as ReturnType<typeof api.GET>;
+					}
+					return Promise.resolve({
+						data: {
+							date: '2026-11-29',
+							timeZone: 'Europe/Berlin',
+							metric: 'plays',
+							media: []
+						},
+						response: new Response(null, { status: 200 })
+					}) as ReturnType<typeof api.GET>;
+				}
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 404 }) }) as ReturnType<typeof api.GET>;
+		});
+
+		const daysWithoutMedia: DailyPlayStatDto[] = [
+			{ date: '2026-11-28', playCount: 4, watchDurationSec: 7_200, media: [], users: [] },
+			{ date: '2026-11-29', playCount: 2, watchDurationSec: 3_600, media: [], users: [] }
+		];
+
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: daysWithoutMedia,
+				range: '7d',
+				metric: 'plays',
+				selectedServerId: 'srv-plex',
+				timeZone: 'Europe/Berlin'
+			}
+		});
+
+		// No daily-media calls on initial desktop render
+		expect(getSpy).not.toHaveBeenCalled();
+
+		// Opening peak day shows loading state and calls /api/v1/stats/overview/daily-media
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*4 plays/ }));
+		expect(await screen.findByTestId('daily-media-loading')).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/stats/overview/daily-media',
+			expect.objectContaining({
+				params: {
+					query: {
+						date: '2026-11-28',
+						metric: 'plays',
+						serverId: 'srv-plex',
+						tz: 'Europe/Berlin'
+					}
+				},
+				signal: expect.any(AbortSignal)
+			})
+		);
+
+		resolveFirst({
+			data: {
+				date: '2026-11-28',
+				timeZone: 'Europe/Berlin',
+				metric: 'plays',
+				media: [
+					{
+						ratingKey: 'rk-arrival',
+						mediaType: 'movie',
+						title: 'Arrival',
+						playCount: 4,
+						watchDurationSec: 7_200,
+						users: ['Sergiu'],
+						mediaAvailable: true,
+						serverId: 'srv-plex'
+					}
+				]
+			},
+			response: new Response(null, { status: 200 })
+		});
+		expect(await screen.findByText('Arrival')).toBeTruthy();
+
+		// Closing and re-opening the same day reuses memoized routeCache entry without refetching
+		await fireEvent.keyDown(document, { key: 'Escape' });
+		await fireEvent.click(screen.getByRole('button', { name: /Peak.*4 plays/ }));
+		expect(await screen.findByText('Arrival')).toBeTruthy();
+		expect(callCount).toBe(1);
+
+		// Opening another day that errors shows Retry and recovers into empty state
+		const secondBar = screen.getByRole('button', { name: /2026-11-29.*2 plays/ });
+		await fireEvent.click(secondBar);
+		const errorBanner = await screen.findByTestId('daily-media-error');
+		expect(errorBanner.textContent).toContain('Daily media lookup failed');
+
+		await fireEvent.click(within(errorBanner).getByRole('button', { name: 'Retry' }));
+		expect(await screen.findByTestId('daily-media-empty')).toBeTruthy();
+		expect(callCount).toBe(3);
+	});
+
+	it('lazy-fetches user daily media on mobile selection, memoizes across day switches, and skips coarse week/month buckets', async () => {
+		vi.useRealTimers();
+		mockMobileViewport(true);
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((url, init) => {
+			if (url === '/api/v1/stats/users/{userId}/daily-media') {
+				const date = (init as { params?: { query?: { date?: string } } } | undefined)?.params?.query?.date ?? '';
+				return Promise.resolve({
+					data: {
+						date,
+						timeZone: 'UTC',
+						metric: 'duration',
+						media: [
+							{
+								ratingKey: `rk-${date}`,
+								mediaType: 'movie',
+								title: date === '2026-11-30' ? 'Dune' : 'Blade Runner',
+								playCount: 2,
+								watchDurationSec: 5_400,
+								users: ['Alice'],
+								mediaAvailable: true,
+								serverId: 'srv-plex'
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				}) as ReturnType<typeof api.GET>;
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 404 }) }) as ReturnType<typeof api.GET>;
+		});
+
+		const daysWithoutMedia: DailyPlayStatDto[] = [
+			{ date: '2026-11-29', playCount: 2, watchDurationSec: 5_400, media: [], users: [] },
+			{ date: '2026-11-30', playCount: 3, watchDurationSec: 9_000, media: [], users: [] }
+		];
+
+		const view = render(DailyActivityPanel, {
+			props: {
+				playsPerDay: daysWithoutMedia,
+				range: '7d',
+				metric: 'duration',
+				selectedServerId: 'srv-plex',
+				userId: 'u-alice',
+				timeZone: 'UTC'
+			}
+		});
+
+		// Mobile auto-selects latest active day (2026-11-30) and fetches user daily media
+		expect(await screen.findByText('Dune')).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/stats/users/{userId}/daily-media',
+			expect.objectContaining({
+				params: {
+					path: { userId: 'u-alice' },
+					query: {
+						date: '2026-11-30',
+						metric: 'duration',
+						serverId: 'srv-plex',
+						tz: 'UTC'
+					}
+				}
+			})
+		);
+
+		// Tapping 2026-11-29 fetches Blade Runner; tapping back to 2026-11-30 uses cache without refetch
+		await fireEvent.click(screen.getByRole('button', { name: /2026-11-29/ }));
+		expect(await screen.findByText('Blade Runner')).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledTimes(2);
+
+		await fireEvent.click(screen.getByRole('button', { name: /2026-11-30/ }));
+		expect(await screen.findByText('Dune')).toBeTruthy();
+		expect(getSpy).toHaveBeenCalledTimes(2);
+
+		// Switching to coarse month granularity (all-time) does NOT call /daily-media
+		await view.rerender({
+			playsPerDay: [
+				{ date: '2026-11-01', endDate: '2026-11-30', playCount: 5, watchDurationSec: 14_400, media: [], users: [] }
+			],
+			range: 'all',
+			metric: 'duration',
+			granularity: 'month',
+			selectedServerId: 'srv-plex',
+			userId: 'u-alice',
+			timeZone: 'UTC'
+		});
+		expect(getSpy).toHaveBeenCalledTimes(2);
 	});
 });

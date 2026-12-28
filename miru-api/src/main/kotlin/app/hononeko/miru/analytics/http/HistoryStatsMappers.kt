@@ -5,6 +5,7 @@ package app.hononeko.miru.analytics.http
 import app.hononeko.miru.analytics.service.ClientBreakdownItem
 import app.hononeko.miru.analytics.service.ClientStats
 import app.hononeko.miru.analytics.service.DailyMediaPlay
+import app.hononeko.miru.analytics.service.DailyMediaResult
 import app.hononeko.miru.analytics.service.DailyPlayStat
 import app.hononeko.miru.analytics.service.DailyUserPlay
 import app.hononeko.miru.analytics.service.DecisionBreakdown
@@ -100,6 +101,14 @@ internal fun DailyPlayStat.toDto(): DailyPlayStatDto =
         watchDurationSec = watchDurationSec,
         media = media.map { it.toDto() },
         users = users.map { it.toDto() },
+    )
+
+internal fun DailyMediaResult.toResponse(): DailyMediaResponse =
+    DailyMediaResponse(
+        date = date,
+        timeZone = timeZone,
+        metric = metric,
+        media = media.map { it.toDto() },
     )
 
 internal fun TopMediaStat.toDto(): TopMediaStatDto =

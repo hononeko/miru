@@ -1,12 +1,23 @@
 <script lang="ts">
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
+	import { api, unwrap } from '$api/client';
+	import type {
+		AnalyticsMetricPreference,
+		DailyMediaResponse,
+		DailyPlayStatDto,
+		StatsGranularity,
+		StatsRange
+	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
-	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
+	import DailyActivityMobile, { type DailyMediaState, type ViewerLegendEntry } from './DailyActivityMobile.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -67,6 +78,8 @@
 	let highlightedViewer = $state<string | null>(null);
 	let barChart: BarChart | undefined = $state();
 	let playedMediaScrollEl: HTMLDivElement | undefined = $state();
+	let desktopOpenDate = $state<string | null>(null);
+	let mobileSelectedDate = $state<string | null>(null);
 
 	function userDisplayLabel(user: {
 		displayName?: string | null;
@@ -103,6 +116,96 @@
 
 	const dailyDays = $derived(
 		fillDailyPlaySeries(playsPerDay, range, Date.now(), effectiveTimeZone, granularity)
+	);
+
+	const activeDayDate = $derived(isMobile.current ? mobileSelectedDate : desktopOpenDate);
+	const activeDay = $derived(
+		activeDayDate ? (dailyDays.find((d) => d.date === activeDayDate) ?? null) : null
+	);
+	const shouldFetchDailyMedia = $derived(
+		granularity === 'day' &&
+			activeDay !== null &&
+			!activeDay.endDate &&
+			activeDay.playCount > 0 &&
+			activeDay.media.length === 0
+	);
+	const activeDailyMediaKey = $derived.by(() => {
+		if (!shouldFetchDailyMedia || !activeDay) return null;
+		const tz = effectiveTimeZone ?? null;
+		return userId
+			? queryKeys.userDailyMedia(userId, activeDay.date, metric, selectedServerId, tz)
+			: queryKeys.historyDailyMedia(activeDay.date, metric, selectedServerId, tz);
+	});
+
+	const dailyMediaQuery = createMiruQuery<DailyMediaResponse>(() => {
+		const day = shouldFetchDailyMedia ? activeDay : null;
+		const key = activeDailyMediaKey;
+		const m = metric;
+		const sid = selectedServerId;
+		const tz = effectiveTimeZone ?? null;
+		const uid = userId;
+		return {
+			key,
+			enabled: day !== null && key !== null,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
+			keepPreviousData: false,
+			fallbackError: 'Couldn’t load played media for this day.',
+			fetcher: (signal) =>
+				uid
+					? api
+							.GET('/api/v1/stats/users/{userId}/daily-media', {
+								params: {
+									path: { userId: uid },
+									query: {
+										date: day!.date,
+										metric: m,
+										...(sid ? { serverId: sid } : {}),
+										...(tz ? { tz } : {})
+									}
+								},
+								signal
+							})
+							.then(unwrap)
+					: api
+							.GET('/api/v1/stats/overview/daily-media', {
+								params: {
+									query: {
+										date: day!.date,
+										metric: m,
+										...(sid ? { serverId: sid } : {}),
+										...(tz ? { tz } : {})
+									}
+								},
+								signal
+							})
+							.then(unwrap)
+		};
+	});
+
+	function resolveDayMediaState(day: DailyPlayStatDto): DailyMediaState {
+		if (day.playCount === 0 || granularity !== 'day' || Boolean(day.endDate)) {
+			return { status: 'idle' };
+		}
+		if (day.media.length > 0) {
+			return { status: 'loaded', items: day.media };
+		}
+		if (day.date !== activeDayDate || activeDailyMediaKey === null) {
+			return { status: 'idle' };
+		}
+		if (dailyMediaQuery.error) {
+			return { status: 'error', message: dailyMediaQuery.error };
+		}
+		if (dailyMediaQuery.data && dailyMediaQuery.dataKey === activeDailyMediaKey) {
+			return {
+				status: 'loaded',
+				items: Array.isArray(dailyMediaQuery.data.media) ? dailyMediaQuery.data.media : []
+			};
+		}
+		return { status: 'loading' };
+	}
+
+	const activeDailyMediaState = $derived<DailyMediaState>(
+		activeDay ? resolveDayMediaState(activeDay) : { status: 'idle' }
 	);
 
 	const chartTitle = $derived.by(() => {
@@ -285,6 +388,11 @@
 			{userId}
 			timeZone={effectiveTimeZone ?? null}
 			{loading}
+			dailyMediaState={activeDailyMediaState}
+			onRetryDailyMedia={() => void dailyMediaQuery.refetch()}
+			onSelectedDateChange={(date) => {
+				mobileSelectedDate = date;
+			}}
 			formatTick={formatAxisTick}
 			onToggleByViewer={toggleByViewer}
 			onToggleHighlightViewer={toggleHighlightViewer}
@@ -378,10 +486,14 @@
 				loadingMessage="Loading stats…"
 				emptyMessage="No plays in this range"
 				ariaLabel={chartAriaLabel}
+				onOpenChange={(point) => {
+					desktopOpenDate = point?.id ?? null;
+				}}
 			>
 			{#snippet detail(_point, idx, close)}
 				{@const day = dailyDays[idx]}
 				{#if day}
+					{@const dayMediaState = resolveDayMediaState(day)}
 					<div class="flex flex-col gap-2.5 text-xs">
 						<div class="flex items-center justify-between gap-2 border-b border-border pb-2">
 							<div class="flex items-center gap-1.5">
@@ -443,7 +555,38 @@
 							</div>
 						{/if}
 
-						{#if day.media.length > 0}
+						{#if dayMediaState.status === 'loading'}
+							<div class="flex flex-col gap-1" role="status" aria-busy="true" data-testid="daily-media-loading">
+								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
+								<span class="sr-only">Loading played media…</span>
+								<div class="flex flex-col gap-1">
+									{#each [0, 1] as skIdx (skIdx)}
+										<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-2.5 py-2">
+											<div class="flex min-w-0 flex-1 flex-col gap-1">
+												<Skeleton class="h-3.5 w-32 max-w-full" />
+												<Skeleton tone="muted" class="h-3 w-20" />
+											</div>
+											<Skeleton tone="muted" class="h-3 w-14 shrink-0" />
+										</div>
+									{/each}
+								</div>
+							</div>
+						{:else if dayMediaState.status === 'error'}
+							<div class="flex flex-col gap-1.5" role="alert" data-testid="daily-media-error">
+								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
+								<div class="flex items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-soft px-2.5 py-1.5 text-xs text-danger">
+									<span class="min-w-0 text-pretty">{dayMediaState.message}</span>
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={() => void dailyMediaQuery.refetch()}
+										class="min-h-7 shrink-0"
+									>
+										Retry
+									</Button>
+								</div>
+							</div>
+						{:else if dayMediaState.status === 'loaded' && dayMediaState.items.length > 0}
 							<div class="flex flex-col gap-1">
 								<span class="font-heading text-xs font-semibold text-fg-muted">Played Media</span>
 								<div class="relative -mr-2.5">
@@ -452,7 +595,7 @@
 										data-testid="daily-played-media-list"
 										class="miru-overlay-scroll flex max-h-52 flex-col gap-1 overflow-y-auto overscroll-contain pr-2.5"
 									>
-										{#each day.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
+										{#each dayMediaState.items as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
 											{@const normalizedType = item.mediaType.toLowerCase()}
 											{@const displayTitle = normalizedType === 'track' && item.grandparentTitle
 												? `${item.grandparentTitle} · ${item.title}`
@@ -509,10 +652,14 @@
 									<OverlayScrollbar target={playedMediaScrollEl} />
 								</div>
 							</div>
+						{:else if dayMediaState.status === 'loaded'}
+							<p data-testid="daily-media-empty" class="text-xs text-fg-muted">
+								No played media details recorded
+							</p>
 						{/if}
 
 						{#if day.playCount > 0}
-							<div class={cn(day.media.length > 0 ? 'border-t border-border pt-2' : 'pt-0.5')}>
+							<div class={cn(dayMediaState.status !== 'idle' ? 'border-t border-border pt-2' : 'pt-0.5')}>
 								<a
 									href={bucketHistoryHref(day)}
 									data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}

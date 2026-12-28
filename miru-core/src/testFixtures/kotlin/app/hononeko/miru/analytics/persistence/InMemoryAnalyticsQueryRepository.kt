@@ -726,6 +726,34 @@ open class InMemoryAnalyticsQueryRepository(
             )
         }
 
+    override suspend fun listDailyMediaBucketsForWindow(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<DailyMediaBucketRow>> {
+        if ((userIds != null && userIds.isEmpty()) || fromMs > toMs) {
+            return Either.Right(emptyList())
+        }
+        val rows = ArrayList<DailyMediaBucketRow>()
+        return forEachDailyMediaPlay(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            rows +=
+                DailyMediaBucketRow(
+                    userId = row.userId,
+                    mediaType = row.mediaType,
+                    ratingKey = row.ratingKey,
+                    title = row.title,
+                    grandparentTitle = row.grandparentTitle,
+                    thumbPath = row.thumbPath,
+                    playCount = 1L,
+                    watchDurationSec = row.watchedDurationSec.toLong(),
+                    maxStoppedAtMs = row.stoppedAtMs,
+                    serverId = row.serverId,
+                    maxId = row.id,
+                )
+        }.map { rows }
+    }
+
     override suspend fun listPersonalMoviePlaysForHighlights(
         serverId: String?,
         userIds: Set<String>,

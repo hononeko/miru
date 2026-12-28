@@ -1,6 +1,13 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.analytics.cache.CachedStatsPlan
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.MediaPlaybackSemantics
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizeLiveTvChannelTitle
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.domain.normalizeTrackKey
@@ -10,6 +17,15 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.ResolvedViewer
+import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -753,4 +769,296 @@ private fun resolveViewerLabel(
 ): String {
     val user = usersById[userId]
     return user?.shownName ?: user?.username ?: userId
+}
+
+internal class DailyMediaDeps(
+    val analyticsQueryRepository: AnalyticsQueryRepository,
+    val userRepository: UserRepository,
+    val authAccountRepository: AuthAccountRepository?,
+    val scopeSupport: AnalyticsScopeSupport,
+    val transactionRunner: DatabaseTransactionRunner,
+    val capabilitiesForServer: (suspend (String) -> MediaServerCapabilities)?,
+)
+
+internal fun buildOverviewDailyMediaPlan(
+    deps: DailyMediaDeps,
+    principal: MiruPrincipal,
+    dateRaw: String?,
+    metricRaw: String?,
+    serverId: String?,
+    tzRaw: String?,
+): CachedStatsPlan<ZoneId, DailyMediaResult> =
+    CachedStatsPlan(
+        endpoint = StatsCacheEndpoint.OverviewDailyMedia.label,
+        range = "1d",
+        resolveKeyAndContext = { generation ->
+            val localDate = parseIsoDate(dateRaw).bind()
+            val metric = parseMetric(metricRaw).bind()
+            val normalizedServerId = deps.scopeSupport.resolveServerId(serverId).bind()
+            val effectiveZone = deps.scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+            val key =
+                StatsCacheKey(
+                    generation = generation,
+                    endpoint = StatsCacheEndpoint.OverviewDailyMedia,
+                    serverId = normalizedServerId,
+                    scopedUserIds = principal.scopedMediaUserIds(),
+                    viewerId = null,
+                    period = "1d",
+                    metric = metric,
+                    utcDay = localDate.toEpochDay(),
+                    timeZoneId = normalizedTimeZoneId(effectiveZone),
+                )
+            key to effectiveZone
+        },
+        compute = { preloadedZone ->
+            computeOverviewDailyMedia(
+                deps = deps,
+                principal = principal,
+                dateRaw = dateRaw,
+                metricRaw = metricRaw,
+                serverId = serverId,
+                tzRaw = tzRaw,
+                preloadedZone = preloadedZone,
+            )
+        },
+    )
+
+internal fun buildUserDailyMediaPlan(
+    deps: DailyMediaDeps,
+    principal: MiruPrincipal,
+    userId: String,
+    dateRaw: String?,
+    metricRaw: String?,
+    serverId: String?,
+    tzRaw: String?,
+): CachedStatsPlan<Pair<ZoneId, ResolvedViewer>, DailyMediaResult> =
+    CachedStatsPlan(
+        endpoint = StatsCacheEndpoint.UserDailyMedia.label,
+        range = "1d",
+        resolveKeyAndContext = { generation ->
+            val trimmedUserId =
+                userId.trim().takeIf { it.isNotEmpty() }
+                    ?: raise(MiruError.ValidationError("Invalid user id", mapOf("userId" to "Must not be blank")))
+            val localDate = parseIsoDate(dateRaw).bind()
+            val metric = parseMetric(metricRaw).bind()
+            val normalizedServerId = deps.scopeSupport.resolveServerId(serverId).bind()
+            val effectiveZone = deps.scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+            val resolvedViewer = deps.scopeSupport.resolveViewer(principal, trimmedUserId, normalizedServerId).bind()
+            val key =
+                StatsCacheKey(
+                    generation = generation,
+                    endpoint = StatsCacheEndpoint.UserDailyMedia,
+                    serverId = normalizedServerId,
+                    scopedUserIds = resolvedViewer.targetMediaUserIds,
+                    viewerId = resolvedViewer.canonicalId,
+                    period = "1d",
+                    metric = metric,
+                    utcDay = localDate.toEpochDay(),
+                    timeZoneId = normalizedTimeZoneId(effectiveZone),
+                )
+            key to (effectiveZone to resolvedViewer)
+        },
+        compute = { ctx ->
+            computeUserDailyMedia(
+                deps = deps,
+                principal = principal,
+                userId = userId,
+                dateRaw = dateRaw,
+                metricRaw = metricRaw,
+                serverId = serverId,
+                tzRaw = tzRaw,
+                preloadedZone = ctx?.first,
+                preloadedViewer = ctx?.second,
+            )
+        },
+    )
+
+private suspend fun computeOverviewDailyMedia(
+    deps: DailyMediaDeps,
+    principal: MiruPrincipal,
+    dateRaw: String?,
+    metricRaw: String?,
+    serverId: String?,
+    tzRaw: String?,
+    preloadedZone: ZoneId?,
+): Either<MiruError, DailyMediaResult> =
+    either {
+        val localDate = parseIsoDate(dateRaw).bind()
+        val metric = parseMetric(metricRaw).bind()
+        val normalizedServerId = deps.scopeSupport.resolveServerId(serverId).bind()
+        val effectiveZone = preloadedZone ?: deps.scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+        val timeZoneId = normalizedTimeZoneId(effectiveZone)
+        val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
+        if (scopedUserIds != null && scopedUserIds.isEmpty()) {
+            return@either DailyMediaResult(date = localDate.toString(), timeZone = timeZoneId, metric = metric.code)
+        }
+        val (dayStartMs, dayEndMs) = localDayBoundsMs(localDate, effectiveZone)
+        if (dayEndMs < dayStartMs) {
+            return@either DailyMediaResult(date = localDate.toString(), timeZone = timeZoneId, metric = metric.code)
+        }
+
+        deps.transactionRunner
+            .withReadTransaction("stats_overview_daily_media") {
+                val buckets =
+                    deps.analyticsQueryRepository
+                        .listDailyMediaBucketsForWindow(
+                            serverId = normalizedServerId,
+                            userIds = scopedUserIds,
+                            fromMs = dayStartMs,
+                            toMs = dayEndMs,
+                        ).bind()
+                if (buckets.isEmpty()) {
+                    return@withReadTransaction DailyMediaResult(
+                        date = localDate.toString(),
+                        timeZone = timeZoneId,
+                        metric = metric.code,
+                    )
+                }
+                val allLinks =
+                    if (normalizedServerId == null && deps.authAccountRepository != null) {
+                        deps.authAccountRepository.findAllMediaUserLinks().bind()
+                    } else {
+                        emptyMap()
+                    }
+                val canonicalUserIdFor: (String) -> String = { uid -> allLinks[uid] ?: uid }
+                val acc = DailyMediaAccumulator(canonicalUserIdFor, effectiveZone)
+                val rawActiveUserIds = HashSet<String>()
+                for (bucket in buckets) {
+                    acc.recordBucket(bucket)
+                    rawActiveUserIds += bucket.userId
+                }
+                val excludedAnonymousRawUserIds =
+                    findExcludedAnonymousRawUserIds(
+                        rawActiveUserIds = rawActiveUserIds,
+                        allLinks = allLinks,
+                        userRepository = deps.userRepository,
+                        capabilitiesForServer = deps.capabilitiesForServer,
+                    )
+                val realRawActiveUserIds =
+                    if (excludedAnonymousRawUserIds.isEmpty()) {
+                        rawActiveUserIds
+                    } else {
+                        rawActiveUserIds - excludedAnonymousRawUserIds
+                    }
+                val usersById =
+                    ViewerIdentityResolver
+                        .resolveOverviewViewerMap(
+                            userRepository = deps.userRepository,
+                            authAccountRepository = deps.authAccountRepository,
+                            rawUserIds = realRawActiveUserIds,
+                            serverId = normalizedServerId,
+                            preloadedLinks = allLinks,
+                        ).bind()
+                val media =
+                    resolveSingleDayMediaList(
+                        acc = acc,
+                        epochDay = localDate.toEpochDay(),
+                        usersById = usersById,
+                        metric = metric,
+                        scopeSupport = deps.scopeSupport,
+                        normalizedServerId = normalizedServerId,
+                        excludedUserIds = excludedAnonymousRawUserIds,
+                    )
+                DailyMediaResult(
+                    date = localDate.toString(),
+                    timeZone = timeZoneId,
+                    metric = metric.code,
+                    media = media,
+                )
+            }.bind()
+    }
+
+private suspend fun computeUserDailyMedia(
+    deps: DailyMediaDeps,
+    principal: MiruPrincipal,
+    userId: String,
+    dateRaw: String?,
+    metricRaw: String?,
+    serverId: String?,
+    tzRaw: String?,
+    preloadedZone: ZoneId?,
+    preloadedViewer: ResolvedViewer?,
+): Either<MiruError, DailyMediaResult> =
+    either {
+        val trimmedUserId = userId.trim()
+        ensure(trimmedUserId.isNotEmpty()) {
+            MiruError.ValidationError("Invalid user id", mapOf("userId" to "Must not be blank"))
+        }
+        val localDate = parseIsoDate(dateRaw).bind()
+        val metric = parseMetric(metricRaw).bind()
+        val normalizedServerId = deps.scopeSupport.resolveServerId(serverId).bind()
+        val effectiveZone = preloadedZone ?: deps.scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+        val timeZoneId = normalizedTimeZoneId(effectiveZone)
+        val resolved =
+            preloadedViewer ?: deps.scopeSupport.resolveViewer(principal, trimmedUserId, normalizedServerId).bind()
+        val (dayStartMs, dayEndMs) = localDayBoundsMs(localDate, effectiveZone)
+        if (dayEndMs < dayStartMs) {
+            return@either DailyMediaResult(date = localDate.toString(), timeZone = timeZoneId, metric = metric.code)
+        }
+
+        deps.transactionRunner
+            .withReadTransaction("stats_user_daily_media") {
+                val buckets =
+                    deps.analyticsQueryRepository
+                        .listDailyMediaBucketsForWindow(
+                            serverId = normalizedServerId,
+                            userIds = resolved.targetMediaUserIds,
+                            fromMs = dayStartMs,
+                            toMs = dayEndMs,
+                        ).bind()
+                if (buckets.isEmpty()) {
+                    return@withReadTransaction DailyMediaResult(
+                        date = localDate.toString(),
+                        timeZone = timeZoneId,
+                        metric = metric.code,
+                    )
+                }
+                val acc = DailyMediaAccumulator({ resolved.canonicalId }, effectiveZone)
+                buckets.forEach(acc::recordBucket)
+                val canonicalViewerRecord =
+                    resolved.primaryProfile
+                        .copy(
+                            id = resolved.canonicalId,
+                            deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
+                        ).withShownName(resolved.primaryDisplayName)
+                val media =
+                    resolveSingleDayMediaList(
+                        acc = acc,
+                        epochDay = localDate.toEpochDay(),
+                        usersById = mapOf(resolved.canonicalId to canonicalViewerRecord),
+                        metric = metric,
+                        scopeSupport = deps.scopeSupport,
+                        normalizedServerId = normalizedServerId,
+                        excludedUserIds = emptySet(),
+                    )
+                DailyMediaResult(
+                    date = localDate.toString(),
+                    timeZone = timeZoneId,
+                    metric = metric.code,
+                    media = media,
+                )
+            }.bind()
+    }
+
+private suspend fun resolveSingleDayMediaList(
+    acc: DailyMediaAccumulator,
+    epochDay: Long,
+    usersById: Map<String, UserRecord>,
+    metric: AnalyticsMetric,
+    scopeSupport: AnalyticsScopeSupport,
+    normalizedServerId: String?,
+    excludedUserIds: Set<String>,
+): List<DailyMediaPlay> {
+    acc.resolveLiveTargets(scopeSupport = scopeSupport, metric = metric, fallbackServerId = normalizedServerId)
+    val availabilityKeys = HashSet<Pair<String?, String>>()
+    acc.collectAvailabilityKeys(metric = metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
+    val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
+    return acc.buildForDay(
+        epochDay = epochDay,
+        usersById = usersById,
+        metric = metric,
+        availability = mediaAvailability,
+        fallbackServerId = normalizedServerId,
+        excludedUserIds = excludedUserIds,
+    )
 }

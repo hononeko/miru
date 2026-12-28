@@ -1,8 +1,11 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
-import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.buildThumbUrl
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.library.LibraryNormalizer
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -12,7 +15,12 @@ import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
+import arrow.core.Either
+import arrow.core.raise.either
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 import kotlin.math.roundToLong
 
 private const val MILLIS_PER_DAY_UTC = 86_400_000L
@@ -641,3 +649,143 @@ private fun libraryComparator(metric: AnalyticsMetric): Comparator<LibraryBreakd
                 .thenByDescending { it.playCount }
                 .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty().lowercase() }
     }
+
+private const val HEATMAP_HOURS_IN_DAY = 24
+
+internal suspend fun computeHeatmapStatsHelper(
+    analyticsQueryRepository: AnalyticsQueryRepository,
+    scopeSupport: AnalyticsScopeSupport,
+    clock: () -> Long,
+    principal: MiruPrincipal,
+    rangeRaw: String?,
+    userId: String?,
+    metricRaw: String?,
+    serverId: String?,
+    tzRaw: String?,
+): Either<MiruError, HeatmapStats> =
+    either {
+        val (rangeLabel, days) = parseHeatmapRange(rangeRaw).bind()
+        val metric = parseMetric(metricRaw).bind()
+        val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+        val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
+        val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind()
+
+        val todayLocal = Instant.ofEpochMilli(clock()).atZone(effectiveZone).toLocalDate()
+        val firstLocalDate = todayLocal.minusDays((days - 1).toLong())
+        val fromMs = firstLocalDate.atStartOfDay(effectiveZone).toInstant().toEpochMilli()
+        val toMs = todayLocal.plusDays(1).atStartOfDay(effectiveZone).toInstant().toEpochMilli() - 1L
+
+        val playMatrix = Array(days) { LongArray(HEATMAP_HOURS_IN_DAY) }
+        val durationMatrix = Array(days) { LongArray(HEATMAP_HOURS_IN_DAY) }
+        var totalPlays = 0L
+        var totalWatchDurationSec = 0L
+
+        if (isWholeHourZoneInWindow(effectiveZone, fromMs, toMs)) {
+            val hourlyBuckets =
+                analyticsQueryRepository
+                    .aggregatePlaysByUtcHour(
+                        serverId = normalizedServerId,
+                        userIds = scopedUserIds,
+                        fromMs = fromMs,
+                        toMs = toMs,
+                    ).bind()
+            for (bucket in hourlyBuckets) {
+                val zoned = Instant.ofEpochSecond(bucket.utcHour * SECONDS_PER_HOUR).atZone(effectiveZone)
+                val dayOffset = ChronoUnit.DAYS.between(firstLocalDate, zoned.toLocalDate())
+                if (dayOffset !in 0L until days) continue
+                val dayIdx = dayOffset.toInt()
+                val hourIdx = zoned.hour
+                playMatrix[dayIdx][hourIdx] += bucket.playCount
+                durationMatrix[dayIdx][hourIdx] += bucket.watchDurationSec
+                totalPlays += bucket.playCount
+                totalWatchDurationSec += bucket.watchDurationSec
+            }
+        } else {
+            analyticsQueryRepository
+                .forEachHeatmapSample(
+                    serverId = normalizedServerId,
+                    userIds = scopedUserIds,
+                    fromMs = fromMs,
+                    toMs = toMs,
+                ) { stoppedAtMs, watchedSec ->
+                    val zoned = Instant.ofEpochMilli(stoppedAtMs).atZone(effectiveZone)
+                    val dayOffset = ChronoUnit.DAYS.between(firstLocalDate, zoned.toLocalDate())
+                    if (dayOffset in 0L until days) {
+                        val dayIdx = dayOffset.toInt()
+                        val hourIdx = zoned.hour
+                        playMatrix[dayIdx][hourIdx] += 1L
+                        durationMatrix[dayIdx][hourIdx] += watchedSec.toLong()
+                        totalPlays += 1L
+                        totalWatchDurationSec += watchedSec.toLong()
+                    }
+                }.bind()
+        }
+
+        val cells = ArrayList<HeatmapCell>(days * HEATMAP_HOURS_IN_DAY)
+        var maxCellPlays = 0L
+        var maxCellWatchDurationSec = 0L
+        var peakCell: HeatmapCell? = null
+
+        for (day in 0 until days) {
+            val localDate = firstLocalDate.plusDays(day.toLong())
+            val date = localDate.toString()
+            val dayOfWeek = localDate.dayOfWeek.value - 1
+            for (hour in 0 until HEATMAP_HOURS_IN_DAY) {
+                val cellPlays = playMatrix[day][hour]
+                val cellDuration = durationMatrix[day][hour]
+                val (cellFromMs, cellToMs) = localHourBoundsMs(localDate, hour, effectiveZone)
+                val cell =
+                    HeatmapCell(
+                        date = date,
+                        dayOfWeek = dayOfWeek,
+                        dayName = UTC_DAY_NAMES[dayOfWeek],
+                        hour = hour,
+                        playCount = cellPlays,
+                        watchDurationSec = cellDuration,
+                        fromMs = cellFromMs,
+                        toMs = cellToMs,
+                    )
+                cells += cell
+                if (cellPlays > maxCellPlays) maxCellPlays = cellPlays
+                if (cellDuration > maxCellWatchDurationSec) maxCellWatchDurationSec = cellDuration
+                if (isHigherHeatmapPeak(cell, peakCell, metric)) peakCell = cell
+            }
+        }
+
+        HeatmapStats(
+            range = rangeLabel,
+            fromMs = fromMs,
+            timeZone = normalizedTimeZoneId(effectiveZone),
+            totalPlays = totalPlays,
+            totalWatchDurationSec = totalWatchDurationSec,
+            maxCellPlays = maxCellPlays,
+            maxCellWatchDurationSec = maxCellWatchDurationSec,
+            peakDate = peakCell?.date,
+            peakDayName = peakCell?.dayName,
+            peakHour = peakCell?.hour,
+            cells = cells,
+        )
+    }
+
+private fun isHigherHeatmapPeak(
+    candidate: HeatmapCell,
+    current: HeatmapCell?,
+    metric: AnalyticsMetric,
+): Boolean {
+    if (candidate.playCount <= 0L) return false
+    if (current == null) return true
+    return when (metric) {
+        AnalyticsMetric.PLAYS ->
+            if (candidate.playCount != current.playCount) {
+                candidate.playCount > current.playCount
+            } else {
+                candidate.watchDurationSec > current.watchDurationSec
+            }
+        AnalyticsMetric.DURATION ->
+            if (candidate.watchDurationSec != current.watchDurationSec) {
+                candidate.watchDurationSec > current.watchDurationSec
+            } else {
+                candidate.playCount > current.playCount
+            }
+    }
+}

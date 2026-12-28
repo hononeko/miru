@@ -81,7 +81,9 @@ class AnalyticsQueryTelemetry(
         val ALL_STATS_CACHE_ENDPOINTS: List<StatsCacheEndpoint<*>> =
             listOf(
                 StatsCacheEndpoint.Overview,
+                StatsCacheEndpoint.OverviewDailyMedia,
                 StatsCacheEndpoint.User,
+                StatsCacheEndpoint.UserDailyMedia,
                 StatsCacheEndpoint.Heatmap,
                 StatsCacheEndpoint.Clients,
                 StatsCacheEndpoint.TranscodeCauses,
@@ -99,7 +101,9 @@ class AnalyticsQueryTelemetry(
         fun canonicalStatsCacheEndpointLabel(endpoint: StatsCacheEndpoint<*>): String =
             when (endpoint) {
                 StatsCacheEndpoint.Overview,
+                StatsCacheEndpoint.OverviewDailyMedia,
                 StatsCacheEndpoint.User,
+                StatsCacheEndpoint.UserDailyMedia,
                 StatsCacheEndpoint.Heatmap,
                 StatsCacheEndpoint.Clients,
                 StatsCacheEndpoint.TranscodeCauses,

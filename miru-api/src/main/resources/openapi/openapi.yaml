@@ -7501,6 +7501,16 @@ paths:
             type: string
             enum: [auto, day, week, month]
             default: auto
+        - name: includeDailyMedia
+          in: query
+          required: false
+          description: >-
+            When `true` (and `granularity=day` for `1d`/`7d`/`30d`/`90d`), populates per-day `media` arrays
+            inline on `playsPerDay`. Defaults to `false`; callers should prefer the lazy single-day endpoint
+            `/api/v1/stats/overview/daily-media` for tooltip breakdowns.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: Aggregated overview playback statistics
@@ -7509,13 +7519,153 @@ paths:
               schema:
                 $ref: '#/components/schemas/OverviewStatsResponse'
         '400':
-          description: Invalid range, metric, tz, or granularity parameter
+          description: Invalid range, metric, tz, granularity, or includeDailyMedia parameter
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/stats/overview/daily-media:
+    get:
+      tags: [Stats]
+      operationId: getOverviewDailyMedia
+      summary: Retrieve top played media for a single calendar day across accessible users
+      description: >-
+        Returns the top 10 titles played on a single local calendar day (`date`) in the resolved time zone,
+        scoped to the authenticated principal's accessible users (all users for `ADMIN`, linked media user IDs
+        for `USER`).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: Local calendar date in `YYYY-MM-DD` format (evaluated in the effective `tz`)
+          schema:
+            type: string
+            format: date
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server ID or slug to narrow results to one server
+          schema:
+            type: string
+        - name: metric
+          in: query
+          required: false
+          description: Whether daily media items and viewer ordering are ranked by plays or watch duration
+          schema:
+            type: string
+            enum: [plays, duration]
+            default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bound `date`. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Single-day top played media breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DailyMediaResponse'
+        '400':
+          description: Invalid date, metric, or tz parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/stats/users/{userId}/daily-media:
+    get:
+      tags: [Stats]
+      operationId: getUserDailyMedia
+      summary: Retrieve top played media for a single calendar day for a user
+      description: >-
+        Accepts either a canonical Miru `accountId` or any linked media server `users.id`.
+        Aggregates across all linked media user profiles unless narrowed with `serverId`, enforcing
+        the same viewer RBAC scope as `/api/v1/users/{id}/stats`.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: Canonical Miru `accountId` or media server `users.id`
+          schema:
+            type: string
+        - name: date
+          in: query
+          required: true
+          description: Local calendar date in `YYYY-MM-DD` format (evaluated in the effective `tz`)
+          schema:
+            type: string
+            format: date
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server ID or slug to narrow results to one server
+          schema:
+            type: string
+        - name: metric
+          in: query
+          required: false
+          description: Whether daily media items are ranked by plays or watch duration
+          schema:
+            type: string
+            enum: [plays, duration]
+            default: plays
+        - name: tz
+          in: query
+          required: false
+          description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bound `date`. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: User-scoped single-day top played media breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DailyMediaResponse'
+        '400':
+          description: Invalid userId, date, metric, or tz parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Forbidden access to target media user
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media user not found
           content:
             application/problem+json:
               schema:
@@ -8013,6 +8163,16 @@ paths:
             type: string
             enum: [auto, day, week, month]
             default: auto
+        - name: includeDailyMedia
+          in: query
+          required: false
+          description: >-
+            When `true` (and `granularity=day` for `1d`/`7d`/`30d`/`90d`), populates per-day `media` arrays
+            inline on `playsPerDay`. Defaults to `false`; callers should prefer the lazy single-day endpoint
+            `/api/v1/stats/users/{userId}/daily-media` for tooltip breakdowns.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: User-scoped playback statistics
@@ -8021,7 +8181,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserStatsResponse'
         '400':
-          description: Invalid range, metric, tz, or granularity parameter
+          description: Invalid range, metric, tz, granularity, or includeDailyMedia parameter
           content:
             application/problem+json:
               schema:
@@ -11794,7 +11954,7 @@ components:
           format: int64
         media:
           type: array
-          description: Top 10 titles played on this calendar day (populated for daily granularity up to 90d; empty for coarse buckets, 365d, and all).
+          description: Top 10 titles played on this calendar day (empty by default; populated only when `includeDailyMedia=true` with daily granularity up to `90d`). Use `/api/v1/stats/overview/daily-media` or `/api/v1/stats/users/{userId}/daily-media` for on-demand single-day breakdowns.
           items:
             $ref: '#/components/schemas/DailyMediaPlayDto'
         users:
@@ -11802,6 +11962,29 @@ components:
           description: Per-day viewer breakdown (populated for daily granularity; empty for coarse `week`/`month` buckets).
           items:
             $ref: '#/components/schemas/DailyUserPlayDto'
+
+    DailyMediaResponse:
+      type: object
+      required: [date, timeZone, metric, media]
+      properties:
+        date:
+          type: string
+          format: date
+          description: Local calendar date in `YYYY-MM-DD` format (in the response's `timeZone`)
+        timeZone:
+          type: string
+          default: UTC
+          description: Effective IANA time zone used to bound `date` (e.g. `Europe/Berlin`, `UTC`).
+        metric:
+          type: string
+          enum: [plays, duration]
+          default: plays
+          description: Ranking metric applied to `media` and viewer ordering.
+        media:
+          type: array
+          description: Top 10 titles played on this calendar day.
+          items:
+            $ref: '#/components/schemas/DailyMediaPlayDto'
 
     TopMediaStatDto:
       type: object

@@ -3,7 +3,10 @@ package app.hononeko.miru.persistence.rollup
 import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.SqlWhereBuilder
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.model.DailyMediaBucketRow
+import java.sql.Connection
 
 internal const val MEDIA_DIM_LOOKUP_CHUNK_SIZE = 500
 internal const val PERSONAL_VIEWER_KEY = "__personal__"
@@ -326,3 +329,90 @@ internal fun buildHistoryWhereQuery(
     buildWhere(dialect) {
         andHistoryScope(scope, prefix)
     }
+
+private const val DAILY_MEDIA_MAX_PAIR_ID_OFFSET = 20
+
+/**
+ * Executes the aggregated daily-media CTE query over `playback_history` joined to `history_media_dim`.
+ * When [bucketWidthMs] is non-null, groups by `(stopped_at_ms / bucketWidthMs, server_id, user_id, media_dim_id)`;
+ * when `null`, groups by `(server_id, user_id, media_dim_id)` for a single calendar-day window.
+ */
+internal fun forEachDailyMediaBucketSql(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    where: PreparedQuery,
+    bucketWidthMs: Long?,
+    fetchSize: Int,
+    onBucket: (DailyMediaBucketRow) -> Unit,
+) {
+    val bigintCast = dialect.bigintCastSuffix
+    val maxPairExpr = dialect.maxLexPairExpr("ph.stopped_at_ms", "ph.id")
+    val query =
+        buildSql(dialect) {
+            append(
+                """
+                WITH agg AS (
+                    SELECT ph.server_id,
+                           ph.user_id,
+                           ph.media_dim_id,
+                           COUNT(*)$bigintCast AS play_count,
+                           COALESCE(SUM(ph.watched_duration_sec)$bigintCast, 0) AS watch_duration_sec,
+                           MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
+                           MAX($maxPairExpr) AS max_pair
+                    FROM playback_history ph
+                """.trimIndent(),
+            )
+            append("\n")
+            appendQuery(where)
+            if (bucketWidthMs != null) {
+                append("\n    GROUP BY (ph.stopped_at_ms / ")
+                param(bucketWidthMs)
+                append("), ph.server_id, ph.user_id, ph.media_dim_id")
+            } else {
+                append("\n    GROUP BY ph.server_id, ph.user_id, ph.media_dim_id")
+            }
+            append(
+                """
+
+                )
+                SELECT a.server_id,
+                       a.user_id,
+                       a.play_count,
+                       a.watch_duration_sec,
+                       a.max_stopped_at_ms,
+                       a.max_pair,
+                       m.media_type,
+                       m.rating_key,
+                       m.title,
+                       m.grandparent_title,
+                       m.thumb_path
+                FROM agg a
+                JOIN history_media_dim m ON m.id = a.media_dim_id
+                """.trimIndent(),
+            )
+        }
+    query.forEachRow(jdbc, dialect, fetchSize = fetchSize) { rs ->
+        val maxPair = rs.getString(6)
+        val maxId =
+            if (maxPair != null && maxPair.length >= DAILY_MEDIA_MAX_PAIR_ID_OFFSET) {
+                maxPair.substring(DAILY_MEDIA_MAX_PAIR_ID_OFFSET)
+            } else {
+                ""
+            }
+        onBucket(
+            DailyMediaBucketRow(
+                serverId = rs.getString(1),
+                userId = rs.getString(2),
+                playCount = rs.getLong(3),
+                watchDurationSec = rs.getLong(4),
+                maxStoppedAtMs = rs.getLong(5),
+                maxId = maxId,
+                mediaType = rs.getString(7),
+                ratingKey = rs.getString(8),
+                title = rs.getString(9),
+                grandparentTitle = rs.getString(10),
+                thumbPath = rs.getString(11),
+            ),
+        )
+    }
+}

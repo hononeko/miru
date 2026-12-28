@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.ClientStats
+import app.hononeko.miru.analytics.service.DailyMediaResult
 import app.hononeko.miru.analytics.service.HeatmapStats
 import app.hononeko.miru.analytics.service.OverviewStats
 import app.hononeko.miru.analytics.service.PersonalRequestFunnelResult
@@ -165,7 +166,19 @@ sealed class StatsCacheEndpoint<T : Any>(
         OverviewStats.serializer(),
     )
 
+    object OverviewDailyMedia : StatsCacheEndpoint<DailyMediaResult>(
+        "overview_daily_media",
+        DailyMediaResult::class.java,
+        DailyMediaResult.serializer(),
+    )
+
     object User : StatsCacheEndpoint<UserStats>("user", UserStats::class.java, UserStats.serializer())
+
+    object UserDailyMedia : StatsCacheEndpoint<DailyMediaResult>(
+        "user_daily_media",
+        DailyMediaResult::class.java,
+        DailyMediaResult.serializer(),
+    )
 
     object Heatmap : StatsCacheEndpoint<HeatmapStats>(
         "heatmap",
@@ -298,7 +311,10 @@ data class StatsCacheKey<T : Any>(
             StatsCacheEndpoint.RequestFunnelRequesters,
             StatsCacheEndpoint.PersonalRequestFunnel,
             -> period == "365d" || period == "all" || period == "0d"
-            StatsCacheEndpoint.Heatmap -> false
+            StatsCacheEndpoint.Heatmap,
+            StatsCacheEndpoint.OverviewDailyMedia,
+            StatsCacheEndpoint.UserDailyMedia,
+            -> false
         }
 }
 

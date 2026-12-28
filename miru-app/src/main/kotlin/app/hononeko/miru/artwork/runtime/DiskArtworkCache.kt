@@ -31,6 +31,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.PriorityQueue
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_DISK_MAX_BYTES = 128L * 1024 * 1024
@@ -106,6 +107,8 @@ class DiskArtworkCache private constructor(
     private var currentBytes: Long = 0L
     private var clearGeneration: Long = 0L
     private val removedBeforeHydration = HashSet<String>()
+    private val inFlightWrites = HashMap<String, Int>()
+    private val activeTempFiles: MutableSet<Path> = ConcurrentHashMap.newKeySet()
     private val lastErrorLogMs = AtomicLong(0L)
     private val backgroundScope =
         CoroutineScope(SupervisorJob() + ioDispatcher + CoroutineName("miru-artwork-disk-cache"))
@@ -115,6 +118,9 @@ class DiskArtworkCache private constructor(
 
     @Volatile
     private var hydrationJob: Job? = null
+
+    @Volatile
+    internal var onTempFileWritten: ((Path) -> Unit)? = null
 
     internal val isHydrated: Boolean
         get() = hydrated
@@ -188,40 +194,54 @@ class DiskArtworkCache private constructor(
         val hash = BoundedArtworkCache.sha256Hex(key)
         val targetPath = resolveFilePath(hash)
 
-        val written =
-            withContext(ioDispatcher) {
-                writeAtomically(targetPath, encoded)
-            }
-        if (!written) return
-
-        val evictedPaths =
-            synchronized(lock) {
-                index.remove(hash)?.let { prev ->
-                    prev.expiryNode.active = false
-                    currentBytes -= prev.sizeBytes
+        synchronized(lock) {
+            inFlightWrites[hash] = (inFlightWrites[hash] ?: 0) + 1
+        }
+        var released = false
+        try {
+            val written =
+                withContext(ioDispatcher) {
+                    writeAtomically(targetPath, encoded)
                 }
-                if (!hydrated) {
-                    removedBeforeHydration.remove(hash)
-                }
-                val toDelete = mutableListOf<Path>()
-                evictExpiredLocked(now, toDelete)
-                evictLruLocked(incomingBytes = fileSize, excludePath = targetPath, toDelete = toDelete)
-                val node = ExpiryNode(hash = hash, expiresAtMs = diskEntry.expiresAtMs)
-                index[hash] =
-                    DiskEntryMeta(
-                        path = targetPath,
-                        sizeBytes = fileSize,
-                        expiresAtMs = diskEntry.expiresAtMs,
-                        expiryNode = node,
-                    )
-                expiryQueue.add(node)
-                currentBytes += fileSize
-                compactExpiryQueueIfNeededLocked()
-                toDelete
-            }
+            if (!written) return
 
-        if (evictedPaths.isNotEmpty()) {
-            scheduleDelete(evictedPaths)
+            val evictedPaths =
+                synchronized(lock) {
+                    released = true
+                    releaseInFlightWriteLocked(hash)
+                    index.remove(hash)?.let { prev ->
+                        prev.expiryNode.active = false
+                        currentBytes -= prev.sizeBytes
+                    }
+                    if (!hydrated) {
+                        removedBeforeHydration.remove(hash)
+                    }
+                    val toDelete = mutableListOf<Path>()
+                    evictExpiredLocked(now, toDelete)
+                    evictLruLocked(incomingBytes = fileSize, excludePath = targetPath, toDelete = toDelete)
+                    val node = ExpiryNode(hash = hash, expiresAtMs = diskEntry.expiresAtMs)
+                    index[hash] =
+                        DiskEntryMeta(
+                            path = targetPath,
+                            sizeBytes = fileSize,
+                            expiresAtMs = diskEntry.expiresAtMs,
+                            expiryNode = node,
+                        )
+                    expiryQueue.add(node)
+                    currentBytes += fileSize
+                    compactExpiryQueueIfNeededLocked()
+                    toDelete
+                }
+
+            if (evictedPaths.isNotEmpty()) {
+                scheduleDelete(evictedPaths)
+            }
+        } finally {
+            if (!released) {
+                synchronized(lock) {
+                    releaseInFlightWriteLocked(hash)
+                }
+            }
         }
     }
 
@@ -246,7 +266,7 @@ class DiskArtworkCache private constructor(
         hydrationJob?.cancel()
         withContext(ioDispatcher) {
             for (path in pathsToDelete) {
-                deleteQuietly(path)
+                deleteCacheFileIfIdle(path)
             }
             if (!wasHydrated) {
                 deleteAllCacheFilesOnDisk()
@@ -275,7 +295,7 @@ class DiskArtworkCache private constructor(
         val excessPaths = mergeHydratedFiles(discovered = discovered, startGeneration = startGeneration)
         for (path in excessPaths) {
             currentCoroutineContext().ensureActive()
-            deleteQuietly(path)
+            deleteCacheFileIfIdle(path)
         }
         logger.info(
             "Artwork disk cache hydrated at {} ({} entries, {} bytes, cap={} bytes)",
@@ -313,10 +333,14 @@ class DiskArtworkCache private constructor(
         if (path == rootDir) return null
         val fileName = path.fileName?.toString() ?: return null
         if (fileName.endsWith(TEMP_FILE_SUFFIX)) {
-            deleteQuietly(path)
+            if (path !in activeTempFiles) {
+                deleteQuietly(path)
+            }
             return null
         }
         if (!fileName.endsWith(CACHE_FILE_EXTENSION)) return null
+        val hash = fileName.removeSuffix(CACHE_FILE_EXTENSION)
+        if (isLiveOrInFlight(hash)) return null
         val attrs =
             try {
                 Files.readAttributes(path, BasicFileAttributes::class.java)
@@ -328,11 +352,11 @@ class DiskArtworkCache private constructor(
         val expiresAtMs = readHeaderExpiryMs(path)
         val sizeBytes = attrs.size()
         if (isInvalidStartupFile(expiresAtMs = expiresAtMs, now = now, sizeBytes = sizeBytes)) {
-            deleteQuietly(path)
+            deleteIfNotLiveOrInFlight(hash, path)
             return null
         }
         return DiscoveredFile(
-            hash = fileName.removeSuffix(CACHE_FILE_EXTENSION),
+            hash = hash,
             path = path,
             sizeBytes = sizeBytes,
             expiresAtMs = requireNotNull(expiresAtMs),
@@ -370,7 +394,7 @@ class DiskArtworkCache private constructor(
 
             val mergeNow = clock()
             for (file in discovered) {
-                if (file.hash in liveHashes || file.hash in removedBeforeHydration || index.containsKey(file.hash)) {
+                if (file.hash in liveHashes || file.hash in removedBeforeHydration || isLiveOrInFlightLocked(file.hash)) {
                     continue
                 }
                 if (mergeNow >= file.expiresAtMs) {
@@ -434,16 +458,14 @@ class DiskArtworkCache private constructor(
         try {
             val fileSize = Files.size(probePath)
             if (fileSize > maxEntryBytes || fileSize > maxBytes) {
-                markRemovedBeforeHydration(hash)
-                deleteQuietly(probePath)
+                deleteIfNotLiveOrInFlight(hash, probePath, markRemovedIfUnhydrated = true)
                 null
             } else {
                 val raw = Files.readAllBytes(probePath)
                 val decoded = decodeEnvelope(raw)
                 if (decoded == null || now >= decoded.expiresAtMs) {
-                    markRemovedBeforeHydration(hash)
-                    deleteQuietly(probePath)
-                    if (decoded == null) {
+                    val deleted = deleteIfNotLiveOrInFlight(hash, probePath, markRemovedIfUnhydrated = true)
+                    if (deleted && decoded == null) {
                         recordIoError("Corrupt artwork cache envelope removed", null)
                     }
                     null
@@ -476,7 +498,7 @@ class DiskArtworkCache private constructor(
     ) {
         val evictedPaths =
             synchronized(lock) {
-                if (clearGeneration != startGeneration || index.containsKey(hash)) {
+                if (clearGeneration != startGeneration || isLiveOrInFlightLocked(hash)) {
                     return
                 }
                 val toDelete = mutableListOf<Path>()
@@ -494,11 +516,42 @@ class DiskArtworkCache private constructor(
         }
     }
 
-    private fun markRemovedBeforeHydration(hash: String) {
+    private fun releaseInFlightWriteLocked(hash: String) {
+        val count = inFlightWrites[hash] ?: return
+        if (count <= 1) {
+            inFlightWrites.remove(hash)
+        } else {
+            inFlightWrites[hash] = count - 1
+        }
+    }
+
+    private fun isLiveOrInFlightLocked(hash: String): Boolean = index.containsKey(hash) || hash in inFlightWrites
+
+    private fun isLiveOrInFlight(hash: String): Boolean = synchronized(lock) { isLiveOrInFlightLocked(hash) }
+
+    private fun deleteIfNotLiveOrInFlight(
+        hash: String,
+        path: Path,
+        markRemovedIfUnhydrated: Boolean = false,
+    ): Boolean =
         synchronized(lock) {
-            if (!hydrated) {
-                removedBeforeHydration.add(hash)
+            if (isLiveOrInFlightLocked(hash)) {
+                false
+            } else {
+                if (markRemovedIfUnhydrated && !hydrated) {
+                    removedBeforeHydration.add(hash)
+                }
+                deleteQuietly(path)
+                true
             }
+        }
+
+    private fun deleteCacheFileIfIdle(path: Path) {
+        val fileName = path.fileName?.toString() ?: return
+        if (fileName.endsWith(CACHE_FILE_EXTENSION)) {
+            deleteIfNotLiveOrInFlight(fileName.removeSuffix(CACHE_FILE_EXTENSION), path)
+        } else if (fileName.endsWith(TEMP_FILE_SUFFIX) && path !in activeTempFiles) {
+            deleteQuietly(path)
         }
     }
 
@@ -509,10 +562,7 @@ class DiskArtworkCache private constructor(
                 while (iterator.hasNext()) {
                     val path = iterator.next()
                     if (path == rootDir) continue
-                    val fileName = path.fileName?.toString() ?: continue
-                    if (fileName.endsWith(CACHE_FILE_EXTENSION) || fileName.endsWith(TEMP_FILE_SUFFIX)) {
-                        deleteQuietly(path)
-                    }
+                    deleteCacheFileIfIdle(path)
                 }
             }
         } catch (_: IOException) {
@@ -537,18 +587,23 @@ class DiskArtworkCache private constructor(
             if (parent != null && !Files.exists(parent)) {
                 createOwnerOnlyDirectories(parent)
             }
-            tmpPath = targetPath.resolveSibling("${targetPath.fileName}.${UUID.randomUUID()}$TEMP_FILE_SUFFIX")
-            writeOwnerOnlyFile(tmpPath, data)
+            val candidate = targetPath.resolveSibling("${targetPath.fileName}.${UUID.randomUUID()}$TEMP_FILE_SUFFIX")
+            activeTempFiles.add(candidate)
+            tmpPath = candidate
+            writeOwnerOnlyFile(candidate, data)
+            onTempFileWritten?.invoke(candidate)
             try {
-                Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(candidate, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmpPath, targetPath, StandardCopyOption.REPLACE_EXISTING)
+                Files.move(candidate, targetPath, StandardCopyOption.REPLACE_EXISTING)
             }
             true
         } catch (e: IOException) {
             tmpPath?.let(::deleteQuietly)
             recordIoError("Failed writing artwork cache file", e)
             false
+        } finally {
+            tmpPath?.let(activeTempFiles::remove)
         }
     }
 

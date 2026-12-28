@@ -20,10 +20,15 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.nio.file.Files
 import java.nio.file.attribute.FileTime
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -199,6 +204,7 @@ class DiskAndTieredArtworkCacheTest :
                             onError = { errors.incrementAndGet() },
                         ).shouldNotBeNull()
                 try {
+                    cache.awaitHydration()
                     // Oversized entry is ignored cleanly
                     cache.put("big", sampleEntry(ByteArray(2048)))
                     cache.entryCount() shouldBe 0
@@ -643,10 +649,14 @@ class DiskAndTieredArtworkCacheTest :
                             ioDispatcher = pausedDispatcher,
                             clock = clockMs::get,
                         ).shouldNotBeNull()
+                val orphanClearTmp = tempDir.resolve("cd").resolve("stale-clear.tmp")
+                Files.createDirectories(orphanClearTmp.parent)
+                Files.writeString(orphanClearTmp, "partial-clear")
                 try {
                     cacheForClear.isHydrated.shouldBeFalse()
                     cacheForClear.clear()
                     cacheForClear.isHydrated.shouldBeTrue()
+                    Files.exists(orphanClearTmp) shouldBe false
                     cacheForClear.entryCount() shouldBe 0
                     cacheForClear.sizeBytes() shouldBe 0L
                     cacheForClear.get("k:hydrated-only").shouldBeNull()
@@ -655,6 +665,177 @@ class DiskAndTieredArtworkCacheTest :
                 }
             } finally {
                 tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache hydration preserves active tmp files, in-flight puts, and live indexed files while sweeping orphans") {
+            val tempDir = Files.createTempDirectory("miru-disk-hydrate-race-")
+            val clockMs = AtomicLong(1_000_000L)
+            val errors = AtomicInteger(0)
+            try {
+                fun pathForKey(key: String): java.nio.file.Path {
+                    val hash = BoundedArtworkCache.sha256Hex(key)
+                    return tempDir.resolve(hash.substring(0, 2)).resolve("$hash.mac")
+                }
+
+                // Seed pre-existing orphans and an expired file that a live put will overwrite
+                val orphanTmp = tempDir.resolve("ab").resolve("orphan.tmp")
+                Files.createDirectories(orphanTmp.parent)
+                Files.writeString(orphanTmp, "orphan-partial")
+
+                val orphanCorruptMac = tempDir.resolve("ab").resolve("deadbeef.mac")
+                Files.writeString(orphanCorruptMac, "corrupt-orphan")
+
+                val replacingPath = pathForKey("k:replacing-expired")
+                Files.createDirectories(replacingPath.parent)
+                Files.write(
+                    replacingPath,
+                    DiskArtworkCache.encodeEnvelope(
+                        sampleEntry("old-expired".toByteArray(), nowMs = 500_000L, ttlMs = 1_000L),
+                    ),
+                )
+
+                val hydrationHeld = AtomicBoolean(true)
+                val hydrationDone = CountDownLatch(1)
+                val heldTasks = CopyOnWriteArrayList<Pair<CoroutineContext, Runnable>>()
+                val gatingDispatcher =
+                    object : CoroutineDispatcher() {
+                        override fun dispatch(
+                            context: CoroutineContext,
+                            block: Runnable,
+                        ) {
+                            if (hydrationHeld.get() && context[CoroutineName]?.name == "miru-artwork-disk-hydrate") {
+                                heldTasks +=
+                                    context to
+                                    Runnable {
+                                        try {
+                                            block.run()
+                                        } finally {
+                                            hydrationDone.countDown()
+                                        }
+                                    }
+                            } else {
+                                Dispatchers.IO.dispatch(context, block)
+                            }
+                        }
+
+                        fun releaseHydration() {
+                            hydrationHeld.set(false)
+                            for ((ctx, task) in heldTasks) {
+                                Dispatchers.IO.dispatch(ctx, task)
+                            }
+                            heldTasks.clear()
+                        }
+                    }
+
+                val cache =
+                    DiskArtworkCache
+                        .open(
+                            rootDir = tempDir,
+                            maxBytes = 1024L * 1024L,
+                            ttlMs = 60_000L,
+                            ioDispatcher = gatingDispatcher,
+                            clock = clockMs::get,
+                            onError = { errors.incrementAndGet() },
+                        ).shouldNotBeNull()
+                try {
+                    cache.isHydrated.shouldBeFalse()
+
+                    // Write and index a live entry, then corrupt its file in place before hydration runs
+                    cache.put("k:indexed-corrupt", sampleEntry("good".toByteArray(), nowMs = clockMs.get()))
+                    val indexedCorruptPath = pathForKey("k:indexed-corrupt")
+                    Files.write(indexedCorruptPath, byteArrayOf(0, 1, 2, 3, 4))
+
+                    // Pause inside writeAtomically right after writing .tmp, run hydration to completion, verify nothing live is deleted
+                    val hookRan = AtomicBoolean(false)
+                    val tmpExistedAfterHydration = AtomicBoolean(false)
+                    val replacingExistedAfterHydration = AtomicBoolean(false)
+                    val indexedCorruptExistedAfterHydration = AtomicBoolean(false)
+                    val orphanTmpRemoved = AtomicBoolean(false)
+                    val orphanCorruptRemoved = AtomicBoolean(false)
+                    val hydrationCompletedInHook = AtomicBoolean(false)
+
+                    cache.onTempFileWritten = { tmpPath ->
+                        hookRan.set(true)
+                        tmpPath.toFile().exists() shouldBe true
+                        gatingDispatcher.releaseHydration()
+                        hydrationCompletedInHook.set(hydrationDone.await(5, TimeUnit.SECONDS))
+                        orphanTmpRemoved.set(!Files.exists(orphanTmp))
+                        orphanCorruptRemoved.set(!Files.exists(orphanCorruptMac))
+                        tmpExistedAfterHydration.set(Files.exists(tmpPath))
+                        replacingExistedAfterHydration.set(Files.exists(replacingPath))
+                        indexedCorruptExistedAfterHydration.set(Files.exists(indexedCorruptPath))
+                    }
+
+                    cache.put("k:replacing-expired", sampleEntry("fresh-replacement".toByteArray(), nowMs = clockMs.get()))
+                    cache.awaitHydration()
+
+                    hookRan.get().shouldBeTrue()
+                    hydrationCompletedInHook.get().shouldBeTrue()
+                    orphanTmpRemoved.get().shouldBeTrue()
+                    orphanCorruptRemoved.get().shouldBeTrue()
+                    tmpExistedAfterHydration.get().shouldBeTrue()
+                    replacingExistedAfterHydration.get().shouldBeTrue()
+                    indexedCorruptExistedAfterHydration.get().shouldBeTrue()
+                    cache.isHydrated.shouldBeTrue()
+                    cache.entryCount() shouldBe 2
+                    cache.get("k:replacing-expired")?.bytes shouldBe "fresh-replacement".toByteArray()
+
+                    // Live corrupt entry must still be detected and reported by get(), never silently deleted by hydration
+                    cache.get("k:indexed-corrupt").shouldBeNull()
+                    errors.get() shouldBe 1
+                    cache.entryCount() shouldBe 1
+                    Files.exists(indexedCorruptPath) shouldBe false
+                } finally {
+                    cache.onTempFileWritten = null
+                    cache.close()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DiskArtworkCache handles concurrent put() during active startup hydration without losing entries") {
+            repeat(10) { iteration ->
+                val tempDir = Files.createTempDirectory("miru-disk-hydrate-stress-$iteration-")
+                val clockMs = AtomicLong(1_000_000L)
+                try {
+                    // Seed orphan files so hydration actively walks and deletes while puts write .tmp files
+                    repeat(20) { idx ->
+                        val shard = tempDir.resolve(idx.toString(16).padStart(2, '0'))
+                        Files.createDirectories(shard)
+                        Files.writeString(shard.resolve("orphan-$idx.tmp"), "stale")
+                    }
+
+                    val cache =
+                        DiskArtworkCache
+                            .open(
+                                rootDir = tempDir,
+                                maxBytes = 4L * 1024L * 1024L,
+                                ttlMs = 60_000L,
+                                clock = clockMs::get,
+                            ).shouldNotBeNull()
+                    try {
+                        val totalEntries = 20
+                        coroutineScope {
+                            (0 until totalEntries)
+                                .map { idx ->
+                                    async(Dispatchers.IO) {
+                                        cache.put("k:$idx", sampleEntry("payload-$idx".toByteArray(), nowMs = clockMs.get()))
+                                    }
+                                }.awaitAll()
+                        }
+                        cache.awaitHydration()
+                        cache.entryCount() shouldBe totalEntries
+                        repeat(totalEntries) { idx ->
+                            cache.get("k:$idx")?.bytes shouldBe "payload-$idx".toByteArray()
+                        }
+                    } finally {
+                        cache.close()
+                    }
+                } finally {
+                    tempDir.toFile().deleteRecursively()
+                }
             }
         }
 

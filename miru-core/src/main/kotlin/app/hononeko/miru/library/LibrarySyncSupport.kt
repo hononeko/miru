@@ -26,6 +26,7 @@ import org.slf4j.Logger
 
 private const val CACHE_MILLIS_PER_SECOND = 1_000L
 private const val MAX_ADDED_ITEM_TITLES = 25
+internal const val DEFAULT_MAX_PARENT_METADATA_ENTRIES = 16_384
 
 /**
  * Thread-safe bounded queue of dirty library sections awaiting incremental timeline sync.
@@ -479,8 +480,15 @@ internal suspend fun fetchSectionParentMetadata(
     parentItemType: LibraryItemType,
     pageSize: Int,
     logger: Logger,
+    maxEntries: Int = DEFAULT_MAX_PARENT_METADATA_ENTRIES,
 ): Map<String, ShowEnrichedMetadata> {
     val result = LinkedHashMap<String, ShowEnrichedMetadata>()
+    val stringPool = HashMap<String, String>()
+    fun dedup(value: String): String = stringPool.getOrPut(value) { value }
+    fun dedupList(values: List<String>): List<String> =
+        if (values.isEmpty()) emptyList() else values.map(::dedup)
+
+    var capWarned = false
     var start = 0
     while (true) {
         val page =
@@ -515,14 +523,26 @@ internal suspend fun fetchSectionParentMetadata(
                     ?: item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
             val hasShowGuids = showGuid != null || showGuids.isNotEmpty()
             if (key.isEmpty() || (!item.hasEnrichedFields() && !hasShowGuids)) continue
+            if (key !in result && result.size >= maxEntries) {
+                if (!capWarned) {
+                    capWarned = true
+                    logger.warn(
+                        "Parent {} metadata cache reached cap ({}) for section {}; skipping remaining parent entries",
+                        parentItemType.name.lowercase(),
+                        maxEntries,
+                        kv("sectionKey", sectionKey),
+                    )
+                }
+                continue
+            }
             result[key] =
                 ShowEnrichedMetadata(
-                    genres = item.genres,
-                    directors = item.directors,
-                    cast = item.cast,
-                    studio = item.studio?.trim()?.takeIf { it.isNotEmpty() },
-                    providerGuid = showGuid,
-                    externalGuids = showGuids,
+                    genres = dedupList(item.genres),
+                    directors = dedupList(item.directors),
+                    cast = dedupList(item.cast),
+                    studio = item.studio?.trim()?.takeIf { it.isNotEmpty() }?.let(::dedup),
+                    providerGuid = showGuid?.let(::dedup),
+                    externalGuids = dedupList(showGuids),
                 )
         }
         val nextStart = start + items.size

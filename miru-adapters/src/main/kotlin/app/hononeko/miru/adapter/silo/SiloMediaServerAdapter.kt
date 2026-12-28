@@ -57,9 +57,14 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -77,6 +82,7 @@ private const val EPISODE_COUNT_CACHE_TTL_MS = 60_000L
 private const val LIBRARIES_FORBIDDEN_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
 private const val CONTENT_IDS_BATCH_SIZE = 50
+internal const val MAX_CONCURRENT_PROFILE_FETCHES = 8
 private const val MAX_RATE_LIMIT_RETRIES = 6
 private const val MAX_ARTWORK_BUSY_RETRIES = 2
 private const val MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS = 10L
@@ -166,10 +172,8 @@ class SiloMediaServerAdapter(
         val cursor: String,
     )
 
-    private data class UsersWithProfiles(
-        val users: List<SiloAdminUserDto>,
-        val profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
-        val failedProfileAccountIds: Set<String>,
+    private data class UserRosterStreamSummary(
+        val complete: Boolean,
     )
 
     private sealed interface ArtworkAttemptOutcome {
@@ -267,50 +271,70 @@ class SiloMediaServerAdapter(
         }
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
-        collectCursorPages(
-            itemsOf = SiloSessionCollectionDto::items,
-            pageInfoOf = SiloSessionCollectionDto::page,
-        ) { cursor ->
-            executeJsonGet<SiloSessionCollectionDto>(
-                url = "$baseUrl/api/v2/admin/sessions",
-                operation = "fetch active sessions",
-                notFoundResource = "Silo sessions",
-            ) {
-                parameter("limit", SILO_MAX_PAGE_LIMIT)
-                if (cursor != null) parameter("cursor", cursor)
-            }
-        }.map(SiloMapper::mapSessions)
+        either {
+            val snapshots = mutableListOf<ActiveStreamSnapshot>()
+            forEachCursorPage(
+                itemsOf = SiloSessionCollectionDto::items,
+                pageInfoOf = SiloSessionCollectionDto::page,
+                fetchPage = { cursor ->
+                    executeJsonGet<SiloSessionCollectionDto>(
+                        url = "$baseUrl/api/v2/admin/sessions",
+                        operation = "fetch active sessions",
+                        notFoundResource = "Silo sessions",
+                    ) {
+                        parameter("limit", SILO_MAX_PAGE_LIMIT)
+                        if (cursor != null) parameter("cursor", cursor)
+                    }
+                },
+            ) { pageItems ->
+                for (dto in pageItems) {
+                    SiloMapper.mapSession(dto)?.let { snapshots += it }
+                }
+            }.bind()
+            snapshots
+        }
 
     override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
         either {
-            val loaded = fetchUsersWithProfiles().bind()
-            SiloMapper.mapUsersAndProfiles(
-                users = loaded.users,
-                profilesByUserId = loaded.profilesByUserId,
-                skippedAccountIds = loaded.failedProfileAccountIds,
-            )
+            val users = mutableListOf<MediaUser>()
+            streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
+                users +=
+                    SiloMapper.mapUsersAndProfiles(
+                        users = pageUsers,
+                        profilesByUserId = profilesByUserId,
+                        skippedAccountIds = failedAccountIds,
+                    )
+            }.map {}.bind()
+            users
         }
 
     override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
         either {
-            val loaded = fetchUsersWithProfiles().bind()
-            val users =
-                SiloMapper.mapUsersAndProfiles(
-                    users = loaded.users,
-                    profilesByUserId = loaded.profilesByUserId,
-                    skippedAccountIds = loaded.failedProfileAccountIds,
-                )
-            MediaUserRoster(users = users, complete = loaded.failedProfileAccountIds.isEmpty())
+            val users = mutableListOf<MediaUser>()
+            val summary =
+                streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
+                    users +=
+                        SiloMapper.mapUsersAndProfiles(
+                            users = pageUsers,
+                            profilesByUserId = profilesByUserId,
+                            skippedAccountIds = failedAccountIds,
+                        )
+                }.bind()
+            MediaUserRoster(users = users, complete = summary.complete)
         }
 
     override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
         either {
-            val loaded = fetchUsersWithProfiles().bind()
-            SiloMapper.mapUserLibraryAccess(
-                users = loaded.users,
-                profilesByUserId = loaded.profilesByUserId,
-                skippedAccountIds = loaded.failedProfileAccountIds,
-            )
+            val access = mutableListOf<MediaUserLibraryAccess>()
+            streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
+                access +=
+                    SiloMapper.mapUserLibraryAccess(
+                        users = pageUsers,
+                        profilesByUserId = profilesByUserId,
+                        skippedAccountIds = failedAccountIds,
+                    )
+            }.map {}.bind()
+            access
         }
 
     override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
@@ -365,18 +389,21 @@ class SiloMediaServerAdapter(
                 LibraryItemType.TRACK -> return@either insightTitleCountBySection.get(normalizedSectionKey) ?: 0
 
                 LibraryItemType.SEASON -> {
-                    val seasons = linkedSetOf<Pair<String, Int>>()
+                    val seasonsBySeries = HashMap<String, HashSet<Int>>()
+                    var seasonCount = 0
                     var totalEpisodes = 0
                     forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
                         totalEpisodes += items.size
                         for (item in items) {
                             val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                             val seasonNum = item.seasonNumber ?: continue
-                            seasons += seriesId to seasonNum
+                            if (seasonsBySeries.getOrPut(seriesId) { HashSet() }.add(seasonNum)) {
+                                seasonCount++
+                            }
                         }
                     }.bind()
                     putEpisodeCountSnapshot(sectionKey, totalEpisodes)
-                    return@either seasons.size
+                    return@either seasonCount
                 }
 
                 LibraryItemType.EPISODE -> {
@@ -876,13 +903,23 @@ class SiloMediaServerAdapter(
         insightTitleCountBySection.put(sectionKey, count)
     }
 
-    private suspend fun fetchUsersWithProfiles(): Either<MiruError, UsersWithProfiles> =
+    private suspend fun streamUsersWithProfiles(
+        onPage: (
+            users: List<SiloAdminUserDto>,
+            profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
+            failedAccountIds: Set<String>,
+        ) -> Unit,
+    ): Either<MiruError, UserRosterStreamSummary> =
         either {
-            val users =
-                collectCursorPages(
-                    itemsOf = SiloUserCollectionDto::items,
-                    pageInfoOf = SiloUserCollectionDto::page,
-                ) { cursor ->
+            val semaphore = Semaphore(MAX_CONCURRENT_PROFILE_FETCHES)
+            var enabledAccountCount = 0
+            var failedProfileCount = 0
+            var firstProfileError: MiruError? = null
+
+            forEachCursorPage(
+                itemsOf = SiloUserCollectionDto::items,
+                pageInfoOf = SiloUserCollectionDto::page,
+                fetchPage = { cursor ->
                     executeJsonGet<SiloUserCollectionDto>(
                         url = "$baseUrl/api/v2/admin/users",
                         operation = "fetch users",
@@ -891,84 +928,113 @@ class SiloMediaServerAdapter(
                         parameter("limit", SILO_MAX_PAGE_LIMIT)
                         if (cursor != null) parameter("cursor", cursor)
                     }
-                }.bind()
+                },
+            ) { pageUsers ->
+                val enabledAccountIds =
+                    pageUsers
+                        .mapNotNull { user ->
+                            if (!user.enabled) null else user.id.trim().takeIf { it.isNotEmpty() }
+                        }.distinct()
+                enabledAccountCount += enabledAccountIds.size
 
-            val profilesByUserId = linkedMapOf<String, List<SiloAccountProfileDto>>()
-            val failedProfileAccountIds = linkedSetOf<String>()
-            var enabledAccountCount = 0
-            var firstProfileError: MiruError? = null
-            for (user in users) {
-                if (!user.enabled) continue
-                val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
-                enabledAccountCount++
-                fetchAccountProfiles(accountId).fold(
-                    ifLeft = { err ->
-                        if (err !is MiruError.NotFound) {
-                            failedProfileAccountIds += accountId
-                            if (firstProfileError == null) firstProfileError = err
+                val pageProfilesByUserId = linkedMapOf<String, List<SiloAccountProfileDto>>()
+                val pageFailedAccountIds = linkedSetOf<String>()
+                if (enabledAccountIds.isNotEmpty()) {
+                    val profileResults =
+                        coroutineScope {
+                            enabledAccountIds.map { accountId ->
+                                async {
+                                    semaphore.withPermit {
+                                        accountId to fetchAccountProfiles(accountId)
+                                    }
+                                }
+                            }.awaitAll()
                         }
-                        logger.debug("Unable to fetch Silo profiles for account {}: {}", accountId, sanitizeMessage(err.message))
-                    },
-                    ifRight = { profiles -> if (profiles.isNotEmpty()) profilesByUserId[accountId] = profiles },
-                )
-            }
-            if (failedProfileAccountIds.isNotEmpty()) {
+                    for ((accountId, result) in profileResults) {
+                        result.fold(
+                            ifLeft = { err ->
+                                if (err !is MiruError.NotFound) {
+                                    pageFailedAccountIds += accountId
+                                    if (firstProfileError == null) firstProfileError = err
+                                }
+                                logger.debug(
+                                    "Unable to fetch Silo profiles for account {}: {}",
+                                    accountId,
+                                    sanitizeMessage(err.message),
+                                )
+                            },
+                            ifRight = { profiles ->
+                                if (profiles.isNotEmpty()) pageProfilesByUserId[accountId] = profiles
+                            },
+                        )
+                    }
+                }
+                failedProfileCount += pageFailedAccountIds.size
+                onPage(pageUsers, pageProfilesByUserId, pageFailedAccountIds)
+            }.bind()
+
+            if (failedProfileCount > 0) {
                 val sampleError = firstProfileError
                 logger.warn(
                     "Failed to fetch Silo profiles for {} of {} enabled account(s) ({}); skipping affected accounts",
-                    failedProfileAccountIds.size,
+                    failedProfileCount,
                     enabledAccountCount,
                     sanitizeMessage(sampleError?.message),
                 )
-                if (enabledAccountCount > 0 && failedProfileAccountIds.size == enabledAccountCount && sampleError != null) {
+                if (enabledAccountCount > 0 && failedProfileCount == enabledAccountCount && sampleError != null) {
                     raise(sampleError)
                 }
             }
-            UsersWithProfiles(
-                users = users,
-                profilesByUserId = profilesByUserId,
-                failedProfileAccountIds = failedProfileAccountIds,
-            )
+            UserRosterStreamSummary(complete = failedProfileCount == 0)
         }
 
     // Silo's GET /api/v2/admin/users/{id}/profiles is an unpaginated collection endpoint and
     // rejects unknown query parameters (such as `limit`) with HTTP 422 validation_failed.
-    private suspend fun fetchAccountProfiles(accountId: String): Either<MiruError, List<SiloAccountProfileDto>> {
-        val encodedId = URLEncoder.encode(accountId, StandardCharsets.UTF_8)
-        return collectCursorPages(
-            itemsOf = SiloProfileCollectionDto::items,
-            pageInfoOf = SiloProfileCollectionDto::page,
-        ) { cursor ->
-            executeJsonGet<SiloProfileCollectionDto>(
-                url = "$baseUrl/api/v2/admin/users/$encodedId/profiles",
-                operation = "fetch user profiles",
-                notFoundResource = "User profiles",
-                notFoundId = accountId,
-            ) {
-                if (cursor != null) parameter("cursor", cursor)
-            }
+    private suspend fun fetchAccountProfiles(accountId: String): Either<MiruError, List<SiloAccountProfileDto>> =
+        either {
+            val encodedId = URLEncoder.encode(accountId, StandardCharsets.UTF_8)
+            val profiles = mutableListOf<SiloAccountProfileDto>()
+            forEachCursorPage(
+                itemsOf = SiloProfileCollectionDto::items,
+                pageInfoOf = SiloProfileCollectionDto::page,
+                fetchPage = { cursor ->
+                    executeJsonGet<SiloProfileCollectionDto>(
+                        url = "$baseUrl/api/v2/admin/users/$encodedId/profiles",
+                        operation = "fetch user profiles",
+                        notFoundResource = "User profiles",
+                        notFoundId = accountId,
+                    ) {
+                        if (cursor != null) parameter("cursor", cursor)
+                    }
+                },
+            ) { pageItems ->
+                for (profile in pageItems) {
+                    if (profile.id.isNotBlank()) profiles += profile
+                }
+            }.bind()
+            profiles
         }
-    }
 
-    private suspend fun <TPage, TItem> collectCursorPages(
+    private suspend fun <TPage, TItem> forEachCursorPage(
         itemsOf: (TPage) -> List<TItem>,
         pageInfoOf: (TPage) -> SiloPageInfoDto?,
         fetchPage: suspend (cursor: String?) -> Either<MiruError, TPage>,
-    ): Either<MiruError, List<TItem>> =
+        onPage: suspend (List<TItem>) -> Unit,
+    ): Either<MiruError, Unit> =
         either {
-            val all = mutableListOf<TItem>()
             var cursor: String? = null
             var pages = 0
+            val seenCursors = HashSet<String>()
             while (pages < MAX_CURSOR_PAGES) {
                 pages++
                 val page = fetchPage(cursor).bind()
-                all += itemsOf(page)
+                onPage(itemsOf(page))
                 val pageInfo = pageInfoOf(page)
                 val nextCursor = pageInfo?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
-                if (pageInfo?.hasMore != true || nextCursor == null || nextCursor == cursor) break
+                if (pageInfo?.hasMore != true || nextCursor == null) break
+                if (nextCursor == cursor || !seenCursors.add(nextCursor)) break
                 cursor = nextCursor
             }
-            all
         }
 
     private suspend fun forEachCatalogPage(
@@ -977,27 +1043,20 @@ class SiloMediaServerAdapter(
         includePeople: Boolean,
         onPage: (List<SiloAdminCatalogItemDto>) -> Unit,
     ): Either<MiruError, Unit> =
-        either {
-            var cursor: String? = null
-            var pages = 0
-            while (pages < MAX_CURSOR_PAGES) {
-                pages++
-                val page =
-                    fetchAdminCatalogPage(
-                        sectionKey = sectionKey,
-                        siloType = siloType,
-                        limit = SILO_MAX_PAGE_LIMIT,
-                        cursor = cursor,
-                        includePeople = includePeople,
-                    ).bind()
-                onPage(page.items)
-                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
-                if (page.page?.hasMore != true || nextCursor == null || nextCursor == cursor) {
-                    break
-                }
-                cursor = nextCursor
-            }
-        }
+        forEachCursorPage(
+            itemsOf = SiloCatalogItemCollectionDto::items,
+            pageInfoOf = SiloCatalogItemCollectionDto::page,
+            fetchPage = { cursor ->
+                fetchAdminCatalogPage(
+                    sectionKey = sectionKey,
+                    siloType = siloType,
+                    limit = SILO_MAX_PAGE_LIMIT,
+                    cursor = cursor,
+                    includePeople = includePeople,
+                )
+            },
+            onPage = { items -> onPage(items) },
+        )
 
     private suspend fun fetchAdminCatalogPage(
         sectionKey: String,

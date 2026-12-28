@@ -33,6 +33,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -507,5 +508,52 @@ class LibraryStatsCollectorConcurrencyAndBoundsTest :
             } finally {
                 scope.cancel()
             }
+        }
+
+        test("fetchSectionParentMetadata caps entries and deduplicates repeated metadata strings") {
+            val shows =
+                (1..5).map { idx ->
+                    LibraryItemInfo(
+                        ratingKey = "show-$idx",
+                        sectionKey = "2",
+                        mediaType = MediaType.SHOW,
+                        title = "Show $idx",
+                        genres = listOf(String("Drama".toCharArray()), String("Sci-Fi".toCharArray())),
+                        directors = listOf(String("Director A".toCharArray())),
+                        cast = listOf(String("Actor A".toCharArray())),
+                        studio = String("HBO".toCharArray()),
+                        providerGuid = "tvdb://$idx",
+                        externalGuids = listOf("tvdb://$idx"),
+                    )
+                }
+            val catalog =
+                ConcurrencyCatalogAdapter(
+                    onFetchItems = { _, start, size, _ ->
+                        LibraryItemsPage(
+                            totalSize = shows.size,
+                            offset = start,
+                            items = shows.drop(start).take(size),
+                        ).right()
+                    },
+                )
+            val logger = org.slf4j.LoggerFactory.getLogger("test-parent-metadata")
+            val result =
+                fetchSectionParentMetadata(
+                    catalog = catalog,
+                    sectionKey = "2",
+                    parentItemType = LibraryItemType.SHOW,
+                    pageSize = 2,
+                    logger = logger,
+                    maxEntries = 3,
+                )
+
+            result.size shouldBe 3
+            result.keys.toList() shouldBe listOf("show-1", "show-2", "show-3")
+            val first = result.getValue("show-1")
+            val second = result.getValue("show-2")
+            first.studio shouldBeSameInstanceAs second.studio
+            first.genres.first() shouldBeSameInstanceAs second.genres.first()
+            first.directors.first() shouldBeSameInstanceAs second.directors.first()
+            first.cast.first() shouldBeSameInstanceAs second.cast.first()
         }
     })

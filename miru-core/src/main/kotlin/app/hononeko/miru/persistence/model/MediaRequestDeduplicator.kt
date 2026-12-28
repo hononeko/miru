@@ -55,9 +55,10 @@ data class DeduplicatedMediaRequest(
  * Request Funnel, Zombie Requests, Personal Requests, and MediaDetails provenance (MRU-324).
  *
  * Merges a mirroring record (`origin`) with a target record (`candidate`) ONLY when:
- * 1. `origin` declares a [app.hononeko.miru.canonical.CanonicalMirrorRef] whose `providerHint`
- *    matches `candidate.sourceType` (case-insensitive) and `externalId` matches
- *    `candidate.externalRequestId` (and the two records come from different source instances), AND
+ * 1. `origin` declares a [app.hononeko.miru.canonical.CanonicalMirrorRef] whose `externalId` matches
+ *    `candidate.externalRequestId` (and, when `providerHint` is present, matches
+ *    `candidate.sourceType` case-insensitively), and the two records come from different source
+ *    instances, AND
  * 2. Media identity is strictly compatible ([isMediaIdentityCompatible]): same [CanonicalRequestMediaType],
  *    at least one positive identity match (`mediaEntityId`, `tmdbId`, or `tvdbId`), and zero
  *    conflicting identity values (preventing false merges across unrelated instances that happen to
@@ -70,9 +71,12 @@ object MediaRequestDeduplicator {
         }
 
         val byProviderAndExternalId = HashMap<Pair<String, String>, MutableList<MediaRequestCacheRecord>>(records.size)
+        val byExternalId = HashMap<String, MutableList<MediaRequestCacheRecord>>(records.size)
         for (record in records) {
-            val key = record.sourceType.trim().lowercase(Locale.ROOT) to record.externalRequestId.trim()
+            val externalId = record.externalRequestId.trim()
+            val key = record.sourceType.trim().lowercase(Locale.ROOT) to externalId
             byProviderAndExternalId.getOrPut(key) { mutableListOf() } += record
+            byExternalId.getOrPut(externalId) { mutableListOf() } += record
         }
 
         val absorbedIds = HashSet<String>()
@@ -94,9 +98,14 @@ object MediaRequestDeduplicator {
         for (origin in mirrorDeclarers) {
             if (origin.id in absorbedIds) continue
             for (ref in origin.allMirrorRefs()) {
-                val hint = ref.providerHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: continue
+                val hint = ref.providerHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
                 val targetExternalId = ref.externalId.trim().takeIf(String::isNotEmpty) ?: continue
-                val candidates = byProviderAndExternalId[hint to targetExternalId].orEmpty()
+                val candidates =
+                    if (hint != null) {
+                        byProviderAndExternalId[hint to targetExternalId].orEmpty()
+                    } else {
+                        byExternalId[targetExternalId].orEmpty()
+                    }
                 val matched =
                     candidates
                         .filter { candidate ->

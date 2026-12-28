@@ -60,7 +60,8 @@ data class MediaRequestCacheRecord(
 ) {
     /**
      * All normalized mirror references declared by this request, combining the indexed top-level
-     * mirror columns with any additional entries stored inside [detail].
+     * mirror columns, explicit entries stored inside [detail], and fallback target external IDs
+     * when a router plugin omits `integrationKind` (e.g., Silo routing through a Seerr plugin).
      */
     fun allMirrorRefs(): List<CanonicalMirrorRef> {
         val primary =
@@ -68,14 +69,33 @@ data class MediaRequestCacheRecord(
                 providerHint = mirroredProviderHint,
                 externalId = mirroredExternalId,
             )
-        val extra = detail.mirrorRefs
-        return if (primary == null) {
-            extra
-        } else {
-            (listOf(primary) + extra).distinctBy {
+        val targetFallbacks =
+            detail.targets.mapNotNull { target ->
+                val normalizedKind =
+                    target.integrationKind?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+                val hint =
+                    when {
+                        normalizedKind == null -> null
+                        normalizedKind in SEERR_PROVIDER_ALIASES -> "seerr"
+                        else -> return@mapNotNull null
+                    }
+                CanonicalMirrorRef.of(providerHint = hint, externalId = target.externalId)
+            }
+        val combined =
+            (listOfNotNull(primary) + detail.mirrorRefs + targetFallbacks).distinctBy {
                 it.providerHint?.lowercase(Locale.ROOT).orEmpty() to it.externalId
             }
-        }
+        val hintedExternalIds =
+            combined
+                .asSequence()
+                .filter { !it.providerHint.isNullOrBlank() }
+                .map { it.externalId }
+                .toHashSet()
+        return combined.filter { !it.providerHint.isNullOrBlank() || it.externalId !in hintedExternalIds }
+    }
+
+    private companion object {
+        val SEERR_PROVIDER_ALIASES = setOf("seerr", "overseerr", "jellyseerr")
     }
 
     /**

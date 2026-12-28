@@ -761,4 +761,44 @@ class SiloCanonicalProvidersContractTest :
             detail.issue.reporter.shouldNotBeNull().displayName shouldBe "Alice"
             detail.issue.summaryText shouldBe "Newest report"
         }
+
+        test("Silo request DTO emits mirror refs for null integration_kind and Seerr aliases, skipping arr targets") {
+            val dto =
+                SiloMediaRequestDto(
+                    id = "req-mirror-test",
+                    mediaType = "movie",
+                    tmdbId = 1831555L,
+                    status = "completed",
+                    outcome = "active",
+                    state = "available",
+                    targets =
+                        listOf(
+                            SiloRequestTargetDto(
+                                id = "11",
+                                status = "completed",
+                                integrationKind = null,
+                                externalId = "77",
+                            ),
+                            SiloRequestTargetDto(
+                                id = "12",
+                                status = "completed",
+                                integrationKind = "Jellyseerr",
+                                externalId = "78",
+                            ),
+                            SiloRequestTargetDto(
+                                id = "13",
+                                status = "completed",
+                                integrationKind = "radarr",
+                                externalId = "999",
+                            ),
+                        ),
+                )
+
+            val mapped = dto.toCanonicalMediaRequest().shouldNotBeNull()
+            mapped.mirrorRefs shouldContainExactly
+                listOf(
+                    CanonicalMirrorRef(providerHint = null, externalId = "77", externalUrl = null),
+                    CanonicalMirrorRef(providerHint = "seerr", externalId = "78", externalUrl = null),
+                )
+        }
     })

@@ -68,7 +68,7 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 
 		await page.getByRole('button', { name: /^Details\b/ }).first().click();
 		const sheetDialog = page.getByRole('dialog');
-		await expect(sheetDialog.getByText('Play Details')).toBeVisible();
+		await expect(sheetDialog.getByRole('heading', { name: 'Play Details' })).toBeVisible();
 		await page.keyboard.press('Escape');
 		await expect(sheetDialog).not.toBeVisible();
 
@@ -330,7 +330,8 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 						top: el.getBoundingClientRect().top,
 						opacity: Number.parseFloat(getComputedStyle(el).opacity),
 						state: el.getAttribute('data-state'),
-						heading: el.querySelector('[role="heading"]')?.textContent?.trim() ?? null
+						heading:
+							el.querySelector('h1, h2, h3, [role="heading"]')?.textContent?.trim() ?? null
 					});
 					requestAnimationFrame(sample);
 				};

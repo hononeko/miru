@@ -4,6 +4,7 @@ import app.hononeko.miru.canonical.CanonicalMirrorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestStatus
+import app.hononeko.miru.requests.CanonicalRequestTarget
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
@@ -27,6 +28,7 @@ class MediaRequestDeduplicatorTest :
             mirroredProviderHint: String? = null,
             mirroredExternalId: String? = null,
             extraMirrors: List<CanonicalMirrorRef> = emptyList(),
+            targets: List<CanonicalRequestTarget> = emptyList(),
         ): MediaRequestCacheRecord =
             MediaRequestCacheRecord(
                 id = id,
@@ -44,7 +46,7 @@ class MediaRequestDeduplicatorTest :
                 miruAccountId = miruAccountId,
                 mirroredProviderHint = mirroredProviderHint,
                 mirroredExternalId = mirroredExternalId,
-                detail = MediaRequestDetailPayload(mirrorRefs = extraMirrors),
+                detail = MediaRequestDetailPayload(targets = targets, mirrorRefs = extraMirrors),
                 requestedAtMs = 1_000L,
                 syncedAtMs = 2_000L,
             )
@@ -181,6 +183,82 @@ class MediaRequestDeduplicatorTest :
             deduplicated shouldHaveSize 1
             deduplicated.single().primary.id shouldBe "req-silo-tv"
             deduplicated.single().mirroredPartners.map { it.id } shouldBe listOf("req-seerr-77")
+        }
+
+        test("merges when providerHint is omitted (e.g. Silo Seerr plugin target) and media identity matches") {
+            val silo =
+                sampleRecord(
+                    id = "req-silo-77",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    externalRequestId = "158230746086042555",
+                    tmdbId = 1831555L,
+                    title = "A Deadly Affair",
+                    targets =
+                        listOf(
+                            CanonicalRequestTarget(
+                                id = "11",
+                                status = "completed",
+                                integrationKind = null,
+                                externalId = "77",
+                            ),
+                        ),
+                )
+            val seerr =
+                sampleRecord(
+                    id = "req-seerr-77",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-1",
+                    externalRequestId = "77",
+                    tmdbId = 1831555L,
+                    mediaEntityId = 9339L,
+                )
+
+            val deduplicated = MediaRequestDeduplicator.deduplicate(listOf(seerr, silo))
+            deduplicated shouldHaveSize 1
+            deduplicated.single().primary.id shouldBe "req-silo-77"
+            deduplicated.single().mirroredPartners.map { it.id } shouldBe listOf("req-seerr-77")
+            deduplicated.single().merged.mediaEntityId shouldBe 9339L
+        }
+
+        test("does NOT merge unhinted mirror ref when tmdbId contradicts or target is an arr server") {
+            val siloWrongTitle =
+                sampleRecord(
+                    id = "req-silo-mismatch",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    externalRequestId = "silo-1",
+                    tmdbId = 111L,
+                    extraMirrors = listOfNotNull(CanonicalMirrorRef.of(null, "77")),
+                )
+            val siloRadarrTarget =
+                sampleRecord(
+                    id = "req-silo-radarr",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    externalRequestId = "silo-2",
+                    tmdbId = 1831555L,
+                    targets =
+                        listOf(
+                            CanonicalRequestTarget(
+                                id = "12",
+                                status = "completed",
+                                integrationKind = "radarr",
+                                externalId = "77",
+                            ),
+                        ),
+                )
+            val seerr =
+                sampleRecord(
+                    id = "req-seerr-77",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-1",
+                    externalRequestId = "77",
+                    tmdbId = 1831555L,
+                )
+
+            MediaRequestDeduplicator.deduplicate(listOf(siloWrongTitle, seerr)) shouldHaveSize 2
+            MediaRequestDeduplicator.deduplicate(listOf(siloRadarrTarget, seerr)) shouldHaveSize 2
         }
 
         test("deterministicLegacyRequestId is stable and within JS safe integer range") {

@@ -6,8 +6,11 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.string.shouldNotContain
 import io.ktor.client.request.get
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -41,6 +44,13 @@ class RequestLoggingTest :
                             }
                             get("/healthz") { call.respond(HttpStatusCode.OK) }
                             get("/api/v1/ping") { call.respondText("pong") }
+                            get("/api/v1/redirect") {
+                                call.response.header(
+                                    HttpHeaders.Location,
+                                    "https://idp.example.com/authorize?state=secret-state&nonce=secret-nonce#frag=1",
+                                )
+                                call.respond(HttpStatusCode.Found)
+                            }
                         }
                     }
 
@@ -48,7 +58,8 @@ class RequestLoggingTest :
                     ready.set(false)
                     client.get("/readyz")
                     client.get("/healthz")
-                    client.get("/api/v1/ping")
+                    client.get("/api/v1/ping?apikey=secret-api-key")
+                    createClient { followRedirects = false }.get("/api/v1/redirect")
                 }
             } finally {
                 requestLogger.get()?.let { logger ->
@@ -57,19 +68,28 @@ class RequestLoggingTest :
                 }
             }
 
-            val requestLine = Regex("""(.+): GET - (\S+) in \d+ms""")
+            val allMessages = appender.list.toList().map { it.formattedMessage }
+            allMessages.forEach { msg ->
+                msg shouldNotContain "secret-api-key"
+                msg shouldNotContain "secret-state"
+                msg shouldNotContain "secret-nonce"
+                msg shouldNotContain "frag=1"
+            }
+
+            val requestLine = Regex("""(.+): GET - (\S+) in \d+ms(?: -> (\S+))?""")
             val logged =
                 appender.list.toList().mapNotNull { event ->
                     requestLine.matchEntire(event.formattedMessage)?.let { match ->
-                        Triple(event.level, match.groupValues[1], match.groupValues[2])
+                        listOf(event.level.toString(), match.groupValues[1], match.groupValues[2], match.groupValues[3])
                     }
                 }
 
             logged shouldContainExactly
                 listOf(
-                    Triple(Level.DEBUG, "200 OK", "/readyz"),
-                    Triple(Level.INFO, "503 Service Unavailable", "/readyz"),
-                    Triple(Level.INFO, "200 OK", "/api/v1/ping"),
+                    listOf("DEBUG", "200 OK", "/readyz", ""),
+                    listOf("INFO", "503 Service Unavailable", "/readyz", ""),
+                    listOf("INFO", "200 OK", "/api/v1/ping", ""),
+                    listOf("INFO", "302 Found", "/api/v1/redirect", "https://idp.example.com/authorize"),
                 )
         }
     })

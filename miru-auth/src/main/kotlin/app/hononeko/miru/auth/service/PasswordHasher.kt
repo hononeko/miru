@@ -1,7 +1,5 @@
 package app.hononeko.miru.auth.service
 
-import org.bouncycastle.crypto.generators.Argon2BytesGenerator
-import org.bouncycastle.crypto.params.Argon2Parameters
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -26,7 +24,8 @@ data class Argon2Params(
         require(memoryKb > 0) { "memoryKb must be > 0" }
         require(iterations > 0) { "iterations must be > 0" }
         require(parallelism > 0) { "parallelism must be > 0" }
-        require(saltBytes >= 8) { "saltBytes must be >= 8" }
+        require(memoryKb.toLong() >= 8L * parallelism.toLong()) { "memoryKb must be >= 8 * parallelism" }
+        require(saltBytes >= Argon2id.MIN_SALT_BYTES) { "saltBytes must be >= ${Argon2id.MIN_SALT_BYTES}" }
         require(hashBytes >= 16) { "hashBytes must be >= 16" }
     }
 }
@@ -52,9 +51,13 @@ class Argon2idPasswordHasher(
                 outputLength = params.hashBytes,
             )
 
-        val encodedSalt = base64Encoder.encodeToString(salt)
-        val encodedHash = base64Encoder.encodeToString(hash)
-        return "\$argon2id\$v=19\$m=${params.memoryKb},t=${params.iterations},p=${params.parallelism}\$$encodedSalt\$$encodedHash"
+        return try {
+            val encodedSalt = base64Encoder.encodeToString(salt)
+            val encodedHash = base64Encoder.encodeToString(hash)
+            "\$argon2id\$v=19\$m=${params.memoryKb},t=${params.iterations},p=${params.parallelism}\$$encodedSalt\$$encodedHash"
+        } finally {
+            hash.fill(0)
+        }
     }
 
     override fun verify(
@@ -71,7 +74,11 @@ class Argon2idPasswordHasher(
                 parallelism = parsed.parallelism,
                 outputLength = parsed.expectedHash.size,
             )
-        return MessageDigest.isEqual(actualHash, parsed.expectedHash)
+        return try {
+            MessageDigest.isEqual(actualHash, parsed.expectedHash)
+        } finally {
+            actualHash.fill(0)
+        }
     }
 
     private fun computeArgon2id(
@@ -84,20 +91,14 @@ class Argon2idPasswordHasher(
     ): ByteArray {
         val passwordChars = password.toCharArray()
         return try {
-            val parameters =
-                Argon2Parameters
-                    .Builder(Argon2Parameters.ARGON2_id)
-                    .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-                    .withMemoryAsKB(memoryKb)
-                    .withIterations(iterations)
-                    .withParallelism(parallelism)
-                    .withSalt(salt)
-                    .build()
-            val generator = Argon2BytesGenerator()
-            generator.init(parameters)
-            val output = ByteArray(outputLength)
-            generator.generateBytes(passwordChars, output)
-            output
+            Argon2id.hash(
+                password = passwordChars,
+                salt = salt,
+                memoryKb = memoryKb,
+                iterations = iterations,
+                parallelism = parallelism,
+                outputLength = outputLength,
+            )
         } finally {
             passwordChars.fill('\u0000')
         }
@@ -114,10 +115,11 @@ class Argon2idPasswordHasher(
         val iterations = paramMap["t"] ?: return null
         val parallelism = paramMap["p"] ?: return null
         if (memoryKb <= 0 || iterations <= 0 || parallelism <= 0) return null
+        if (memoryKb.toLong() < 8L * parallelism.toLong()) return null
 
         val salt = decodeBase64(parts[4]) ?: return null
         val expectedHash = decodeBase64(parts[5]) ?: return null
-        if (salt.isEmpty() || expectedHash.size < MIN_ARGON2_HASH_BYTES) return null
+        if (salt.size < Argon2id.MIN_SALT_BYTES || expectedHash.size < Argon2id.MIN_HASH_BYTES) return null
 
         return ParsedPhcHash(
             memoryKb = memoryKb,
@@ -158,6 +160,5 @@ class Argon2idPasswordHasher(
 
     private companion object {
         const val PHC_PART_COUNT = 6
-        const val MIN_ARGON2_HASH_BYTES = 4
     }
 }

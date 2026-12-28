@@ -312,6 +312,11 @@ class MediaServerProviderPluginTest :
                 src.mutableReconnected.tryEmit(Unit)
                 withTimeout(2_000) { reconnectSeen.await() }
 
+                // Quiesce the background startup bootstrap (syncInitial -> deep scan on unsnapshotted
+                // sections) before invoking explicit sync helpers so fail-fast deep-sync Conflict
+                // protection does not race with startup initialization.
+                collector.stop()
+
                 // Registry scheduled sync helpers and LibrarySyncTrigger operate over runtime-owned workers
                 val syncEventSeen = async { registry.librarySyncEvents().first() }
                 registry.runDeepLibraryScanAll().shouldBeRight() shouldContain "Scanned 1 server"

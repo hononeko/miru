@@ -1,12 +1,10 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse, ProblemDetails } from '$api/types';
 import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
-import { clearRouteCache, type RouteCacheScope } from '$lib/routeCache';
+import type { RouteCacheScope } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
-import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 import { preferencesStore } from './preferences.svelte';
-import { streamsStore } from './streams.svelte';
-import { toastsStore } from './toasts.svelte';
+import { resetSessionStores } from './sessionReset';
 
 function computeRouteCacheScopeFingerprint(principal: PrincipalResponse | null): string | null {
 	if (principal === null) return null;
@@ -106,11 +104,7 @@ export class AuthStore {
 	}
 
 	private resetClientSessionState(): void {
-		clearRouteCache();
-		preferencesStore.clearLoadedAccount();
-		clearDismissedHighlightsWindowKey();
-		streamsStore.disconnect({ clearCursor: true });
-		toastsStore.reset();
+		resetSessionStores();
 	}
 
 	async login(username: string, password: string): Promise<PrincipalResponse> {

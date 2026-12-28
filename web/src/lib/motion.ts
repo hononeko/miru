@@ -1003,3 +1003,77 @@ export function toastOut(
 					: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateX(${(u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
 	};
 }
+
+export interface PopoverTransitionOptions {
+	duration?: number;
+}
+
+function popoverShift(side: string | null, distance: number): { x: number; y: number } {
+	switch (side) {
+		case 'top':
+			return { x: 0, y: distance };
+		case 'left':
+			return { x: distance, y: 0 };
+		case 'right':
+			return { x: -distance, y: 0 };
+		case 'bottom':
+		default:
+			return { x: 0, y: -distance };
+	}
+}
+
+/**
+ * Directional entrance for Floating UI popover/menu/select content; applies only to the inner
+ * content element (inside `<div {...wrapperProps}>`) and degrades to opacity-only under reduced motion.
+ */
+export function popoverIn(
+	node: Element,
+	options: PopoverTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 180;
+	if (reduced) {
+		return {
+			delay: 0,
+			duration: Math.min(requested, 100),
+			easing: easeOutQuart,
+			css: (t) => `opacity: ${t};`
+		};
+	}
+	const { x, y } = popoverShift(node.getAttribute('data-side'), 8);
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeOutQuart,
+		css: (t, u) =>
+			`opacity: ${t}; transform: translate3d(${(u * x).toFixed(2)}px, ${(u * y).toFixed(2)}px, 0) scale(${(0.95 + 0.05 * t).toFixed(4)});`
+	};
+}
+
+/**
+ * Crisp directional exit for Floating UI popover/menu/select content; disables pointer events
+ * while exiting and degrades to opacity-only under reduced motion.
+ */
+export function popoverOut(
+	node: Element,
+	options: PopoverTransitionOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 120;
+	if (reduced) {
+		return {
+			delay: 0,
+			duration: Math.min(requested, 80),
+			easing: easeInQuad,
+			css: (t) => `opacity: ${t}; pointer-events: none;`
+		};
+	}
+	const { x, y } = popoverShift(node.getAttribute('data-side'), 5);
+	return {
+		delay: 0,
+		duration: requested,
+		easing: easeInQuad,
+		css: (t, u) =>
+			`opacity: ${t}; pointer-events: none; transform: translate3d(${(u * x).toFixed(2)}px, ${(u * y).toFixed(2)}px, 0) scale(${(0.97 + 0.03 * t).toFixed(4)});`
+	};
+}

@@ -465,4 +465,80 @@ describe('createMiruQuery', () => {
 		expect(fetcher).toHaveBeenCalledTimes(2);
 		expect(readRouteCache('libraries:all')).toBeNull();
 	});
+
+	it('preserves optimistic setMiruQueryData updates when an in-flight fetch settles later', async () => {
+		const req = deferred<string[]>();
+		let capturedSignal!: AbortSignal;
+		const { value: query } = mount(() =>
+			createMiruQuery<string[]>(() => ({
+				key: 'users:optimistic',
+				fetcher: (signal) => {
+					capturedSignal = signal;
+					return req.promise;
+				}
+			}))
+		);
+
+		expect(query.fetching).toBe(true);
+		expect(capturedSignal.aborted).toBe(false);
+
+		// Optimistic update aborts in-flight fetch and updates subscriber + cache immediately
+		setMiruQueryData<string[]>('users:optimistic', ['optimistic-alice']);
+		expect(capturedSignal.aborted).toBe(true);
+		expect(query.data).toEqual(['optimistic-alice']);
+		expect(query.dataKey).toBe('users:optimistic');
+		expect(query.fetching).toBe(false);
+		expect(query.loading).toBe(false);
+		expect(readRouteCache('users:optimistic')).toEqual(['optimistic-alice']);
+
+		// Late resolution from the superseded fetch must not clobber optimistic state or cache
+		req.resolve(['stale-server-list']);
+		await flushMicrotasks();
+		expect(query.data).toEqual(['optimistic-alice']);
+		expect(query.dataKey).toBe('users:optimistic');
+		expect(readRouteCache('users:optimistic')).toEqual(['optimistic-alice']);
+	});
+
+	it('tracks dataKey accurately for pre-effect cache updates and avoids stale option closures without refetching', async () => {
+		let key = $state<string | null>(null);
+		let label = $state('v1');
+		const successCalls: Array<{ label: string; value: string }> = [];
+		const req = deferred<string>();
+		const fetcher = vi.fn(() => req.promise);
+
+		const { value: query } = mount(() =>
+			createMiruQuery<string>(() => {
+				const currentLabel = label;
+				return {
+					key,
+					fetcher,
+					onSuccess: (value) => successCalls.push({ label: currentLabel, value })
+				};
+			})
+		);
+
+		// Switch key and push optimistic cache data BEFORE $effect flushes activeKey
+		key = 'users:pre-effect';
+		setMiruQueryData<string>('users:pre-effect', 'pre-effect-value');
+		expect(query.data).toBe('pre-effect-value');
+		expect(query.dataKey).toBe('users:pre-effect');
+		expect(query.loading).toBe(false);
+
+		// Flushing $effect starts SWR background revalidation without flashing loading = true
+		flushSync();
+		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(query.loading).toBe(false);
+		expect(query.fetching).toBe(true);
+
+		// Changing non-key reactive state read inside getOptions must NOT trigger a refetch
+		// and must be observed by onSuccess when the in-flight fetch settles
+		label = 'v2';
+		flushSync();
+		expect(fetcher).toHaveBeenCalledTimes(1);
+
+		req.resolve('fresh-value');
+		await flushMicrotasks();
+		expect(query.data).toBe('fresh-value');
+		expect(successCalls).toEqual([{ label: 'v2', value: 'fresh-value' }]);
+	});
 });

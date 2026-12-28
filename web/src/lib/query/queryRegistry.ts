@@ -23,7 +23,7 @@ export interface QuerySubscriber {
 	scope: () => RouteCacheScope | null;
 	key: () => string | null;
 	enabled: () => boolean;
-	onCacheUpdate: (value: unknown) => void;
+	onCacheUpdate: (value: unknown, key?: string) => void;
 	onInvalidate: () => Promise<unknown>;
 }
 
@@ -173,12 +173,22 @@ export async function invalidateMiruQueries(...prefixes: string[]): Promise<void
 	await Promise.allSettled(refetches);
 }
 
-/** Optimistically updates a cached query entry and any mounted subscribers matching `key` in the active scope. */
+/** Optimistically updates a cached query entry, aborts matching in-flight fetches, and notifies mounted subscribers in the active scope. */
 export function setMiruQueryData<T>(
 	key: string,
 	updater: T | null | ((prev: T | null) => T | null)
 ): void {
 	const scope = activeRouteCacheScope();
+	if (scope !== null) {
+		const map = inFlightByScope.get(scope);
+		const existing = map?.get(key);
+		if (existing) {
+			map?.delete(key);
+			activeInFlight.delete(existing);
+			existing.aborted = true;
+			existing.controller.abort();
+		}
+	}
 	const prev = readRouteCache<T>(key);
 	const next =
 		typeof updater === 'function' ? (updater as (p: T | null) => T | null)(prev) : updater;
@@ -189,7 +199,7 @@ export function setMiruQueryData<T>(
 	}
 	for (const sub of [...querySubscribers]) {
 		if (sub.scope() === scope && sub.key() === key) {
-			sub.onCacheUpdate(next);
+			sub.onCacheUpdate(next, key);
 		}
 	}
 }

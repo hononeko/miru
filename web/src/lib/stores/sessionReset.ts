@@ -20,8 +20,9 @@ export interface ResetSessionStoresOptions {
 
 /**
  * Tears down all authenticated session-scoped singleton stores, query/route caches, SSE streams,
- * and client preferences in one place. Used by `+layout.svelte` on unauthenticated/setup transitions
- * and by `test-setup.ts` (`includeAuth: true`) so Vitest suites never leak singleton store state.
+ * and client preferences in one place. Used by `AuthStore` (`login`, `setupAdmin`, `logout`),
+ * `+layout.svelte` on unauthenticated/setup transitions, and `test-setup.ts` (`includeAuth: true`)
+ * so runtime account switches and Vitest suites never leak singleton store state.
  */
 export function resetSessionStores(options: ResetSessionStoresOptions = {}): void {
 	clearRouteCache();

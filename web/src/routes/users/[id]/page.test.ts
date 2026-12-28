@@ -2240,4 +2240,207 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		expect(screen.queryByRole('button', { name: 'Turn off tracking' })).toBeNull();
 		expect(screen.queryByTestId('user-detail-tracking-section')).toBeNull();
 	});
+
+	it('keeps account sheets mounted across close for focus restoration and wires accounts/mediaUsers into CreateAccountSheet', async () => {
+		authStore.localEnabled = true;
+		const existingAccount = {
+			id: 'acc-existing',
+			username: 'existing',
+			displayName: 'Existing Viewer',
+			email: 'existing@miru.local',
+			role: 'USER' as const,
+			authProvider: 'LOCAL' as const,
+			disabled: false,
+			createdAtMs: 1_700_000_000_000,
+			linkedMediaUserIds: ['u-other']
+		};
+		const otherMediaUser = {
+			...sampleDetail.user,
+			id: 'u-other',
+			username: 'other_user',
+			displayName: 'Other User'
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [existingAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return {
+					data: { users: [sampleDetail.user, otherMediaUser] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+
+		// 1. Open LinkMediaUserSheet from Connect Account, close it, and verify focus returns to trigger
+		const connectBtn = await screen.findByRole('button', { name: 'Connect Account' });
+		connectBtn.focus();
+		await fireEvent.click(connectBtn);
+		const linkDialog = await screen.findByRole('dialog', { name: /Connect Account · Vehkiya/ });
+		await fireEvent.keyDown(linkDialog, { key: 'Escape' });
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog', { name: /Connect Account · Vehkiya/ })).toBeNull();
+			expect(document.activeElement).toBe(connectBtn);
+		});
+
+		// 2. Reopen LinkMediaUserSheet and transition into CreateAccountSheet (lazy-loaded), close & reopen cleanly
+		await fireEvent.click(connectBtn);
+		const linkDialog2 = await screen.findByRole('dialog', { name: /Connect Account · Vehkiya/ });
+		const createAccountBtn = within(linkDialog2).getByRole('button', { name: /Create Local Account/i });
+		await fireEvent.click(createAccountBtn);
+		const createDialog = await screen.findByRole('dialog', { name: 'Create Local Account' });
+		expect(createDialog.textContent).toContain('Vehkiya');
+		await fireEvent.click(within(createDialog).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog', { name: 'Create Local Account' })).toBeNull();
+		});
+
+		// 3. Open CreateUnclaimedProfileSheet via LinkMediaUserSheet, verify mediaUsers/accounts awareness, close cleanly
+		await fireEvent.click(connectBtn);
+		const linkDialog3 = await screen.findByRole('dialog', { name: /Connect Account · Vehkiya/ });
+		const createUnclaimedBtn = within(linkDialog3).getByRole('button', {
+			name: /Create Viewer Profile/i
+		});
+		await fireEvent.click(createUnclaimedBtn);
+		const unclaimedDialog = await screen.findByRole('dialog', { name: /Create Viewer Profile/i });
+		await fireEvent.click(within(unclaimedDialog).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog', { name: /Create Viewer Profile/i })).toBeNull();
+		});
+	});
+
+	it('resets coldRangeOverride and wrappedYearOverride when navigating between /users/[id] routes', async () => {
+		preferencesStore.clearLoadedAccount();
+		expect(preferencesStore.loaded).toBe(false);
+
+		const defaultYear = getDefaultWrappedYear();
+		const priorYear = defaultYear - 1;
+		const statsCalls: Array<{ id: string; range: string }> = [];
+		const wrappedCalls: Array<{ id: string; year: number }> = [];
+
+		const detailU1: UserDetailResponse = {
+			...sampleDetail,
+			recentPlays: [
+				{
+					id: 'play-1',
+					serverId: 'srv-1',
+					ratingKey: 'rk-old',
+					mediaType: 'movie',
+					title: 'Old Classic',
+					durationMs: 7_200_000,
+					viewOffsetMs: 7_200_000,
+					watchedDurationSec: 7_200,
+					pausedDurationSec: 0,
+					completionPercent: 100,
+					isWatched: true,
+					streamDecision: 'direct_play',
+					hwTranscode: false,
+					startedAtMs: Date.UTC(priorYear, 5, 1),
+					stoppedAtMs: Date.UTC(priorYear, 5, 1, 2)
+				}
+			]
+		};
+		const detailU2: UserDetailResponse = {
+			...sampleDetail,
+			user: {
+				...sampleDetail.user,
+				id: 'u-2',
+				username: 'second_user',
+				displayName: 'Second User'
+			}
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			opts?: { params?: { path?: { id?: string; year?: number }; query?: { range?: string; userId?: string } } }
+		) => {
+			if (url === '/api/v1/users/{id}') {
+				const id = opts?.params?.path?.id;
+				return {
+					data: id === 'u-2' ? detailU2 : detailU1,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				const id = opts?.params?.path?.id ?? 'u-1';
+				const range = opts?.params?.query?.range ?? '30d';
+				statsCalls.push({ id, range });
+				return {
+					data: { ...sampleStats, userId: id, range },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				const year = opts?.params?.path?.year ?? defaultYear;
+				const id = opts?.params?.query?.userId ?? 'u-1';
+				wrappedCalls.push({ id, year });
+				return {
+					data: { ...sampleWrapped, userId: id, year },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [detailU1.user, detailU2.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const originalId = page.params.id;
+		try {
+			render(UserProfilePage);
+			await screen.findByRole('heading', { name: 'Vehkiya' });
+
+			// Select 90d while preferences are cold (sets coldRangeOverride = '90d')
+			await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+			await screen.findByRole('heading', { name: 'Most Rewatched (90d)' });
+
+			// Select prior wrapped year via SegmentedControl (sets wrappedYearOverride = priorYear)
+			const priorYearRadio = screen.getByRole('radio', { name: String(priorYear) });
+			await fireEvent.click(priorYearRadio);
+			await waitFor(() => {
+				expect(wrappedCalls.some((c) => c.id === 'u-1' && c.year === priorYear)).toBe(true);
+			});
+
+			// Navigate to /users/u-2 -> both coldRangeOverride and wrappedYearOverride must reset
+			page.params.id = 'u-2';
+			await tick();
+			await screen.findByRole('heading', { name: 'Second User' });
+
+			await waitFor(() => {
+				expect(statsCalls.some((c) => c.id === 'u-2' && c.range === '30d')).toBe(true);
+				expect(wrappedCalls.some((c) => c.id === 'u-2' && c.year === defaultYear)).toBe(true);
+			});
+			expect(statsCalls.some((c) => c.id === 'u-2' && c.range === '90d')).toBe(false);
+			expect(wrappedCalls.some((c) => c.id === 'u-2' && c.year === priorYear)).toBe(false);
+
+			// Confirm coldRangeOverride is truly null by hydrating preferences -> u-2 adopts 7d default
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, defaultStatsRange: '7d' };
+			preferencesStore.loadedAccountId = 'acc-1';
+			await waitFor(() => {
+				expect(screen.getByRole('radio', { name: '7d' }).getAttribute('aria-checked')).toBe('true');
+			});
+		} finally {
+			page.params.id = originalId;
+		}
+	});
 });

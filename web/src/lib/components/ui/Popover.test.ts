@@ -37,6 +37,8 @@ describe('Popover primitive', () => {
 		expect(content.textContent).toContain('Popover details');
 		expect(content.className).toContain('miru-popover');
 		expect(content.className).toContain('w-64');
+		expect(content.getAttribute('data-miru-transition')).toBe('js');
+		expect(content.parentElement?.hasAttribute('data-bits-floating-content-wrapper')).toBe(true);
 		expect(content.querySelector('svg')).not.toBeNull();
 	});
 

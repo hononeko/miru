@@ -12,6 +12,7 @@
 	import type { Snippet } from 'svelte';
 	import { Popover as BitsPopover } from 'bits-ui';
 	import type { PopoverAnchorTarget } from '$lib/popoverAnchor';
+	import { popoverIn, popoverOut } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	type Props = {
@@ -96,6 +97,7 @@
 	{/if}
 	<BitsPopover.Portal>
 		<BitsPopover.Content
+			forceMount
 			bind:ref={contentRef}
 			customAnchor={trigger ? undefined : customAnchor}
 			{side}
@@ -119,10 +121,18 @@
 				className
 			)}
 		>
-			{#if showArrow}
-				<BitsPopover.Arrow class={arrowClass} width={10} height={5} />
-			{/if}
-			{@render children?.()}
+			{#snippet child({ wrapperProps, props, open: isOpen })}
+				{#if isOpen}
+					<div {...wrapperProps}>
+						<div {...props} data-miru-transition="js" in:popoverIn out:popoverOut>
+							{#if showArrow}
+								<BitsPopover.Arrow class={arrowClass} width={10} height={5} />
+							{/if}
+							{@render children?.()}
+						</div>
+					</div>
+				{/if}
+			{/snippet}
 		</BitsPopover.Content>
 	</BitsPopover.Portal>
 </BitsPopover.Root>

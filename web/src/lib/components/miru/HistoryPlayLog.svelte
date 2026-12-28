@@ -1,3 +1,7 @@
+<script lang="ts" module>
+	const loadPlayDetailContent = () => import('$components/miru/PlayDetailContent.svelte');
+</script>
+
 <script lang="ts">
 	import { tick } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
@@ -17,12 +21,12 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import PlaybackLogFilterBar, {
 		type SortField
@@ -33,6 +37,7 @@
 		HistoryFilterState,
 		HistorySearchContext
 	} from '$lib/history/HistoryFilterState.svelte';
+	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { isHistoryExportEligible } from '$lib/serverHistoryImport';
@@ -195,6 +200,13 @@
 	let selectedId = $state<string | null>(null);
 	let detailOpen = $state(false);
 	let detailStepDirection = $state<'prev' | 'next' | null>(null);
+	const playDetailContentLoader = createLazyComponent(loadPlayDetailContent);
+
+	$effect(() => {
+		if (detailOpen) {
+			void playDetailContentLoader.load();
+		}
+	});
 
 	// Track server/empty-state transitions after initial load so switching servers or toggling
 	// populated <-> empty settles gently without animating initial page mount.
@@ -1115,7 +1127,7 @@
 		{/if}
 	{/snippet}
 
-	{#if detailLoading}
+	{#if detailLoading || (!detailError && !playDetailContentLoader.Component && !playDetailContentLoader.error)}
 		<div role="status" aria-busy="true" data-testid="play-detail-skeleton" class="flex flex-col gap-4 py-1">
 			<span class="sr-only">Loading play details…</span>
 			<div class="flex items-start gap-3.5">
@@ -1158,7 +1170,15 @@
 			<span>{detailError}</span>
 			<Button variant="outline" size="sm" onclick={() => void detailQuery.refetch()}>Retry</Button>
 		</div>
-	{:else if detail}
+	{:else if playDetailContentLoader.error}
+		<LazyLoadFallback
+			variant="panel"
+			label="play details"
+			error={playDetailContentLoader.error}
+			onretry={() => void playDetailContentLoader.retry()}
+		/>
+	{:else if detail && playDetailContentLoader.Component}
+		{@const PlayDetailContent = playDetailContentLoader.Component}
 		{#key detail.id}
 			<div
 				class={cn(

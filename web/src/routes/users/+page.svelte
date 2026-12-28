@@ -1,8 +1,3 @@
-<script lang="ts" module>
-	const loadCreateAccountSheet = () => import('$components/miru/CreateAccountSheet.svelte');
-	const loadManageAccountSheet = () => import('$components/miru/ManageAccountSheet.svelte');
-</script>
-
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
@@ -39,9 +34,6 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
-	import IgnoreTrackingConfirmDialog from '$components/miru/IgnoreTrackingConfirmDialog.svelte';
-	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -55,11 +47,19 @@
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
-		queryKeys,
-		setMiruQueryData
+		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
-	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
+	import {
+		buildAccountCreatedNotice,
+		createUserManagementSheetLoaders,
+		fetchAccountsMetaSnapshot,
+		patchAccountInMetaCache,
+		upsertAccountInMetaCache,
+		type AccountsCacheSnapshot,
+		type ActionNotice,
+		type ManageTab
+	} from '$lib/userAccounts.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -86,7 +86,6 @@
 	type AccessFilter = 'all' | 'accounts' | 'media-only' | 'unlinked';
 	type TrackingFilter = 'all' | 'ignored';
 	type UserSortKey = 'plays' | 'recent' | 'duration' | 'name';
-	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
 
 	const SORT_OPTIONS: ReadonlyArray<SelectOption<UserSortKey>> = [
 		{ value: 'plays', label: 'Most plays' },
@@ -112,25 +111,6 @@
 		return 'plays';
 	}
 
-	interface ActionNotice {
-		tone: 'success' | 'warning';
-		message: string;
-		finishLinking?: {
-			account: AccountResponse;
-			mediaUserId: string | null;
-		};
-		undoAction?: {
-			label: string;
-			onclick: (triggerEl: HTMLButtonElement) => void;
-		};
-	}
-
-	interface AccountsCacheSnapshot {
-		accounts: AccountResponse[];
-		emailLinkingEnabled: boolean;
-		unmergedMediaUsers: UserSummaryDto[];
-	}
-
 	const initialUrlParams = untrack(() => {
 		const sp = page.url?.searchParams;
 		const access = parseAccessParam(sp?.get('access') ?? null);
@@ -154,6 +134,7 @@
 
 	// Direct per-user tracking ignore dialog state (for unlinked media-user cards)
 	let trackingConfirmOpen = $state(false);
+	let trackingConfirmMounted = $state(false);
 	let trackingConfirmUser = $state<UserSummaryDto | null>(null);
 	let trackingConfirmTriggerEl = $state<HTMLButtonElement | null>(null);
 	let trackingBusyUserId = $state<string | null>(null);
@@ -205,11 +186,17 @@
 		}
 	}
 
-	// Account management sheets
+	// Account management sheets (all lazily loaded)
+	const {
+		createAccountSheet,
+		createUnclaimedProfileSheet,
+		manageAccountSheet,
+		linkMediaUserSheet,
+		ignoreTrackingConfirmDialog
+	} = createUserManagementSheetLoaders();
 	let createOpen = $state(false);
 	let createMounted = $state(false);
 	let createInitialMediaUser = $state<UserSummaryDto | null>(null);
-	const createAccountSheet = createLazyComponent(loadCreateAccountSheet);
 	let createUnclaimedOpen = $state(false);
 	let createUnclaimedMounted = $state(false);
 	let createUnclaimedInitialMediaUser = $state<UserSummaryDto | null>(null);
@@ -218,7 +205,6 @@
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
 	let manageInitialTab = $state<ManageTab>('profile');
-	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let linkSheetOpen = $state(false);
 	let linkSheetMounted = $state(false);
 	let linkMediaUser = $state<UserSummaryDto | null>(null);
@@ -230,8 +216,26 @@
 	});
 
 	$effect(() => {
+		if (createUnclaimedMounted || createUnclaimedOpen) {
+			void createUnclaimedProfileSheet.load();
+		}
+	});
+
+	$effect(() => {
 		if (manageMounted || manageOpen) {
 			void manageAccountSheet.load();
+		}
+	});
+
+	$effect(() => {
+		if (linkSheetMounted || linkSheetOpen) {
+			void linkMediaUserSheet.load();
+		}
+	});
+
+	$effect(() => {
+		if (trackingConfirmMounted || trackingConfirmOpen) {
+			void ignoreTrackingConfirmDialog.load();
 		}
 	});
 
@@ -257,19 +261,7 @@
 		enabled: authStore.isAdmin,
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fallbackError: 'Failed to load account metadata',
-		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
-			const [accRes, unmergedRes] = await Promise.all([
-				api.GET('/api/v1/admin/accounts', { signal }),
-				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } }, signal })
-			]);
-			const accData = unwrap(accRes);
-			const unmergedData = unwrap(unmergedRes);
-			return {
-				accounts: Array.isArray(accData.accounts) ? accData.accounts : [],
-				emailLinkingEnabled: accData.emailLinkingEnabled ?? false,
-				unmergedMediaUsers: Array.isArray(unmergedData.users) ? unmergedData.users : []
-			};
-		}
+		fetcher: fetchAccountsMetaSnapshot
 	}));
 
 	const users = $derived(usersQuery.data ?? []);
@@ -289,7 +281,6 @@
 		return seg === 'all' ? null : seg;
 	});
 
-	const accountsEnabled = true;
 	const realAccountsCount = $derived(accounts.filter((a) => !isUnclaimedAccount(a)).length);
 	const hasUnlinkedMediaUsers = $derived.by(() => {
 		if (!accountsMetaReady) return false;
@@ -682,40 +673,14 @@
 		linkedLabel?: string,
 		linkError?: string
 	) {
-		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) => {
-			if (!prev) return null;
-			const exists = prev.accounts.some((a) => a.id === created.id);
-			return {
-				...prev,
-				accounts: exists
-					? prev.accounts.map((a) => (a.id === created.id ? created : a))
-					: [...prev.accounts, created]
-			};
-		});
-		const pendingMediaUser = createInitialMediaUser;
-		if (linkError) {
-			const targetName = pendingMediaUser
-				? pendingMediaUser.displayName || pendingMediaUser.username
-				: 'the media-server user';
-			const pendingMediaUserId = pendingMediaUser
-				? (pendingMediaUser.linkedProfiles?.[0]?.userId ?? pendingMediaUser.id)
-				: null;
-			actionNotice = {
-				tone: 'warning',
-				message: `Created account '${created.username}', but linking to ${targetName} failed: ${linkError}`,
-				finishLinking: {
-					account: created,
-					mediaUserId: pendingMediaUserId
-				}
-			};
-		} else {
-			actionNotice = {
-				tone: 'success',
-				message: linkedLabel
-					? `Created account '${created.username}' and linked it to ${linkedLabel}.`
-					: `Created account '${created.username}'.`
-			};
-		}
+		upsertAccountInMetaCache(created);
+		actionNotice = buildAccountCreatedNotice(
+			created,
+			createInitialMediaUser,
+			'the media-server user',
+			linkedLabel,
+			linkError
+		);
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
@@ -728,14 +693,7 @@
 	}
 
 	async function handleAccountUpdated(updated: AccountResponse, notice: string) {
-		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) =>
-			prev
-				? {
-						...prev,
-						accounts: prev.accounts.map((a) => (a.id === updated.id ? updated : a))
-					}
-				: null
-		);
+		patchAccountInMetaCache(updated);
 		if (manageAccount?.id === updated.id) {
 			manageAccount = updated;
 		}
@@ -819,6 +777,7 @@
 		if (nextIgnored) {
 			trackingConfirmUser = user;
 			trackingConfirmTriggerEl = triggerEl;
+			trackingConfirmMounted = true;
 			trackingConfirmOpen = true;
 			return;
 		}
@@ -855,9 +814,7 @@
 			<PageHeader
 				title="Users"
 				subtitle={hasLoaded
-					? accountsEnabled
-						? `${formatCount(totalPeopleCount, 'person', 'people')} · ${formatCount(realAccountsCount, 'Miru account', 'Miru accounts')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
-						: `${formatCount(users.length, 'media user', 'media users')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
+					? `${formatCount(totalPeopleCount, 'person', 'people')} · ${formatCount(realAccountsCount, 'Miru account', 'Miru accounts')} · ${streamingCount} streaming now · ${formatCount(totalPlays, 'lifetime play', 'lifetime plays')}`
 					: 'People, Miru accounts, roles, and lifetime watch totals'}
 				actionsClass="w-full md:ml-auto md:w-auto md:justify-end"
 			>
@@ -1061,7 +1018,7 @@
 					open={mobileFiltersOpen}
 					onOpenChange={(next) => (mobileFiltersOpen = next)}
 					title="Filter & Sort Users"
-					description={accountsEnabled && (accounts.length > 0 || users.length > 0)
+					description={accounts.length > 0 || users.length > 0
 						? 'Narrow by account status and choose sort order'
 						: 'Choose sort order for users'}
 				>
@@ -1083,7 +1040,7 @@
 								class="h-11 w-full text-xs"
 							/>
 						</div>
-						{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
+						{#if accounts.length > 0 || users.length > 0}
 							<div class="flex flex-col gap-1.5">
 								<span class="font-heading text-xs font-semibold text-fg-secondary">Account status</span>
 								<SegmentedControl
@@ -1188,7 +1145,7 @@
 						class="h-11 w-full shrink-0 text-xs sm:h-9 sm:w-auto sm:min-w-40"
 					/>
 
-					{#if accountsEnabled && (accounts.length > 0 || users.length > 0)}
+					{#if accounts.length > 0 || users.length > 0}
 						<div class="ml-auto flex flex-wrap items-center justify-end gap-2">
 							{#if ignoredPeopleCount > 0 || trackingFilter === 'ignored'}
 								<button
@@ -1438,9 +1395,9 @@
 													</div>
 												</div>
 
-												{#if (accountsEnabled && account && !unclaimed && account.disabled) || streamBadge}
+												{#if (account && !unclaimed && account.disabled) || streamBadge}
 													<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-														{#if accountsEnabled && account && !unclaimed && account.disabled}
+														{#if account && !unclaimed && account.disabled}
 															<StatusBadge tone="danger">Disabled</StatusBadge>
 														{/if}
 														{#if streamBadge}
@@ -1456,11 +1413,11 @@
 												{/if}
 											</div>
 
-											{#if unclaimed || (accountsEnabled && account && !account.disabled) || trackingSummary.anyIgnored || showServerBadges}
+											{#if unclaimed || (account && !account.disabled) || trackingSummary.anyIgnored || showServerBadges}
 												<div class="flex flex-wrap items-center gap-1.5">
 													{#if unclaimed}
 														<Tag tone="neutral">Unclaimed</Tag>
-													{:else if accountsEnabled && account && !account.disabled}
+													{:else if account && !account.disabled}
 														{#if account.role === 'ADMIN'}
 															<Tag tone="primary">Admin</Tag>
 														{:else}
@@ -1537,7 +1494,7 @@
 												</div>
 
 												<div class="relative z-10 flex flex-wrap items-center justify-end gap-2 @sm:shrink-0">
-													{#if accountsMetaReady && account && (accountsEnabled || unclaimed)}
+													{#if accountsMetaReady && account}
 														<Button
 															type="button"
 															variant="outline"
@@ -1702,13 +1659,27 @@
 	{/if}
 
 	{#if createUnclaimedMounted || createUnclaimedOpen}
-		<CreateUnclaimedProfileSheet
-			bind:open={createUnclaimedOpen}
-			{accounts}
-			mediaUsers={unmergedMediaUsers}
-			initialLinkedMediaUser={createUnclaimedInitialMediaUser}
-			oncreated={handleUnclaimedCreated}
-		/>
+		{#if createUnclaimedProfileSheet.Component}
+			{@const CreateUnclaimedProfileSheet = createUnclaimedProfileSheet.Component}
+			<CreateUnclaimedProfileSheet
+				bind:open={createUnclaimedOpen}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
+				initialLinkedMediaUser={createUnclaimedInitialMediaUser}
+				oncreated={handleUnclaimedCreated}
+			/>
+		{:else if createUnclaimedOpen && createUnclaimedProfileSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="viewer profile sheet"
+				error={createUnclaimedProfileSheet.error}
+				onretry={() => void createUnclaimedProfileSheet.retry()}
+				ondismiss={() => {
+					createUnclaimedOpen = false;
+					createUnclaimedProfileSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
 	{#if manageMounted || manageOpen}
@@ -1741,37 +1712,67 @@
 	{/if}
 
 	{#if linkSheetMounted || linkSheetOpen}
-		<LinkMediaUserSheet
-			bind:open={linkSheetOpen}
-			mediaUser={linkMediaUser}
-			{accounts}
-			mediaUsers={unmergedMediaUsers}
-			onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
-			oncreateaccount={(mu) => openCreateAccount(mu)}
-			oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}
-		/>
+		{#if linkMediaUserSheet.Component}
+			{@const LinkMediaUserSheet = linkMediaUserSheet.Component}
+			<LinkMediaUserSheet
+				bind:open={linkSheetOpen}
+				mediaUser={linkMediaUser}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
+				onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
+				oncreateaccount={(mu) => openCreateAccount(mu)}
+				oncreateunclaimed={(mu) => openCreateUnclaimedProfile(mu)}
+			/>
+		{:else if linkSheetOpen && linkMediaUserSheet.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="profile linker"
+				error={linkMediaUserSheet.error}
+				onretry={() => void linkMediaUserSheet.retry()}
+				ondismiss={() => {
+					linkSheetOpen = false;
+					linkMediaUserSheet.reset();
+				}}
+			/>
+		{/if}
 	{/if}
 
-	<IgnoreTrackingConfirmDialog
-		bind:open={trackingConfirmOpen}
-		onOpenChange={(next) => {
-			trackingConfirmOpen = next;
-		}}
-		id={`users-ignore-${trackingConfirmUser?.id ?? 'none'}`}
-		targetName={trackingConfirmUser
-			? trackingConfirmUser.displayName || trackingConfirmUser.username
-			: ''}
-		serverId={trackingConfirmUser
-			? (getLinkedProfiles(trackingConfirmUser)[0]?.serverId ?? trackingConfirmUser.serverId ?? null)
-			: null}
-		serverType={trackingConfirmUser
-			? (getLinkedProfiles(trackingConfirmUser)[0]?.serverType ?? trackingConfirmUser.serverType ?? null)
-			: null}
-		serverName={trackingConfirmUser
-			? (getLinkedProfiles(trackingConfirmUser)[0]?.serverName ?? trackingConfirmUser.serverName ?? null)
-			: null}
-		activeStreamCount={trackingConfirmActiveStreams}
-		onconfirm={handleConfirmIgnoreUnlinked}
-		returnFocusTo={trackingConfirmTriggerEl}
-	/>
+	{#if trackingConfirmMounted || trackingConfirmOpen}
+		{#if ignoreTrackingConfirmDialog.Component}
+			{@const IgnoreTrackingConfirmDialog = ignoreTrackingConfirmDialog.Component}
+			<IgnoreTrackingConfirmDialog
+				bind:open={trackingConfirmOpen}
+				onOpenChange={(next) => {
+					trackingConfirmOpen = next;
+				}}
+				id={`users-ignore-${trackingConfirmUser?.id ?? 'none'}`}
+				targetName={trackingConfirmUser
+					? trackingConfirmUser.displayName || trackingConfirmUser.username
+					: ''}
+				serverId={trackingConfirmUser
+					? (getLinkedProfiles(trackingConfirmUser)[0]?.serverId ?? trackingConfirmUser.serverId ?? null)
+					: null}
+				serverType={trackingConfirmUser
+					? (getLinkedProfiles(trackingConfirmUser)[0]?.serverType ?? trackingConfirmUser.serverType ?? null)
+					: null}
+				serverName={trackingConfirmUser
+					? (getLinkedProfiles(trackingConfirmUser)[0]?.serverName ?? trackingConfirmUser.serverName ?? null)
+					: null}
+				activeStreamCount={trackingConfirmActiveStreams}
+				onconfirm={handleConfirmIgnoreUnlinked}
+				returnFocusTo={trackingConfirmTriggerEl}
+			/>
+		{:else if trackingConfirmOpen && ignoreTrackingConfirmDialog.error}
+			<LazyLoadFallback
+				variant="floating"
+				label="tracking confirmation"
+				error={ignoreTrackingConfirmDialog.error}
+				onretry={() => void ignoreTrackingConfirmDialog.retry()}
+				ondismiss={() => {
+					trackingConfirmOpen = false;
+					ignoreTrackingConfirmDialog.reset();
+				}}
+			/>
+		{/if}
+	{/if}
 {/if}

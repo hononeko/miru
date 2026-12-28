@@ -1864,7 +1864,9 @@ describe('History Activity Overview & Playback Log layout', () => {
 		// Clicking row opens Play Details drawer with music-appropriate copy
 		await fireEvent.click(desktopRow.querySelector('td')!);
 		const dialog = await screen.findByRole('dialog');
-		expect(dialog.textContent).toContain('Played · 100%');
+		await waitFor(() => {
+			expect(dialog.textContent).toContain('Played · 100%');
+		});
 		expect(dialog.textContent).toContain('Played / Paused');
 		expect(dialog.textContent).toContain('FLAC → OPUS · Transcode');
 		expect(dialog.textContent).not.toContain('Watched ·');

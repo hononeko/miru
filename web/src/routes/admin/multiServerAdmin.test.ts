@@ -1,11 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AdminServerStatusDto, MediaServerProviderDescriptorDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
+
+beforeAll(async () => {
+	await import('$components/miru/admin/AdminServersPanel.svelte');
+});
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),

@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
 import type {
 	AccountResponse,
@@ -16,6 +16,15 @@ import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
+
+beforeAll(async () => {
+	await Promise.all([
+		import('$components/miru/admin/AdminServersPanel.svelte'),
+		import('$components/miru/admin/AdminApiKeysPanel.svelte'),
+		import('$components/miru/admin/AdminGuardrailsPanel.svelte'),
+		import('$components/miru/admin/AdminImportRouterPanel.svelte')
+	]);
+});
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
@@ -316,11 +325,10 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(screen.getByText('4K Video Transcode')).toBeTruthy();
 			expect(screen.getByText('Paused Stream Timeout')).toBeTruthy();
 			expect(screen.getByText('Per-User Concurrent Stream Cap')).toBeTruthy();
+			// Audit log formats stream decisions cleanly without raw snake_case enum values
+			expect(screen.getByText('4K · Transcode')).toBeTruthy();
+			expect(screen.getByText('1080P · Direct Play')).toBeTruthy();
 		});
-
-		// Audit log formats stream decisions cleanly without raw snake_case enum values
-		expect(screen.getByText('4K · Transcode')).toBeTruthy();
-		expect(screen.getByText('1080P · Direct Play')).toBeTruthy();
 		expect(document.body.textContent).not.toMatch(/\b(direct_play|direct_stream|hw_transcode|sw_transcode)\b/);
 		expect(screen.queryByText(/RBAC/)).toBeNull();
 		expect(screen.queryByText(/\/readyz/)).toBeNull();

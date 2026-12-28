@@ -1,15 +1,10 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
-	import ArrowUp from '@lucide/svelte/icons/arrow-up';
-	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Download from '@lucide/svelte/icons/download';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
-	import Link2 from '@lucide/svelte/icons/link-2';
-	import PauseCircle from '@lucide/svelte/icons/pause-circle';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import Table2 from '@lucide/svelte/icons/table-2';
 	import User from '@lucide/svelte/icons/user';
@@ -22,6 +17,9 @@
 		ZombieRequestSort,
 		ZombieRequestsResponse
 	} from '$api/types';
+	import SeerrLoadMoreFooter from '$components/miru/seerr/SeerrLoadMoreFooter.svelte';
+	import SeerrSortableHeader from '$components/miru/seerr/SeerrSortableHeader.svelte';
+	import SeerrStateGuard from '$components/miru/seerr/SeerrStateGuard.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
@@ -33,6 +31,7 @@
 	import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createMiruPaginatedQuery } from '$lib/query/createMiruPaginatedQuery.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { requesterProfileHref, splitFormattedUnit } from '$lib/requestFunnel';
 	import {
 		buildZombieRequestsCsv,
 		zombieRequestsCsvFilename
@@ -189,12 +188,6 @@
 		return Math.max(0, Math.floor(daysSinceAvailable));
 	}
 
-	function splitFormattedUnit(formatted: string): { value: string; unit: string } {
-		const idx = formatted.indexOf(' ');
-		if (idx === -1) return { value: formatted, unit: '' };
-		return { value: formatted.slice(0, idx), unit: formatted.slice(idx + 1) };
-	}
-
 	function formatRequestDate(atMs: number | null | undefined): {
 		iso: string;
 		label: string;
@@ -269,14 +262,6 @@
 
 	function openMediaDetails(item: ZombieRequestItemResponse) {
 		void mediaDetailsModal.open(item.ratingKey, { serverId: item.serverId });
-	}
-
-	function requesterProfileHref(
-		item: Pick<ZombieRequestItemResponse, 'miruAccountId' | 'miruUserId' | 'requesterMatched'>
-	): string | null {
-		if (!item.requesterMatched) return null;
-		const target = item.miruAccountId ?? item.miruUserId;
-		return target ? `/users/${encodeURIComponent(target)}` : null;
 	}
 
 	function resolveSourceDisplay(item: ZombieRequestItemResponse): {
@@ -440,47 +425,24 @@
 				</div>
 			</div>
 		</div>
-	{:else if report && !report.seerrConfigured}
-		<EmptyState
-			icon={Link2}
-			title="Connect Seerr to detect zombie requests"
-			description="Add your Seerr URL and API key in Admin to cross-reference media requests against playback history and spot unwatched downloads."
-			action={{ label: 'Configure Seerr', href: '/admin#integrations' }}
-		/>
-	{:else if report && !report.seerrEnabled && report.cachedRequestCount === 0}
-		<EmptyState
-			icon={PauseCircle}
-			title="Seerr request sync is paused"
-			description="Enable the Seerr integration in Admin so Miru can sync media requests and flag unwatched titles."
-			action={{ label: 'Open Integrations', href: '/admin#integrations' }}
-		/>
-	{:else if report && report.cachedRequestCount === 0}
-		<EmptyState
-			icon={CalendarClock}
-			title="No Seerr requests synced yet"
-			description="Run the Seerr request sync in Admin, or wait for the next scheduled run."
-			action={{ label: 'Open Scheduled Tasks', href: '/admin#tasks' }}
+	{:else if report && (!report.seerrConfigured || report.cachedRequestCount === 0)}
+		<SeerrStateGuard
+			seerrConfigured={report.seerrConfigured}
+			seerrEnabled={report.seerrEnabled}
+			cachedRequestCount={report.cachedRequestCount}
+			unconfiguredTitle="Connect Seerr to detect zombie requests"
+			unconfiguredDescription="Add your Seerr URL and API key in Admin to cross-reference media requests against playback history and spot unwatched downloads."
+			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and flag unwatched titles."
 		/>
 	{:else if report}
-		{#if !report.seerrEnabled}
-			<div
-				role="status"
-				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft/50 px-4 py-2.5 text-xs"
-			>
-				<div class="flex min-w-0 items-center gap-2 text-fg-secondary">
-					<PauseCircle class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<span>
-						Seerr request sync is paused. Showing results from <span class="font-mono tabular-nums">{report.cachedRequestCount.toLocaleString()}</span> {report.cachedRequestCount === 1 ? 'cached request' : 'cached requests'}.
-					</span>
-				</div>
-				<a
-					href="/admin#integrations"
-					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					Manage in Admin
-				</a>
-			</div>
-		{/if}
+		<SeerrStateGuard
+			seerrConfigured={report.seerrConfigured}
+			seerrEnabled={report.seerrEnabled}
+			cachedRequestCount={report.cachedRequestCount}
+			unconfiguredTitle="Connect Seerr to detect zombie requests"
+			unconfiguredDescription="Add your Seerr URL and API key in Admin to cross-reference media requests against playback history and spot unwatched downloads."
+			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and flag unwatched titles."
+		/>
 
 		<!-- Unified Summary + Requester Breakdown Card (mirrors Libraries Overview & Storage ROI rhythm) -->
 		<section
@@ -752,64 +714,30 @@
 										<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
 											<th scope="col" class="px-4 py-2.5">Title</th>
 											<th scope="col" class="hidden px-4 py-2.5 md:table-cell">Requester</th>
-											<th
-												scope="col"
-												aria-sort={sort === 'age_desc'
+											<SeerrSortableHeader
+												label="Available"
+												align="left"
+												direction={sort === 'age_desc'
 													? 'descending'
 													: sort === 'age_asc'
 														? 'ascending'
 														: 'none'}
-												class="hidden p-0 lg:table-cell"
-											>
-												<button
-													type="button"
-													onclick={() => toggleSort('age')}
-													class={cn(
-														'group inline-flex w-full cursor-pointer items-center gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-														sort.startsWith('age_') && 'text-fg-primary'
-													)}
-												>
-													Available
-													{#if !sort.startsWith('age_')}
-														<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-													{:else if sort === 'age_desc'}
-														<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-													{:else}
-														<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-													{/if}
-												</button>
-											</th>
+												class="hidden lg:table-cell"
+												onclick={() => toggleSort('age')}
+											/>
 											<th scope="col" class="hidden px-4 py-2.5 md:table-cell">Watch Status</th>
 											{#if showServerColumn}
 												<th scope="col" class="hidden px-4 py-2.5 xl:table-cell">Server</th>
 											{/if}
-											<th
-												scope="col"
-												aria-sort={sort === 'size_desc'
+											<SeerrSortableHeader
+												label="Size"
+												direction={sort === 'size_desc'
 													? 'descending'
 													: sort === 'size_asc'
 														? 'ascending'
 														: 'none'}
-												class="p-0 text-right"
-											>
-												<button
-													type="button"
-													onclick={() => toggleSort('size')}
-													class={cn(
-														'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-														sort.startsWith('size_') && 'text-fg-primary'
-													)}
-												>
-													Size
-													{#if !sort.startsWith('size_')}
-														<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-													{:else if sort === 'size_desc'}
-														<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-													{:else}
-														<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-													{/if}
-												</button>
-											</th>
+												onclick={() => toggleSort('size')}
+											/>
 										</tr>
 									</thead>
 									<tbody class="divide-y divide-border text-xs">
@@ -1040,37 +968,15 @@
 						</div>
 					{/if}
 
-					{#if loadMoreError}
-						<div
-							role="alert"
-							class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger-soft px-4 py-2.5 text-xs text-danger"
-						>
-							<span>{loadMoreError}</span>
-							<button
-								type="button"
-								onclick={() => void loadMore()}
-								class="shrink-0 cursor-pointer rounded-sm font-heading text-xs font-semibold text-danger hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								Try again
-							</button>
-						</div>
-					{/if}
-
-					{#if displayedItems.length < totalZombieCount}
-						<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-							<span class="text-xs text-fg-muted">
-								Showing <span class="font-mono tabular-nums">{displayedItems.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{totalZombieCount.toLocaleString()}</span> {totalZombieCount === 1 ? 'request' : 'requests'}
-							</span>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={loadingMore}
-								onclick={() => void loadMore()}
-							>
-								{loadingMore ? 'Loading more…' : 'Load more'}
-							</Button>
-						</div>
-					{/if}
+					<SeerrLoadMoreFooter
+						shownCount={displayedItems.length}
+						totalCount={totalZombieCount}
+						singular="request"
+						plural="requests"
+						{loadingMore}
+						{loadMoreError}
+						onloadmore={loadMore}
+					/>
 				</div>
 					{/if}
 				</ModeCrossfade>

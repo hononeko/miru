@@ -136,3 +136,21 @@ export function buildFunnelSteps(
 		}
 	];
 }
+
+/** Splits a space-delimited formatted numeric string (e.g. `"1.2 TB"`) into value + unit parts. */
+export function splitFormattedUnit(formatted: string): { value: string; unit: string } {
+	const idx = formatted.indexOf(' ');
+	if (idx === -1) return { value: formatted, unit: '' };
+	return { value: formatted.slice(0, idx), unit: formatted.slice(idx + 1) };
+}
+
+/** Resolves a linked Seerr requester's Miru profile route, or `null` when unmatched. */
+export function requesterProfileHref(item: {
+	miruAccountId?: string | null;
+	miruUserId?: string | null;
+	requesterMatched: boolean;
+}): string | null {
+	if (!item.requesterMatched) return null;
+	const target = item.miruAccountId ?? item.miruUserId;
+	return target ? `/users/${encodeURIComponent(target)}` : null;
+}

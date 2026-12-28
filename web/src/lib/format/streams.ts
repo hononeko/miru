@@ -507,6 +507,9 @@ export function filterStreamsByCapabilities<T extends { media?: { mediaType?: st
 	streams: ReadonlyArray<T>,
 	options: { musicEnabled: boolean; liveTvEnabled: boolean }
 ): T[] {
+	if (options.liveTvEnabled && options.musicEnabled) {
+		return streams as T[];
+	}
 	return streams.filter(
 		(s) =>
 			(options.liveTvEnabled || !isLiveTvMedia(s.media?.mediaType)) &&

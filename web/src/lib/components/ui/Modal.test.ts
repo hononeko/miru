@@ -261,6 +261,29 @@ describe('Sheet upgraded slots, dirty-guard, and centered desktop layout', () =>
 		lgView.unmount();
 	});
 
+	it('renders custom content directly without sheet header chrome when bare is true', () => {
+		const children = createRawSnippet(() => ({
+			render: () => '<div><h2 id="bare-title">Custom Hero</h2><p>Custom body</p></div>'
+		}));
+
+		const view = render(Sheet, {
+			open: true,
+			bare: true,
+			ariaLabelledby: 'bare-title',
+			onOpenChange: vi.fn(),
+			contentClass: 'custom-bare-dialog',
+			children
+		});
+
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.className).toContain('custom-bare-dialog');
+		expect(dialog.getAttribute('aria-labelledby')).toBe('bare-title');
+		expect(dialog.querySelector('[data-sheet-body]')).toBeNull();
+		expect(screen.getByText('Custom Hero')).toBeTruthy();
+		expect(screen.getByText('Custom body')).toBeTruthy();
+		view.unmount();
+	});
+
 	it('submits the wrapped form on Cmd+Enter and Ctrl+Enter unless busy', async () => {
 		const onsubmit = vi.fn((e: SubmitEvent) => e.preventDefault());
 		const children = createRawSnippet(() => ({

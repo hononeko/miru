@@ -1,9 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Check from '@lucide/svelte/icons/check';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import Copy from '@lucide/svelte/icons/copy';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import Globe from '@lucide/svelte/icons/globe';
 	import Info from '@lucide/svelte/icons/info';
@@ -21,13 +18,17 @@
 		TautulliImportProgress,
 		TautulliImportResponse
 	} from '$api/types';
+	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
+	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
+	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
-	import { copyToClipboard } from '$lib/clipboard';
+	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
@@ -56,10 +57,10 @@
 
 	type TautulliImportMode = 'sqlite' | 'api';
 
+	const jobController = new AsyncImportController();
 	let importMode = $state<TautulliImportMode>('sqlite');
 	let tautulliBaseUrl = $state('');
 	let tautulliApiKey = $state('');
-	let activeApiJobId = $state<string | null>(null);
 
 	let selectedImportFile = $state<File | null>(null);
 	let dropZoneActive = $state(false);
@@ -69,10 +70,6 @@
 	let optionsOpen = $state(false);
 	let sparseNativePlayCount = $state<number>(0);
 	let sparseCountRefreshNonce = $state(0);
-	let importSubmitting = $state(false);
-	let activeRunDryRun = $state<boolean | null>(null);
-	let importError = $state<string | null>(null);
-	let cancelledNotice = $state<string | null>(null);
 	let importReport = $state.raw<TautulliImportResponse | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
@@ -82,11 +79,11 @@
 	let stagedUploadFile = $state<File | null>(null);
 	let uploadProgress = $state<TautulliUploadProgress | null>(null);
 	let importJobProgress = $state<TautulliImportProgress | null>(null);
-	let importAbortController: AbortController | null = null;
-	let slimCmdCopied = $state(false);
-	let cliCmdCopied = $state(false);
-	let slimCopyTimer: ReturnType<typeof setTimeout> | null = null;
-	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const importSubmitting = $derived(jobController.submitting);
+	const activeRunDryRun = $derived(jobController.activeRunDryRun);
+	const importError = $derived(jobController.error);
+	const cancelledNotice = $derived(jobController.cancelledNotice);
 
 	const importModeOptions = $derived<SegmentOption<TautulliImportMode>[]>([
 		{ value: 'sqlite', label: 'SQLite File', disabled: importSubmitting },
@@ -221,13 +218,13 @@
 			importReport = null;
 			reportOptionsSignature = null;
 		}
-		cancelledNotice = null;
+		jobController.cancelledNotice = null;
 		selectedImportFile = nextFile;
 		uploadProgress = null;
 		importJobProgress = null;
 		const validationError = selectedImportFile ? validateTautulliImportFile(selectedImportFile) : null;
 		importFileInvalid = validationError !== null;
-		importError = validationError;
+		jobController.error = validationError;
 	}
 
 	function handleImportFileChange(e: Event) {
@@ -264,24 +261,24 @@
 			void clearStagedUpload();
 		}
 		importMode = nextMode;
-		importError = null;
-		cancelledNotice = null;
+		jobController.error = null;
+		jobController.cancelledNotice = null;
 		importReport = null;
 		reportOptionsSignature = null;
 		warningsOpen = false;
 	}
 
 	async function cancelTautulliImport() {
-		const apiJobId = activeApiJobId;
-		const wasDryRun = activeRunDryRun === true;
+		const apiJobId = jobController.activeJobId;
+		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
 		const modeAtCancel = importMode;
 		if (modeAtCancel === 'api') {
 			if (apiJobId) {
 				await cancelTautulliImportJob(apiJobId);
 			}
-			importAbortController?.abort();
-			cancelledNotice = wasDryRun
+			jobController.abort();
+			jobController.cancelledNotice = wasDryRun
 				? 'Dry-run preview cancelled.'
 				: importedSoFar > 0
 					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
@@ -293,8 +290,8 @@
 			return;
 		}
 		await clearStagedUpload();
-		importAbortController?.abort();
-		cancelledNotice = wasDryRun
+		jobController.abort();
+		jobController.cancelledNotice = wasDryRun
 			? 'Dry-run preview cancelled.'
 			: importedSoFar > 0
 				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
@@ -312,13 +309,7 @@
 		const targetServerId = plexImportServers.length > 1 ? selectedImportServerId || null : null;
 		const optionsSig = currentOptionsSignature;
 
-		const controller = new AbortController();
-		importAbortController = controller;
-		importSubmitting = true;
-		activeRunDryRun = dryRun;
-		activeApiJobId = null;
-		importError = null;
-		cancelledNotice = null;
+		const controller = jobController.beginRun(dryRun);
 		warningsOpen = false;
 		uploadProgress = null;
 		importJobProgress = {
@@ -346,7 +337,7 @@
 				void cancelTautulliImportJob(job.jobId);
 				return;
 			}
-			activeApiJobId = job.jobId;
+			jobController.activeJobId = job.jobId;
 			stage = 'poll';
 			importJobProgress = job.progress;
 
@@ -365,20 +356,17 @@
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
-				importError = null;
+				jobController.error = null;
 			} else if (err instanceof MiruApiError) {
-				importError = err.detail;
+				jobController.error = err.detail;
 			} else {
-				importError =
+				jobController.error =
 					stage === 'poll'
 						? 'Lost connection while monitoring the Tautulli import. The import may still be finishing on the server.'
 						: 'Could not start the live Tautulli import. Verify the URL and network connectivity.';
 			}
 		} finally {
-			importAbortController = null;
-			activeApiJobId = null;
-			importSubmitting = false;
-			activeRunDryRun = null;
+			jobController.finishRun(controller);
 			uploadProgress = null;
 			importJobProgress = null;
 		}
@@ -448,16 +436,11 @@
 		const validationError = validateTautulliImportFile(selectedImportFile);
 		if (validationError) {
 			importFileInvalid = true;
-			importError = validationError;
+			jobController.error = validationError;
 			return;
 		}
 		const optionsSig = currentOptionsSignature;
-		const controller = new AbortController();
-		importAbortController = controller;
-		importSubmitting = true;
-		activeRunDryRun = dryRun;
-		importError = null;
-		cancelledNotice = null;
+		const controller = jobController.beginRun(dryRun);
 		warningsOpen = false;
 		uploadProgress = null;
 		importJobProgress = null;
@@ -484,25 +467,23 @@
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
-				importError = null;
+				jobController.error = null;
 			} else if (err instanceof MiruApiError) {
 				if (err.status === 404 || err.status === 413 || (stage === 'upload' && err.status === 400)) {
 					clearStagedUpload();
 				}
-				importError =
+				jobController.error =
 					err.status === 413 && err.title !== 'Payload Too Large'
 						? tautulliImportTooLargeMessage(selectedImportFile?.size)
 						: err.detail;
 			} else {
-				importError =
+				jobController.error =
 					stage === 'poll'
 						? 'Lost connection while monitoring the Tautulli import. The import may still be finishing on the server.'
 						: 'Upload failed before Miru responded. The file may exceed the upload limit, or the connection was interrupted.';
 			}
 		} finally {
-			importAbortController = null;
-			importSubmitting = false;
-			activeRunDryRun = null;
+			jobController.finishRun(controller);
 			uploadProgress = null;
 			importJobProgress = null;
 		}
@@ -563,39 +544,8 @@
 		}
 	}
 
-	async function copySlimDbCommand() {
-		if (await copyToClipboard(TAUTULLI_SLIM_DB_COMMAND)) {
-			slimCmdCopied = true;
-			if (slimCopyTimer) clearTimeout(slimCopyTimer);
-			slimCopyTimer = setTimeout(() => {
-				slimCmdCopied = false;
-				slimCopyTimer = null;
-			}, 2000);
-		}
-	}
-
-	async function copyCliImportCommand() {
-		if (await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND)) {
-			cliCmdCopied = true;
-			if (cliCopyTimer) clearTimeout(cliCopyTimer);
-			cliCopyTimer = setTimeout(() => {
-				cliCmdCopied = false;
-				cliCopyTimer = null;
-			}, 2000);
-		}
-	}
-
 	onDestroy(() => {
 		tautulliApiKey = '';
-		importAbortController?.abort();
-		if (slimCopyTimer) {
-			clearTimeout(slimCopyTimer);
-			slimCopyTimer = null;
-		}
-		if (cliCopyTimer) {
-			clearTimeout(cliCopyTimer);
-			cliCopyTimer = null;
-		}
 		if (!importSubmitting) {
 			void clearStagedUpload();
 		}
@@ -777,31 +727,12 @@
 		{/if}
 
 		<!-- Collapsible Import options (standardized below inputs) -->
-		<div class="px-4 py-3">
-			<button
-				type="button"
-				aria-expanded={optionsOpen}
-				aria-controls="tautulli-import-options"
-				onclick={() => (optionsOpen = !optionsOpen)}
-				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-			>
-				<span>Import options{activeOptionsSummary}</span>
-				<ChevronDown
-					aria-hidden="true"
-					class={optionsOpen
-						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-				/>
-			</button>
-			<div
-				id="tautulli-import-options"
-				class="miru-collapse"
-				data-open={optionsOpen ? 'true' : 'false'}
-				aria-hidden={!optionsOpen}
-				inert={!optionsOpen}
-			>
-				<div class="miru-collapse-inner">
-					<div class="flex flex-col gap-3 pt-3">
+		<ImportCollapsibleSection
+			id="tautulli-import-options"
+			label={`Import options${activeOptionsSummary}`}
+			bind:open={optionsOpen}
+		>
+			<div class="flex flex-col gap-3 pt-3">
 						<div class="flex items-start justify-between gap-3">
 							<div class="min-w-0">
 								<label for="tautulli-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
@@ -827,16 +758,14 @@
 									Skip plays that overlap live Miru tracking or linked cross-server watch history.
 								</p>
 							</div>
-							<Switch
-								id="tautulli-dedup-existing"
-								bind:checked={deduplicateExistingPlays}
-								disabled={importSubmitting}
-							/>
-						</div>
-					</div>
+					<Switch
+						id="tautulli-dedup-existing"
+						bind:checked={deduplicateExistingPlays}
+						disabled={importSubmitting}
+					/>
 				</div>
 			</div>
-		</div>
+		</ImportCollapsibleSection>
 
 		<!-- Standardized Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -881,39 +810,26 @@
 	</div>
 
 	{#if importSubmitting && (uploadProgress || importJobProgress)}
-		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
-			<div class="flex items-center justify-between gap-2 text-xs">
-				<span class="font-medium text-fg-primary">
-					{#if uploadProgress}
-						{formatUploadStatusText(uploadProgress)}
-					{:else if importJobProgress}
-						{formatImportJobStatusText(importJobProgress)}
-					{/if}
-				</span>
+		<ImportProgressBar
+			ariaLabel="Tautulli import progress"
+			value={activeProgressPercent}
+			ratio={activeProgressPercent !== null ? activeProgressPercent / 100 : null}
+		>
+			{#snippet status()}
+				{#if uploadProgress}
+					{formatUploadStatusText(uploadProgress)}
+				{:else if importJobProgress}
+					{formatImportJobStatusText(importJobProgress)}
+				{/if}
+			{/snippet}
+			{#snippet aside()}
 				{#if activeProgressPercent !== null}
 					<span class="font-mono text-xs text-fg-muted tabular-nums">
 						{activeProgressPercent}%
 					</span>
 				{/if}
-			</div>
-			<div
-				role="progressbar"
-				aria-label="Tautulli import progress"
-				aria-valuemin={0}
-				aria-valuemax={100}
-				aria-valuenow={activeProgressPercent ?? undefined}
-				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-			>
-				{#if activeProgressPercent !== null}
-					<div
-						class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-						style:transform={`scaleX(${Math.min(1, Math.max(0, activeProgressPercent / 100)).toFixed(4)})`}
-					></div>
-				{:else}
-					<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
-				{/if}
-			</div>
-		</div>
+			{/snippet}
+		</ImportProgressBar>
 	{/if}
 
 	{#if cancelledNotice}
@@ -1024,107 +940,31 @@
 				</div>
 			</div>
 
-			{#if importReport.warnings.length > 0}
-				<div class="border-t border-border pt-2.5">
-					<button
-						type="button"
-						aria-expanded={warningsOpen}
-						aria-controls="import-warnings-list"
-						onclick={() => (warningsOpen = !warningsOpen)}
-						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
-					>
-						<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
-						<ChevronDown
-							aria-hidden="true"
-							class={warningsOpen
-								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-						/>
-					</button>
-					<div
-						id="import-warnings-list"
-						class="miru-collapse"
-						data-open={warningsOpen ? 'true' : 'false'}
-						aria-hidden={!warningsOpen}
-						inert={!warningsOpen}
-					>
-						<div class="miru-collapse-inner">
-							{#if warningsOpen}
-								<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
-									{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-										<li class="text-pretty">• {warning}</li>
-									{/each}
-								</ul>
-							{/if}
-						</div>
-					</div>
-				</div>
-			{/if}
+			<ImportWarningsSection
+				id="import-warnings-list"
+				warnings={importReport.warnings}
+				bind:open={warningsOpen}
+			/>
 		</div>
 	{/if}
 
-	<div class="border-t border-border px-4 py-3">
-		<button
-			type="button"
-			aria-expanded={largeDbTipsOpen}
-			aria-controls="import-large-db-tips"
-			onclick={() => (largeDbTipsOpen = !largeDbTipsOpen)}
-			class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-		>
-			<span>Large database &amp; CLI tips</span>
-			<ChevronDown
-				aria-hidden="true"
-				class={largeDbTipsOpen
-					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-			/>
-		</button>
-		<div
-			id="import-large-db-tips"
-			class="miru-collapse"
-			data-open={largeDbTipsOpen ? 'true' : 'false'}
-			aria-hidden={!largeDbTipsOpen}
-			inert={!largeDbTipsOpen}
-		>
-			<div class="miru-collapse-inner">
-				<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
-					<div class="flex min-w-0 flex-col gap-1.5">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="min-w-0 text-fg-secondary text-pretty">
-								Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
-							</p>
-							<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
-								{#if slimCmdCopied}
-									<Check class="h-3.5 w-3.5 text-success" />
-									Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" />
-									Copy SQLite command
-								{/if}
-							</Button>
-						</div>
-						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
-					</div>
-
-					<div class="flex min-w-0 flex-col gap-1.5">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="min-w-0 text-fg-secondary text-pretty">
-								Or import directly on the Miru host using the CLI (no browser upload limit):
-							</p>
-							<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
-								{#if cliCmdCopied}
-									<Check class="h-3.5 w-3.5 text-success" />
-									Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" />
-									Copy CLI command
-								{/if}
-							</Button>
-						</div>
-						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
-					</div>
-				</div>
-			</div>
+	<ImportCollapsibleSection
+		id="import-large-db-tips"
+		label="Large database & CLI tips"
+		bordered
+		bind:open={largeDbTipsOpen}
+	>
+		<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
+			<ImportCliCommandTip command={TAUTULLI_SLIM_DB_COMMAND} copyLabel="Copy SQLite command">
+				{#snippet description()}
+					Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
+				{/snippet}
+			</ImportCliCommandTip>
+			<ImportCliCommandTip command={TAUTULLI_CLI_IMPORT_COMMAND} copyLabel="Copy CLI command">
+				{#snippet description()}
+					Or import directly on the Miru host using the CLI (no browser upload limit):
+				{/snippet}
+			</ImportCliCommandTip>
 		</div>
-	</div>
+	</ImportCollapsibleSection>
 </section>

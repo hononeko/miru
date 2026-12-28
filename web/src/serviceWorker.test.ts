@@ -19,6 +19,8 @@ let mockImmutable = [
 	{ path: '_app/immutable/assets/0.root0.css' },
 	{ path: '_app/immutable/assets/app-core.core1.css' },
 	{ path: '_app/immutable/assets/bits-ui.bits1.css' },
+	{ path: '_app/immutable/assets/inter-latin-wght-normal.font1.woff2' },
+	{ path: '_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2' },
 	{ path: '_app/immutable/assets/MediaDetailsModal.modal1.css' },
 	{ path: '_app/immutable/assets/2.dashboard.css' },
 	{ path: '_app/immutable/chunks/svelte-rt.boot1.js' },
@@ -206,6 +208,8 @@ describe('service-worker', () => {
 			{ path: '_app/immutable/assets/0.root0.css' },
 			{ path: '_app/immutable/assets/app-core.core1.css' },
 			{ path: '_app/immutable/assets/bits-ui.bits1.css' },
+			{ path: '_app/immutable/assets/inter-latin-wght-normal.font1.woff2' },
+			{ path: '_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2' },
 			{ path: '_app/immutable/assets/MediaDetailsModal.modal1.css' },
 			{ path: '_app/immutable/assets/2.dashboard.css' },
 			{ path: '_app/immutable/chunks/svelte-rt.boot1.js' },
@@ -257,40 +261,45 @@ describe('service-worker', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('precaches /index.html, static assets, and core + index-linked boot chunks while leaving lazy route chunks runtime-cached', async () => {
+	it('precaches /index.html, static assets, .woff2 fonts, and core + index-linked boot chunks while leaving lazy route chunks runtime-cached', async () => {
 		await runLifecycle('install');
 
-		const cache = mockCaches.store.get(`miru-shell-${mockVersion}`);
-		expect(cache).toBeDefined();
-		const cachedPaths = Array.from(cache!.entries.keys());
+		const shellCache = mockCaches.store.get(`miru-shell-${mockVersion}`);
+		const immutableCache = mockCaches.store.get(`miru-immutable-${mockVersion}`);
+		expect(shellCache).toBeDefined();
+		expect(immutableCache).toBeDefined();
+		const shellPaths = Array.from(shellCache!.entries.keys());
+		const immutablePaths = Array.from(immutableCache!.entries.keys());
 
 		// Shell HTML + static assets
-		expect(cachedPaths).toContain('/index.html');
-		expect(cachedPaths).toContain('/apple-touch-icon.png');
-		expect(cachedPaths).toContain('/favicon.svg');
-		expect(cachedPaths).toContain('/icon-192.png');
-		expect(cachedPaths).toContain('/icon-512.png');
-		expect(cachedPaths).toContain('/manifest.webmanifest');
+		expect(shellPaths).toContain('/index.html');
+		expect(shellPaths).toContain('/apple-touch-icon.png');
+		expect(shellPaths).toContain('/favicon.svg');
+		expect(shellPaths).toContain('/icon-192.png');
+		expect(shellPaths).toContain('/icon-512.png');
+		expect(shellPaths).toContain('/manifest.webmanifest');
 
-		// Core boot immutable assets (entry/*, root layout 0, error boundary 1, root CSS)
-		expect(cachedPaths).toContain('/_app/immutable/entry/start.start1.js');
-		expect(cachedPaths).toContain('/_app/immutable/entry/app.app1.js');
-		expect(cachedPaths).toContain('/_app/immutable/entry/payload.pay1.js');
-		expect(cachedPaths).toContain('/_app/immutable/nodes/0.root0.js');
-		expect(cachedPaths).toContain('/_app/immutable/nodes/1.err1.js');
-		expect(cachedPaths).toContain('/_app/immutable/assets/0.root0.css');
-		expect(cachedPaths).toContain('/_app/immutable/assets/app-core.core1.css');
-		expect(cachedPaths).toContain('/_app/immutable/assets/bits-ui.bits1.css');
+		// Core boot immutable assets (entry/*, root layout 0, error boundary 1, root CSS, .woff2 fonts)
+		expect(immutablePaths).toContain('/_app/immutable/entry/start.start1.js');
+		expect(immutablePaths).toContain('/_app/immutable/entry/app.app1.js');
+		expect(immutablePaths).toContain('/_app/immutable/entry/payload.pay1.js');
+		expect(immutablePaths).toContain('/_app/immutable/nodes/0.root0.js');
+		expect(immutablePaths).toContain('/_app/immutable/nodes/1.err1.js');
+		expect(immutablePaths).toContain('/_app/immutable/assets/0.root0.css');
+		expect(immutablePaths).toContain('/_app/immutable/assets/app-core.core1.css');
+		expect(immutablePaths).toContain('/_app/immutable/assets/bits-ui.bits1.css');
+		expect(immutablePaths).toContain('/_app/immutable/assets/inter-latin-wght-normal.font1.woff2');
+		expect(immutablePaths).toContain('/_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2');
 
 		// Opaque-hashed chunks & stylesheets modulepreloaded by /index.html
-		expect(cachedPaths).toContain('/_app/immutable/chunks/svelte-rt.boot1.js');
-		expect(cachedPaths).toContain('/_app/immutable/chunks/layout-dep.boot2.js');
-		expect(cachedPaths).toContain('/_app/immutable/assets/MediaDetailsModal.modal1.css');
+		expect(immutablePaths).toContain('/_app/immutable/chunks/svelte-rt.boot1.js');
+		expect(immutablePaths).toContain('/_app/immutable/chunks/layout-dep.boot2.js');
+		expect(immutablePaths).toContain('/_app/immutable/assets/MediaDetailsModal.modal1.css');
 
 		// Heavy lazy route/admin/chart chunks remain runtime-cached to preserve code-splitting
-		expect(cachedPaths).not.toContain('/_app/immutable/nodes/3.admin123.js');
-		expect(cachedPaths).not.toContain('/_app/immutable/chunks/webhooks.def456.js');
-		expect(cachedPaths).not.toContain('/_app/immutable/assets/2.dashboard.css');
+		expect(immutablePaths).not.toContain('/_app/immutable/nodes/3.admin123.js');
+		expect(immutablePaths).not.toContain('/_app/immutable/chunks/webhooks.def456.js');
+		expect(immutablePaths).not.toContain('/_app/immutable/assets/2.dashboard.css');
 
 		expect(skipWaiting).toHaveBeenCalledTimes(1);
 	});
@@ -327,13 +336,25 @@ describe('service-worker', () => {
 		expect(fetchSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it('completes version upgrade rollover cleanly so v2 offline boot succeeds immediately after v1 cache purge', async () => {
+	it('retains prior immutable chunk caches across deploys so open older tabs do not 404, while bounding retained generations', async () => {
 		const origin = self.location.origin;
 
-		// Install and activate v1
+		// Install and activate v1, then runtime-cache a v1 lazy chunk
 		await runLifecycle('install');
 		await runLifecycle('activate');
 		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(true);
+		expect(mockCaches.store.has('miru-immutable-test-v1')).toBe(true);
+
+		const v1LazyUrl = `${origin}/_app/immutable/chunks/webhooks.def456.js`;
+		fetchSpy.mockResolvedValueOnce(
+			new Response('export const v1Lazy = true;', {
+				status: 200,
+				headers: { 'content-type': 'application/javascript' }
+			})
+		);
+		const v1LazyRes = await dispatchFetch(makeRequest(v1LazyUrl)).response();
+		expect(v1LazyRes?.status).toBe(200);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
 
 		// Simulate deploying v2 with new hashed boot chunks
 		mockVersion = 'test-v2';
@@ -361,14 +382,16 @@ describe('service-worker', () => {
 		await loadServiceWorker();
 		await runLifecycle('install');
 
-		// During install, v1 cache is untouched while v2 boot shell is fully precached
+		// During install, v1 caches are untouched while v2 boot shell is fully precached
 		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(true);
 		expect(mockCaches.store.has('miru-shell-test-v2')).toBe(true);
+		expect(mockCaches.store.has('miru-immutable-test-v2')).toBe(true);
 
-		// Activate purges v1 and claims clients
+		// Activate purges old shell HTML cache while retaining v1 immutable chunks for open tabs
 		await runLifecycle('activate');
 		expect(mockCaches.delete).toHaveBeenCalledWith('miru-shell-test-v1');
 		expect(mockCaches.store.has('miru-shell-test-v1')).toBe(false);
+		expect(mockCaches.store.has('miru-immutable-test-v1')).toBe(true);
 		expect(clientsClaim).toHaveBeenCalledTimes(2);
 
 		// Immediately going offline after v2 activation serves v2 HTML and every v2 boot asset from cache
@@ -389,17 +412,39 @@ describe('service-worker', () => {
 			expect(res?.status).toBe(200);
 			expect(await res?.text()).toBe(`precached:${v2Boot}`);
 		}
-		expect(mockCaches.store.get('miru-shell-test-v2')?.entries.has('/_app/immutable/nodes/3.adminv2.js')).toBe(false);
+		expect(
+			mockCaches.store.get('miru-immutable-test-v2')?.entries.has('/_app/immutable/nodes/3.adminv2.js')
+		).toBe(false);
+
+		// An open v1 tab opening its lazy chunk still gets 200 from retained miru-immutable-test-v1
+		const survivingLazy = await dispatchFetch(makeRequest(v1LazyUrl)).response();
+		expect(survivingLazy?.status).toBe(200);
+		expect(await survivingLazy?.text()).toBe('export const v1Lazy = true;');
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+		// Deploy v3 and v4: only current (v4) + 2 newest prior immutable caches (v2, v3) are kept; v1 is pruned
+		for (const nextVer of ['test-v3', 'test-v4']) {
+			mockVersion = nextVer;
+			await loadServiceWorker();
+			await runLifecycle('install');
+			await runLifecycle('activate');
+		}
+		expect(mockCaches.store.has('miru-immutable-test-v1')).toBe(false);
+		expect(mockCaches.store.has('miru-immutable-test-v2')).toBe(true);
+		expect(mockCaches.store.has('miru-immutable-test-v3')).toBe(true);
+		expect(mockCaches.store.has('miru-immutable-test-v4')).toBe(true);
 	});
 
-	it('purges stale caches in activate and claims clients', async () => {
+	it('purges stale shell caches in activate and claims clients', async () => {
 		await mockCaches.open('miru-shell-old-v0');
 		await mockCaches.open(`miru-shell-${mockVersion}`);
+		await mockCaches.open(`miru-immutable-${mockVersion}`);
 
 		await runLifecycle('activate');
 
 		expect(mockCaches.delete).toHaveBeenCalledWith('miru-shell-old-v0');
 		expect(mockCaches.delete).not.toHaveBeenCalledWith(`miru-shell-${mockVersion}`);
+		expect(mockCaches.delete).not.toHaveBeenCalledWith(`miru-immutable-${mockVersion}`);
 		expect(clientsClaim).toHaveBeenCalledTimes(1);
 	});
 
@@ -444,8 +489,20 @@ describe('service-worker', () => {
 		const third = dispatchFetch(makeRequest(missingChunkUrl));
 		const thirdRes = await third.response();
 		expect(thirdRes?.status).toBe(404);
-		const cache = mockCaches.store.get(`miru-shell-${mockVersion}`);
-		expect(cache?.entries.has('/_app/immutable/chunks/stale.000000.js')).toBe(false);
+		const immutableCache = mockCaches.store.get(`miru-immutable-${mockVersion}`);
+		expect(immutableCache?.entries.has('/_app/immutable/chunks/stale.000000.js')).toBe(false);
+
+		// 4. SPA fallback text/html 200 for a missing immutable chunk is never cached
+		const htmlFallbackUrl = `${origin}/_app/immutable/chunks/spa-fallback.000000.js`;
+		fetchSpy.mockResolvedValueOnce(
+			new Response('<!doctype html><title>Miru</title>', {
+				status: 200,
+				headers: { 'content-type': 'text/html; charset=utf-8' }
+			})
+		);
+		const fourth = await dispatchFetch(makeRequest(htmlFallbackUrl)).response();
+		expect(fourth?.status).toBe(200);
+		expect(immutableCache?.entries.has('/_app/immutable/chunks/spa-fallback.000000.js')).toBe(false);
 	});
 
 	it('uses network-first for navigations, updates cached /index.html only for manifest-compatible HTML, and falls back offline', async () => {
@@ -502,12 +559,14 @@ describe('service-worker', () => {
 		expect(offlineRes2?.status).toBe(200);
 		expect(await offlineRes2?.text()).toBe('<!doctype html><title>Miru Fresh</title>');
 
-		// If cache is empty and offline, returns 503 Offline
+		// If cache is empty and offline, returns 503 Offline without a redundant global caches.match lookup
 		mockCaches.store.clear();
+		mockCaches.match.mockClear();
 		fetchSpy.mockRejectedValueOnce(new TypeError('Network offline'));
 		const emptyOffline = dispatchFetch(makeRequest(`${origin}/`, { mode: 'navigate' }));
 		const emptyOfflineRes = await emptyOffline.response();
 		expect(emptyOfflineRes?.status).toBe(503);
 		expect(await emptyOfflineRes?.text()).toBe('Offline');
+		expect(mockCaches.match).not.toHaveBeenCalled();
 	});
 });

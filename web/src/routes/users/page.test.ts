@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { replaceState } from '$app/navigation';
 import { page } from '$app/state';
 import { api } from '$api/client';
@@ -10,6 +10,16 @@ import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
 import UsersPage from './+page.svelte';
+
+beforeAll(async () => {
+	await Promise.all([
+		import('$components/miru/CreateAccountSheet.svelte'),
+		import('$components/miru/CreateUnclaimedProfileSheet.svelte'),
+		import('$components/miru/ManageAccountSheet.svelte'),
+		import('$components/miru/LinkMediaUserSheet.svelte'),
+		import('$components/miru/IgnoreTrackingConfirmDialog.svelte')
+	]);
+});
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),

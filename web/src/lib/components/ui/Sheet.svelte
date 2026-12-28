@@ -29,10 +29,14 @@
 		 * Return `false` to block closing (e.g. to reveal an inline discard confirmation banner).
 		 */
 		onBeforeClose?: (reason: SheetCloseReason) => boolean;
+		/** Optional custom callback when dismissed via mobile swipe gesture. */
+		onSwipeDismiss?: () => void;
 		/** When true, prevents dismissal via Escape, backdrop press, swipe, or header close button. */
 		busy?: boolean;
 		/** When true, bypasses Escape/outside interception so a nested overlay handles the interaction. */
 		ignoreOutsideAndEscape?: boolean;
+		/** When true, renders `children` directly inside `Dialog.Content` without default Sheet header/body/footer chrome. */
+		bare?: boolean;
 		/** Desktop layout: right-edge slide-over `'drawer'` (default) or centered `'center'` sheet. */
 		desktopLayout?: SheetDesktopLayout;
 		/** Preset width on desktop when `desktopLayout="center"`. */
@@ -47,10 +51,14 @@
 		scrollableBody?: boolean;
 		/** Optional CSS selector inside the dialog to auto-focus on desktop (fine-pointer) devices when opened. */
 		autoFocusSelector?: string;
-		title: string;
+		title?: string;
 		description?: string;
+		ariaLabelledby?: string;
+		ariaDescribedby?: string;
+		tabindex?: number;
 		titleClass?: string;
 		descriptionClass?: string;
+		overlayClass?: string;
 		contentClass?: string;
 		headerClass?: string;
 		bodyClass?: string;
@@ -79,6 +87,8 @@
 		onCloseAutoFocus?: (e: Event) => void;
 		/** Bindable ref to the `Dialog.Content` root element. */
 		contentRef?: HTMLDivElement | null;
+		/** Bindable ref to the `Dialog.Overlay` backdrop element. */
+		overlayRef?: HTMLDivElement | null;
 		/** Bindable ref to the scrollable body container (`[data-sheet-body]`). */
 		bodyScrollRef?: HTMLDivElement | undefined;
 		children?: Snippet;
@@ -89,8 +99,10 @@
 		onOpenChange,
 		onOpenChangeComplete,
 		onBeforeClose,
+		onSwipeDismiss,
 		busy = false,
 		ignoreOutsideAndEscape = false,
+		bare = false,
 		desktopLayout = 'drawer',
 		size,
 		draggable = true,
@@ -98,10 +110,14 @@
 		smoothBodyResize = false,
 		scrollableBody = true,
 		autoFocusSelector,
-		title,
+		title = '',
 		description,
+		ariaLabelledby,
+		ariaDescribedby,
+		tabindex,
 		titleClass,
 		descriptionClass,
+		overlayClass,
 		contentClass,
 		headerClass,
 		bodyClass,
@@ -120,13 +136,13 @@
 		onOpenAutoFocus,
 		onCloseAutoFocus,
 		contentRef = $bindable<HTMLDivElement | null>(null),
+		overlayRef = $bindable<HTMLDivElement | null>(null),
 		bodyScrollRef = $bindable<HTMLDivElement | undefined>(undefined),
 		children
 	}: Props = $props();
 
 	const resolvedShowCloseButton = $derived(showCloseButton ?? !footer);
 
-	let overlayEl = $state<HTMLDivElement | null>(null);
 	let renderedTitle = $state(untrack(() => title));
 	let renderedDescription = $state(untrack(() => description));
 
@@ -195,8 +211,14 @@
 	$effect(() => {
 		if (!draggable || !contentRef) return;
 		const drag = sheetDrag(contentRef, {
-			getOverlay: () => overlayEl,
+			getOverlay: () => overlayRef,
 			onDismiss: () => {
+				if (onSwipeDismiss) {
+					if (!busy && (!onBeforeClose || onBeforeClose('swipe'))) {
+						onSwipeDismiss();
+					}
+					return;
+				}
 				requestClose('swipe');
 			}
 		});
@@ -348,14 +370,18 @@
 <Dialog.Root {open} onOpenChange={handleDialogOpenChange} {onOpenChangeComplete}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			bind:ref={overlayEl}
+			bind:ref={overlayRef}
 			class={cn(
 				'miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out',
-				desktopLayout === 'center' && 'md:data-[state=closed]:animate-fade-out'
+				(bare || desktopLayout === 'center') && 'md:data-[state=closed]:animate-fade-out',
+				overlayClass
 			)}
 		/>
 		<Dialog.Content
 			bind:ref={contentRef}
+			{tabindex}
+			aria-labelledby={ariaLabelledby}
+			aria-describedby={ariaDescribedby}
 			onkeydown={handleContentKeydown}
 			onOpenAutoFocus={handleOpenAutoFocus}
 			{onCloseAutoFocus}
@@ -386,19 +412,23 @@
 					requestClose('outside');
 				}
 			}}
-			class={cn(
-				'fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down',
-				desktopLayout === 'center'
-					? cn(
-							'max-h-[92dvh] md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-dialog-in md:data-[state=closed]:animate-fade-out',
-							!footer && 'safe-pb md:pb-0',
-							size && SIZE_CLASSES[size]
-						)
-					: 'max-h-[88dvh] md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left md:data-[state=closed]:animate-sheet-right',
-				contentClass
-			)}
+			class={bare
+				? contentClass
+				: cn(
+						'fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface text-fg-primary shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down',
+						desktopLayout === 'center'
+							? cn(
+									'max-h-[92dvh] md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-dialog-in md:data-[state=closed]:animate-fade-out',
+									!footer && 'safe-pb md:pb-0',
+									size && SIZE_CLASSES[size]
+								)
+							: 'max-h-[88dvh] md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-full md:max-w-[420px] md:rounded-t-none md:border-t-0 md:border-l md:data-[state=open]:animate-sheet-left md:data-[state=closed]:animate-sheet-right',
+						contentClass
+					)}
 		>
-			{#if onsubmit}
+			{#if bare}
+				{@render children?.()}
+			{:else if onsubmit}
 				<form
 					{onsubmit}
 					{novalidate}

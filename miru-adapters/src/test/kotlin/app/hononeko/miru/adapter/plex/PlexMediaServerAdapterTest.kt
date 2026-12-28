@@ -24,6 +24,8 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -42,8 +44,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TEST_PLEX_URL = "http://plex.local:32400"
 private const val TEST_PLEX_TV_URL = "https://plex.tv"
@@ -1464,5 +1468,57 @@ class PlexMediaServerAdapterTest :
             val roster = adapter.fetchUserRoster().shouldBeRight()
             roster.complete shouldBe false
             roster.users.map { it.username }.shouldContain("guest")
+        }
+
+        test("fetchActiveSessions bounds concurrent withSourceSpecs metadata lookups via semaphore") {
+            val sessionCount = 20
+            val inFlight = AtomicInteger(0)
+            val maxInFlight = AtomicInteger(0)
+            val sessionsJson =
+                """{"MediaContainer":{"size":$sessionCount,"Metadata":[""" +
+                    (1..sessionCount).joinToString(",") { idx ->
+                        val rk = 9000 + idx
+                        """{"sessionKey":"s-$idx","ratingKey":"$rk","type":"movie","title":"Movie $idx",""" +
+                            """"Media":[{"id":"m-$idx","selected":true,"container":"mpegts","videoCodec":"h264","audioCodec":"aac",""" +
+                            """"Part":[{"decision":"transcode"}]}],""" +
+                            """"User":{"id":"2002","title":"yuki"},""" +
+                            """"Player":{"machineIdentifier":"p-$idx","product":"Plex Web","state":"playing"},""" +
+                            """"TranscodeSession":{"videoDecision":"transcode","audioDecision":"transcode",""" +
+                            """"videoCodec":"h264","audioCodec":"aac","container":"mpegts"}}"""
+                    } +
+                    """]}}"""
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    when {
+                        request.url.encodedPath == "/status/sessions" -> respondJson(sessionsJson)
+                        request.url.encodedPath.startsWith("/library/metadata/") -> {
+                            val rk = request.url.encodedPath.removePrefix("/library/metadata/")
+                            val current = inFlight.incrementAndGet()
+                            maxInFlight.updateAndGet { prev -> maxOf(prev, current) }
+                            try {
+                                delay(25)
+                                respondJson(
+                                    """{"MediaContainer":{"size":1,"Metadata":[{"ratingKey":"$rk","type":"movie",""" +
+                                        """"title":"Movie $rk","Media":[{"id":"m-${rk.toInt() - 9000}",""" +
+                                        """"container":"mkv","videoCodec":"hevc","audioCodec":"truehd"}]}]}}""",
+                                )
+                            } finally {
+                                inFlight.decrementAndGet()
+                            }
+                        }
+                        else -> error("Unexpected request: ${request.url.encodedPath}")
+                    }
+                }
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize sessionCount
+            sessions.map { it.sessionKey } shouldBe (1..sessionCount).map { "s-$it" }
+            sessions.forEach { session ->
+                session.technical.container shouldBe "mkv"
+                session.technical.videoCodec shouldBe "hevc"
+                session.technical.audioCodec shouldBe "truehd"
+            }
+            maxInFlight.get() shouldBeGreaterThan 1
+            maxInFlight.get() shouldBeLessThanOrEqual MAX_CONCURRENT_SOURCE_SPEC_LOOKUPS
         }
     })

@@ -46,6 +46,8 @@ class SubsonicOperations(
     private val extensionsProbed = AtomicBoolean(false)
     private val lastExtensionProbeFailureRef = AtomicReference<TimeMark?>(null)
     private val defaultSectionKeyRef = AtomicReference<String?>(null)
+    private val cacheOriginMark = timeSource.markNow()
+    private val cacheClockMs: () -> Long = { cacheOriginMark.elapsedNow().inWholeMilliseconds }
     private val coverArtByRatingKey =
         BoundedTtlCache<String, String>(
             maxEntries = MAX_COVER_ART_CACHE_ENTRIES,
@@ -54,7 +56,25 @@ class SubsonicOperations(
     private val observedAlbumSongCounts =
         BoundedTtlCache<String, Int>(
             maxEntries = MAX_OBSERVED_ALBUM_COUNT_ENTRIES,
+            defaultTtlMs = SYNC_SNAPSHOT_CACHE_TTL_MS,
+            clock = cacheClockMs,
             initialCapacity = OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY,
+        )
+    private val artistListCacheLock = Any()
+    private val artistListCache =
+        BoundedTtlCache<String, List<SubsonicArtistDto>>(
+            maxEntries = MAX_ARTIST_CACHE_SECTIONS,
+            defaultTtlMs = SYNC_SNAPSHOT_CACHE_TTL_MS,
+            clock = cacheClockMs,
+            initialCapacity = ARTIST_CACHE_INITIAL_CAPACITY,
+        )
+    private val trackCursorLock = Any()
+    private val trackCursorCache =
+        BoundedTtlCache<TrackCursorKey, TrackCursorCheckpoint>(
+            maxEntries = MAX_TRACK_CURSOR_ENTRIES,
+            defaultTtlMs = SYNC_SNAPSHOT_CACHE_TTL_MS,
+            clock = cacheClockMs,
+            initialCapacity = TRACK_CURSOR_INITIAL_CAPACITY,
         )
 
     val supportsPlaybackReport: Boolean
@@ -410,15 +430,18 @@ class SubsonicOperations(
                 -> LibraryItemsPage(totalSize = 0, offset = start, items = emptyList())
 
                 LibraryItemType.ARTIST -> {
-                    val allArtists = fetchArtists(validatedSection).bind()
+                    val allArtists = fetchArtistsForPage(validatedSection, start = start).bind()
                     val slice =
-                        allArtists
-                            .drop(start)
-                            .take(size)
-                            .map { dto ->
-                                rememberCoverArt(SubsonicMapper.artistKey(dto.id), dto.coverArt)
-                                SubsonicMapper.toArtistLibraryItem(dto, validatedSection)
-                            }
+                        if (start >= allArtists.size) {
+                            emptyList()
+                        } else {
+                            allArtists
+                                .subList(start, minOf(start + size, allArtists.size))
+                                .map { dto ->
+                                    rememberCoverArt(SubsonicMapper.artistKey(dto.id), dto.coverArt)
+                                    SubsonicMapper.toArtistLibraryItem(dto, validatedSection)
+                                }
+                        }
                     LibraryItemsPage(totalSize = allArtists.size, offset = start, items = slice)
                 }
 
@@ -454,6 +477,27 @@ class SubsonicOperations(
                     ).bind()
             }
         }
+
+    private suspend fun fetchArtistsForPage(
+        sectionKey: String,
+        start: Int,
+    ): Either<MiruError, List<SubsonicArtistDto>> {
+        if (start > 0) {
+            artistListCache.get(sectionKey)?.let { return Either.Right(it) }
+        }
+        val expectedGeneration =
+            synchronized(artistListCacheLock) {
+                if (start == 0) {
+                    artistListCache.invalidateKey(sectionKey)
+                }
+                artistListCache.currentGeneration()
+            }
+        return fetchArtists(sectionKey).onRight { artists ->
+            synchronized(artistListCacheLock) {
+                artistListCache.putIfGeneration(expectedGeneration, sectionKey, artists)
+            }
+        }
+    }
 
     private suspend fun fetchArtists(sectionKey: String): Either<MiruError, List<SubsonicArtistDto>> =
         client
@@ -547,6 +591,101 @@ class SubsonicOperations(
             total
         }
 
+    private data class TrackCursorKey(
+        val sectionKey: String,
+        val albumListType: String,
+    )
+
+    private data class TrackCursorCheckpoint(
+        val nextStart: Int,
+        val albumOffset: Int,
+        val albumBatch: List<SubsonicAlbumDto>,
+        val batchRawCount: Int,
+        val albumIndex: Int,
+        val albumSongOffset: Int,
+        val pendingSongs: List<SubsonicChildDto>?,
+    )
+
+    private class TrackScanState(
+        var seen: Int,
+        var albumOffset: Int,
+        var albumBatch: List<SubsonicAlbumDto>,
+        var batchRawCount: Int,
+        var albumIndex: Int,
+        var albumSongOffset: Int,
+        var pendingSongs: List<SubsonicChildDto>?,
+    ) {
+        fun advanceToNextBatch(completedRawCount: Int) {
+            albumOffset += completedRawCount
+            albumBatch = emptyList()
+            batchRawCount = 0
+            albumIndex = 0
+            albumSongOffset = 0
+            pendingSongs = null
+        }
+    }
+
+    private data class TrackBatchOutcome(
+        val hasMore: Boolean,
+        val nextCheckpoint: TrackCursorCheckpoint?,
+    )
+
+    private fun prepareTrackCursor(
+        cursorKey: TrackCursorKey,
+        start: Int,
+    ): Pair<Long, TrackCursorCheckpoint?> =
+        synchronized(trackCursorLock) {
+            if (start == 0) {
+                clearObservedAlbumSongCounts()
+                trackCursorCache.invalidateKey(cursorKey)
+                trackCursorCache.currentGeneration() to null
+            } else {
+                val checkpoint = trackCursorCache.get(cursorKey)?.takeIf { it.nextStart == start }
+                trackCursorCache.currentGeneration() to checkpoint
+            }
+        }
+
+    private fun saveOrClearTrackCursor(
+        cursorKey: TrackCursorKey,
+        expectedGeneration: Long,
+        nextCheckpoint: TrackCursorCheckpoint?,
+    ) {
+        synchronized(trackCursorLock) {
+            if (trackCursorCache.currentGeneration() != expectedGeneration) return
+            if (nextCheckpoint != null) {
+                trackCursorCache.putIfGeneration(expectedGeneration, cursorKey, nextCheckpoint)
+            } else {
+                trackCursorCache.remove(cursorKey)
+            }
+        }
+    }
+
+    private fun initialTrackScanState(
+        start: Int,
+        checkpoint: TrackCursorCheckpoint?,
+    ): TrackScanState =
+        if (checkpoint != null) {
+            TrackScanState(
+                seen = start,
+                albumOffset = checkpoint.albumOffset,
+                albumBatch = checkpoint.albumBatch,
+                batchRawCount = checkpoint.batchRawCount,
+                albumIndex = checkpoint.albumIndex,
+                albumSongOffset = checkpoint.albumSongOffset,
+                pendingSongs = checkpoint.pendingSongs,
+            )
+        } else {
+            TrackScanState(
+                seen = 0,
+                albumOffset = 0,
+                albumBatch = emptyList(),
+                batchRawCount = 0,
+                albumIndex = 0,
+                albumSongOffset = 0,
+                pendingSongs = null,
+            )
+        }
+
     private suspend fun fetchTrackPage(
         sectionKey: String,
         albumListType: String,
@@ -554,41 +693,62 @@ class SubsonicOperations(
         size: Int,
     ): Either<MiruError, LibraryItemsPage> =
         either {
-            if (start == 0) {
-                clearObservedAlbumSongCounts()
-            }
+            val cursorKey = TrackCursorKey(sectionKey = sectionKey, albumListType = albumListType)
+            val (expectedGeneration, checkpoint) = prepareTrackCursor(cursorKey, start)
+            val state = initialTrackScanState(start, checkpoint)
             val collected = mutableListOf<LibraryItemInfo>()
-            var seen = 0
-            var albumOffset = 0
             var hasMore = false
             var pages = 0
+            var nextCheckpoint: TrackCursorCheckpoint? = null
+
             while (pages < MAX_COUNT_PAGES) {
-                pages++
-                val page =
-                    fetchAlbumListPage(
-                        sectionKey = sectionKey,
-                        listType = albumListType,
-                        offset = albumOffset,
-                        size = TRACK_ALBUM_BATCH_SIZE,
-                    ).bind()
-                if (page.rawCount == 0) break
-                val batchResult =
-                    collectTracksFromAlbumBatch(
-                        albums = page.items,
+                val batch =
+                    if (state.albumBatch.isNotEmpty() && state.albumIndex < state.albumBatch.size) {
+                        AlbumListPage(items = state.albumBatch, rawCount = state.batchRawCount)
+                    } else {
+                        pages++
+                        fetchAlbumListPage(
+                            sectionKey = sectionKey,
+                            listType = albumListType,
+                            offset = state.albumOffset,
+                            size = TRACK_ALBUM_BATCH_SIZE,
+                        ).bind()
+                    }
+                if (batch.rawCount == 0) break
+
+                val outcome =
+                    consumeTrackBatch(
+                        batch = batch,
                         window = TrackPageWindow(sectionKey = sectionKey, start = start, size = size),
-                        initialSeen = seen,
+                        state = state,
                         collected = collected,
                     ).bind()
-                seen = batchResult.seen
-                hasMore = hasMore || batchResult.hasMore
+                hasMore = hasMore || outcome.hasMore
                 if (collected.size >= size) {
-                    if (page.rawCount >= TRACK_ALBUM_BATCH_SIZE) hasMore = true
+                    if (outcome.nextCheckpoint != null) {
+                        hasMore = true
+                        nextCheckpoint = outcome.nextCheckpoint
+                    } else if (batch.rawCount >= TRACK_ALBUM_BATCH_SIZE) {
+                        hasMore = true
+                        nextCheckpoint =
+                            TrackCursorCheckpoint(
+                                nextStart = start + collected.size,
+                                albumOffset = state.albumOffset + batch.rawCount,
+                                albumBatch = emptyList(),
+                                batchRawCount = 0,
+                                albumIndex = 0,
+                                albumSongOffset = 0,
+                                pendingSongs = null,
+                            )
+                    }
                     break
                 }
-                if (page.rawCount < TRACK_ALBUM_BATCH_SIZE) break
-                albumOffset += page.rawCount
+                if (batch.rawCount < TRACK_ALBUM_BATCH_SIZE) break
+                state.advanceToNextBatch(batch.rawCount)
             }
-            val reportedTotal = if (hasMore) start + collected.size + 1 else seen
+
+            saveOrClearTrackCursor(cursorKey, expectedGeneration, nextCheckpoint)
+            val reportedTotal = if (hasMore) start + collected.size + 1 else state.seen
             LibraryItemsPage(totalSize = reportedTotal, offset = start, items = collected)
         }
 
@@ -598,45 +758,93 @@ class SubsonicOperations(
         val size: Int,
     )
 
-    private data class TrackBatchProgress(
-        val seen: Int,
-        val hasMore: Boolean,
-    )
-
-    private suspend fun collectTracksFromAlbumBatch(
-        albums: List<SubsonicAlbumDto>,
+    private suspend fun consumeTrackBatch(
+        batch: AlbumListPage,
         window: TrackPageWindow,
-        initialSeen: Int,
+        state: TrackScanState,
         collected: MutableList<LibraryItemInfo>,
-    ): Either<MiruError, TrackBatchProgress> =
+    ): Either<MiruError, TrackBatchOutcome> =
         either {
-            var seen = initialSeen
-            var hasMore = false
-            for (albumIdx in albums.indices) {
+            val albums = batch.items
+            for (albumIdx in state.albumIndex until albums.size) {
                 val album = albums[albumIdx]
-                val knownCount = lookupObservedAlbumSongCount(album.id) ?: album.songCount
-                if (knownCount != null && knownCount >= 0 && seen + knownCount <= window.start) {
-                    seen += knownCount
-                    continue
+                val resumeOffset = state.albumSongOffset
+                val preloadedSongs = state.pendingSongs
+                state.albumSongOffset = 0
+                state.pendingSongs = null
+
+                if (resumeOffset == 0 && preloadedSongs == null) {
+                    val knownCount = lookupObservedAlbumSongCount(album.id) ?: album.songCount
+                    if (knownCount != null && knownCount >= 0 && state.seen + knownCount <= window.start) {
+                        state.seen += knownCount
+                        continue
+                    }
                 }
-                val songs = fetchAlbumSongsIfPresent(album.id).bind()
-                for (song in songs) {
-                    if (seen >= window.start && collected.size < window.size) {
+
+                val songs =
+                    preloadedSongs
+                        ?: fetchAlbumSongsIfPresent(album.id).bind().let { all ->
+                            if (resumeOffset <= 0) {
+                                all
+                            } else if (resumeOffset >= all.size) {
+                                emptyList()
+                            } else {
+                                all.subList(resumeOffset, all.size)
+                            }
+                        }
+
+                for (songIdx in songs.indices) {
+                    val song = songs[songIdx]
+                    if (state.seen >= window.start && collected.size < window.size) {
                         rememberCoverArt(SubsonicMapper.trackKey(song.id), song.coverArt ?: song.albumId)
                         collected += SubsonicMapper.toTrackLibraryItem(song, window.sectionKey)
+                        state.seen++
                     } else if (collected.size >= window.size) {
-                        hasMore = true
+                        val remaining = songs.size - songIdx
+                        val nextPending =
+                            if (remaining <= MAX_CACHED_PENDING_ALBUM_SONGS) {
+                                songs.subList(songIdx, songs.size).toList()
+                            } else {
+                                null
+                            }
+                        return@either TrackBatchOutcome(
+                            hasMore = true,
+                            nextCheckpoint =
+                                TrackCursorCheckpoint(
+                                    nextStart = window.start + collected.size,
+                                    albumOffset = state.albumOffset,
+                                    albumBatch = albums,
+                                    batchRawCount = batch.rawCount,
+                                    albumIndex = albumIdx,
+                                    albumSongOffset = resumeOffset + songIdx,
+                                    pendingSongs = nextPending,
+                                ),
+                        )
+                    } else {
+                        state.seen++
                     }
-                    seen++
                 }
+
                 if (collected.size >= window.size) {
-                    if (!hasMore && hasMoreTracksAfter(albums, albumIdx)) {
-                        hasMore = true
-                    }
-                    if (hasMore) break
+                    val moreInBatch = hasMoreTracksAfter(albums, albumIdx)
+                    val checkpoint =
+                        if (moreInBatch && albumIdx < albums.lastIndex) {
+                            TrackCursorCheckpoint(
+                                nextStart = window.start + collected.size,
+                                albumOffset = state.albumOffset,
+                                albumBatch = albums,
+                                batchRawCount = batch.rawCount,
+                                albumIndex = albumIdx + 1,
+                                albumSongOffset = 0,
+                                pendingSongs = null,
+                            )
+                        } else {
+                            null
+                        }
+                    return@either TrackBatchOutcome(hasMore = moreInBatch, nextCheckpoint = checkpoint)
                 }
             }
-            TrackBatchProgress(seen = seen, hasMore = hasMore)
+            TrackBatchOutcome(hasMore = false, nextCheckpoint = null)
         }
 
     private suspend fun fetchAlbumSongsIfPresent(albumId: String): Either<MiruError, List<SubsonicChildDto>> =
@@ -769,7 +977,13 @@ class SubsonicOperations(
         private const val COVER_ART_CACHE_INITIAL_CAPACITY = 64
         private const val MAX_COVER_ART_CACHE_ENTRIES = 8_192
         private const val OBSERVED_ALBUM_COUNT_INITIAL_CAPACITY = 64
-        private const val MAX_OBSERVED_ALBUM_COUNT_ENTRIES = 4_096
+        private const val MAX_OBSERVED_ALBUM_COUNT_ENTRIES = 16_384
+        private const val ARTIST_CACHE_INITIAL_CAPACITY = 4
+        private const val MAX_ARTIST_CACHE_SECTIONS = 16
+        private const val TRACK_CURSOR_INITIAL_CAPACITY = 4
+        private const val MAX_TRACK_CURSOR_ENTRIES = 16
+        private const val MAX_CACHED_PENDING_ALBUM_SONGS = 500
+        private val SYNC_SNAPSHOT_CACHE_TTL_MS: Long = 10.minutes.inWholeMilliseconds
         private val DEFAULT_EXTENSION_PROBE_RETRY_COOLDOWN: Duration = 5.minutes
         private val DETERMINISTIC_UNSUPPORTED_HTTP_STATUSES =
             setOf(

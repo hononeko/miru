@@ -13,6 +13,7 @@ import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.TranscodeCauseInput
 import app.hononeko.miru.domain.error.MiruError
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -23,6 +24,8 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -40,6 +43,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val SILO_BASE_URL = "http://silo.test.local:8080"
 private const val SILO_API_KEY = "sa_test_secret_key_999"
@@ -1647,5 +1651,120 @@ class SiloMediaServerAdapterTest :
             scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.TRACK).shouldBeRight() shouldBe 27
             scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.ARTIST).shouldBeRight() shouldBe 0
             scopedAdapter.fetchLibraryCount("lib-audio", LibraryItemType.ALBUM).shouldBeRight() shouldBe 0
+        }
+
+        test("streams multi-page user rosters and fetches profiles concurrently with bounded semaphore") {
+            val inFlight = AtomicInteger(0)
+            val maxInFlight = AtomicInteger(0)
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" ->
+                            when (req.url.parameters["cursor"]) {
+                                null -> {
+                                    val items =
+                                        (1..10).joinToString(",") { id ->
+                                            """{"id":"u-$id","username":"user$id","role":"user","enabled":true}"""
+                                        }
+                                    respondJson(
+                                        """{"items":[$items,{"id":"u-disabled","username":"off","role":"user","enabled":false}],""" +
+                                            """"page":{"has_more":true,"next_cursor":"page-2"}}""",
+                                    )
+                                }
+
+                                "page-2" -> {
+                                    val items =
+                                        (11..20).joinToString(",") { id ->
+                                            """{"id":"u-$id","username":"user$id","role":"user","enabled":true}"""
+                                        }
+                                    respondJson("""{"items":[$items],"page":{"has_more":false}}""")
+                                }
+
+                                else -> error("Unexpected cursor: ${req.url.parameters["cursor"]}")
+                            }
+
+                        else -> {
+                            val current = inFlight.incrementAndGet()
+                            maxInFlight.updateAndGet { prev -> maxOf(prev, current) }
+                            try {
+                                delay(25)
+                                val id = req.url.encodedPath.substringAfter("/api/v2/admin/users/").substringBefore("/profiles")
+                                respondJson(
+                                    """{"items":[{"id":"p-$id","name":"Profile $id","is_primary":true},""" +
+                                        """{"id":"","name":"Blank"}]}""",
+                                )
+                            } finally {
+                                inFlight.decrementAndGet()
+                            }
+                        }
+                    }
+                }
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe true
+            roster.users.map { it.externalId } shouldContainExactly (1..20).map { "p-u-$it" }
+            maxInFlight.get() shouldBeGreaterThan 1
+            maxInFlight.get() shouldBeLessThanOrEqual MAX_CONCURRENT_PROFILE_FETCHES
+
+            adapter.fetchUsers().shouldBeRight().map { it.externalId } shouldContainExactly (1..20).map { "p-u-$it" }
+            adapter.fetchUserLibraryAccess().shouldBeRight().map { it.externalUserId } shouldContainExactly (1..20).map { "p-u-$it" }
+        }
+
+        test("breaks cursor cycles cleanly and streams partial profile failures across user pages") {
+            val sessionCursors = mutableListOf<String?>()
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/sessions" -> {
+                            val cursor = req.url.parameters["cursor"]
+                            sessionCursors += cursor
+                            when (cursor) {
+                                null ->
+                                    respondJson(
+                                        """{"items":[{"session_id":"s-1","media_item_id":"m-1","media_title":"A","media_type":"movie"},""" +
+                                            """{"session_id":"","media_item_id":"m-bad","media_title":"Bad","media_type":"movie"}],""" +
+                                            """"page":{"has_more":true,"next_cursor":"c-a"}}""",
+                                    )
+                                "c-a" ->
+                                    respondJson(
+                                        """{"items":[{"session_id":"s-2","media_item_id":"m-2",""" +
+                                            """"media_title":"B","media_type":"movie"}],""" +
+                                            """"page":{"has_more":true,"next_cursor":"c-a"}}""",
+                                    )
+                                else -> respondJson("""{"items":[],"page":{"has_more":false}}""")
+                            }
+                        }
+
+                        "/api/v2/admin/users" ->
+                            when (req.url.parameters["cursor"]) {
+                                null ->
+                                    respondJson(
+                                        """{"items":[{"id":"u-1","username":"ok","role":"user","enabled":true}],""" +
+                                            """"page":{"has_more":true,"next_cursor":"u-page-2"}}""",
+                                    )
+                                else ->
+                                    respondJson(
+                                        """{"items":[{"id":"u-2","username":"bad","role":"user","enabled":true}],""" +
+                                            """"page":{"has_more":false}}""",
+                                    )
+                            }
+
+                        "/api/v2/admin/users/u-1/profiles" ->
+                            respondJson("""{"items":[{"id":"p-1","name":"OK","is_primary":true}]}""")
+
+                        "/api/v2/admin/users/u-2/profiles" ->
+                            respond("", status = HttpStatusCode.InternalServerError)
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions.map { it.sessionId } shouldContainExactly listOf("s-1", "s-2")
+            sessionCursors shouldContainExactly listOf(null, "c-a")
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe false
+            roster.users.map { it.externalId } shouldContainExactly listOf("p-1")
         }
     })

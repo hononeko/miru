@@ -60,13 +60,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 
 private const val SOURCE_SPECS_CACHE_SIZE = 512
 private const val SOURCE_SPECS_TTL_MS = 60L * 60L * 1000L
 private const val SOURCE_SPECS_RETRY_MS = 5L * 60L * 1000L
 private const val DEVICES_CACHE_TTL_MS = 5L * 60L * 1000L
+internal const val MAX_CONCURRENT_SOURCE_SPEC_LOOKUPS = 8
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
 
@@ -124,6 +127,7 @@ class PlexMediaServerAdapter(
     private val ownerMutex = Mutex()
     private val machineIdMutex = Mutex()
     private val devicesMutex = Mutex()
+    private val sourceSpecsSemaphore = Semaphore(MAX_CONCURRENT_SOURCE_SPEC_LOOKUPS)
     private val sourceSpecsCache =
         BoundedTtlCache<String, List<Pair<String?, MediaTechnicalSpecs>>?>(
             maxEntries = SOURCE_SPECS_CACHE_SIZE,
@@ -171,21 +175,15 @@ class PlexMediaServerAdapter(
         either {
             val response =
                 executeJsonGet<PlexSessionsResponse>(
-                    url = "$baseUrl/status/sessions",
-                    operation = "fetch active sessions",
-                    notFoundResource = "Plex sessions",
+                    "$baseUrl/status/sessions",
+                    "fetch active sessions",
+                    "Plex sessions",
                 ).bind()
-
             val items = response.mediaContainer.metadata.orEmpty()
-            val hasLocalOwner = items.any { it.user?.id == LOCAL_OWNER_USER_ID }
-            val ownerUser = if (hasLocalOwner) resolveOwnerBestEffort() else null
-
-            val mapped =
-                items.map { item ->
-                    PlexMapper.mapSession(metadata = item, ownerUser = ownerUser) to PlexMapper.selectedMediaId(item)
-                }
+            val ownerUser = if (items.any { it.user?.id == LOCAL_OWNER_USER_ID }) resolveOwnerBestEffort() else null
+            val mapped = items.map { PlexMapper.mapSession(it, ownerUser) to PlexMapper.selectedMediaId(it) }
             coroutineScope {
-                mapped.map { (snapshot, mediaId) -> async { withSourceSpecs(snapshot, mediaId) } }.awaitAll()
+                mapped.map { (s, id) -> async { sourceSpecsSemaphore.withPermit { withSourceSpecs(s, id) } } }.awaitAll()
             }
         }
 

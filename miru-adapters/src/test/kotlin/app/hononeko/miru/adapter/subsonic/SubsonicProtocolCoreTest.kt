@@ -15,6 +15,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.ints.shouldBeLessThan
+import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -34,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TestTimeSource
 
 private const val SUBSONIC_BASE_URL = "http://music.local:4533"
 
@@ -621,5 +624,243 @@ class SubsonicProtocolCoreTest :
                 writerJob.cancel()
                 channel.close()
             }
+        }
+
+        test("SubsonicOperations caches ARTIST pages per sync window, invalidates on start=0, and expires after TTL") {
+            val timeSource = TestTimeSource()
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-artist-page-key")
+            var artistCount = 10
+            var getArtistsCalls = 0
+            val engine =
+                MockEngine { req ->
+                    req.url.encodedPath shouldBe "/rest/getArtists"
+                    getArtistsCalls++
+                    val entries =
+                        (1..artistCount).joinToString(",") { i ->
+                            """{"id":"ar-$i","name":"Artist $i","coverArt":"ca-$i"}"""
+                        }
+                    respond(
+                        """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                            """"artists":{"index":[{"name":"A","artist":[$entries]}]}}}""",
+                        HttpStatusCode.OK,
+                        subsonicJsonHeaders(),
+                    )
+                }
+            val ops =
+                SubsonicOperations(
+                    client =
+                        SubsonicHttpClient(
+                            providerName = "opensubsonic",
+                            baseUrl = SUBSONIC_BASE_URL,
+                            credentials = ServerCredentials.Token(apiKey),
+                            httpClient = createSubsonicHttpClient(engine = engine),
+                        ),
+                    defaultDisplayName = "Test Music",
+                    timeSource = timeSource,
+                )
+
+            // Sync 1: 4 pages + out-of-range page share a single getArtists HTTP call
+            val artistType = app.hononeko.miru.adapter.LibraryItemType.ARTIST
+            val p0 = ops.fetchLibraryItems("1", start = 0, size = 3, itemType = artistType).shouldBeRight()
+            val p1 = ops.fetchLibraryItems("1", start = 3, size = 3, itemType = artistType).shouldBeRight()
+            val p2 = ops.fetchLibraryItems("1", start = 6, size = 3, itemType = artistType).shouldBeRight()
+            val p3 = ops.fetchLibraryItems("1", start = 9, size = 3, itemType = artistType).shouldBeRight()
+            val p4 = ops.fetchLibraryItems("1", start = 12, size = 3, itemType = artistType).shouldBeRight()
+            getArtistsCalls shouldBe 1
+            (p0.items + p1.items + p2.items + p3.items).map { it.ratingKey } shouldContainExactly (1..10).map { "artist:ar-$it" }
+            p0.totalSize shouldBe 10
+            p4.items.shouldBeEmpty()
+
+            // Server adds an 11th artist; start > 0 reuses snapshot, start == 0 invalidates and refreshes
+            artistCount = 11
+            ops.fetchLibraryItems("1", start = 3, size = 3, itemType = artistType)
+                .shouldBeRight().totalSize shouldBe 10
+            getArtistsCalls shouldBe 1
+
+            val fresh = ops.fetchLibraryItems("1", start = 0, size = 3, itemType = artistType).shouldBeRight()
+            fresh.totalSize shouldBe 11
+            getArtistsCalls shouldBe 2
+
+            // TTL expiration refreshes snapshot even on start > 0
+            timeSource += 11.minutes
+            artistCount = 12
+            val expired = ops.fetchLibraryItems("1", start = 3, size = 3, itemType = artistType).shouldBeRight()
+            expired.totalSize shouldBe 12
+            getArtistsCalls shouldBe 3
+        }
+
+        test("SubsonicOperations paginates TRACK pages linearly across album batches and invalidates on start=0") {
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-track-linear-key")
+            val totalAlbums = 510
+            val tracksPerAlbum = 2
+            var getAlbumListCalls = 0
+            var getAlbumCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getAlbumList2" -> {
+                            getAlbumListCalls++
+                            val offset = req.url.parameters["offset"]!!.toInt()
+                            val size = req.url.parameters["size"]!!.toInt()
+                            val end = minOf(offset + size, totalAlbums)
+                            val albums =
+                                if (offset >= totalAlbums) {
+                                    emptyList()
+                                } else {
+                                    (offset until end).map { idx ->
+                                        """{"id":"al-$idx","name":"Album $idx","songCount":$tracksPerAlbum}"""
+                                    }
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"albumList2":{"album":[${albums.joinToString(",")}]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        "/rest/getAlbum" -> {
+                            getAlbumCalls++
+                            val albumId = req.url.parameters["id"]!!
+                            val idx = albumId.removePrefix("al-").toInt()
+                            val songs =
+                                (1..tracksPerAlbum).joinToString(",") { trackNum ->
+                                    """{"id":"tr-$idx-$trackNum","title":"Track $idx-$trackNum",""" +
+                                        """"album":"Album $idx","albumId":"$albumId"}"""
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"album":{"id":"$albumId","name":"Album $idx","song":[$songs]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        else -> error("Unexpected path: ${req.url.encodedPath}")
+                    }
+                }
+            val ops =
+                SubsonicOperations(
+                    client =
+                        SubsonicHttpClient(
+                            providerName = "opensubsonic",
+                            baseUrl = SUBSONIC_BASE_URL,
+                            credentials = ServerCredentials.Token(apiKey),
+                            httpClient = createSubsonicHttpClient(engine = engine),
+                        ),
+                    defaultDisplayName = "Test Music",
+                )
+
+            // Use odd page size (151) to hit partial-album boundaries and cross the 500-album batch boundary
+            val collectedKeys = mutableListOf<String>()
+            var start = 0
+            while (true) {
+                val page =
+                    ops.fetchLibraryItems(
+                        sectionKey = "1",
+                        start = start,
+                        size = 151,
+                        itemType = app.hononeko.miru.adapter.LibraryItemType.TRACK,
+                    ).shouldBeRight()
+                if (page.items.isEmpty()) break
+                collectedKeys += page.items.map { it.ratingKey }
+                val nextStart = start + page.items.size
+                if (nextStart >= page.totalSize) break
+                start = nextStart
+            }
+
+            val expectedKeys =
+                (0 until totalAlbums).flatMap { idx ->
+                    (1..tracksPerAlbum).map { trackNum -> "track:tr-$idx-$trackNum" }
+                }
+            collectedKeys shouldContainExactly expectedKeys
+            // Linear HTTP scaling: 2 album-list batches (0 and 500), 1 getAlbum per album (510)
+            getAlbumListCalls shouldBe 2
+            getAlbumCalls shouldBe totalAlbums
+
+            // Starting a new sync (start=0) invalidates cursor checkpoint and fetches album list fresh
+            ops.fetchLibraryItems("1", start = 0, size = 10, itemType = app.hononeko.miru.adapter.LibraryItemType.TRACK)
+                .shouldBeRight().items shouldHaveSize 10
+            getAlbumListCalls shouldBe 3
+        }
+
+        test("SubsonicOperations handles oversized album resume, exact batch boundary, and random-offset fallback") {
+            val apiKey = TestCredentials.apiKey(prefix = "sub", seed = "sub-track-edge-key")
+            val batchAlbums = 500
+            var albumListCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/rest/getAlbumList2" -> {
+                            albumListCalls++
+                            val offset = req.url.parameters["offset"]!!.toInt()
+                            val size = req.url.parameters["size"]!!.toInt()
+                            val end = minOf(offset + size, batchAlbums)
+                            val albums =
+                                if (offset >= batchAlbums) {
+                                    emptyList()
+                                } else {
+                                    (offset until end).map { idx ->
+                                        val count = if (idx == 0) 600 else if (idx == 1) 0 else 1
+                                        """{"id":"al-$idx","name":"Album $idx","songCount":$count}"""
+                                    }
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"albumList2":{"album":[${albums.joinToString(",")}]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        "/rest/getAlbum" -> {
+                            val albumId = req.url.parameters["id"]!!
+                            val idx = albumId.removePrefix("al-").toInt()
+                            val count = if (idx == 0) 600 else if (idx == 1) 0 else 1
+                            val songs =
+                                (0 until count).joinToString(",") { s ->
+                                    """{"id":"tr-$idx-$s","title":"Track $idx-$s","albumId":"$albumId"}"""
+                                }
+                            respond(
+                                """{"subsonic-response":{"status":"ok","version":"1.16.1",""" +
+                                    """"album":{"id":"$albumId","name":"Album $idx","song":[$songs]}}}""",
+                                HttpStatusCode.OK,
+                                subsonicJsonHeaders(),
+                            )
+                        }
+
+                        else -> error("Unexpected path: ${req.url.encodedPath}")
+                    }
+                }
+            val ops =
+                SubsonicOperations(
+                    client =
+                        SubsonicHttpClient(
+                            providerName = "opensubsonic",
+                            baseUrl = SUBSONIC_BASE_URL,
+                            credentials = ServerCredentials.Token(apiKey),
+                            httpClient = createSubsonicHttpClient(engine = engine),
+                        ),
+                    defaultDisplayName = "Test Music",
+                )
+
+            // Album 0 has 600 tracks -> page 0 leaves 550 (> 500 cap, pendingSongs = null), page 1 resumes via albumSongOffset
+            val trackType = app.hononeko.miru.adapter.LibraryItemType.TRACK
+            val p0 = ops.fetchLibraryItems("1", start = 0, size = 50, itemType = trackType).shouldBeRight()
+            p0.items.map { it.ratingKey } shouldContainExactly (0 until 50).map { "track:tr-0-$it" }
+            val p1 = ops.fetchLibraryItems("1", start = 50, size = 550, itemType = trackType).shouldBeRight()
+            p1.items.map { it.ratingKey } shouldContainExactly (50 until 600).map { "track:tr-0-$it" }
+            // Remaining 498 single-track albums end exactly on batch boundary (rawCount == 500)
+            val p2 = ops.fetchLibraryItems("1", start = 600, size = 498, itemType = trackType).shouldBeRight()
+            p2.items shouldHaveSize 498
+            p2.totalSize shouldBe 1099
+            val p3 = ops.fetchLibraryItems("1", start = 1098, size = 10, itemType = trackType).shouldBeRight()
+            p3.items.shouldBeEmpty()
+            p3.totalSize shouldBe 1098
+            albumListCalls shouldBeLessThanOrEqual 2
+
+            // Random-offset jump without matching checkpoint falls back cleanly
+            val jump = ops.fetchLibraryItems("1", start = 599, size = 2, itemType = trackType).shouldBeRight()
+            jump.items.map { it.ratingKey } shouldContainExactly listOf("track:tr-0-599", "track:tr-2-0")
         }
     })

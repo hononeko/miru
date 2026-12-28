@@ -41,190 +41,298 @@ private class MapConfigSource(
 }
 
 /**
- * Lightweight, zero-dependency parser for the HOCON subset used by Miru's `application.conf`:
- * nested `key { ... }` blocks, `key = value` (or `key: value`) scalar entries, double-quoted
- * strings with standard escapes, and `#` / `//` comments outside quotes.
+ * Lightweight, zero-dependency character-stream recursive-descent parser for the HOCON subset used
+ * by Miru's `application.conf`: nested `key { ... }` / `key = { ... }` / Allman-style blocks,
+ * comma- or newline-separated `key = value` / `key: value` scalar entries, double-quoted strings
+ * with standard escapes, `#` and `//` comments outside quotes (preserving unquoted URI schemes such
+ * as `https://`, `jdbc:postgresql://`, and `file:///`), and balanced `{...}` inside unquoted scalars
+ * (such as `${?MIRU_HOST}` or `https://example.com/{id}/hook`).
  */
-@Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
-internal fun parseSimpleHocon(content: String): Map<String, String> {
-    val result = linkedMapOf<String, String>()
-    val pathStack = ArrayDeque<String>()
+internal fun parseSimpleHocon(content: String): Map<String, String> = SimpleHoconParser(content).parse()
 
-    for (rawLine in content.lineSequence()) {
-        var line = stripCommentsOutsideQuotes(rawLine).trim()
-        while (line.isNotEmpty()) {
-            if (line.startsWith("}")) {
-                if (pathStack.isNotEmpty()) {
-                    pathStack.removeLast()
-                }
-                line = line.substring(1).trimStart()
+private class SimpleHoconParser(
+    private val content: String,
+) {
+    private val len: Int = content.length
+    private var pos: Int = 0
+    private val result = linkedMapOf<String, String>()
+
+    fun parse(): Map<String, String> {
+        parseObject(prefix = "", expectClosingBrace = false)
+        return result
+    }
+
+    private fun parseObject(
+        prefix: String,
+        expectClosingBrace: Boolean,
+    ) {
+        while (true) {
+            skipObjectSeparators()
+            if (pos >= len) return
+            if (content[pos] == '}') {
+                pos++
+                if (expectClosingBrace) return
                 continue
             }
 
-            val openBraceIdx = findOutsideQuotes(line, '{')
-            val assignIdx = findAssignmentIndex(line)
-            val isBlockStart =
-                openBraceIdx >= 0 && (assignIdx < 0 || openBraceIdx < assignIdx || line.substring(assignIdx + 1, openBraceIdx).isBlank())
+            val key = readKey()
+            if (key.isEmpty()) {
+                skipToEndOfLine()
+                continue
+            }
+            val fullKey = if (prefix.isEmpty()) key else "$prefix.$key"
+            skipHorizontalWhitespace()
 
-            if (isBlockStart) {
-                val rawKey =
-                    if (assignIdx in 0 until openBraceIdx) {
-                        line.substring(0, assignIdx).trim()
-                    } else {
-                        line.substring(0, openBraceIdx).trim()
-                    }
-                val key = unquoteIfQuoted(rawKey)
-                if (key.isNotEmpty()) {
-                    pathStack.addLast(key)
-                }
-                line = line.substring(openBraceIdx + 1).trimStart()
+            if (pos < len && (content[pos] == '=' || content[pos] == ':')) {
+                pos++
+                parseAssignedValue(fullKey)
                 continue
             }
 
-            if (assignIdx > 0) {
-                val rawKey = unquoteIfQuoted(line.substring(0, assignIdx).trim())
-                val rawValuePart = line.substring(assignIdx + 1).trim()
-                val closeBraceIdx = findOutsideQuotes(rawValuePart, '}')
-                val valueSlice =
-                    if (closeBraceIdx >= 0) {
-                        rawValuePart.substring(0, closeBraceIdx).trim()
-                    } else {
-                        rawValuePart
-                    }
-                val cleanedValue = unquoteIfQuoted(valueSlice.trimEnd(',').trim())
-                if (rawKey.isNotEmpty()) {
-                    val fullKey =
-                        if (pathStack.isEmpty()) {
-                            rawKey
-                        } else {
-                            pathStack.joinToString(".") + "." + rawKey
-                        }
-                    result[fullKey] = cleanedValue
-                }
-                line =
-                    if (closeBraceIdx >= 0) {
-                        rawValuePart.substring(closeBraceIdx).trimStart()
-                    } else {
-                        ""
-                    }
-                continue
+            val savedPos = pos
+            skipWhitespaceAndComments()
+            if (pos < len && content[pos] == '{') {
+                pos++
+                parseObject(prefix = fullKey, expectClosingBrace = true)
+            } else {
+                pos = savedPos
+                skipToEndOfLine()
             }
-
-            // Unrecognized standalone token (e.g. blank after trimming) — stop processing this line.
-            break
         }
     }
 
-    return result
-}
+    private fun parseAssignedValue(fullKey: String) {
+        skipHorizontalWhitespace()
+        if (pos >= len || isValueTerminatorAt(pos)) {
+            val savedPos = pos
+            skipWhitespaceAndComments()
+            if (pos < len && content[pos] == '{') {
+                pos++
+                parseObject(prefix = fullKey, expectClosingBrace = true)
+                return
+            }
+            pos = savedPos
+            consumeTrailingSeparator()
+            result[fullKey] = ""
+            return
+        }
 
-private fun stripCommentsOutsideQuotes(line: String): String {
-    var inQuotes = false
-    var escaped = false
-    var i = 0
-    while (i < line.length) {
-        val ch = line[i]
+        if (content[pos] == '{' && isNestedBlockAt(pos)) {
+            pos++
+            parseObject(prefix = fullKey, expectClosingBrace = true)
+            return
+        }
+
+        if (content[pos] == '"') {
+            result[fullKey] = readQuotedString()
+            consumeTrailingSeparator()
+            return
+        }
+
+        result[fullKey] = readUnquotedValue()
+    }
+
+    private fun isValueTerminatorAt(index: Int): Boolean =
+        content[index] in VALUE_STOP_CHARS || isDoubleSlashAt(index)
+
+    private fun consumeTrailingSeparator() {
+        skipHorizontalWhitespace()
+        if (pos >= len) return
         when {
-            escaped -> escaped = false
-            ch == '\\' && inQuotes -> escaped = true
-            ch == '"' -> inQuotes = !inQuotes
-            !inQuotes && ch == '#' -> return line.substring(0, i)
-            !inQuotes && isDoubleSlashAt(line, i) -> {
-                if (i > 0 && line[i - 1] == ':') {
-                    // Preserve unquoted URI scheme slashes (e.g. https://, jdbc:postgresql://, file:///).
-                    i = skipConsecutiveSlashes(line, i)
+            content[pos] == ',' -> pos++
+            content[pos] == '#' || isDoubleSlashAt(pos) -> skipToEndOfLine()
+        }
+    }
+
+    /**
+     * Distinguishes a nested HOCON object block (`key = { a = 1 }`, `key = {}`) from an unquoted
+     * scalar that begins with `{` (e.g. `password = {secret}123` or `template = {id}`).
+     */
+    private fun isNestedBlockAt(openBracePos: Int): Boolean {
+        var idx = openBracePos + 1
+        var depth = 1
+        var inQuotes = false
+        var escaped = false
+        var hasContent = false
+        var hasBlockStructure = false
+        while (idx < len && depth > 0) {
+            val ch = content[idx]
+            if (inQuotes) {
+                when {
+                    escaped -> escaped = false
+                    ch == '\\' -> escaped = true
+                    ch == '"' -> inQuotes = false
+                }
+                idx++
+                continue
+            }
+            when {
+                ch == '#' || isDoubleSlashAt(idx) -> {
+                    idx = skipCommentIndex(idx)
                     continue
                 }
-                return line.substring(0, i)
+                ch == '"' -> {
+                    hasContent = true
+                    inQuotes = true
+                }
+                ch == '{' -> {
+                    hasContent = true
+                    hasBlockStructure = true
+                    depth++
+                }
+                ch == '}' -> depth--
+                ch == '=' || ch == ':' -> {
+                    hasContent = true
+                    if (depth == 1) hasBlockStructure = true
+                }
+                !ch.isWhitespace() -> hasContent = true
             }
+            idx++
         }
-        i++
+        if (depth != 0) return hasBlockStructure
+        if (idx < len && !isBlockFollowChar(idx)) return false
+        return hasBlockStructure || !hasContent
     }
-    return line
-}
 
-private fun isDoubleSlashAt(
-    line: String,
-    index: Int,
-): Boolean = line[index] == '/' && index + 1 < line.length && line[index + 1] == '/'
-
-private fun skipConsecutiveSlashes(
-    line: String,
-    startIndex: Int,
-): Int {
-    var idx = startIndex
-    while (idx < line.length && line[idx] == '/') {
-        idx++
+    private fun isBlockFollowChar(index: Int): Boolean {
+        val ch = content[index]
+        return ch.isWhitespace() || ch in BLOCK_FOLLOW_CHARS || isDoubleSlashAt(index)
     }
-    return idx
-}
 
-private fun findOutsideQuotes(
-    text: String,
-    target: Char,
-): Int {
-    var inQuotes = false
-    var escaped = false
-    for (i in text.indices) {
-        val ch = text[i]
-        if (escaped) {
-            escaped = false
-        } else if (ch == '\\' && inQuotes) {
-            escaped = true
-        } else if (ch == '"') {
-            inQuotes = !inQuotes
-        } else if (!inQuotes && ch == target) {
-            return i
+    private fun readKey(): String {
+        if (content[pos] == '"') {
+            return readQuotedString()
         }
-    }
-    return -1
-}
-
-private fun findAssignmentIndex(text: String): Int {
-    var inQuotes = false
-    var escaped = false
-    for (i in text.indices) {
-        val ch = text[i]
-        if (escaped) {
-            escaped = false
-        } else if (ch == '\\' && inQuotes) {
-            escaped = true
-        } else if (ch == '"') {
-            inQuotes = !inQuotes
-        } else if (!inQuotes && (ch == '=' || ch == ':')) {
-            return i
+        val start = pos
+        while (pos < len && !isKeyTerminatorAt(pos)) {
+            pos++
         }
+        return content.substring(start, pos)
     }
-    return -1
-}
 
-private fun unquoteIfQuoted(raw: String): String {
-    if (raw.length >= 2 && raw.first() == '"' && raw.last() == '"') {
-        val inner = raw.substring(1, raw.length - 1)
-        val sb = StringBuilder(inner.length)
-        var i = 0
-        while (i < inner.length) {
-            val ch = inner[i]
-            if (ch == '\\' && i + 1 < inner.length) {
-                val next = inner[i + 1]
-                when (next) {
+    private fun isKeyTerminatorAt(index: Int): Boolean {
+        val ch = content[index]
+        return ch.isWhitespace() || ch in KEY_STOP_CHARS || isDoubleSlashAt(index)
+    }
+
+    private fun readQuotedString(): String {
+        pos++ // consume opening '"'
+        val sb = StringBuilder()
+        while (pos < len) {
+            val ch = content[pos++]
+            if (ch == '"') break
+            if (ch == '\\' && pos < len) {
+                when (val escaped = content[pos++]) {
                     '"' -> sb.append('"')
                     '\\' -> sb.append('\\')
                     'n' -> sb.append('\n')
                     'r' -> sb.append('\r')
                     't' -> sb.append('\t')
                     else -> {
-                        sb.append(ch)
-                        sb.append(next)
+                        sb.append('\\')
+                        sb.append(escaped)
                     }
                 }
-                i += 2
             } else {
                 sb.append(ch)
-                i++
             }
         }
         return sb.toString()
     }
-    return raw
+
+    private fun readUnquotedValue(): String {
+        val sb = StringBuilder()
+        var braceDepth = 0
+        while (pos < len) {
+            val ch = content[pos]
+            when {
+                ch == '\n' || ch == '\r' -> break
+                ch == ',' && braceDepth == 0 -> {
+                    pos++
+                    break
+                }
+                ch == '}' -> {
+                    if (braceDepth == 0) break
+                    braceDepth--
+                    sb.append(ch)
+                    pos++
+                }
+                ch == '{' -> {
+                    braceDepth++
+                    sb.append(ch)
+                    pos++
+                }
+                ch == '#' -> {
+                    skipToEndOfLine()
+                    break
+                }
+                isDoubleSlashAt(pos) -> {
+                    if (sb.isNotEmpty() && sb[sb.length - 1] == ':') {
+                        // Preserve unquoted URI scheme slashes (e.g. https://, jdbc:postgresql://, file:///).
+                        while (pos < len && content[pos] == '/') {
+                            sb.append('/')
+                            pos++
+                        }
+                    } else {
+                        skipToEndOfLine()
+                        break
+                    }
+                }
+                else -> {
+                    sb.append(ch)
+                    pos++
+                }
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun skipObjectSeparators() {
+        while (pos < len) {
+            val ch = content[pos]
+            when {
+                ch.isWhitespace() || ch == ',' -> pos++
+                ch == '#' || isDoubleSlashAt(pos) -> skipToEndOfLine()
+                else -> return
+            }
+        }
+    }
+
+    private fun skipWhitespaceAndComments() {
+        while (pos < len) {
+            val ch = content[pos]
+            when {
+                ch.isWhitespace() -> pos++
+                ch == '#' || isDoubleSlashAt(pos) -> skipToEndOfLine()
+                else -> return
+            }
+        }
+    }
+
+    private fun skipHorizontalWhitespace() {
+        while (pos < len && (content[pos] == ' ' || content[pos] == '\t')) {
+            pos++
+        }
+    }
+
+    private fun skipToEndOfLine() {
+        pos = skipCommentIndex(pos)
+    }
+
+    private fun skipCommentIndex(startIndex: Int): Int {
+        var idx = startIndex
+        while (idx < len && content[idx] != '\n' && content[idx] != '\r') {
+            idx++
+        }
+        return idx
+    }
+
+    private fun isDoubleSlashAt(index: Int): Boolean =
+        content[index] == '/' && index + 1 < len && content[index + 1] == '/'
+
+    private companion object {
+        val VALUE_STOP_CHARS: Set<Char> = setOf('\n', '\r', ',', '}', '#')
+        val BLOCK_FOLLOW_CHARS: Set<Char> = setOf(',', '}', '#')
+        val KEY_STOP_CHARS: Set<Char> = setOf('=', ':', '{', '}', ',', '#')
+    }
 }

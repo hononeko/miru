@@ -2,7 +2,6 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ExcludedLibraryRecord
-import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /**
@@ -47,14 +46,7 @@ class CachingLibraryExclusionRepository(
         sectionKeys: Set<String>,
         excludedAtMs: Long,
     ): Either<MiruError.PersistenceError, Set<String>> =
-        try {
-            val result = delegate.replaceForServer(serverId, sectionKeys, excludedAtMs)
-            runAfterTransactionCommit(snapshot::invalidate)
-            result
-        } catch (t: Throwable) {
-            snapshot.invalidate()
-            throw t
-        }
+        snapshot.invalidatingAfter { delegate.replaceForServer(serverId, sectionKeys, excludedAtMs) }
 
     override fun toString(): String = "CachingLibraryExclusionRepository($snapshot)"
 }

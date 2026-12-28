@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -18,16 +19,21 @@ import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
+import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -38,6 +44,7 @@ import app.hononeko.miru.session.SessionStateEngine
 import app.hononeko.miru.session.StoppedPlayback
 import arrow.core.Either
 import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
 import io.kotest.core.spec.style.funSpec
@@ -213,6 +220,9 @@ fun referenceSnapshotContractSpec(handleProvider: () -> DatabaseHandle): TestFac
                 conn.createStatement().use { stmt ->
                     // Cascades to users, active sessions, and history.
                     stmt.executeUpdate("DELETE FROM media_servers")
+                    stmt.executeUpdate("DELETE FROM auth_account_media_users")
+                    stmt.executeUpdate("DELETE FROM user_preferences")
+                    stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM webhook_target_servers")
                     stmt.executeUpdate("DELETE FROM webhook_deliveries")
                     stmt.executeUpdate("DELETE FROM webhook_targets")
@@ -221,6 +231,7 @@ fun referenceSnapshotContractSpec(handleProvider: () -> DatabaseHandle): TestFac
         }
 
         cachingMediaServerTests(handleProvider)
+        cachingWriteTxIsolationTests(handleProvider)
         cachingWebhookTargetTests(handleProvider)
         liveActiveSessionTests(handleProvider)
     }
@@ -306,6 +317,92 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
             readsAfter { servers.delete("srv-missing").shouldBeRight() shouldBe false } shouldBe 1
 
             servers.toString() shouldNotContain STORED_TOKEN
+        }
+    }
+}
+
+private fun FunSpecRootScope.cachingWriteTxIsolationTests(handleProvider: () -> DatabaseHandle) {
+    context("Write-TX snapshot isolation") {
+        test("read-your-own-writes inside withTransaction and cold rollback read never poisons snapshot caches") {
+            val handle = handleProvider()
+            val runner = ExposedTransactionRunner(handle)
+            val rawServers = ExposedMediaServerRepository(handle)
+            val cachingServers = CachingMediaServerRepository(rawServers)
+            val rawUsers = ExposedUserRepository(handle)
+            val rawAccounts = ExposedAuthAccountRepository(handle)
+            val cachingAccounts = CachingAuthAccountLinksRepository(rawAccounts)
+            val rawPrefs = ExposedUserPreferencesRepository(handle)
+            val cachingPrefs = CachingUserPreferencesRepository(rawPrefs)
+
+            // (a) Cold cache read inside a rolling-back Either.Left write TX must NOT cache phantom rows
+            runner
+                .withTransaction<Unit>("cold_rollback_no_poison") {
+                    cachingServers.upsert(snapshotServer("srv-phantom")).map {}.bind()
+                    // Read-your-own-writes inside the TX sees the uncommitted row
+                    cachingServers.findById("srv-phantom").bind()?.id shouldBe "srv-phantom"
+                    cachingServers.findAll().bind().map { it.id } shouldContainExactly listOf("srv-phantom")
+                    raise(MiruError.Conflict("abort after read"))
+                }.shouldBeLeft()
+
+            // Outside the rolled-back TX, phantom row must NOT be served from cache
+            cachingServers.findById("srv-phantom").shouldBeRight().shouldBeNull()
+            cachingServers.findAll().shouldBeRight() shouldBe emptyList()
+
+            // (b) Warm cache read-your-own-writes inside committing withTransaction
+            cachingServers.upsert(snapshotServer("srv-base")).shouldBeRight()
+            cachingServers.findAll().shouldBeRight().map { it.id } shouldContainExactly listOf("srv-base")
+
+            runner
+                .withTransaction("warm_ryow_commit") {
+                    cachingServers.upsert(snapshotServer("srv-ryow")).map {}.bind()
+                    // Even with warm cache, in-TX read sees both committed and uncommitted rows
+                    cachingServers.findById("srv-ryow").bind()?.id shouldBe "srv-ryow"
+                    cachingServers.findAll().bind().map { it.id }.toSet() shouldBe setOf("srv-base", "srv-ryow")
+                }.shouldBeRight()
+
+            cachingServers.findById("srv-ryow").shouldBeRight()?.id shouldBe "srv-ryow"
+
+            // (c) Same rollback non-poisoning guarantee for CachingAuthAccountLinksRepository & CachingUserPreferencesRepository
+            rawUsers
+                .upsert(
+                    UserRecord(
+                        id = "mu-tx-1",
+                        serverId = "srv-base",
+                        externalUserId = "ext-tx-1",
+                        username = "txuser",
+                        createdAtMs = 100L,
+                        updatedAtMs = 100L,
+                    ),
+                ).shouldBeRight()
+            rawAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-tx-1",
+                        username = "txadmin",
+                        usernameNormalized = "txadmin",
+                        passwordHash = "hash",
+                        role = "ADMIN",
+                        createdAtMs = 100L,
+                        updatedAtMs = 100L,
+                    ),
+                ).shouldBeRight()
+
+            runner
+                .withTransaction<Unit>("auth_caches_rollback_no_poison") {
+                    cachingAccounts.replaceLinkedMediaUserIds("acc-tx-1", setOf("mu-tx-1"), 200L).bind()
+                    cachingAccounts.findLinkedMediaUserIds("acc-tx-1").bind() shouldBe setOf("mu-tx-1")
+                    cachingAccounts.findAccountIdByMediaUserId("mu-tx-1").bind() shouldBe "acc-tx-1"
+
+                    val phantomPrefs = UserPreferencesRecord(accountId = "acc-tx-1", theme = "light", updatedAtMs = 200L)
+                    cachingPrefs.upsert(phantomPrefs).map {}.bind()
+                    cachingPrefs.findByAccountId("acc-tx-1").bind()?.theme shouldBe "light"
+
+                    raise(MiruError.Conflict("abort auth writes"))
+                }.shouldBeLeft()
+
+            cachingAccounts.findLinkedMediaUserIds("acc-tx-1").shouldBeRight() shouldBe emptySet()
+            cachingAccounts.findAccountIdByMediaUserId("mu-tx-1").shouldBeRight().shouldBeNull()
+            cachingPrefs.findByAccountId("acc-tx-1").shouldBeRight().shouldBeNull()
         }
     }
 }

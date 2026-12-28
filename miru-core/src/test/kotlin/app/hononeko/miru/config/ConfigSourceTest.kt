@@ -72,4 +72,56 @@ class ConfigSourceTest :
             source.stringOrNull("miru.emptyAfterColon") shouldBe ""
             source.stringOrNull("miru.nonUrl") shouldBe "value"
         }
+
+        test("fromHoconString handles Allman blocks, comma-separated inline blocks, substitutions, and braces in scalars") {
+            val hocon =
+                """
+                # Allman-style nested block
+                miru
+                {
+                  server
+                  {
+                    host = ${'$'}{?MIRU_HOST}
+                    port = 8080
+                  }
+                  inline { x = 1, y = 2 }
+                  assigned = {
+                    nested = "ok"
+                  }
+                  assignedNextLine =
+                  {
+                    flag = true
+                  }
+                  emptyBlock = {}
+                  webhook {
+                    url = https://example.com/{id}/hook
+                    inlinePair { target = https://example.com/{id}/hook, retries = 3 }
+                  }
+                  secrets {
+                    unquotedBraceStart = {secret}123
+                    unquotedTemplate = {id}
+                    quotedBraces = "a{b}c"
+                    escapedQuotes = "a\"b\\"
+                  }
+                  "quoted.key" = "quoted-val"
+                }
+                """.trimIndent()
+            val source = ConfigSource.fromHoconString(hocon)
+
+            source.stringOrNull("miru.server.host") shouldBe "\${?MIRU_HOST}"
+            source.stringOrNull("miru.server.port") shouldBe "8080"
+            source.stringOrNull("miru.inline.x") shouldBe "1"
+            source.stringOrNull("miru.inline.y") shouldBe "2"
+            source.stringOrNull("miru.assigned.nested") shouldBe "ok"
+            source.stringOrNull("miru.assignedNextLine.flag") shouldBe "true"
+            source.stringOrNull("miru.emptyBlock").shouldBeNull()
+            source.stringOrNull("miru.webhook.url") shouldBe "https://example.com/{id}/hook"
+            source.stringOrNull("miru.webhook.inlinePair.target") shouldBe "https://example.com/{id}/hook"
+            source.stringOrNull("miru.webhook.inlinePair.retries") shouldBe "3"
+            source.stringOrNull("miru.secrets.unquotedBraceStart") shouldBe "{secret}123"
+            source.stringOrNull("miru.secrets.unquotedTemplate") shouldBe "{id}"
+            source.stringOrNull("miru.secrets.quotedBraces") shouldBe "a{b}c"
+            source.stringOrNull("miru.secrets.escapedQuotes") shouldBe """a"b\"""
+            source.stringOrNull("miru.quoted.key") shouldBe "quoted-val"
+        }
     })

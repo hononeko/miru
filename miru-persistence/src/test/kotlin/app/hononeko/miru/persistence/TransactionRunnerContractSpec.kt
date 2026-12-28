@@ -397,8 +397,9 @@ private fun FunSpecRootScope.registerPostCommitCacheTests(handleProvider: () -> 
         val statsInvalidations = AtomicInteger()
         val rawServers = ExposedMediaServerRepository(handle)
         val cachingServers =
-            CachingMediaServerRepository(
-                delegate = StatsInvalidatingMediaServerRepository(rawServers, statsInvalidations::incrementAndGet),
+            StatsInvalidatingMediaServerRepository(
+                delegate = CachingMediaServerRepository(rawServers),
+                invalidate = statsInvalidations::incrementAndGet,
             )
         val rawUsers = ExposedUserRepository(handle)
         val statsUsers = StatsInvalidatingUserRepository(rawUsers, statsInvalidations::incrementAndGet)

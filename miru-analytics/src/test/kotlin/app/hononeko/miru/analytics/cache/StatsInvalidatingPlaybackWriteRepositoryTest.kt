@@ -87,11 +87,15 @@ class StatsInvalidatingPlaybackWriteRepositoryTest :
             coEvery { delegate.claimsActiveSessionOnFinalize } returns true
             coEvery { delegate.findExistingImportKeys(setOf("k1")) } returns Either.Right(setOf("k1"))
             coEvery { delegate.findExistingImportKeysForServer("srv-1", setOf("k1")) } returns Either.Right(setOf("k1"))
+            coEvery { delegate.hasAnyForServer("srv-empty") } returns Either.Right(false)
+            coEvery { delegate.hasAnyForServer("srv-populated") } returns Either.Right(true)
             coEvery { delegate.findLatestMergeCandidate("srv-1", "u-1", "rk-1", 100L, null) } returns Either.Right(record)
 
             repo.claimsActiveSessionOnFinalize shouldBe true
             repo.findExistingImportKeys(setOf("k1")).shouldBeRight() shouldBe setOf("k1")
             repo.findExistingImportKeysForServer("srv-1", setOf("k1")).shouldBeRight() shouldBe setOf("k1")
+            repo.hasAnyForServer("srv-empty").shouldBeRight() shouldBe false
+            repo.hasAnyForServer("srv-populated").shouldBeRight() shouldBe true
             repo.findLatestMergeCandidate("srv-1", "u-1", "rk-1", 100L, null).shouldBeRight() shouldBe record
             globalInvalidations shouldBe 0
         }

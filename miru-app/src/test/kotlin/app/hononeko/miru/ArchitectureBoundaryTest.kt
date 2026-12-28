@@ -1271,4 +1271,96 @@ class ArchitectureBoundaryTest :
                 actualSplitPackages shouldBe ALLOWED_SPLIT_PACKAGES
             }
         }
+
+        test("StatsInvalidating* repository decorators explicitly override every write-port member (CQRS safety)") {
+            val interfacesByName = productionScope.interfaces().associateBy { it.name }
+
+            fun collectWriteInterfaces(startNames: Collection<String>): Set<String> {
+                val visited = linkedSetOf<String>()
+                val queue = ArrayDeque(startNames)
+                val writeInterfaces = linkedSetOf<String>()
+                while (queue.isNotEmpty()) {
+                    val name = queue.removeFirst()
+                    if (!visited.add(name)) continue
+                    if (name.endsWith("WriteRepository")) {
+                        writeInterfaces += name
+                    }
+                    interfacesByName[name]?.parents()?.forEach { parent ->
+                        queue.addLast(parent.name)
+                    }
+                }
+                return writeInterfaces
+            }
+
+            val statsInvalidatingClasses =
+                productionScope
+                    .classes()
+                    .filter { it.name.startsWith("StatsInvalidating") }
+            withClue("Expected StatsInvalidating* decorator classes in production sources") {
+                statsInvalidatingClasses.shouldNotBeEmpty()
+            }
+
+            val violations = mutableListOf<String>()
+            for (cls in statsInvalidatingClasses) {
+                if (cls.name == "StatsInvalidatingPlaybackHistoryRepository") {
+                    val playbackWriteDelegation =
+                        cls.parents().firstOrNull { it.name == "PlaybackWriteRepository" }
+                    if (playbackWriteDelegation == null || !playbackWriteDelegation.text.contains("by writeDelegate")) {
+                        violations += "${cls.name} must delegate PlaybackWriteRepository strictly via writeDelegate"
+                    }
+                    continue
+                }
+
+                val directParents = cls.parents()
+                val writeInterfaces = collectWriteInterfaces(directParents.map { it.name })
+                if (writeInterfaces.isEmpty()) {
+                    violations += "${cls.name} does not implement any *WriteRepository port"
+                    continue
+                }
+
+                // Never delegate a write or composite repository directly via `by ...`
+                for (parent in directParents) {
+                    if (parent.text.contains(" by ")) {
+                        val delegatedWrites = collectWriteInterfaces(listOf(parent.name))
+                        if (delegatedWrites.isNotEmpty()) {
+                            violations += "${cls.name} delegates ${parent.name} (${delegatedWrites.joinToString()}) via `by`"
+                        }
+                    }
+                }
+
+                val overriddenFunctions =
+                    cls
+                        .functions(includeNested = false, includeLocal = false)
+                        .filter { it.hasOverrideModifier }
+                        .map { it.name }
+                        .toSet()
+                val overriddenProperties =
+                    cls
+                        .properties(includeNested = false)
+                        .filter { it.hasOverrideModifier }
+                        .map { it.name }
+                        .toSet()
+
+                for (writeIfaceName in writeInterfaces) {
+                    val writeIface = interfacesByName[writeIfaceName] ?: continue
+                    for (fn in writeIface.functions(includeNested = false, includeLocal = false)) {
+                        if (fn.name !in overriddenFunctions) {
+                            violations += "${cls.name} is missing explicit override for $writeIfaceName.${fn.name}()"
+                        }
+                    }
+                    for (prop in writeIface.properties(includeNested = false)) {
+                        if (prop.name !in overriddenProperties) {
+                            violations += "${cls.name} is missing explicit override for $writeIfaceName.${prop.name}"
+                        }
+                    }
+                }
+            }
+
+            withClue(
+                "Every StatsInvalidating* decorator must explicitly override all members of its *WriteRepository port(s):\n" +
+                    violations.joinToString("\n"),
+            ) {
+                violations.shouldBeEmpty()
+            }
+        }
     })

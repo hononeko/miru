@@ -11,7 +11,7 @@ import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
-import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.ReferenceSnapshotMetadata
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -53,18 +53,18 @@ internal class ServerTopologyResolver(
     private val summaryCacheById = ConcurrentHashMap<String, CachedSummary>()
     private val summaryCacheGeneration = AtomicLong(Long.MIN_VALUE)
 
-    private fun cachingRepoOrNull(): CachingMediaServerRepository? =
-        mediaServerRepository as? CachingMediaServerRepository
+    private fun snapshotMetadataOrNull(): ReferenceSnapshotMetadata? =
+        mediaServerRepository as? ReferenceSnapshotMetadata
 
     private fun syncSummaryCacheGeneration(): Long? {
-        val cachingRepo = cachingRepoOrNull()
-        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+        val snapshotMeta = snapshotMetadataOrNull()
+        if (snapshotMeta == null || !snapshotMeta.isCachingEnabled()) {
             if (summaryCacheGeneration.getAndSet(Long.MIN_VALUE) != Long.MIN_VALUE || summaryCacheById.isNotEmpty()) {
                 summaryCacheById.clear()
             }
             return null
         }
-        val gen = cachingRepo.snapshotGeneration()
+        val gen = snapshotMeta.snapshotGeneration()
         val prev = summaryCacheGeneration.get()
         if (prev != gen) {
             summaryCacheById.clear()
@@ -79,13 +79,13 @@ internal class ServerTopologyResolver(
         startedGen: Long?,
     ) {
         if (startedGen == null) return
-        val cachingRepo = cachingRepoOrNull() ?: return
-        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != startedGen) {
+        val snapshotMeta = snapshotMetadataOrNull() ?: return
+        if (!snapshotMeta.isCachingEnabled() || snapshotMeta.snapshotGeneration() != startedGen) {
             return
         }
         val entry = CachedSummary(generation = startedGen, summary = summary)
         summaryCacheById[id] = entry
-        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != startedGen) {
+        if (!snapshotMeta.isCachingEnabled() || snapshotMeta.snapshotGeneration() != startedGen) {
             summaryCacheById.remove(id, entry)
         }
     }

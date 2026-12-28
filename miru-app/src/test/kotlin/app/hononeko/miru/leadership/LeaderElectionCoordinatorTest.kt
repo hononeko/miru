@@ -35,6 +35,7 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.ReferenceSnapshotMetadata
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
@@ -422,12 +423,13 @@ class LeaderElectionCoordinatorTest :
                 runtime.analyticsRuntime.statsCache.entryCount() shouldBe 1
                 runtime.persistenceRuntime.mediaServerRepository.findAll().shouldBeRight()
                 runtime.coreRuntime.webhookBundle.targetRepository.findAll().shouldBeRight()
-                val prevServerGen = runtime.persistenceRuntime.mediaServerRepository.snapshotGeneration()
+                val serverSnapshotMeta = runtime.persistenceRuntime.mediaServerRepository as ReferenceSnapshotMetadata
+                val prevServerGen = serverSnapshotMeta.snapshotGeneration()
 
                 val invalidator = createCacheInvalidator(bundles)
                 invalidator()
                 runtime.analyticsRuntime.statsCache.entryCount() shouldBe 0
-                runtime.persistenceRuntime.mediaServerRepository.snapshotGeneration() shouldBe prevServerGen + 1
+                serverSnapshotMeta.snapshotGeneration() shouldBe prevServerGen + 1
 
                 // Exercise bundle-driven registerLifecycleHandlers + miruModule with leaderElectionCoordinator != null
                 val fakeToken = FakeSharedLeaderLock().newToken()

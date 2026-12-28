@@ -1,19 +1,29 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
+import app.hononeko.miru.persistence.model.MediaRequestContextRecord
+import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
+import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
+import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
+import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -21,6 +31,8 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 
@@ -47,41 +59,132 @@ private class InMemoryExternalIntegrationRepo : ExternalIntegrationRepository {
         (store.remove(type) != null).right()
 }
 
-private class InMemorySeerrRequestRepo : SeerrRequestRepository {
-    val store = LinkedHashMap<Long, SeerrRequestCacheRecord>()
+private class InMemoryMediaRequestRepo : MediaRequestRepository {
+    val store = LinkedHashMap<String, MediaRequestCacheRecord>()
+    val statuses = LinkedHashMap<Pair<String, String>, MediaRequestSourceStatusRecord>()
+    val settings = LinkedHashMap<Pair<String, String>, MediaRequestSourceSettingsRecord>()
 
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<SeerrRequestCacheRecord>> =
-        store.values.sortedWith(compareByDescending<SeerrRequestCacheRecord> { it.requestedAtMs }.thenByDescending { it.requestId }).right()
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> =
+        store.values.sortedWith(compareByDescending<MediaRequestCacheRecord> { it.requestedAtMs }.thenByDescending { it.id }).right()
 
-    override suspend fun findByRequestId(requestId: Long): Either<MiruError.PersistenceError, SeerrRequestCacheRecord?> =
-        store[requestId].right()
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> =
+        store[id].right()
 
-    override suspend fun upsertBatch(records: Collection<SeerrRequestCacheRecord>): Either<MiruError.PersistenceError, Int> {
-        for (record in records) {
-            store[record.requestId] = record
-        }
+    override suspend fun findByExternalKey(
+        sourceType: String,
+        sourceInstanceId: String,
+        externalRequestId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> =
+        store.values
+            .firstOrNull {
+                it.sourceType == sourceType &&
+                    it.sourceInstanceId == sourceInstanceId &&
+                    it.externalRequestId == externalRequestId
+            }.right()
+
+    override suspend fun upsertBatch(records: Collection<MediaRequestCacheRecord>): Either<MiruError.PersistenceError, Int> {
+        records.forEach { store[it.id] = it }
         return records.size.right()
     }
 
-    override suspend fun pruneNotIn(activeRequestIds: Set<Long>): Either<MiruError.PersistenceError, Int> {
-        val stale = store.keys.filter { it !in activeRequestIds }
+    override suspend fun upsertOne(record: MediaRequestCacheRecord): Either<MiruError.PersistenceError, MediaRequestCacheRecord> {
+        store[record.id] = record
+        return record.right()
+    }
+
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
+        (store.remove(id) != null).right()
+
+    override suspend fun pruneNotInForSource(
+        sourceType: String,
+        sourceInstanceId: String,
+        activeExternalIds: Set<String>,
+    ): Either<MiruError.PersistenceError, Int> {
+        val stale =
+            store.values
+                .filter {
+                    it.sourceType == sourceType &&
+                        it.sourceInstanceId == sourceInstanceId &&
+                        it.externalRequestId !in activeExternalIds
+                }.map { it.id }
         stale.forEach { store.remove(it) }
         return stale.size.right()
     }
 
-    override suspend fun deleteAll(): Either<MiruError.PersistenceError, Int> {
-        val size = store.size
-        store.clear()
-        return size.right()
+    override suspend fun deleteBySourceType(sourceType: String): Either<MiruError.PersistenceError, Int> {
+        val stale = store.values.filter { it.sourceType == sourceType }.map { it.id }
+        stale.forEach { store.remove(it) }
+        return stale.size.right()
     }
 
     override suspend fun count(): Either<MiruError.PersistenceError, Long> = store.size.toLong().right()
+
+    override suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> =
+        store.values.count { it.sourceType == sourceType }.toLong().right()
+
+    override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>> =
+        statuses.values.toList().right()
+
+    override suspend fun findSourceStatus(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceStatusRecord?> = statuses[sourceType to sourceInstanceId].right()
+
+    override suspend fun upsertSourceStatus(
+        status: MediaRequestSourceStatusRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceStatusRecord> {
+        statuses[status.sourceType to status.sourceInstanceId] = status
+        return status.right()
+    }
+
+    override suspend fun deleteSourceStatus(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = (statuses.remove(sourceType to sourceInstanceId) != null).right()
+
+    override suspend fun deleteSourceStatusesByType(sourceType: String): Either<MiruError.PersistenceError, Int> {
+        val stale = statuses.keys.filter { it.first == sourceType }
+        stale.forEach { statuses.remove(it) }
+        return stale.size.right()
+    }
+
+    override suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<MediaRequestSourceSettingsRecord>> =
+        settings.values.toList().right()
+
+    override suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord?> = settings[sourceType to sourceInstanceId].right()
+
+    override suspend fun upsertSourceSettings(
+        settings: MediaRequestSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord> {
+        this.settings[settings.sourceType to settings.sourceInstanceId] = settings
+        return settings.right()
+    }
+
+    override suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = (settings.remove(sourceType to sourceInstanceId) != null).right()
+
+    override suspend fun resolveMediaMetadataForEntities(
+        entityIds: Collection<Long>,
+    ): Either<MiruError.PersistenceError, Map<Long, MediaRequestEntityMetadata>> = emptyMap<Long, MediaRequestEntityMetadata>().right()
 
     override suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
         ZombieRequestReportRecord.EMPTY.right()
 
     override suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
         RequestFunnelReportRecord.EMPTY.right()
+
+    override suspend fun analyzePersonalRequestFunnel(
+        filter: PersonalRequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> = PersonalRequestFunnelReportRecord.EMPTY.right()
+
+    override suspend fun findMediaRequestContext(
+        input: MediaSeerrLookupInput,
+    ): Either<MiruError.PersistenceError, MediaRequestContextRecord> = MediaRequestContextRecord.EMPTY.right()
 }
 
 private class StubMediaRequestClient(
@@ -114,9 +217,9 @@ class SeerrIntegrationServiceTest :
         fun newHarness(
             encryptionKey: String? = TEST_ENCRYPTION_KEY,
             client: StubMediaRequestClient = StubMediaRequestClient(),
-        ): Triple<SeerrIntegrationService, InMemorySeerrRequestRepo, IntArray> {
+        ): Triple<SeerrIntegrationService, InMemoryMediaRequestRepo, IntArray> {
             val integrationRepo = InMemoryExternalIntegrationRepo()
-            val seerrRepo = InMemorySeerrRequestRepo()
+            val mediaRequestRepo = InMemoryMediaRequestRepo()
             val externalService =
                 ExternalIntegrationService(
                     repository = integrationRepo,
@@ -128,12 +231,12 @@ class SeerrIntegrationServiceTest :
             val service =
                 SeerrIntegrationService(
                     externalIntegrationService = externalService,
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = mediaRequestRepo,
                     mediaRequestClient = client,
                     encryptionKey = encryptionKey,
                     onConfigChanged = { invalidations[0] += 1 },
                 )
-            return Triple(service, seerrRepo, invalidations)
+            return Triple(service, mediaRequestRepo, invalidations)
         }
 
         test("reports unconfigured status and detects missing encryption key") {
@@ -152,7 +255,7 @@ class SeerrIntegrationServiceTest :
 
         test("saves initial config, remaps missing apiKey field error, and preserves stored key on update") {
             val client = StubMediaRequestClient()
-            val (service, _, invalidations) = newHarness(client = client)
+            val (service, requestRepo, invalidations) = newHarness(client = client)
 
             // Initial save without API key fails with apiKey field error
             val missingKey =
@@ -163,7 +266,7 @@ class SeerrIntegrationServiceTest :
             missingKey.message shouldBe "Seerr API key is required"
             missingKey.fieldErrors shouldContainKey "apiKey"
 
-            // Initial save with API key succeeds
+            // Initial save with API key succeeds and syncs unified source settings
             val initialApiKey = TestCredentials.apiKey(prefix = "seerr")
             val created =
                 service
@@ -174,6 +277,7 @@ class SeerrIntegrationServiceTest :
             created.enabled shouldBe true
             created.hasApiKey shouldBe true
             invalidations[0] shouldBe 1
+            requestRepo.settings.values.single().syncEnabled shouldBe true
 
             // Update URL & pause sync while leaving apiKey blank preserves stored key
             val updated =
@@ -184,6 +288,20 @@ class SeerrIntegrationServiceTest :
             updated.enabled shouldBe false
             updated.hasApiKey shouldBe true
             invalidations[0] shouldBe 2
+            requestRepo.settings.values.single().syncEnabled shouldBe false
+
+            // Re-enabling clears a stale requestsEnabled=false source status
+            val sourceInstanceId = requestRepo.settings.keys.single().second
+            requestRepo.upsertSourceStatus(
+                MediaRequestSourceStatusRecord(
+                    sourceType = "seerr",
+                    sourceInstanceId = sourceInstanceId,
+                    requestsEnabled = false,
+                    lastSyncedAtMs = 10_000L,
+                ),
+            )
+            service.saveConfig(baseUrl = "https://requests.example.com", apiKey = null, enabled = true).shouldBeRight()
+            requestRepo.findSourceStatus("seerr", sourceInstanceId).shouldBeRight().shouldBeNull()
 
             // Stored key is still resolved for testConnection when no override is supplied
             val testOutcome = service.testConnection().shouldBeRight()
@@ -236,22 +354,38 @@ class SeerrIntegrationServiceTest :
             service.testConnection().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
         }
 
-        test("deleteConfig removes settings and optionally clears cached requests") {
-            val (service, seerrRepo, invalidations) = newHarness()
+        test("deleteConfig removes settings and optionally clears cached Seerr requests without touching other sources") {
+            val (service, requestRepo, invalidations) = newHarness()
             service
                 .saveConfig(
                     baseUrl = "http://seerr.local:5055",
                     apiKey = TestCredentials.apiKey(prefix = "seerr"),
                     enabled = true,
                 ).shouldBeRight()
-            seerrRepo.upsertBatch(
+            requestRepo.upsertBatch(
                 listOf(
-                    SeerrRequestCacheRecord(
-                        requestId = 10L,
-                        requestStatus = app.hononeko.miru.integration.ExternalRequestStatus.APPROVED,
-                        mediaStatus = app.hononeko.miru.integration.ExternalMediaAvailabilityStatus.AVAILABLE,
+                    MediaRequestCacheRecord(
+                        id = "seerr-int-1-10",
+                        sourceType = "seerr",
+                        sourceInstanceId = "int-1",
+                        externalRequestId = "10",
+                        requestStatus = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                         is4k = false,
-                        mediaType = app.hononeko.miru.integration.ExternalMediaType.MOVIE,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        requestedAtMs = 1_000L,
+                        syncedAtMs = 2_000L,
+                    ),
+                    MediaRequestCacheRecord(
+                        id = "silo-srv-1-99",
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-1",
+                        serverId = "srv-1",
+                        externalRequestId = "99",
+                        requestStatus = CanonicalRequestStatus.PENDING,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        is4k = false,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
                         requestedAtMs = 1_000L,
                         syncedAtMs = 2_000L,
                     ),
@@ -263,9 +397,10 @@ class SeerrIntegrationServiceTest :
             val preserveRes = service.deleteConfig(clearCache = false).shouldBeRight()
             preserveRes.deletedConfig shouldBe true
             preserveRes.clearedCachedRequests shouldBe 0
-            seerrRepo.count().shouldBeRight() shouldBe 1L
+            requestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 1L
+            requestRepo.countBySourceType("silo").shouldBeRight() shouldBe 1L
 
-            // Re-save and delete clearing cache
+            // Re-save and delete clearing cache removes only Seerr rows
             service
                 .saveConfig(
                     baseUrl = "http://seerr.local:5055",
@@ -275,7 +410,9 @@ class SeerrIntegrationServiceTest :
             val clearRes = service.deleteConfig(clearCache = true).shouldBeRight()
             clearRes.deletedConfig shouldBe true
             clearRes.clearedCachedRequests shouldBe 1
-            seerrRepo.count().shouldBeRight() shouldBe 0L
+            requestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 0L
+            requestRepo.countBySourceType("silo").shouldBeRight() shouldBe 1L
+            requestRepo.findById("silo-srv-1-99").shouldBeRight().shouldNotBeNull()
             service.getConfig().shouldBeRight().configured shouldBe false
             invalidations[0] shouldBe 4
         }

@@ -381,35 +381,30 @@ internal fun createCoreRuntime(
         )
     val zombieRequestService =
         ZombieRequestService(
-            externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
-            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             mediaServerRepository = persistenceRuntime.mediaServerRepository,
             userRepository = persistenceRuntime.userRepository,
             authAccountRepository = persistenceRuntime.accountRepository,
-            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
-            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
         )
     val requestFunnelService =
         RequestFunnelService(
-            externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
-            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             mediaServerRepository = persistenceRuntime.mediaServerRepository,
             userRepository = persistenceRuntime.userRepository,
             authAccountRepository = persistenceRuntime.accountRepository,
             statsCache = analyticsRuntime.statsCache,
             sectionAccessCheckerProvider = { mediaInfrastructure.sectionAccessChecker },
-            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
-            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
         )
     val mediaRequestContextResolver =
         MediaSeerrContextResolver(
             externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
-            seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             userRepository = persistenceRuntime.userRepository,
             authAccountRepository = persistenceRuntime.accountRepository,
             seerrIntegrationEnabled = integrationRuntime?.seerrEnabled == true,
-            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
-            canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
         )
 
     val onboarding =

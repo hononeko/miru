@@ -4652,7 +4652,7 @@ paths:
         - name: clearCache
           in: query
           required: false
-          description: Whether to clear cached rows in `seerr_requests_cache` (defaults to `true`).
+          description: Whether to clear cached rows in `media_requests_cache` (defaults to `true`).
           schema:
             type: boolean
             default: true

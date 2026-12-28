@@ -9,13 +9,8 @@ import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
-import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
-import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.RequestFunnelFilter
-import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestItemRecord
@@ -24,14 +19,11 @@ import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
 import app.hononeko.miru.persistence.model.ZombieRequesterBreakdownRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
-import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -64,60 +56,6 @@ private val USER_PRINCIPAL =
         role = MiruRole.USER,
         authSource = AuthSource.SESSION_COOKIE,
     )
-
-private class FakeExternalIntegrationRepo(
-    var record: ExternalIntegrationRecord? = null,
-) : ExternalIntegrationRepository {
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ExternalIntegrationRecord>> =
-        listOfNotNull(record).right()
-
-    override suspend fun findById(id: String): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
-        record?.takeIf { it.id == id }.right()
-
-    override suspend fun findByType(type: IntegrationType): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
-        record?.takeIf { it.integrationType == type }.right()
-
-    override suspend fun upsert(record: ExternalIntegrationRecord): Either<MiruError.PersistenceError, ExternalIntegrationRecord> {
-        this.record = record
-        return record.right()
-    }
-
-    override suspend fun deleteByType(type: IntegrationType): Either<MiruError.PersistenceError, Boolean> {
-        val existed = record?.integrationType == type
-        if (existed) record = null
-        return existed.right()
-    }
-}
-
-private class FakeZombieSeerrRepo(
-    var cachedCount: Long = 0L,
-    var report: ZombieRequestReportRecord = ZombieRequestReportRecord.EMPTY,
-) : SeerrRequestRepository {
-    var lastFilter: ZombieRequestFilter? = null
-    var queryCount: Int = 0
-
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<SeerrRequestCacheRecord>> =
-        emptyList<SeerrRequestCacheRecord>().right()
-
-    override suspend fun findByRequestId(requestId: Long): Either<MiruError.PersistenceError, SeerrRequestCacheRecord?> = null.right()
-
-    override suspend fun upsertBatch(records: Collection<SeerrRequestCacheRecord>): Either<MiruError.PersistenceError, Int> = 0.right()
-
-    override suspend fun pruneNotIn(activeRequestIds: Set<Long>): Either<MiruError.PersistenceError, Int> = 0.right()
-
-    override suspend fun deleteAll(): Either<MiruError.PersistenceError, Int> = 0.right()
-
-    override suspend fun count(): Either<MiruError.PersistenceError, Long> = cachedCount.right()
-
-    override suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord> {
-        lastFilter = filter
-        queryCount += 1
-        return report.right()
-    }
-
-    override suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
-        RequestFunnelReportRecord.EMPTY.right()
-}
 
 @Suppress("UNCHECKED_CAST")
 private fun stubMediaServerRepo(servers: List<MediaServerRecord>): MediaServerRepository =
@@ -180,13 +118,23 @@ private fun stubAuthAccountRepo(
         }
     } as AuthAccountRepository
 
+private fun activeRegistry(providers: List<CanonicalRequestProvider> = emptyList()): CanonicalRequestSourceRegistry =
+    mockk {
+        coEvery { availability() } returns
+            CanonicalSourceAvailability(
+                configuredSourceCount = providers.size.coerceAtLeast(1),
+                enabledSourceCount = providers.size.coerceAtLeast(1),
+            ).right()
+        coEvery { listSources() } returns providers.right()
+    }
+
 class ZombieRequestServiceTest :
     FunSpec({
         test("rejects non-admin callers with Forbidden") {
             val service =
                 ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(),
-                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaRequestRepository = mockk(relaxed = true),
+                    canonicalRequestSourceRegistry = activeRegistry(),
                     mediaServerRepository = stubMediaServerRepo(emptyList()),
                     userRepository = stubUserRepo(emptyList()),
                     authAccountRepository = stubAuthAccountRepo(emptyMap()),
@@ -199,8 +147,8 @@ class ZombieRequestServiceTest :
         test("validates unwatchedDays, scope, mediaType, sort, limit, and offset") {
             val service =
                 ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(),
-                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaRequestRepository = mockk(relaxed = true),
+                    canonicalRequestSourceRegistry = activeRegistry(),
                     mediaServerRepository = stubMediaServerRepo(emptyList()),
                     userRepository = stubUserRepo(emptyList()),
                     authAccountRepository = stubAuthAccountRepo(emptyMap()),
@@ -220,12 +168,29 @@ class ZombieRequestServiceTest :
             service.getZombieRequests(ADMIN_PRINCIPAL, sortRaw = "title_asc").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
         }
 
-        test("returns unconfigured result without querying cache when Seerr is not configured") {
-            val seerrRepo = FakeZombieSeerrRepo(cachedCount = 42L)
+        test("returns unconfigured result without querying cache when only unconfigured integrations exist") {
+            var queryCount = 0
+            val repo =
+                mockk<MediaRequestRepository> {
+                    coEvery { count() } returns 42L.right()
+                    coEvery { findZombieRequests(any()) } answers {
+                        queryCount += 1
+                        ZombieRequestReportRecord.EMPTY.right()
+                    }
+                }
+            val registry =
+                mockk<CanonicalRequestSourceRegistry> {
+                    coEvery { availability() } returns
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                }
             val service =
                 ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(record = null),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = registry,
                     mediaServerRepository = stubMediaServerRepo(emptyList()),
                     userRepository = stubUserRepo(emptyList()),
                     authAccountRepository = stubAuthAccountRepo(emptyMap()),
@@ -240,10 +205,10 @@ class ZombieRequestServiceTest :
             result.scope shouldBe ZombieRequestScope.ANYONE
             result.sort shouldBe ZombieRequestSort.SIZE_DESC
             result.items.shouldBeEmpty()
-            seerrRepo.queryCount shouldBe 0
+            queryCount shouldBe 0
         }
 
-        test("resolves server slug, canonical Miru display names, and daysSinceAvailable") {
+        test("resolves server slug, canonical Miru display names, daysSinceAvailable, and provider deep links") {
             val server =
                 MediaServerRecord(
                     id = "srv-plex-uuid",
@@ -282,10 +247,12 @@ class ZombieRequestServiceTest :
                     username = "alice",
                     displayName = "Alice Unified",
                 )
-            val seerrRepo =
-                FakeZombieSeerrRepo(
-                    cachedCount = 25L,
-                    report =
+            var lastFilter: ZombieRequestFilter? = null
+            val repo =
+                mockk<MediaRequestRepository> {
+                    coEvery { count() } returns 25L.right()
+                    coEvery { findZombieRequests(any()) } answers {
+                        lastFilter = firstArg()
                         ZombieRequestReportRecord(
                             totalZombieCount = 3,
                             totalReclaimableBytes = 60_000L,
@@ -323,6 +290,10 @@ class ZombieRequestServiceTest :
                                 listOf(
                                     ZombieRequestItemRecord(
                                         requestId = 10L,
+                                        canonicalId = "seerr-int-1-10",
+                                        sourceType = "seerr",
+                                        sourceInstanceId = "int-1",
+                                        externalRequestId = "10",
                                         mediaEntityId = 100L,
                                         mediaType = ExternalMediaType.MOVIE,
                                         is4k = true,
@@ -346,6 +317,10 @@ class ZombieRequestServiceTest :
                                     ),
                                     ZombieRequestItemRecord(
                                         requestId = 11L,
+                                        canonicalId = "seerr-int-1-11",
+                                        sourceType = "seerr",
+                                        sourceInstanceId = "int-1",
+                                        externalRequestId = "11",
                                         mediaEntityId = 101L,
                                         mediaType = ExternalMediaType.TV,
                                         is4k = false,
@@ -368,6 +343,10 @@ class ZombieRequestServiceTest :
                                     ),
                                     ZombieRequestItemRecord(
                                         requestId = 12L,
+                                        canonicalId = "seerr-int-1-12",
+                                        sourceType = "seerr",
+                                        sourceInstanceId = "int-1",
+                                        externalRequestId = "12",
                                         mediaEntityId = 102L,
                                         mediaType = ExternalMediaType.MOVIE,
                                         is4k = false,
@@ -386,22 +365,18 @@ class ZombieRequestServiceTest :
                                         requesterPlayCount = 0L,
                                     ),
                                 ),
-                        ),
-                )
+                        ).right()
+                    }
+                }
+            val seerrNoUrl =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns CanonicalSourceRef("seerr", "int-1", "Seerr")
+                    every { buildDeepLinkUrl(any(), any(), any()) } returns null
+                }
             val service =
                 ZombieRequestService(
-                    externalIntegrationRepository =
-                        FakeExternalIntegrationRepo(
-                            ExternalIntegrationRecord(
-                                id = "int-1",
-                                integrationType = IntegrationType.SEERR,
-                                baseUrl = "https://seerr.example.com",
-                                enabled = true,
-                                createdAtMs = 1_000L,
-                                updatedAtMs = 1_000L,
-                            ),
-                        ),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeRegistry(listOf(seerrNoUrl)),
                     mediaServerRepository = stubMediaServerRepo(listOf(server)),
                     userRepository = stubUserRepo(listOf(userAlice, userBob)),
                     authAccountRepository =
@@ -425,7 +400,7 @@ class ZombieRequestServiceTest :
                         offset = 5,
                     ).shouldBeRight()
 
-            seerrRepo.lastFilter shouldBe
+            lastFilter shouldBe
                 ZombieRequestFilter(
                     unwatchedCutoffMs = FIXED_NOW_MS - 60 * DAY_MS,
                     scope = ZombieRequestScope.REQUESTER,
@@ -446,33 +421,29 @@ class ZombieRequestServiceTest :
             result.items[0].serverType shouldBe "plex"
             result.items[0].daysSinceAvailable shouldBe 90
             result.items[0].tmdbId shouldBe 438631L
-            // Never falls back to internal baseUrl when externalUrl is unset
-            result.items[0].seerrUrl shouldBe null
+            result.items[0].seerrUrl.shouldBeNull()
             result.items[1].requesterDisplayName shouldBe "Bobby"
             result.items[1].daysSinceAvailable shouldBe 65
             result.items[1].tmdbId shouldBe 83867L
-            result.items[1].seerrUrl shouldBe null
+            result.items[1].seerrUrl.shouldBeNull()
             result.items[2].requesterDisplayName shouldBe "Unknown requester"
-            result.items[2].tmdbId shouldBe null
-            result.items[2].seerrUrl shouldBe null
+            result.items[2].tmdbId.shouldBeNull()
+            result.items[2].seerrUrl.shouldBeNull()
             result.requesterBreakdown.map { it.displayName } shouldBe listOf("Alice Unified", "Bobby", "Unknown requester")
 
-            // When explicit externalUrl is configured, builds /movie/{tmdbId} and /tv/{tmdbId} links
+            val seerrWithUrl =
+                mockk<CanonicalRequestProvider> {
+                    every { source } returns CanonicalSourceRef("seerr", "int-1", "Seerr")
+                    every { buildDeepLinkUrl("10", CanonicalRequestMediaType.MOVIE, 438631L) } returns
+                        "https://requests.example.com/movie/438631"
+                    every { buildDeepLinkUrl("11", CanonicalRequestMediaType.TV, 83867L) } returns
+                        "https://requests.example.com/tv/83867"
+                    every { buildDeepLinkUrl("12", CanonicalRequestMediaType.MOVIE, null) } returns null
+                }
             val serviceWithExternalUrl =
                 ZombieRequestService(
-                    externalIntegrationRepository =
-                        FakeExternalIntegrationRepo(
-                            ExternalIntegrationRecord(
-                                id = "int-1",
-                                integrationType = IntegrationType.SEERR,
-                                baseUrl = "http://seerr-internal:5055",
-                                configJson = """{"externalUrl":"https://requests.example.com/","showExternalUrlToViewers":false}""",
-                                enabled = true,
-                                createdAtMs = 1_000L,
-                                updatedAtMs = 1_000L,
-                            ),
-                        ),
-                    seerrRequestRepository = seerrRepo,
+                    mediaRequestRepository = repo,
+                    canonicalRequestSourceRegistry = activeRegistry(listOf(seerrWithUrl)),
                     mediaServerRepository = stubMediaServerRepo(listOf(server)),
                     userRepository = stubUserRepo(listOf(userAlice, userBob)),
                     authAccountRepository =
@@ -485,7 +456,7 @@ class ZombieRequestServiceTest :
             val withLinks = serviceWithExternalUrl.getZombieRequests(principal = ADMIN_PRINCIPAL).shouldBeRight()
             withLinks.items[0].seerrUrl shouldBe "https://requests.example.com/movie/438631"
             withLinks.items[1].seerrUrl shouldBe "https://requests.example.com/tv/83867"
-            withLinks.items[2].seerrUrl shouldBe null
+            withLinks.items[2].seerrUrl.shouldBeNull()
         }
 
         test("unified pipeline resolves Silo + Seerr zombie requests and gates with 409 when no source is active") {
@@ -593,58 +564,26 @@ class ZombieRequestServiceTest :
                 }
             val noSourceService =
                 ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
-                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = noSourceRegistry,
                     mediaServerRepository = stubMediaServerRepo(listOf(server)),
                     userRepository = stubUserRepo(emptyList()),
                     authAccountRepository = stubAuthAccountRepo(emptyMap()),
                     clock = { FIXED_NOW_MS },
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = noSourceRegistry,
                 )
             noSourceService
                 .getZombieRequests(ADMIN_PRINCIPAL)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
 
-            val unconfiguredRegistry =
-                mockk<CanonicalRequestSourceRegistry> {
-                    coEvery { availability() } returns
-                        CanonicalSourceAvailability(
-                            configuredSourceCount = 0,
-                            enabledSourceCount = 0,
-                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
-                        ).right()
-                }
-            val unconfiguredService =
-                ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
-                    seerrRequestRepository = FakeZombieSeerrRepo(),
-                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
-                    userRepository = stubUserRepo(emptyList()),
-                    authAccountRepository = stubAuthAccountRepo(emptyMap()),
-                    clock = { FIXED_NOW_MS },
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = unconfiguredRegistry,
-                )
-            unconfiguredService.getZombieRequests(ADMIN_PRINCIPAL).shouldBeRight().seerrConfigured shouldBe false
-
-            val activeRegistry =
-                mockk<CanonicalRequestSourceRegistry> {
-                    coEvery { availability() } returns
-                        CanonicalSourceAvailability(configuredSourceCount = 2, enabledSourceCount = 2).right()
-                    coEvery { listSources() } returns listOf(siloProvider, seerrProvider).right()
-                }
             val activeService =
                 ZombieRequestService(
-                    externalIntegrationRepository = FakeExternalIntegrationRepo(null),
-                    seerrRequestRepository = FakeZombieSeerrRepo(),
+                    mediaRequestRepository = unifiedRepo,
+                    canonicalRequestSourceRegistry = activeRegistry(listOf(siloProvider, seerrProvider)),
                     mediaServerRepository = stubMediaServerRepo(listOf(server)),
                     userRepository = stubUserRepo(emptyList()),
                     authAccountRepository = stubAuthAccountRepo(emptyMap()),
                     clock = { FIXED_NOW_MS },
-                    mediaRequestRepository = unifiedRepo,
-                    canonicalRequestSourceRegistry = activeRegistry,
                 )
             val res = activeService.getZombieRequests(ADMIN_PRINCIPAL).shouldBeRight()
             res.seerrConfigured shouldBe true

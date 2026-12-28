@@ -3136,8 +3136,8 @@ class MediaDetailsRoutesTest :
                 val nowMs = FIXED_NOW_MS
                 val externalIntegrationRepo =
                     app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository(harness.dbHandle)
-                val seerrRepo =
-                    app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository(harness.dbHandle)
+                val mediaRequestRepo =
+                    app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository(harness.dbHandle)
                 val accountRepo =
                     app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository(harness.dbHandle)
 
@@ -3206,15 +3206,18 @@ class MediaDetailsRoutesTest :
                 val aliceLogin = harness.authService.login("alice", "Alice-strong-password-1").shouldBeRight()
                 val bobLogin = harness.authService.login("bob", "Bob-strong-password-1").shouldBeRight()
 
-                seerrRepo
+                mediaRequestRepo
                     .upsertBatch(
                         listOf(
-                            app.hononeko.miru.persistence.model.SeerrRequestCacheRecord(
-                                requestId = 801L,
-                                requestStatus = app.hononeko.miru.integration.ExternalRequestStatus.COMPLETED,
-                                mediaStatus = app.hononeko.miru.integration.ExternalMediaAvailabilityStatus.AVAILABLE,
+                            app.hononeko.miru.persistence.model.MediaRequestCacheRecord(
+                                id = "seerr-int-seerr-1-801",
+                                sourceType = "seerr",
+                                sourceInstanceId = "int-seerr-1",
+                                externalRequestId = "801",
+                                requestStatus = app.hononeko.miru.requests.CanonicalRequestStatus.COMPLETED,
+                                mediaStatus = app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus.AVAILABLE,
                                 is4k = true,
-                                mediaType = app.hononeko.miru.integration.ExternalMediaType.TV,
+                                mediaType = app.hononeko.miru.canonical.CanonicalRequestMediaType.TV,
                                 tmdbId = 1396L,
                                 mediaEntityId = showEntityId,
                                 miruUserId = "u-alice",
@@ -3240,10 +3243,29 @@ class MediaDetailsRoutesTest :
                         ),
                     ).shouldBeRight()
 
+                val sourceRegistry =
+                    object : app.hononeko.miru.requests.CanonicalRequestSourceRegistry {
+                        override suspend fun availability() =
+                            arrow.core.Either.Right(
+                                app.hononeko.miru.canonical.CanonicalSourceAvailability(
+                                    configuredSourceCount = 1,
+                                    enabledSourceCount = 1,
+                                ),
+                            )
+
+                        override suspend fun listSources() =
+                            arrow.core.Either.Right(emptyList<app.hononeko.miru.requests.CanonicalRequestProvider>())
+
+                        override suspend fun findSource(
+                            providerType: String,
+                            instanceId: String,
+                        ) = arrow.core.Either.Right(null)
+                    }
                 val resolverEnabled =
                     app.hononeko.miru.service.MediaSeerrContextResolver(
                         externalIntegrationRepository = externalIntegrationRepo,
-                        seerrRequestRepository = seerrRepo,
+                        mediaRequestRepository = mediaRequestRepo,
+                        canonicalRequestSourceRegistry = sourceRegistry,
                         userRepository = harness.userRepo,
                         authAccountRepository = accountRepo,
                         seerrIntegrationEnabled = true,

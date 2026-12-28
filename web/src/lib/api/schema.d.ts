@@ -12510,7 +12510,7 @@ export interface operations {
     deleteSeerrIntegrationConfig: {
         parameters: {
             query?: {
-                /** @description Whether to clear cached rows in `seerr_requests_cache` (defaults to `true`). */
+                /** @description Whether to clear cached rows in `media_requests_cache` (defaults to `true`). */
                 clearCache?: boolean;
             };
             header?: never;

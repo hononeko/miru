@@ -190,7 +190,6 @@ class MediaGraphMergerTest :
                             hasGuidsTable = true,
                             rawMergeMap = mapOf(40L to 30L, 30L to 20L, 60L to 50L),
                             nowMs = 2_000L,
-                            hasSeerrRequestsTable = true,
                             hasMediaRequestsTable = true,
                         )
                     survivors shouldContainExactlyInAnyOrder setOf(20L, 50L)

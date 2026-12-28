@@ -1,15 +1,16 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
-import app.hononeko.miru.integration.ExternalRequestStatus
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
-import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -21,12 +22,12 @@ import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.nio.file.Files
 import java.sql.Connection
 
-class ExposedSeerrQueriesTest :
+class ExposedMediaRequestQueriesTest :
     FunSpec({
         @Suppress("LongParameterList")
-        fun seerrRecord(
+        fun requestRecord(
             requestId: Long,
-            mediaType: ExternalMediaType = ExternalMediaType.MOVIE,
+            mediaType: CanonicalRequestMediaType = CanonicalRequestMediaType.MOVIE,
             tmdbId: Long? = 100L + requestId,
             mediaEntityId: Long? = null,
             ratingKey: String? = null,
@@ -34,16 +35,19 @@ class ExposedSeerrQueriesTest :
             jellyfinMediaId: String? = null,
             jellyfinMediaId4k: String? = null,
             is4k: Boolean = false,
-            seerrUserId: Long? = 1L,
+            externalRequesterId: String? = "1",
             requesterDisplayName: String? = "Alice",
             miruUserId: String? = "u-alice",
             miruAccountId: String? = "acc-alice",
             requestedAtMs: Long = 1_000_000L,
             availableAtMs: Long? = 1_100_000L,
-        ) = SeerrRequestCacheRecord(
-            requestId = requestId,
-            requestStatus = ExternalRequestStatus.APPROVED,
-            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+        ) = MediaRequestCacheRecord(
+            id = "seerr-int-1-$requestId",
+            sourceType = "seerr",
+            sourceInstanceId = "int-1",
+            externalRequestId = requestId.toString(),
+            requestStatus = CanonicalRequestStatus.APPROVED,
+            mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
             is4k = is4k,
             mediaType = mediaType,
             tmdbId = tmdbId,
@@ -53,10 +57,7 @@ class ExposedSeerrQueriesTest :
             jellyfinMediaId = jellyfinMediaId,
             jellyfinMediaId4k = jellyfinMediaId4k,
             mediaEntityId = mediaEntityId,
-            seerrUserId = seerrUserId,
-            requesterPlexId = null,
-            requesterJellyfinUserId = null,
-            requesterEmail = null,
+            externalRequesterId = externalRequesterId,
             requesterDisplayName = requesterDisplayName,
             miruUserId = miruUserId,
             miruAccountId = miruAccountId,
@@ -65,11 +66,11 @@ class ExposedSeerrQueriesTest :
             syncedAtMs = 2_000_000L,
         )
 
-        test("ExposedMediaSeerrContextQueries resolves via grandparent, history dim, liveTmdbId, title, and fallbackKeys") {
-            val dbFile = Files.createTempFile("miru-seerr-ctx-", ".db")
+        test("ExposedMediaRequestContextQueries resolves via grandparent, history dim, liveTmdbId, title, and fallbackKeys") {
+            val dbFile = Files.createTempFile("miru-mr-ctx-", ".db")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString())).shouldBeRight()
             try {
-                val repo = ExposedSeerrRequestRepository(handle)
+                val repo = ExposedMediaRequestRepository(handle)
                 transaction(handle.database) {
                     val conn = TransactionManager.current().connection.connection as Connection
                     conn.createStatement().use { st ->
@@ -133,12 +134,22 @@ class ExposedSeerrQueriesTest :
                 repo
                     .upsertBatch(
                         listOf(
-                            seerrRecord(requestId = 1L, mediaType = ExternalMediaType.TV, tmdbId = 7001L, mediaEntityId = 101L),
-                            seerrRecord(requestId = 2L, mediaType = ExternalMediaType.MOVIE, tmdbId = 7002L, mediaEntityId = 102L),
-                            seerrRecord(requestId = 3L, mediaType = ExternalMediaType.MOVIE, tmdbId = 9999L, mediaEntityId = null),
-                            seerrRecord(
+                            requestRecord(requestId = 1L, mediaType = CanonicalRequestMediaType.TV, tmdbId = 7001L, mediaEntityId = 101L),
+                            requestRecord(
+                                requestId = 2L,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                tmdbId = 7002L,
+                                mediaEntityId = 102L,
+                            ),
+                            requestRecord(
+                                requestId = 3L,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                tmdbId = 9999L,
+                                mediaEntityId = null,
+                            ),
+                            requestRecord(
                                 requestId = 4L,
-                                mediaType = ExternalMediaType.MOVIE,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
                                 tmdbId = null,
                                 mediaEntityId = null,
                                 ratingKey = "rk-fallback-only",
@@ -146,10 +157,9 @@ class ExposedSeerrQueriesTest :
                         ),
                     ).shouldBeRight()
 
-                // 1) TV episode itemRatingKey resolves show via media_items_cache.grandparent_rating_key
                 val viaGrandparent =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.TV,
                                 serverId = "srv-1",
@@ -159,12 +169,11 @@ class ExposedSeerrQueriesTest :
                         ).shouldBeRight()
                 viaGrandparent.mediaEntityId shouldBe 101L
                 viaGrandparent.tmdbId shouldBe 7001L
-                viaGrandparent.requests.map { it.requestId } shouldBe listOf(1L)
+                viaGrandparent.requests.map { it.legacyRequestId } shouldBe listOf(1L)
 
-                // 2) History dim fallback resolves movie entity
                 val viaHistory =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.MOVIE,
                                 serverId = null,
@@ -173,12 +182,11 @@ class ExposedSeerrQueriesTest :
                             ),
                         ).shouldBeRight()
                 viaHistory.mediaEntityId shouldBe 102L
-                viaHistory.requests.map { it.requestId } shouldBe listOf(2L)
+                viaHistory.requests.map { it.legacyRequestId } shouldBe listOf(2L)
 
-                // 3) liveTmdbId resolves entity via lookupEntityByTmdbGuid
                 val viaLiveTmdb =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.MOVIE,
                                 serverId = "srv-1",
@@ -188,12 +196,11 @@ class ExposedSeerrQueriesTest :
                             ),
                         ).shouldBeRight()
                 viaLiveTmdb.mediaEntityId shouldBe 102L
-                viaLiveTmdb.requests.map { it.requestId } shouldBe listOf(2L)
+                viaLiveTmdb.requests.map { it.legacyRequestId } shouldBe listOf(2L)
 
-                // 4) Unambiguous TV showTitleFallback resolves show entity
                 val viaTitle =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.TV,
                                 serverId = "srv-1",
@@ -204,10 +211,9 @@ class ExposedSeerrQueriesTest :
                         ).shouldBeRight()
                 viaTitle.mediaEntityId shouldBe 101L
 
-                // 5) tmdbId-only request lookup (no entity in graph)
                 val viaTmdbOnly =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.MOVIE,
                                 serverId = "srv-1",
@@ -217,12 +223,11 @@ class ExposedSeerrQueriesTest :
                             ),
                         ).shouldBeRight()
                 viaTmdbOnly.mediaEntityId.shouldBeNull()
-                viaTmdbOnly.requests.map { it.requestId } shouldBe listOf(3L)
+                viaTmdbOnly.requests.map { it.legacyRequestId } shouldBe listOf(3L)
 
-                // 6) fallbackKeys-only request lookup (no entity, no tmdbId)
                 val viaFallbackKey =
                     repo
-                        .findMediaSeerrContext(
+                        .findMediaRequestContext(
                             MediaSeerrLookupInput(
                                 mediaType = ExternalMediaType.MOVIE,
                                 serverId = "srv-1",
@@ -231,19 +236,18 @@ class ExposedSeerrQueriesTest :
                             ),
                         ).shouldBeRight()
                 viaFallbackKey.mediaEntityId.shouldBeNull()
-                viaFallbackKey.requests.map { it.requestId } shouldBe listOf(4L)
+                viaFallbackKey.requests.map { it.legacyRequestId } shouldBe listOf(4L)
             } finally {
                 handle.close()
                 Files.deleteIfExists(dbFile)
             }
         }
 
-        test("ExposedZombieRequestQueries covers exact play-count window, requester filter, limit=0, and all sort orders with ties") {
-            val dbFile = Files.createTempFile("miru-seerr-zombie-", ".db")
+        test("ExposedMediaRequestZombieQueries covers exact play-count window, requester filter, limit=0, and all sort orders with ties") {
+            val dbFile = Files.createTempFile("miru-mr-zombie-", ".db")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString())).shouldBeRight()
             try {
-                val repo = ExposedSeerrRequestRepository(handle)
-                // Empty DB returns EMPTY immediately
+                val repo = ExposedMediaRequestRepository(handle)
                 repo
                     .findZombieRequests(ZombieRequestFilter(unwatchedCutoffMs = 5_000_000L))
                     .shouldBeRight()
@@ -330,8 +334,6 @@ class ExposedSeerrQueriesTest :
                               (602, 'srv-1', 'fp-602', 'rk-zd', 'movie', 'Pre-Avail Played', 100000, 204)
                             """.trimIndent(),
                         )
-                        // Entity 203 has plays at 500_000 (before floor) AND 2_500_000 (after floor 1_500_000) -> triggers exactPlayCount!
-                        // Entity 204 only has a play at 500_000 (before floor 1_500_000) -> floorMs > maxStoppedAtMs -> 0 plays (zombie!)
                         st.execute(
                             """
                             INSERT INTO playback_history
@@ -350,7 +352,7 @@ class ExposedSeerrQueriesTest :
                 repo
                     .upsertBatch(
                         listOf(
-                            seerrRecord(
+                            requestRecord(
                                 requestId = 10L,
                                 mediaEntityId = 201L,
                                 ratingKey = "rk-za",
@@ -361,17 +363,17 @@ class ExposedSeerrQueriesTest :
                                 miruAccountId = "acc-alice",
                                 availableAtMs = 1_500_000L,
                             ),
-                            seerrRecord(
+                            requestRecord(
                                 requestId = 11L,
                                 mediaEntityId = 202L,
                                 ratingKey = "rk-zb",
                                 miruUserId = "u-bob",
                                 miruAccountId = null,
-                                seerrUserId = 2L,
+                                externalRequesterId = "2",
                                 requesterDisplayName = "Bob",
                                 availableAtMs = 1_500_000L,
                             ),
-                            seerrRecord(
+                            requestRecord(
                                 requestId = 12L,
                                 mediaEntityId = 203L,
                                 ratingKey = "rk-zc",
@@ -379,7 +381,7 @@ class ExposedSeerrQueriesTest :
                                 miruAccountId = "acc-alice",
                                 availableAtMs = 1_500_000L,
                             ),
-                            seerrRecord(
+                            requestRecord(
                                 requestId = 13L,
                                 mediaEntityId = 204L,
                                 ratingKey = "rk-zd",
@@ -387,9 +389,9 @@ class ExposedSeerrQueriesTest :
                                 miruAccountId = "acc-alice",
                                 availableAtMs = 1_500_000L,
                             ),
-                            seerrRecord(
+                            requestRecord(
                                 requestId = 14L,
-                                mediaType = ExternalMediaType.TV,
+                                mediaType = CanonicalRequestMediaType.TV,
                                 mediaEntityId = 205L,
                                 ratingKey = "rk-zs",
                                 miruUserId = "u-alice",
@@ -399,7 +401,6 @@ class ExposedSeerrQueriesTest :
                         ),
                     ).shouldBeRight()
 
-                // 203 was played after availableAtMs -> excluded under ANYONE; 201, 202, 204, 205 (TV) are zombies!
                 for (sort in ZombieRequestSort.entries) {
                     val report =
                         repo
@@ -415,7 +416,6 @@ class ExposedSeerrQueriesTest :
                     report.items shouldHaveSize 4
                 }
 
-                // limit = 0 returns empty items while preserving totalZombieCount
                 val countOnly =
                     repo
                         .findZombieRequests(
@@ -427,7 +427,6 @@ class ExposedSeerrQueriesTest :
                 countOnly.totalZombieCount shouldBe 4
                 countOnly.items.shouldBeEmpty()
 
-                // Requester filter by account key, user id, and unmatched requester
                 repo
                     .findZombieRequests(
                         ZombieRequestFilter(

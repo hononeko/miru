@@ -429,7 +429,6 @@ class RuntimeBundlesTest :
                 runtime.integrationRuntime.seerrEnabled shouldBe false
                 runtime.integrationRuntime.seerrClient shouldBe null
                 runtime.integrationRuntime.seerrIntegrationService shouldBe null
-                runtime.integrationRuntime.seerrRequestSyncService shouldBe null
                 runtime.integrationRuntime.leaderLifecycles shouldBe emptyList()
                 runtime.integrationRuntime.closeables shouldBe emptyList()
 
@@ -443,7 +442,6 @@ class RuntimeBundlesTest :
                 enabledIntegrationRuntime.seerrEnabled shouldBe true
                 enabledIntegrationRuntime.seerrClient.shouldNotBeNull()
                 enabledIntegrationRuntime.seerrIntegrationService.shouldNotBeNull()
-                enabledIntegrationRuntime.seerrRequestSyncService.shouldNotBeNull()
 
                 // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly (including guardrailRuleRepository)
                 val guardrailGenBefore = runtime.persistenceRuntime.guardrailRuleRepository.snapshotGeneration()
@@ -589,7 +587,6 @@ class RuntimeBundlesTest :
                         backupSettingsRepository = base.backupSettingsRepository,
                         backupS3ConfigRepository = base.backupS3ConfigRepository,
                         externalIntegrationRepository = base.externalIntegrationRepository,
-                        seerrRequestRepository = base.seerrRequestRepository,
                         guardrailRuleRepository = base.guardrailRuleRepository,
                         streamTerminationAuditRepository = base.streamTerminationAuditRepository,
                         webhookTargetRepository = base.webhookTargetRepository,
@@ -1202,7 +1199,7 @@ class RuntimeBundlesTest :
                     ).shouldBeRight()
                 try {
                     val jobs = disabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
-                    jobs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+                    jobs.map { it.id } shouldNotContain "seerr_requests_sync"
                     jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC } shouldHaveSize 1
                 } finally {
                     cleanupOnStartupFailure(bundles = disabledRuntime.bundles)
@@ -1223,7 +1220,7 @@ class RuntimeBundlesTest :
                     ).shouldBeRight()
                 try {
                     val jobs = enabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
-                    jobs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+                    jobs.map { it.id } shouldNotContain "seerr_requests_sync"
                     jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC } shouldHaveSize 1
                 } finally {
                     cleanupOnStartupFailure(bundles = enabledRuntime.bundles)

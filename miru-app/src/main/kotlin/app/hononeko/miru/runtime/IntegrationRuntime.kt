@@ -2,7 +2,6 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.MiruFeature
@@ -16,16 +15,12 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.SeerrIntegrationService
-import app.hononeko.miru.service.SeerrRequestSyncService
-import app.hononeko.miru.service.ZombieRequestService
 import io.ktor.server.routing.Route
 
 /**
@@ -74,18 +69,6 @@ class IntegrationRuntime(
     val seerrIntegrationService: SeerrIntegrationService?
         get() = seerr?.seerrIntegrationService
 
-    val seerrRequestSyncService: SeerrRequestSyncService?
-        get() = seerr?.seerrRequestSyncService
-
-    val zombieRequestService: ZombieRequestService?
-        get() = seerr?.zombieRequestService
-
-    val requestFunnelService: RequestFunnelService?
-        get() = seerr?.requestFunnelService
-
-    val mediaSeerrContextResolver: MediaSeerrContextResolver?
-        get() = seerr?.mediaSeerrContextResolver
-
     suspend fun canonicalRequestContributions(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> =
         activeIntegrations.values.flatMap { it.canonicalRequestSources() }
 
@@ -121,7 +104,6 @@ internal fun createIntegrationRuntime(
     createIntegrationRuntime(
         appConfig = appConfig,
         externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
-        seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
         mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
         libraryRepository = persistenceRuntime.libraryRepository,
         mediaServerRepository = persistenceRuntime.mediaServerRepository,
@@ -141,7 +123,6 @@ internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     externalIntegrationRepository: ExternalIntegrationRepository,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
-    seerrRequestRepository: SeerrRequestRepository? = null,
     mediaRequestRepository: MediaRequestRepository? = null,
     libraryRepository: LibraryRepository? = null,
     mediaServerRepository: MediaServerRepository? = null,
@@ -169,7 +150,6 @@ internal fun createIntegrationRuntime(
             repositories =
                 ExternalIntegrationRepositories(
                     externalIntegrationRepository = externalIntegrationRepository,
-                    seerrRequestRepository = seerrRequestRepository,
                     mediaRequestRepository = mediaRequestRepository,
                     libraryRepository = libraryRepository,
                     mediaServerRepository = mediaServerRepository,

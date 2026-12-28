@@ -41,7 +41,6 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
-import app.hononeko.miru.persistence.exposed.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
@@ -59,7 +58,6 @@ import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
-import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -111,7 +109,6 @@ internal class PersistenceRuntime(
     val backupSettingsRepository: BackupSettingsRepository,
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val externalIntegrationRepository: ExternalIntegrationRepository,
-    val seerrRequestRepository: SeerrRequestRepository,
     val mediaRequestRepository: MediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
     val guardrailRuleRepository: CachingGuardrailRuleRepository,
     val streamTerminationAuditRepository: ExposedStreamTerminationAuditRepository,
@@ -348,7 +345,6 @@ internal fun createPersistenceRuntime(
         backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle),
         backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle),
         externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle),
-        seerrRequestRepository = ExposedSeerrRequestRepository(databaseHandle),
         mediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
         guardrailRuleRepository = guardrailRuleRepository,
         streamTerminationAuditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),

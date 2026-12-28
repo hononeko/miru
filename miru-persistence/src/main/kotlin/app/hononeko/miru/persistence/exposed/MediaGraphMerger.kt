@@ -173,8 +173,8 @@ private data class MergeEntityMeta(
 /**
  * Atomically merges duplicate `media_entities` rows into their canonical survivor IDs within the
  * active transaction, repointing all referencing tables (`media_entity_keys`, `media_entity_guids`,
- * `media_entities.parent_entity_id`, `history_media_dim`, rollup tables, `seerr_requests_cache`,
- * and `media_requests_cache`), deleting the duplicate rows, and refreshing each survivor's live state.
+ * `media_entities.parent_entity_id`, `history_media_dim`, rollup tables, and `media_requests_cache`),
+ * deleting the duplicate rows, and refreshing each survivor's live state.
  */
 internal fun mergeDuplicateEntities(
     conn: Connection,
@@ -182,8 +182,7 @@ internal fun mergeDuplicateEntities(
     hasGuidsTable: Boolean,
     rawMergeMap: Map<Long, Long>,
     nowMs: Long,
-    hasSeerrRequestsTable: Boolean = false,
-    hasMediaRequestsTable: Boolean = hasSeerrRequestsTable,
+    hasMediaRequestsTable: Boolean = false,
 ): Set<Long> {
     if (rawMergeMap.isEmpty()) return emptySet()
 
@@ -244,7 +243,6 @@ internal fun mergeDuplicateEntities(
     repointEntityReferences(
         conn = conn,
         hasGuidsTable = hasGuidsTable,
-        hasSeerrRequestsTable = hasSeerrRequestsTable,
         hasMediaRequestsTable = hasMediaRequestsTable,
         mergeMap = mergeMap,
     )
@@ -296,7 +294,6 @@ private fun loadMergeEntityMeta(
 private fun repointEntityReferences(
     conn: Connection,
     hasGuidsTable: Boolean,
-    hasSeerrRequestsTable: Boolean,
     hasMediaRequestsTable: Boolean,
     mergeMap: Map<Long, Long>,
 ) {
@@ -310,9 +307,6 @@ private fun repointEntityReferences(
             add("UPDATE monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
             add("UPDATE server_monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
             add("UPDATE yearly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
-            if (hasSeerrRequestsTable) {
-                add("UPDATE seerr_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?")
-            }
             if (hasMediaRequestsTable) {
                 add("UPDATE media_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?")
             }

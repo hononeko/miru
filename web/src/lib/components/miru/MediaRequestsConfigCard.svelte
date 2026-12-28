@@ -203,17 +203,19 @@
 	data-testid="media-server-requests-config-panel"
 	class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 >
-	<div class="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3.5">
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-center gap-2">
-				<Inbox class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-				<h2
-					id="media-server-requests-heading"
-					class="font-heading text-sm font-semibold text-fg-primary"
-				>
-					Media Server Requests
-				</h2>
-				{#if configQuery.data && sources.length > 0}
+				<span class="inline-flex items-center gap-2">
+					<Inbox class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+					<h2
+						id="media-server-requests-heading"
+						class="font-heading text-sm font-semibold text-fg-primary"
+					>
+						Media Server Requests
+					</h2>
+				</span>
+				{#if configQuery.data && sources.length > 1}
 					<Tag tone="neutral" mono>
 						{formatCount(totalCached, 'cached request', 'cached requests')}
 					</Tag>
@@ -221,27 +223,29 @@
 					<Skeleton inline rounded="full" class="h-5 w-24" />
 				{/if}
 			</div>
-			<p class="mt-1 text-xs text-fg-muted text-pretty">
+			<p class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty">
 				Configure request syncing, inline triage actions, and viewer deep-links for connected media servers.
-				<a
-					href="/requests"
-					class="ml-1 font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
-				>
-					Open Requests
-				</a>
-				{#if onOpenTasks}
-					<span aria-hidden="true" class="mx-1 text-fg-muted">·</span>
-					<button
-						type="button"
-						onclick={onOpenTasks}
-						class="cursor-pointer font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+				<span class="mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 sm:mt-0 sm:ml-1.5">
+					<a
+						href="/requests"
+						class="whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
 					>
-						Manage schedule in Tasks
-					</button>
-				{/if}
+						Open Requests
+					</a>
+					{#if onOpenTasks}
+						<span aria-hidden="true" class="text-fg-muted">·</span>
+						<button
+							type="button"
+							onclick={onOpenTasks}
+							class="inline cursor-pointer text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+						>
+							Manage schedule in Tasks
+						</button>
+					{/if}
+				</span>
 			</p>
 		</div>
-		<div class="flex shrink-0 items-center gap-2">
+		<div class="flex shrink-0 items-center gap-1.5 self-start">
 			<Button
 				type="button"
 				variant="outline"
@@ -257,17 +261,18 @@
 			</Button>
 			<Button
 				type="button"
-				variant="outline"
+				variant="ghost"
 				size="sm"
 				disabled={loading || refreshing || syncing || anySaving}
 				aria-label="Refresh media server request settings"
+				title="Refresh settings"
 				onclick={() => void configQuery.refetch()}
+				class="px-2"
 			>
 				<RefreshCw
 					class={cn('h-3.5 w-3.5', refreshing && 'animate-spin motion-reduce:animate-none')}
 					aria-hidden="true"
 				/>
-				<span class="hidden sm:inline">Refresh</span>
 			</Button>
 		</div>
 	</div>
@@ -374,7 +379,7 @@
 					data-testid="media-server-request-source"
 					data-source-key={key}
 					class={cn(
-						'flex flex-col gap-3.5 p-4 transition-opacity duration-150 motion-reduce:transition-none',
+						'flex flex-col gap-4 p-4 transition-opacity duration-150 motion-reduce:transition-none',
 						refreshing && 'opacity-65'
 					)}
 				>
@@ -400,15 +405,21 @@
 					</div>
 
 					{#if readOnlyKeyScope}
-						<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft/50 px-3 py-2.5 text-xs text-fg-secondary">
-							<div class="flex min-w-0 items-start gap-2">
+						<div class="flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning-soft/50 px-3.5 py-3 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+							<div class="flex min-w-0 flex-1 items-start gap-2.5">
 								<KeyRound class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 								<p class="leading-relaxed text-pretty">
 									Connected with a scoped read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key in Servers to enable inline approvals — Miru automatically manages a temporary scoped key for realtime WebSocket updates.
 								</p>
 							</div>
 							{#if onOpenServers}
-								<Button type="button" variant="outline" size="sm" onclick={onOpenServers}>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onclick={onOpenServers}
+									class="ml-6 shrink-0 self-start bg-surface sm:ml-0 sm:self-auto"
+								>
 									Open Servers
 								</Button>
 							{/if}
@@ -425,8 +436,8 @@
 						</p>
 					{/if}
 
-					<div class="grid gap-2.5">
-						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-2.5">
+					<div class="grid gap-3">
+						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
 							<div class="min-w-0">
 								<label
 									for={`req-sync-${key}`}
@@ -449,7 +460,7 @@
 							/>
 						</div>
 
-						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-2.5">
+						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
 							<div class="min-w-0">
 								<label
 									for={`req-triage-${key}`}
@@ -478,7 +489,7 @@
 							/>
 						</div>
 
-						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-2.5">
+						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
 							<div class="min-w-0">
 								<label
 									for={`req-viewer-links-${key}`}
@@ -502,7 +513,7 @@
 												<button
 													type="button"
 													onclick={onOpenServers}
-													class="cursor-pointer font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													class="inline cursor-pointer text-left font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 												>
 													Servers
 												</button>

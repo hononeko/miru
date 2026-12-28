@@ -672,28 +672,40 @@
 		</PageHeader>
 
 		{#if readOnlySources.length > 0}
+			{@const hasKeyScopeWarning = readOnlySources.some((src) => !src.triageDisabledByAdmin)}
 			<div
 				role="status"
 				data-testid="requests-readonly-callout"
-				class="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning-soft/50 px-4 py-3 text-xs"
+				class={cn(
+					'flex flex-col gap-2.5 rounded-xl border px-4 py-3 text-xs',
+					hasKeyScopeWarning
+						? 'border-warning/40 bg-warning-soft/50'
+						: 'border-border bg-elevated/60'
+				)}
 			>
 				{#each readOnlySources as src (`${src.sourceType}:${src.sourceInstanceId}`)}
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex min-w-0 items-center gap-2.5 text-fg-secondary">
-							<Lock class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+						<div class="flex min-w-0 flex-1 items-start gap-2.5 leading-relaxed text-fg-secondary">
+							<Lock
+								class={cn(
+									'mt-0.5 h-4 w-4 shrink-0',
+									src.triageDisabledByAdmin ? 'text-fg-muted' : 'text-warning'
+								)}
+								aria-hidden="true"
+							/>
 							{#if src.triageDisabledByAdmin}
-								<span>
+								<span class="text-pretty">
 									Inline triage actions are paused for
 									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>.
 									Requests stay visible in view-only mode.
 								</span>
 							{:else if src.sourceType.toLowerCase() === 'silo'}
-								<span>
+								<span class="text-pretty">
 									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
-									is connected with a read-only key. Switch to an unscoped admin API key in Admin → Servers to enable approvals (Miru automatically manages a scoped realtime WebSocket key).
+									is using a read-only key. Switch to an unscoped admin API key in Admin → Servers to enable approvals — Miru manages the scoped realtime WebSocket key automatically.
 								</span>
 							{:else}
-								<span>
+								<span class="text-pretty">
 									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
 									is connected with read-only access. Requests stay visible, while approval and decline actions require manage scope.
 								</span>
@@ -701,7 +713,7 @@
 						</div>
 						<a
 							href={src.triageDisabledByAdmin ? '/admin#integrations' : sourceSettingsHref(src)}
-							class="inline-flex min-h-11 shrink-0 items-center font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+							class="inline-flex min-h-11 shrink-0 items-center self-start pl-[26px] font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:self-auto sm:pl-0"
 						>
 							{src.triageDisabledByAdmin ? 'Manage in Admin' : 'Update key in Admin'}
 						</a>
@@ -781,19 +793,19 @@
 			<div
 				role="status"
 				data-testid="requests-disabled-callout"
-				class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/60 px-4 py-3 text-xs"
+				class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated/60 px-4 py-3 text-xs"
 			>
 				{#each disabledSources as src (`${src.sourceType}:${src.sourceInstanceId}`)}
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<div class="flex min-w-0 items-center gap-2.5 text-fg-secondary">
-							<PauseCircle class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-							<span>
+					<div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+						<div class="flex min-w-0 flex-1 items-start gap-2.5 leading-relaxed text-fg-secondary">
+							<PauseCircle class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+							<span class="text-pretty">
 								Media requests are paused or disabled on <span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>. Showing cached requests.
 							</span>
 						</div>
 						<a
 							href="/admin#integrations"
-							class="inline-flex min-h-11 shrink-0 items-center font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+							class="inline-flex min-h-11 shrink-0 items-center self-start pl-[26px] font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:self-auto sm:pl-0"
 						>
 							Manage in Admin
 						</a>

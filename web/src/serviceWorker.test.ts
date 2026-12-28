@@ -289,7 +289,7 @@ describe('service-worker', () => {
 		expect(immutablePaths).toContain('/_app/immutable/assets/app-core.core1.css');
 		expect(immutablePaths).toContain('/_app/immutable/assets/bits-ui.bits1.css');
 		expect(immutablePaths).toContain('/_app/immutable/assets/inter-latin-wght-normal.font1.woff2');
-		expect(immutablePaths).toContain('/_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2');
+		expect(immutablePaths).not.toContain('/_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2');
 
 		// Opaque-hashed chunks & stylesheets modulepreloaded by /index.html
 		expect(immutablePaths).toContain('/_app/immutable/chunks/svelte-rt.boot1.js');
@@ -492,7 +492,7 @@ describe('service-worker', () => {
 		const immutableCache = mockCaches.store.get(`miru-immutable-${mockVersion}`);
 		expect(immutableCache?.entries.has('/_app/immutable/chunks/stale.000000.js')).toBe(false);
 
-		// 4. SPA fallback text/html 200 for a missing immutable chunk is never cached
+		// 4. SPA fallback text/html 200 (case-insensitive Content-Type) for a missing immutable chunk is never cached
 		const htmlFallbackUrl = `${origin}/_app/immutable/chunks/spa-fallback.000000.js`;
 		fetchSpy.mockResolvedValueOnce(
 			new Response('<!doctype html><title>Miru</title>', {
@@ -503,6 +503,29 @@ describe('service-worker', () => {
 		const fourth = await dispatchFetch(makeRequest(htmlFallbackUrl)).response();
 		expect(fourth?.status).toBe(200);
 		expect(immutableCache?.entries.has('/_app/immutable/chunks/spa-fallback.000000.js')).toBe(false);
+
+		const upperHtmlFallbackUrl = `${origin}/_app/immutable/chunks/spa-fallback-upper.000000.js`;
+		fetchSpy.mockResolvedValueOnce(
+			new Response('<!doctype html><title>Miru</title>', {
+				status: 200,
+				headers: { 'content-type': 'TEXT/HTML; charset=utf-8' }
+			})
+		);
+		const fifth = await dispatchFetch(makeRequest(upperHtmlFallbackUrl)).response();
+		expect(fifth?.status).toBe(200);
+		expect(immutableCache?.entries.has('/_app/immutable/chunks/spa-fallback-upper.000000.js')).toBe(false);
+
+		// 5. latin-ext font subset is cached on demand via the immutable fetch handler
+		const latinExtUrl = `${origin}/_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2`;
+		fetchSpy.mockResolvedValueOnce(
+			new Response('woff2-bytes', {
+				status: 200,
+				headers: { 'content-type': 'font/woff2' }
+			})
+		);
+		const fontRes = await dispatchFetch(makeRequest(latinExtUrl)).response();
+		expect(fontRes?.status).toBe(200);
+		expect(immutableCache?.entries.has('/_app/immutable/assets/inter-latin-ext-wght-normal.font2.woff2')).toBe(true);
 	});
 
 	it('uses network-first for navigations, updates cached /index.html only for manifest-compatible HTML, and falls back offline', async () => {

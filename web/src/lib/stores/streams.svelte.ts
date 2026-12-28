@@ -104,6 +104,7 @@ export class StreamsStore {
 	private serverStatusListeners = new Set<(payload: MediaServersResponse) => void>();
 	private userNotificationListeners = new Set<(payload: UserNotificationEventDto) => void>();
 	private boundAccountId: string | null = null;
+	private boundScopeKey: string | null = null;
 	private lastNotificationCursor: string | null = null;
 	private readonly onStreamsChange?: (streams: ReadonlyArray<ActiveStreamDto>) => void;
 
@@ -194,20 +195,32 @@ export class StreamsStore {
 	}
 
 	/**
-	 * Binds the SSE stream and its replay cursor to a specific account. Switching accounts while
-	 * already connected forces a fresh EventSource so the new session never reuses the old stream
-	 * or replay cursor.
+	 * Binds the SSE stream and its replay cursor to a specific account and authorization scope
+	 * (role + linked media users). Switching accounts or scope while already connected clears stale
+	 * streams and forces a fresh EventSource so the updated session never reuses privileged data.
 	 */
-	bindAccount(accountId: string | null): void {
+	bindAccount(accountId: string | null, scopeKey?: string | null): void {
 		const normalized = accountId?.trim() || null;
-		if (this.boundAccountId === normalized) return;
+		const normalizedScope = normalized ? scopeKey?.trim() || normalized : null;
+		if (this.boundAccountId === normalized && this.boundScopeKey === normalizedScope) return;
+		const accountChanged = this.boundAccountId !== normalized;
+		const hadBoundScope = this.boundScopeKey !== null;
 		this.boundAccountId = normalized;
-		this.lastNotificationCursor = readStoredNotificationCursor(normalized);
+		this.boundScopeKey = normalizedScope;
+		if (accountChanged) {
+			this.lastNotificationCursor = readStoredNotificationCursor(normalized);
+		}
 		if (!normalized) {
 			if (this.active) {
 				this.disconnect();
 			}
 			return;
+		}
+		if (hadBoundScope) {
+			this.streams = [];
+			this.lastEventAtMs = null;
+			this.lastUpdatedAtMs = null;
+			this.serverName = null;
 		}
 		if (this.active) {
 			this.reconnectNow();
@@ -267,6 +280,7 @@ export class StreamsStore {
 			this.lastNotificationCursor = null;
 			writeStoredNotificationCursor(this.boundAccountId, null);
 			this.boundAccountId = null;
+			this.boundScopeKey = null;
 		}
 		this.streams = [];
 		this.lastEventAtMs = null;

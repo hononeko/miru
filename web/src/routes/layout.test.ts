@@ -2,14 +2,17 @@ import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
 import { consumePendingAuthRedirect, savePendingAuthRedirect } from '$lib/authRedirect';
+import { queryKeys } from '$lib/query/queryKeys';
+import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
-import { authStore } from '$stores/auth.svelte';
+import { authStore, computePrincipalScopeKey } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
 import { TERMINATION_OVERDUE_MS, terminationsStore } from '$stores/terminations.svelte';
+import { toastsStore } from '$stores/toasts.svelte';
 import RootLayout from './+layout.svelte';
 
 const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/') }));
@@ -357,5 +360,74 @@ describe('Root layout auth redirect preservation', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('invalidates user: caches (including user:daily-media and user:stats) for import_completed and reconcile_apply_completed notifications', async () => {
+		let capturedInvalidator: ((dto: { id: string; kind: string; title: string; createdAtMs: number }) => void) | null =
+			null;
+		vi.spyOn(toastsStore, 'setServerNotificationInvalidator').mockImplementation((fn) => {
+			capturedInvalidator = fn as never;
+		});
+
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => expect(capturedInvalidator).not.toBeNull());
+
+		for (const kind of ['import_completed', 'reconcile_apply_completed']) {
+			const dailyMediaKey = queryKeys.userDailyMedia('u-1', '2026-12-01', 'plays', null, 'UTC');
+			const userStatsKey = queryKeys.userStats('u-1', '30d', 'plays', null, 'UTC');
+			const usersKey = queryKeys.users(null);
+			writeRouteCache(dailyMediaKey, { media: [] });
+			writeRouteCache(userStatsKey, { totalPlays: 5 });
+			writeRouteCache(usersKey, { users: [] });
+
+			capturedInvalidator!({ id: `n-${kind}`, kind, title: kind, createdAtMs: Date.now() });
+
+			expect(readRouteCache(dailyMediaKey)).toBeNull();
+			expect(readRouteCache(userStatsKey)).toBeNull();
+			expect(readRouteCache(usersKey)).toBeNull();
+		}
+	});
+
+	it('re-binds streamsStore with the full principal scope key when role or links change on the same account', async () => {
+		const bindSpy = vi.spyOn(streamsStore, 'bindAccount').mockImplementation(() => {});
+		const adminPrincipal = {
+			accountId: 'acc-1',
+			username: 'alice',
+			email: null,
+			role: 'ADMIN' as const,
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE' as const,
+			authProvider: 'LOCAL' as const,
+			avatarUrl: null
+		};
+		authStore.principal = adminPrincipal;
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => {
+			expect(bindSpy).toHaveBeenCalledWith('acc-1', computePrincipalScopeKey(adminPrincipal));
+		});
+
+		const downgraded = {
+			...adminPrincipal,
+			role: 'USER' as const,
+			linkedMediaUserIds: ['u-2']
+		};
+		authStore.principal = downgraded;
+		await waitFor(() => {
+			expect(bindSpy).toHaveBeenCalledWith('acc-1', computePrincipalScopeKey(downgraded));
+		});
 	});
 });

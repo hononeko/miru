@@ -71,7 +71,9 @@
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 
-	const openEntry = $derived.by(() => {
+	type OpenBarEntry = { point: BarPoint; idx: number; key: string };
+
+	const openEntry = $derived.by<OpenBarEntry | null>(() => {
 		if (openKey === null) return null;
 		for (let i = 0; i < points.length; i++) {
 			const pt = points[i];
@@ -81,6 +83,14 @@
 		}
 		return null;
 	});
+
+	let renderedEntry = $state.raw<OpenBarEntry | null>(null);
+	$effect.pre(() => {
+		if (openEntry !== null) {
+			renderedEntry = openEntry;
+		}
+	});
+	const popoverEntry = $derived(openEntry ?? renderedEntry);
 
 	$effect(() => {
 		const entry = openEntry;
@@ -580,8 +590,8 @@
 		}}
 		customAnchor={openEntry && openAnchorKey === openEntry.key ? openAnchor : openTriggerEl}
 		side="top"
-		ariaLabel={openEntry
-			? `${openEntry.point.label}${openEntry.point.subLabel ? ` ${openEntry.point.subLabel}` : ''} details`
+		ariaLabel={popoverEntry
+			? `${popoverEntry.point.label}${popoverEntry.point.subLabel ? ` ${popoverEntry.point.subLabel}` : ''} details`
 			: 'Bar details'}
 		onInteractOutside={(e) => {
 			if (openTriggerEl && e.target instanceof Node && openTriggerEl.contains(e.target)) {
@@ -598,16 +608,16 @@
 		}}
 		class="w-72"
 	>
-		{#if openEntry}
+		{#if popoverEntry}
 			{#if detail}
-				{@render detail(openEntry.point, openEntry.idx, closePopover)}
+				{@render detail(popoverEntry.point, popoverEntry.idx, closePopover)}
 			{:else}
 				<div class="flex flex-col gap-1">
 					<span class="font-mono text-xs font-semibold text-accent-hi">
-						{openEntry.point.label}{openEntry.point.subLabel ? ` · ${openEntry.point.subLabel}` : ''}
+						{popoverEntry.point.label}{popoverEntry.point.subLabel ? ` · ${popoverEntry.point.subLabel}` : ''}
 					</span>
 					<p class="text-xs text-fg-secondary">
-						{openEntry.point.tooltip ?? String(openEntry.point.value)}
+						{popoverEntry.point.tooltip ?? String(popoverEntry.point.value)}
 					</p>
 				</div>
 			{/if}

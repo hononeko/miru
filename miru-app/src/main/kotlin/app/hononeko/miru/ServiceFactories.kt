@@ -3,6 +3,7 @@ package app.hononeko.miru
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
@@ -34,6 +35,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.BackupConfig
 import app.hononeko.miru.config.BackupDirResolution
 import app.hononeko.miru.config.resolveBackupDir
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.createDedicatedMetricsServer
 import app.hononeko.miru.library.LibraryStatsCollector
@@ -377,13 +379,28 @@ internal fun createStreamsAndUsersService(
         },
     )
 
+internal fun createS3BackupClient(
+    policy: OutboundIpPolicy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+): JdkHttpS3BackupClient =
+    JdkHttpS3BackupClient(
+        okHttpClient =
+            HardenedHttpClientFactory.createOkHttpClient(
+                policy = policy,
+                targetLabel = "S3 endpoint",
+                fieldName = "endpoint",
+                provider = "s3",
+                connectTimeoutMs = 15_000L,
+            ),
+        ownsHttpClient = true,
+    )
+
 internal fun createDatabaseBackupService(
     appConfig: AppConfig,
     appVersion: String,
     databaseHandle: DatabaseHandle,
     settingsRepository: BackupSettingsRepository? = ExposedBackupSettingsRepository(databaseHandle),
     s3ConfigRepository: BackupS3ConfigRepository? = ExposedBackupS3ConfigRepository(databaseHandle),
-    s3Client: S3BackupClient? = JdkHttpS3BackupClient(),
+    s3Client: S3BackupClient? = createS3BackupClient(),
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
 ): DatabaseBackupService {

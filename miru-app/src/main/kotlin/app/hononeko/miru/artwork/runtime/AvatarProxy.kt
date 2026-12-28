@@ -4,13 +4,16 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.artwork.BoundedArtworkCache
 import app.hononeko.miru.artwork.CachedArtwork
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.IpAddressSafety
+import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.persistence.model.UserRecord
@@ -22,7 +25,6 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
@@ -48,11 +50,23 @@ private val AVATAR_REDIRECT_STATUS_CODES =
     )
 
 fun createAvatarHttpClient(
-    engine: HttpClientEngine = Java.create(),
+    engine: HttpClientEngine? = null,
+    dnsResolver: DnsResolver = SystemDnsResolver,
+    policy: OutboundIpPolicy = OutboundIpPolicy.PUBLIC_ONLY,
     requestTimeoutMs: Long = DEFAULT_AVATAR_REQUEST_TIMEOUT_MS,
     connectTimeoutMs: Long = DEFAULT_AVATAR_CONNECT_TIMEOUT_MS,
 ): HttpClient =
-    HttpClient(engine) {
+    HardenedHttpClientFactory.createKtorClient(
+        engine = engine,
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "External avatar host",
+        fieldName = "url",
+        provider = EXTERNAL_AVATAR_PROVIDER,
+        connectTimeoutMs = connectTimeoutMs,
+        readTimeoutMs = requestTimeoutMs,
+        writeTimeoutMs = requestTimeoutMs,
+    ) {
         expectSuccess = false
         followRedirects = false
         install(HttpTimeout) {

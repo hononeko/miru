@@ -3,6 +3,8 @@ package app.hononeko.miru.runtime
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.http.createHardenedMediaServerEngine
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.config.AppConfig
@@ -86,8 +88,12 @@ internal class ImportRuntime(
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationService: DuplicateReconciliationService? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    private val tautulliHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : RuntimeBundle {
     override val name: String = "import"
+
+    override val closeables: List<AutoCloseable>
+        get() = listOfNotNull(tautulliHttpEngine)
 
     val adminImportRuntime: AdminImportRuntime =
         AdminImportRuntime(
@@ -192,11 +198,17 @@ internal fun createImportRuntime(
             featurePolicy = featurePolicy,
         )
     val importOperationCoordinator = ImportOperationCoordinator()
+    // Tautulli enforces ALLOW_PRIVATE_BLOCK_LOOPBACK, so it MUST NOT share the ALLOW_PRIVATE_AND_LOOPBACK
+    // mediaServerHttpEngine connection pool.
+    val tautulliHttpEngine =
+        SharedMediaServerHttpEngine {
+            createHardenedMediaServerEngine(policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK)
+        }
     val tautulliImporterService =
         TautulliImporterService(
             importPort = importPort,
             defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            apiDataSourceFactory = TautulliApiClient.factory(engine = mediaServerHttpEngine.engine),
+            apiDataSourceFactory = TautulliApiClient.factory(engine = tautulliHttpEngine.engine),
         )
     val tautulliImportJobManager =
         TautulliImportJobManager(
@@ -291,6 +303,7 @@ internal fun createImportRuntime(
         serverHistoryImportJobManager = serverHistoryImportJobManager,
         duplicateReconciliationService = duplicateReconciliationService,
         duplicateReconciliationJobManager = duplicateReconciliationJobManager,
+        tautulliHttpEngine = tautulliHttpEngine,
     )
 }
 

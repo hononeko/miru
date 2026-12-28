@@ -303,6 +303,10 @@ private fun createSharedCoreResources(
             authAccountRepository = persistenceRuntime.accountRepository,
             probeRateLimiter = adminProbeRateLimiter,
         )
+    val webhookPosterHandle =
+        webhookBundle.httpPosterCloseable?.let { poster ->
+            cleanup.registerCloseable("webhook-http-poster", poster)
+        }
     val webhookScopeHandle = cleanup.registerScope("webhook-scope", webhookBundle.scope)
     val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
     val userSyncScopeHandle = cleanup.registerScope("media-user-sync-scope", userSyncScope)
@@ -311,7 +315,14 @@ private fun createSharedCoreResources(
         artworkProxyService = artworkProxyService,
         webhookBundle = webhookBundle,
         userSyncScope = userSyncScope,
-        cleanupHandles = listOf(artworkCacheHandle, artworkProxyHandle, webhookScopeHandle, userSyncScopeHandle),
+        cleanupHandles =
+            listOfNotNull(
+                artworkCacheHandle,
+                artworkProxyHandle,
+                webhookPosterHandle,
+                webhookScopeHandle,
+                userSyncScopeHandle,
+            ),
     )
 }
 

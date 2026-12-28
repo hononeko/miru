@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.http
 
+import app.hononeko.miru.domain.BlockedOutboundHostException
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
@@ -21,6 +22,7 @@ import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -138,7 +140,7 @@ internal fun toWebSocketUrl(
  * Computes a bounded retry delay in milliseconds from an HTTP `Retry-After` header (supporting both
  * positive delta-seconds and RFC-1123 HTTP-date values) or falls back to capped exponential backoff.
  */
-internal fun parseRetryAfterDelayMs(
+fun parseRetryAfterDelayMs(
     retryAfterHeader: String?,
     attempt: Int,
     nowMs: Long = System.currentTimeMillis(),
@@ -175,7 +177,7 @@ internal fun parseRetryAfterDelayMs(
  * Maps a non-success upstream HTTP status code into a typed [MiruError] with consistent `401`,
  * `403`, `404`, `429`, `3xx`, and `5xx` semantics.
  */
-internal fun mapMediaServerHttpError(
+fun mapMediaServerHttpError(
     provider: String,
     displayName: String,
     status: HttpStatusCode,
@@ -264,7 +266,7 @@ internal fun mapMediaServerHttpError(
  * - Sanitized error reporting that never attaches raw exception `cause` instances containing tokens or URLs.
  */
 @Suppress("LongParameterList")
-internal class MediaServerHttpClient(
+class MediaServerHttpClient(
     val provider: String,
     val displayName: String,
     val httpClient: HttpClient,
@@ -276,6 +278,7 @@ internal class MediaServerHttpClient(
     val rateLimitBaseDelayMs: Long = DEFAULT_RATE_LIMIT_BASE_DELAY_MS,
     val rateLimitMaxDelayMs: Long = DEFAULT_RATE_LIMIT_MAX_DELAY_MS,
     val rateLimitMinDelayMs: Long = DEFAULT_RATE_LIMIT_MIN_DELAY_MS,
+    val enableGlobalRateLimitCooldown: Boolean = true,
     val clockMs: () -> Long = System::currentTimeMillis,
     val sleepMs: suspend (Long) -> Unit = { delay(it) },
     val json: Json = MiruJson,
@@ -284,6 +287,7 @@ internal class MediaServerHttpClient(
     private val rateLimitUntilMs = AtomicLong(0L)
 
     suspend fun awaitRateLimitCooldown() {
+        if (!enableGlobalRateLimitCooldown) return
         val remainingMs = rateLimitUntilMs.get() - clockMs()
         if (remainingMs > 0L) {
             sleepMs(remainingMs.coerceAtMost(rateLimitMaxDelayMs))
@@ -291,6 +295,7 @@ internal class MediaServerHttpClient(
     }
 
     fun recordRateLimitCooldown(delayMs: Long) {
+        if (!enableGlobalRateLimitCooldown) return
         val target = clockMs() + delayMs
         rateLimitUntilMs.accumulateAndGet(target) { current, proposed -> maxOf(current, proposed) }
     }
@@ -340,6 +345,19 @@ internal class MediaServerHttpClient(
                     reason = UpstreamFailureReason.CLIENT_ERROR,
                 )
 
+            is BlockedOutboundHostException ->
+                MiruError.UpstreamUnavailable(
+                    provider = provider,
+                    message = "$displayName request blocked during $operation: ${sanitizeMessage(error.message)}",
+                    cause = null,
+                    reason =
+                        if (error.error is MiruError.ValidationError) {
+                            UpstreamFailureReason.CLIENT_ERROR
+                        } else {
+                            UpstreamFailureReason.NETWORK_ERROR
+                        },
+                )
+
             is ResponseException ->
                 mapStatus(error.response.status)
                     ?: mapStatusError(error.response.status, operation, notFoundResource, notFoundId)
@@ -366,6 +384,7 @@ internal class MediaServerHttpClient(
         notFoundId: String? = null,
         includeDefaultHeaders: Boolean = true,
         mapStatus: (HttpStatusCode) -> MiruError? = { null },
+        onRateLimitWait: (Long) -> Unit = {},
         configure: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, HttpResponse> {
         var attempt = 0
@@ -399,8 +418,9 @@ internal class MediaServerHttpClient(
 
             if (response.status == HttpStatusCode.TooManyRequests && attempt < maxRateLimitRetries) {
                 val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], attempt)
-                Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
+                cancelResponseBodyQuietly(response)
                 recordRateLimitCooldown(delayMs)
+                onRateLimitWait(delayMs)
                 attempt++
                 logger.debug(
                     "{} rate-limited {} (HTTP 429); retrying attempt {}/{} after {}ms",
@@ -536,9 +556,23 @@ internal class MediaServerHttpClient(
                 )
             }
 
+    private sealed interface StreamingAttemptResult<out T> {
+        data class Done<T>(
+            val value: Either<MiruError, T>,
+        ) : StreamingAttemptResult<T>
+
+        data class Retry(
+            val delayMs: Long,
+            val recordGlobalCooldown: Boolean,
+        ) : StreamingAttemptResult<Nothing>
+    }
+
     /**
      * Executes a streaming `prepareRequest().execute { ... }` call after validating [url] against
-     * [allowedOrigins], passing the raw [HttpResponse] to [onResponse].
+     * [allowedOrigins], honoring configured `429 Retry-After` retries (and any optional
+     * [onRetryableResponse] hook returning a retry delay in ms), and passing the raw [HttpResponse]
+     * to [onResponse]. Response bodies for retried statuses are cancelled before sleeping so
+     * connections are released immediately without buffering oversized payloads.
      */
     suspend fun <T> executeStreamingRaw(
         url: String,
@@ -548,37 +582,89 @@ internal class MediaServerHttpClient(
         notFoundId: String? = null,
         includeDefaultHeaders: Boolean = true,
         mapStatus: (HttpStatusCode) -> MiruError? = { null },
+        onRateLimitWait: (Long) -> Unit = {},
+        onRetryableResponse: (suspend (HttpResponse, Int) -> Long?)? = null,
         onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
         configure: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, T> {
-        awaitRateLimitCooldown()
-        val validatedUrl =
-            ensureHttpOriginAllowed(
-                rawUrl = url,
-                allowedOrigins = allowedOrigins,
-                provider = provider,
-                operation = operation,
-                sanitizeMessage = sanitizeMessage,
-            ).fold(ifLeft = { return it.left() }, ifRight = { it })
+        var rateLimitAttempt = 0
+        var customRetryAttempt = 0
+        while (true) {
+            awaitRateLimitCooldown()
+            val validatedUrl =
+                ensureHttpOriginAllowed(
+                    rawUrl = url,
+                    allowedOrigins = allowedOrigins,
+                    provider = provider,
+                    operation = operation,
+                    sanitizeMessage = sanitizeMessage,
+                ).fold(ifLeft = { return it.left() }, ifRight = { it })
 
-        return Either
-            .catch {
-                httpClient
-                    .prepareRequest(validatedUrl) {
-                        this.method = method
-                        if (includeDefaultHeaders) {
-                            applyDefaultHeaders()
-                        }
-                        configure()
-                    }.execute { response ->
-                        onResponse(response)
+            val outcome =
+                Either
+                    .catch {
+                        httpClient
+                            .prepareRequest(validatedUrl) {
+                                this.method = method
+                                if (includeDefaultHeaders) {
+                                    applyDefaultHeaders()
+                                }
+                                configure()
+                            }.execute { response ->
+                                if (response.status == HttpStatusCode.TooManyRequests && rateLimitAttempt < maxRateLimitRetries) {
+                                    val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
+                                    cancelResponseBodyQuietly(response)
+                                    StreamingAttemptResult.Retry(delayMs = delayMs, recordGlobalCooldown = true)
+                                } else {
+                                    val customDelayMs = onRetryableResponse?.invoke(response, customRetryAttempt)
+                                    if (customDelayMs != null) {
+                                        cancelResponseBodyQuietly(response)
+                                        StreamingAttemptResult.Retry(delayMs = customDelayMs, recordGlobalCooldown = false)
+                                    } else {
+                                        StreamingAttemptResult.Done(onResponse(response))
+                                    }
+                                }
+                            }
+                    }.fold(
+                        ifLeft = { err ->
+                            return mapTransportError(err, operation, notFoundResource, notFoundId, mapStatus).left()
+                        },
+                        ifRight = { it },
+                    )
+
+            when (outcome) {
+                is StreamingAttemptResult.Done -> return outcome.value
+                is StreamingAttemptResult.Retry -> {
+                    if (outcome.recordGlobalCooldown) {
+                        recordRateLimitCooldown(outcome.delayMs)
+                        onRateLimitWait(outcome.delayMs)
+                        rateLimitAttempt++
+                        logger.debug(
+                            "{} rate-limited {} (HTTP 429); retrying attempt {}/{} after {}ms",
+                            displayName,
+                            operation,
+                            rateLimitAttempt,
+                            maxRateLimitRetries,
+                            outcome.delayMs,
+                        )
+                    } else {
+                        customRetryAttempt++
+                        logger.debug(
+                            "{} requested retry for {}; retrying attempt {} after {}ms",
+                            displayName,
+                            operation,
+                            customRetryAttempt,
+                            outcome.delayMs,
+                        )
                     }
-            }.fold(
-                ifLeft = { err ->
-                    mapTransportError(err, operation, notFoundResource, notFoundId, mapStatus).left()
-                },
-                ifRight = { it },
-            )
+                    sleepMs(outcome.delayMs)
+                }
+            }
+        }
+    }
+
+    private suspend fun cancelResponseBodyQuietly(response: HttpResponse) {
+        Either.catch { response.bodyAsChannel().cancel(null) }.fold(ifLeft = {}, ifRight = {})
     }
 
     /** Executes a streaming request and maps non-2xx responses automatically before invoking [onResponse]. */

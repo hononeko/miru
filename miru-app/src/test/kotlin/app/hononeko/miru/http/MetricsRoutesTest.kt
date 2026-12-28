@@ -30,7 +30,7 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -118,7 +118,7 @@ class MetricsRoutesTest :
             val dbPath = dir.resolve("metrics.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
             val freePort = ServerSocket(0).use { it.localPort }
-            val client = HttpClient(Java)
+            val client = HttpClient(OkHttp)
             try {
                 val mediaServerRepo = ExposedMediaServerRepository(handle)
                 val libraryRepo = ExposedLibraryRepository(handle)

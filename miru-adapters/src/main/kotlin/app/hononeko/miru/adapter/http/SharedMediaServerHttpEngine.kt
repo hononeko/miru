@@ -1,5 +1,8 @@
 package app.hononeko.miru.adapter.http
 
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
@@ -8,30 +11,16 @@ import arrow.core.right
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.HttpClientEngineBase
-import io.ktor.client.engine.HttpClientEngineCapability
-import io.ktor.client.engine.HttpClientEngineConfig
-import io.ktor.client.engine.HttpClientEngineFactory
-import io.ktor.client.engine.java.Java
-import io.ktor.client.plugins.HttpTimeoutCapability
-import io.ktor.client.plugins.sse.SSECapability
-import io.ktor.client.plugins.websocket.WebSocketCapability
-import io.ktor.client.request.HttpRequestData
-import io.ktor.client.request.HttpResponseData
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.charset
 import io.ktor.http.contentLength
-import io.ktor.http.isSecure
-import io.ktor.utils.io.InternalAPI
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayOutputStream
-import java.time.Duration
 
-internal const val DEFAULT_SHARED_CONNECT_TIMEOUT_MS = 10_000L
 internal const val MAX_UPSTREAM_ARTWORK_BYTES = 8 * 1024 * 1024
 internal const val MAX_ARTWORK_DIMENSION = 2_000
 private const val STREAM_READ_CHUNK_BYTES = 8 * 1024
@@ -248,181 +237,64 @@ internal suspend fun readBoundedArtworkBytes(
         attachCause = attachCause,
     )
 
-internal fun configureHardenedJavaHttpClientBuilder(
-    builder: java.net.http.HttpClient.Builder,
-    connectTimeoutMs: Long,
-    protocolVersion: java.net.http.HttpClient.Version,
-) {
-    builder.version(protocolVersion)
-    builder.connectTimeout(Duration.ofMillis(connectTimeoutMs))
-    builder.followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-    builder.proxy(java.net.http.HttpClient.Builder.NO_PROXY)
-}
-
-internal fun createHardenedJavaEngine(
-    connectTimeoutMs: Long,
-    protocolVersion: java.net.http.HttpClient.Version,
-): HttpClientEngine =
-    Java.create {
-        this.protocolVersion = protocolVersion
-        config {
-            configureHardenedJavaHttpClientBuilder(
-                builder = this,
-                connectTimeoutMs = connectTimeoutMs,
-                protocolVersion = protocolVersion,
-            )
-        }
-    }
-
 /**
- * Ktor [HttpClientEngine] wrapping hardened `Java` engines with scheme-aware HTTP protocol selection
- * matching RFC 9113, `curl`, OkHttp, and browsers:
- *
- * - Cleartext `http://` / `ws://` requests route through an `HTTP_1_1` engine so Java's
- *   `HttpClient` never emits the deprecated RFC 7540 `Upgrade: h2c` / `HTTP2-Settings` headers,
- *   which cause Node.js/Next.js/Express servers with `'upgrade'` listeners (such as Seerr) to hang
- *   until request timeout.
- * - Secure `https://` / `wss://` requests route through an `HTTP_2` engine so TLS ALPN negotiates
- *   HTTP/2 when supported and cleanly falls back to HTTP/1.1 otherwise.
- *
- * Delegate engines are initialized lazily on first use for each scheme and share the hardened
- * transport defaults (`Redirect.NEVER`, `NO_PROXY`, no `CookieHandler`).
- */
-internal class SchemeAwareJavaHttpEngine(
-    private val connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
-    override val config: HttpClientEngineConfig = HttpClientEngineConfig(),
-    private val cleartextEngineFactory: () -> HttpClientEngine = {
-        createHardenedJavaEngine(
-            connectTimeoutMs = connectTimeoutMs,
-            protocolVersion = java.net.http.HttpClient.Version.HTTP_1_1,
-        )
-    },
-    private val tlsEngineFactory: () -> HttpClientEngine = {
-        createHardenedJavaEngine(
-            connectTimeoutMs = connectTimeoutMs,
-            protocolVersion = java.net.http.HttpClient.Version.HTTP_2,
-        )
-    },
-) : HttpClientEngineBase("miru-scheme-aware-http") {
-    override val supportedCapabilities: Set<HttpClientEngineCapability<*>> =
-        setOf(HttpTimeoutCapability, WebSocketCapability, SSECapability)
-
-    private val lock = Any()
-
-    @Volatile
-    private var cleartextEngine: HttpClientEngine? = null
-
-    @Volatile
-    private var tlsEngine: HttpClientEngine? = null
-
-    @Volatile
-    private var closed: Boolean = false
-
-    val isCleartextInitialized: Boolean
-        get() = cleartextEngine != null
-
-    val isTlsInitialized: Boolean
-        get() = tlsEngine != null
-
-    val isClosed: Boolean
-        get() = closed
-
-    @InternalAPI
-    override suspend fun execute(data: HttpRequestData): HttpResponseData {
-        val delegate = engineFor(isSecure = data.url.protocol.isSecure())
-        return delegate.execute(data)
-    }
-
-    private fun engineFor(isSecure: Boolean): HttpClientEngine {
-        val existing = if (isSecure) tlsEngine else cleartextEngine
-        if (existing != null) return existing
-        return synchronized(lock) {
-            check(!closed) { "SchemeAwareJavaHttpEngine has been closed" }
-            if (isSecure) {
-                tlsEngine ?: tlsEngineFactory().also { tlsEngine = it }
-            } else {
-                cleartextEngine ?: cleartextEngineFactory().also { cleartextEngine = it }
-            }
-        }
-    }
-
-    override fun close() {
-        val enginesToClose =
-            synchronized(lock) {
-                if (closed) return
-                closed = true
-                listOfNotNull(cleartextEngine, tlsEngine).also {
-                    cleartextEngine = null
-                    tlsEngine = null
-                }
-            }
-        val closeErrors = mutableListOf<Throwable>()
-        Either.catch { super.close() }.onLeft { closeErrors += it }
-        for (engine in enginesToClose) {
-            Either.catch { engine.close() }.onLeft { closeErrors += it }
-        }
-        if (closeErrors.isNotEmpty()) {
-            val primary = closeErrors.first()
-            closeErrors.drop(1).forEach { primary.addSuppressed(it) }
-            throw primary
-        }
-    }
-}
-
-internal class SchemeAwareJavaHttpEngineFactory(
-    private val connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
-) : HttpClientEngineFactory<HttpClientEngineConfig> {
-    override fun create(block: HttpClientEngineConfig.() -> Unit): HttpClientEngine =
-        SchemeAwareJavaHttpEngine(
-            connectTimeoutMs = connectTimeoutMs,
-            config = HttpClientEngineConfig().apply(block),
-        )
-}
-
-/**
- * Creates a hardened scheme-aware Ktor `Java` [HttpClientEngine] with transport-level redirects
- * disabled (`Redirect.NEVER`), direct connections (`NO_PROXY`), no `CookieHandler` configured so
- * cookies can never bleed across servers, `HTTP_1_1` on cleartext `http://` (preventing deprecated
- * `Upgrade: h2c` hangs), and `HTTP_2` (TLS ALPN negotiation) on `https://`.
+ * Creates a hardened OkHttp-backed Ktor [HttpClientEngine] via [HardenedHttpClientFactory] with
+ * transport-level redirects disabled, direct connections (`Proxy.NO_PROXY`), no cookies or cache,
+ * DNS pinning via [OutboundUrlSafety], native HTTP/2 (ALPN) on TLS, and clean HTTP/1.1 on cleartext
+ * `http://` (without emitting deprecated `Upgrade: h2c` headers).
  */
 fun createHardenedMediaServerEngine(
     connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
-): HttpClientEngine = SchemeAwareJavaHttpEngine(connectTimeoutMs = connectTimeoutMs)
+    policy: OutboundIpPolicy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+    dnsResolver: DnsResolver = SystemDnsResolver,
+): HttpClientEngine =
+    HardenedHttpClientFactory.createKtorEngine(
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "Media server",
+        fieldName = "baseUrl",
+        provider = "media-server",
+        connectTimeoutMs = connectTimeoutMs,
+    )
 
 /**
  * Builds a hardened [HttpClient] that either borrows a caller-owned [engine] (so calling
  * `HttpClient.close()` tears down only the per-server wrapper without closing the shared engine) or
- * creates a client-owned hardened scheme-aware `Java` engine when [engine] is `null` (so standalone
- * callers do not leak selector threads when the client is closed).
+ * creates a client-owned hardened OkHttp engine when [engine] is `null` (so standalone callers do
+ * not leak pools or dispatcher threads when the client is closed).
  */
 fun createHardenedMediaServerHttpClient(
     engine: HttpClientEngine? = null,
     connectTimeoutMs: Long = DEFAULT_SHARED_CONNECT_TIMEOUT_MS,
+    policy: OutboundIpPolicy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+    dnsResolver: DnsResolver = SystemDnsResolver,
     configure: HttpClientConfig<*>.() -> Unit,
 ): HttpClient =
-    if (engine != null) {
-        HttpClient(engine) {
-            configure()
-        }
-    } else {
-        HttpClient(SchemeAwareJavaHttpEngineFactory(connectTimeoutMs)) {
-            configure()
-        }
-    }
+    HardenedHttpClientFactory.createKtorClient(
+        engine = engine,
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "Media server",
+        fieldName = "baseUrl",
+        provider = "media-server",
+        connectTimeoutMs = connectTimeoutMs,
+        configure = configure,
+    )
 
 /**
  * Lazily-initialized, process-shared [HttpClientEngine] for media server REST and WebSocket traffic.
  *
  * Security and lifecycle invariants:
- * - No `CookieHandler` is installed on the underlying `java.net.http.HttpClient` and no `HttpCookies`
- *   plugin is installed on per-server clients, preventing cookie leakage across media servers.
- * - Transport-level redirects are disabled (`Redirect.NEVER`) alongside Ktor's `followRedirects = false`,
- *   and system HTTP proxies are bypassed (`HttpClient.Builder.NO_PROXY`).
+ * - No cookie jar or HTTP response cache is installed on the underlying OkHttp client, preventing
+ *   cookie or cache leakage across media servers.
+ * - Transport-level redirects are disabled (`followRedirects(false)`, `followSslRedirects(false)`),
+ *   system HTTP proxies are bypassed (`Proxy.NO_PROXY`), and every TCP connect is validated against
+ *   [OutboundIpPolicy] via [PolicyValidatedDns].
  * - No credentials or default request headers are attached at the engine layer; each per-server
  *   adapter injects its own credentials only after [ServerOriginGuard] / origin validation.
  * - Per-server `HttpClient(sharedEngine.engine)` wrappers do not own this engine: closing one server's
  *   client or runtime leaves sibling servers and this shared engine fully operational. Only [close]
- *   (invoked on application shutdown) tears down the underlying engine.
+ *   (invoked on application shutdown) tears down the underlying engine and connection pool.
  */
 class SharedMediaServerHttpEngine(
     private val engineFactory: () -> HttpClientEngine = { createHardenedMediaServerEngine() },

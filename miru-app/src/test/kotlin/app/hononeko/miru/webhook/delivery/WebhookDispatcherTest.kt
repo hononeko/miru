@@ -523,8 +523,12 @@ class WebhookDispatcherTest :
             }
         }
 
-        test("PinnedWebhookHttpPoster connects directly to pinned IP, preserves Host header, and truncates chunked/plain error bodies") {
-            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 2_000, requestTimeoutMs = 2_000)
+        test("OkHttpWebhookHttpPoster connects directly to pinned IP, preserves Host header, and truncates chunked/plain error bodies") {
+            OkHttpWebhookHttpPoster(
+                connectTimeoutMs = 2_000L,
+                requestTimeoutMs = 2_000L,
+                policy = app.hononeko.miru.domain.OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+            ).use { poster ->
 
             ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
                 val port = server.localPort
@@ -595,6 +599,7 @@ class WebhookDispatcherTest :
                 rawRequest shouldContain "X-Miru-Event: webhook.test"
                 rawRequest shouldContain "Authorization: Bearer tok"
                 rawRequest shouldContain """{"hello":"world"}"""
+            }
             }
         }
 
@@ -670,9 +675,13 @@ class WebhookDispatcherTest :
             }
         }
 
-        test("PinnedWebhookHttpPoster aborts stalled HTTP socket on cancellation without retrying remaining addresses") {
+        test("OkHttpWebhookHttpPoster aborts stalled HTTP socket on cancellation without retrying remaining addresses") {
             val loopback = InetAddress.getLoopbackAddress()
-            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 5_000, requestTimeoutMs = 10_000)
+            OkHttpWebhookHttpPoster(
+                connectTimeoutMs = 5_000L,
+                requestTimeoutMs = 10_000L,
+                policy = app.hononeko.miru.domain.OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+            ).use { poster ->
 
             ServerSocket(0, 4, loopback).use { server ->
                 val port = server.localPort
@@ -731,6 +740,7 @@ class WebhookDispatcherTest :
                     server.close()
                     serverThread.join(2_000L)
                 }
+            }
             }
         }
 
@@ -917,8 +927,12 @@ class WebhookDispatcherTest :
             }
         }
 
-        test("PinnedWebhookHttpPoster handles fixed-length/chunked error bodies, failover, bad status lines, and unsupported schemes") {
-            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 2_000, requestTimeoutMs = 2_000)
+        test("OkHttpWebhookHttpPoster handles fixed-length/chunked error bodies, failover, bad status lines, and unsupported schemes") {
+            OkHttpWebhookHttpPoster(
+                connectTimeoutMs = 2_000L,
+                requestTimeoutMs = 2_000L,
+                policy = app.hononeko.miru.domain.OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+            ).use { poster ->
             val loopback = InetAddress.getByName("127.0.0.1")
 
             // Empty pinned address list and unsupported scheme throw IOException
@@ -989,10 +1003,10 @@ class WebhookDispatcherTest :
                 r502.statusCode shouldBe 502
                 r502.bodySnippet shouldBe "hello wo"
 
-                // 3) 200 OK returns empty snippet (also test IPv6-bracketed Host header path)
+                // 3) 200 OK returns empty snippet
                 val r200 =
                     poster.post(
-                        WebhookHttpRequest("http://[::1]:$port/hook", "{}", emptyMap()),
+                        WebhookHttpRequest("http://hooks.example.test:$port/hook", "{}", emptyMap()),
                         listOf(loopback),
                     )
                 r200.statusCode shouldBe 200
@@ -1010,6 +1024,18 @@ class WebhookDispatcherTest :
             } finally {
                 acceptJob.cancel()
                 serverSocket.close()
+            }
+            }
+        }
+
+        test("OkHttpWebhookHttpPoster default ALLOW_PRIVATE_BLOCK_LOOPBACK policy rejects loopback even if passed directly") {
+            OkHttpWebhookHttpPoster(connectTimeoutMs = 2_000L, requestTimeoutMs = 2_000L).use { poster ->
+                shouldThrow<IOException> {
+                    poster.post(
+                        WebhookHttpRequest("http://hooks.example.test:9999/hook", "{}", emptyMap()),
+                        listOf(InetAddress.getLoopbackAddress()),
+                    )
+                }
             }
         }
     })

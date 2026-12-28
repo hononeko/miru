@@ -51,7 +51,6 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -132,7 +131,7 @@ class SiloMediaServerAdapter(
     httpClient: HttpClient = createSiloHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
     private val clockMs: () -> Long = System::currentTimeMillis,
-    private val sleepMs: suspend (Long) -> Unit = { delay(it) },
+    sleepMs: suspend (Long) -> Unit = { delay(it) },
 ) : MediaServerAdapter,
     LibraryCatalogCapability,
     UserRosterCapability,
@@ -176,11 +175,6 @@ class SiloMediaServerAdapter(
     private sealed interface ArtworkAttemptOutcome {
         data class Done(
             val result: Either<MiruError, ArtworkData>,
-        ) : ArtworkAttemptOutcome
-
-        data class RetryAfter(
-            val delayMs: Long,
-            val recordGlobalCooldown: Boolean,
         ) : ArtworkAttemptOutcome
 
         data class Redirect(
@@ -1125,98 +1119,69 @@ class SiloMediaServerAdapter(
                 ifRight = { it },
             )
 
-        var rateLimitAttempt = 0
-        var busyAttempt = 0
-        while (true) {
-            val outcome =
-                sharedHttp
-                    .executeStreamingRaw(
-                        url = url,
-                        method = HttpMethod.Get,
-                        operation = "fetch artwork",
-                        notFoundResource = "Artwork",
-                        notFoundId = path,
-                        onResponse = { response ->
-                            Either.Right(
-                                classifyArtworkResponse(
-                                    response = response,
-                                    path = path,
-                                    redirectDepth = redirectDepth,
-                                    rateLimitAttempt = rateLimitAttempt,
-                                    busyAttempt = busyAttempt,
-                                ),
-                            )
-                        },
-                    ) {
-                        header(HttpHeaders.Accept, acceptHeader)
-                    }.fold(
-                        ifLeft = { err -> ArtworkAttemptOutcome.Done(err.left()) },
-                        ifRight = { it },
-                    )
-
-            when (outcome) {
-                is ArtworkAttemptOutcome.Done -> return outcome.result
-                is ArtworkAttemptOutcome.Redirect ->
-                    return fetchArtworkBytes(
-                        path = outcome.location,
-                        acceptHeader = acceptHeader,
-                        redirectDepth = redirectDepth + 1,
-                    )
-
-                is ArtworkAttemptOutcome.RetryAfter -> {
-                    if (outcome.recordGlobalCooldown) {
-                        sharedHttp.recordRateLimitCooldown(outcome.delayMs)
-                        rateLimitAttempt++
-                        logger.debug(
-                            "Silo rate-limited fetch artwork (HTTP 429); retrying attempt {}/{} after {}ms",
-                            rateLimitAttempt,
-                            MAX_RATE_LIMIT_RETRIES,
-                            outcome.delayMs,
+        val outcome =
+            sharedHttp
+                .executeStreamingRaw(
+                    url = url,
+                    method = HttpMethod.Get,
+                    operation = "fetch artwork",
+                    notFoundResource = "Artwork",
+                    notFoundId = path,
+                    onRetryableResponse = { response, busyAttempt ->
+                        computeArtworkBusyRetryDelayMs(response, path, busyAttempt)
+                    },
+                    onResponse = { response ->
+                        Either.Right(
+                            classifyArtworkResponse(
+                                response = response,
+                                path = path,
+                                redirectDepth = redirectDepth,
+                            ),
                         )
-                    } else {
-                        busyAttempt++
-                        logger.debug(
-                            "Silo artwork fetch busy (HTTP 503); retrying attempt {}/{} after {}ms",
-                            busyAttempt,
-                            MAX_ARTWORK_BUSY_RETRIES,
-                            outcome.delayMs,
-                        )
-                    }
-                    sleepMs(outcome.delayMs)
-                }
-            }
+                    },
+                ) {
+                    header(HttpHeaders.Accept, acceptHeader)
+                }.fold(
+                    ifLeft = { err -> ArtworkAttemptOutcome.Done(err.left()) },
+                    ifRight = { it },
+                )
+
+        return when (outcome) {
+            is ArtworkAttemptOutcome.Done -> outcome.result
+            is ArtworkAttemptOutcome.Redirect ->
+                fetchArtworkBytes(
+                    path = outcome.location,
+                    acceptHeader = acceptHeader,
+                    redirectDepth = redirectDepth + 1,
+                )
         }
+    }
+
+    private fun computeArtworkBusyRetryDelayMs(
+        response: HttpResponse,
+        path: String,
+        busyAttempt: Int,
+    ): Long? {
+        if (response.status != HttpStatusCode.ServiceUnavailable ||
+            !path.startsWith(ITEM_POSTERS_PREFIX) ||
+            busyAttempt >= MAX_ARTWORK_BUSY_RETRIES
+        ) {
+            return null
+        }
+        val busyRetryAfterSeconds =
+            response.headers[HttpHeaders.RetryAfter]
+                ?.trim()
+                ?.toLongOrNull()
+                ?.takeIf { it in 1L..MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS }
+                ?: return null
+        return (busyRetryAfterSeconds * MILLIS_PER_SECOND).coerceIn(RATE_LIMIT_MIN_DELAY_MS, ARTWORK_BUSY_MAX_DELAY_MS)
     }
 
     private suspend fun classifyArtworkResponse(
         response: HttpResponse,
         path: String,
         redirectDepth: Int,
-        rateLimitAttempt: Int,
-        busyAttempt: Int,
     ): ArtworkAttemptOutcome {
-        if (response.status == HttpStatusCode.TooManyRequests && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
-            val delayMs = sharedHttp.computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
-            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
-            return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = true)
-        }
-        val busyRetryAfterSeconds =
-            if (response.status == HttpStatusCode.ServiceUnavailable &&
-                path.startsWith(ITEM_POSTERS_PREFIX) &&
-                busyAttempt < MAX_ARTWORK_BUSY_RETRIES
-            ) {
-                response.headers[HttpHeaders.RetryAfter]
-                    ?.trim()
-                    ?.toLongOrNull()
-                    ?.takeIf { it in 1L..MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS }
-            } else {
-                null
-            }
-        if (busyRetryAfterSeconds != null) {
-            val delayMs = (busyRetryAfterSeconds * MILLIS_PER_SECOND).coerceIn(RATE_LIMIT_MIN_DELAY_MS, ARTWORK_BUSY_MAX_DELAY_MS)
-            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
-            return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = false)
-        }
         if (response.status in ARTWORK_REDIRECT_STATUSES && redirectDepth == 0) {
             val location = response.headers[HttpHeaders.Location]?.trim()
             if (location != null && validateArtworkPath(location).isRight()) {

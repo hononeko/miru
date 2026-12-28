@@ -6,31 +6,25 @@ import app.hononeko.miru.adapter.JellyfinQuickConnectAuthSession
 import app.hononeko.miru.adapter.JellyfinQuickConnectClientPort
 import app.hononeko.miru.adapter.JellyfinQuickConnectInitiateResult
 import app.hononeko.miru.adapter.JellyfinQuickConnectPollOutcome
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
+import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.domain.IsoTimestampParser
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
-import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import arrow.core.right
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.ResponseException
-import io.ktor.client.request.delete
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -54,31 +48,47 @@ class JellyfinQuickConnectClient(
     private val httpClient: HttpClient
         get() = httpClientProvider()
 
+    private fun clientFor(
+        normalizedBaseUrl: String,
+        secretsToRedact: List<String> = emptyList(),
+    ): MediaServerHttpClient =
+        MediaServerHttpClient(
+            provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
+            displayName = "Jellyfin",
+            httpClient = httpClient,
+            allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(normalizedBaseUrl)),
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = { raw -> sanitizeMessage(raw, secretsToRedact) },
+        )
+
     override suspend fun fetchPublicSystemInfo(baseUrl: String): Either<MiruError, JellyfinPublicServerInfo> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+            val client = clientFor(normalizedBaseUrl)
             val response =
-                executeRaw(
-                    operation = "inspect Jellyfin public system info",
-                    secretsToRedact = emptyList(),
-                    allowNotFound = true,
-                ) {
-                    httpClient.get("$normalizedBaseUrl/System/Info/Public") {
+                client
+                    .executeRaw(
+                        url = "$normalizedBaseUrl/System/Info/Public",
+                        method = HttpMethod.Get,
+                        operation = "inspect Jellyfin public system info",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                }.bind()
+                    }.bind()
 
             if (response.status == HttpStatusCode.NotFound) {
                 raise(notJellyfinServerError())
             }
+            if (!response.status.isSuccess()) {
+                raise(client.mapStatusError(response.status, "inspect Jellyfin public system info", "Jellyfin Quick Connect resource"))
+            }
 
+            val bodyText = client.readBodyText(response, "inspect Jellyfin public system info").bind()
             val dto =
-                parseJson<JellyfinSystemInfoDto>(
-                    response = response,
-                    operation = "inspect Jellyfin public system info",
-                    secretsToRedact = emptyList(),
-                    onInvalidPayload = { notJellyfinServerError() },
-                ).bind()
+                client
+                    .decodeJson<JellyfinSystemInfoDto>(bodyText, "inspect Jellyfin public system info")
+                    .mapLeft { notJellyfinServerError() }
+                    .bind()
 
             val id = dto.id?.trim()?.takeIf { it.isNotEmpty() } ?: raise(notJellyfinServerError())
             val serverName = dto.serverName?.trim()?.takeIf { it.isNotEmpty() } ?: raise(notJellyfinServerError())
@@ -94,26 +104,27 @@ class JellyfinQuickConnectClient(
     override suspend fun isQuickConnectEnabled(baseUrl: String): Either<MiruError, Boolean> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+            val client = clientFor(normalizedBaseUrl)
             val response =
-                executeRaw(
-                    operation = "check Jellyfin Quick Connect status",
-                    secretsToRedact = emptyList(),
-                    allowNotFound = true,
-                ) {
-                    httpClient.get("$normalizedBaseUrl/QuickConnect/Enabled") {
+                client
+                    .executeRaw(
+                        url = "$normalizedBaseUrl/QuickConnect/Enabled",
+                        method = HttpMethod.Get,
+                        operation = "check Jellyfin Quick Connect status",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                }.bind()
+                    }.bind()
 
             if (response.status == HttpStatusCode.NotFound) {
                 return@either false
             }
+            if (!response.status.isSuccess()) {
+                raise(client.mapStatusError(response.status, "check Jellyfin Quick Connect status", "Jellyfin Quick Connect resource"))
+            }
 
-            parseJson<Boolean>(
-                response = response,
-                operation = "check Jellyfin Quick Connect status",
-                secretsToRedact = emptyList(),
-            ).bind()
+            val bodyText = client.readBodyText(response, "check Jellyfin Quick Connect status").bind()
+            client.decodeJson<Boolean>(bodyText, "check Jellyfin Quick Connect status").bind()
         }
 
     override suspend fun initiateQuickConnect(
@@ -123,15 +134,16 @@ class JellyfinQuickConnectClient(
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
             val dto =
-                executeJson<JellyfinQuickConnectResultDto>(
-                    operation = "initiate Jellyfin Quick Connect",
-                    secretsToRedact = emptyList(),
-                ) {
-                    httpClient.post("$normalizedBaseUrl/QuickConnect/Initiate") {
+                clientFor(normalizedBaseUrl)
+                    .executeJson<JellyfinQuickConnectResultDto>(
+                        url = "$normalizedBaseUrl/QuickConnect/Initiate",
+                        method = HttpMethod.Post,
+                        operation = "initiate Jellyfin Quick Connect",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                }.bind()
+                    }.bind()
 
             val secret = dto.secret?.trim()?.takeIf { it.isNotEmpty() }
             val code = dto.code?.trim()?.takeIf { it.isNotEmpty() }
@@ -156,29 +168,29 @@ class JellyfinQuickConnectClient(
     ): Either<MiruError, JellyfinQuickConnectPollOutcome> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+            val client = clientFor(normalizedBaseUrl, listOf(secret))
             val response =
-                executeRaw(
-                    operation = "poll Jellyfin Quick Connect",
-                    secretsToRedact = listOf(secret),
-                    allowNotFound = true,
-                ) {
-                    httpClient.get("$normalizedBaseUrl/QuickConnect/Connect") {
+                client
+                    .executeRaw(
+                        url = "$normalizedBaseUrl/QuickConnect/Connect",
+                        method = HttpMethod.Get,
+                        operation = "poll Jellyfin Quick Connect",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                         parameter("secret", secret)
-                    }
-                }.bind()
+                    }.bind()
 
             if (response.status == HttpStatusCode.NotFound) {
                 return@either JellyfinQuickConnectPollOutcome.Expired
             }
+            if (!response.status.isSuccess()) {
+                raise(client.mapStatusError(response.status, "poll Jellyfin Quick Connect", "Jellyfin Quick Connect resource"))
+            }
 
-            val dto =
-                parseJson<JellyfinQuickConnectResultDto>(
-                    response = response,
-                    operation = "poll Jellyfin Quick Connect",
-                    secretsToRedact = listOf(secret),
-                ).bind()
+            val bodyText = client.readBodyText(response, "poll Jellyfin Quick Connect").bind()
+            val dto = client.decodeJson<JellyfinQuickConnectResultDto>(bodyText, "poll Jellyfin Quick Connect").bind()
 
             if (dto.authenticated == true) {
                 JellyfinQuickConnectPollOutcome.Authenticated
@@ -195,17 +207,18 @@ class JellyfinQuickConnectClient(
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
             val dto =
-                executeJson<JellyfinAuthenticationResultDto>(
-                    operation = "authenticate with Jellyfin Quick Connect",
-                    secretsToRedact = listOf(secret),
-                ) {
-                    httpClient.post("$normalizedBaseUrl/Users/AuthenticateWithQuickConnect") {
+                clientFor(normalizedBaseUrl, listOf(secret))
+                    .executeJson<JellyfinAuthenticationResultDto>(
+                        url = "$normalizedBaseUrl/Users/AuthenticateWithQuickConnect",
+                        method = HttpMethod.Post,
+                        operation = "authenticate with Jellyfin Quick Connect",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                         contentType(ContentType.Application.Json)
-                        setBody(JellyfinQuickConnectAuthRequest(secret = secret))
-                    }
-                }.bind()
+                        setBody(MiruJson.encodeToString(JellyfinQuickConnectAuthRequest(secret = secret)))
+                    }.bind()
 
             val accessToken = dto.accessToken?.trim()?.takeIf { it.isNotEmpty() }
             ensure(accessToken != null) {
@@ -231,17 +244,18 @@ class JellyfinQuickConnectClient(
     ): Either<MiruError, Unit> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
-            executeRaw(
-                operation = "create Jellyfin API key",
-                secretsToRedact = listOf(accessToken),
-                allowNotFound = false,
-            ) {
-                httpClient.post("$normalizedBaseUrl/Auth/Keys") {
+            clientFor(normalizedBaseUrl, listOf(accessToken))
+                .executeRequest(
+                    url = "$normalizedBaseUrl/Auth/Keys",
+                    method = HttpMethod.Post,
+                    operation = "create Jellyfin API key",
+                    notFoundResource = "Jellyfin Quick Connect resource",
+                ) {
                     header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion))
                     header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     parameter("app", appName)
-                }
-            }.map {}.bind()
+                }.map {}
+                .bind()
         }
 
     override suspend fun listApiKeys(
@@ -252,15 +266,16 @@ class JellyfinQuickConnectClient(
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
             val response =
-                executeJson<JellyfinAuthKeysQueryResponse>(
-                    operation = "list Jellyfin API keys",
-                    secretsToRedact = listOf(accessToken),
-                ) {
-                    httpClient.get("$normalizedBaseUrl/Auth/Keys") {
+                clientFor(normalizedBaseUrl, listOf(accessToken))
+                    .executeJson<JellyfinAuthKeysQueryResponse>(
+                        url = "$normalizedBaseUrl/Auth/Keys",
+                        method = HttpMethod.Get,
+                        operation = "list Jellyfin API keys",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                }.bind()
+                    }.bind()
 
             // Jellyfin builds this list from its API key table and fills in only AppName, AccessToken
             // and DateCreated (AuthenticationManager.GetApiKeys in 10.11): Id is 0 and IsActive is
@@ -283,23 +298,28 @@ class JellyfinQuickConnectClient(
         deviceId: String,
     ) {
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
-        try {
-            val response =
-                httpClient.post("$normalizedBaseUrl/Sessions/Logout") {
-                    header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion))
-                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                }
-            if (!response.status.isSuccess()) {
-                quickConnectLogger.debug("Best-effort Jellyfin temporary session logout returned HTTP {}", response.status.value)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            quickConnectLogger.debug(
-                "Best-effort Jellyfin temporary session logout failed: {}",
-                sanitizeMessage(e.message, listOf(accessToken)),
+        clientFor(normalizedBaseUrl, listOf(accessToken))
+            .executeRaw(
+                url = "$normalizedBaseUrl/Sessions/Logout",
+                method = HttpMethod.Post,
+                operation = "logout Jellyfin temporary session",
+                notFoundResource = "Jellyfin session",
+            ) {
+                header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion))
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            }.fold(
+                ifLeft = { err ->
+                    quickConnectLogger.debug(
+                        "Best-effort Jellyfin temporary session logout failed: {}",
+                        err.message,
+                    )
+                },
+                ifRight = { response ->
+                    if (!response.status.isSuccess()) {
+                        quickConnectLogger.debug("Best-effort Jellyfin temporary session logout returned HTTP {}", response.status.value)
+                    }
+                },
             )
-        }
     }
 
     suspend fun deleteApiKey(
@@ -312,31 +332,21 @@ class JellyfinQuickConnectClient(
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
             val encodedKey = URLEncoder.encode(keyToDelete, StandardCharsets.UTF_8).replace("+", "%20")
             val secretsToRedact = listOf(workingApiKey, keyToDelete, encodedKey)
+            val client = clientFor(normalizedBaseUrl, secretsToRedact)
             val response =
-                try {
-                    httpClient.delete("$normalizedBaseUrl/Auth/Keys/$encodedKey") {
+                client
+                    .executeRaw(
+                        url = "$normalizedBaseUrl/Auth/Keys/$encodedKey",
+                        method = HttpMethod.Delete,
+                        operation = "revoke Jellyfin API key",
+                        notFoundResource = "Jellyfin Quick Connect resource",
+                    ) {
                         header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(workingApiKey, deviceId, appVersion))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: ResponseException) {
-                    if (e.response.status == HttpStatusCode.NotFound) {
-                        return@either
-                    }
-                    raise(mapErrorStatus(e.response.status, "revoke Jellyfin API key"))
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                            message = "Failed to revoke Jellyfin API key: ${sanitizeMessage(e.message, secretsToRedact)}",
-                            cause = e,
-                        ),
-                    )
-                }
+                    }.bind()
 
             if (!response.status.isSuccess() && response.status != HttpStatusCode.NotFound) {
-                raise(mapErrorStatus(response.status, "revoke Jellyfin API key"))
+                raise(client.mapStatusError(response.status, "revoke Jellyfin API key", "Jellyfin Quick Connect resource"))
             }
         }
 
@@ -359,123 +369,6 @@ class JellyfinQuickConnectClient(
             )
         }
     }
-
-    private suspend inline fun <reified T> executeJson(
-        operation: String,
-        secretsToRedact: List<String>,
-        crossinline request: suspend () -> HttpResponse,
-    ): Either<MiruError, T> =
-        either {
-            val response =
-                executeRaw(
-                    operation = operation,
-                    secretsToRedact = secretsToRedact,
-                    allowNotFound = false,
-                    request = request,
-                ).bind()
-            parseJson<T>(response, operation, secretsToRedact).bind()
-        }
-
-    private suspend inline fun executeRaw(
-        operation: String,
-        secretsToRedact: List<String>,
-        allowNotFound: Boolean,
-        crossinline request: suspend () -> HttpResponse,
-    ): Either<MiruError, HttpResponse> {
-        val response =
-            try {
-                request()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ResponseException) {
-                if (allowNotFound && e.response.status == HttpStatusCode.NotFound) {
-                    return e.response.right()
-                }
-                return mapErrorStatus(e.response.status, operation).left()
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                        message = "Jellyfin request failed during $operation: ${sanitizeMessage(e.message, secretsToRedact)}",
-                        cause = e,
-                    ).left()
-            }
-
-        return if (response.status.isSuccess() || (allowNotFound && response.status == HttpStatusCode.NotFound)) {
-            response.right()
-        } else {
-            mapErrorStatus(response.status, operation).left()
-        }
-    }
-
-    private suspend inline fun <reified T> parseJson(
-        response: HttpResponse,
-        operation: String,
-        secretsToRedact: List<String>,
-        noinline onInvalidPayload: (() -> MiruError)? = null,
-    ): Either<MiruError, T> {
-        val bodyText =
-            try {
-                response.bodyAsText()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                        message = "Failed reading Jellyfin response during $operation: ${sanitizeMessage(e.message, secretsToRedact)}",
-                        cause = e,
-                    ).left()
-            }
-
-        return try {
-            MiruJson.decodeFromString<T>(bodyText).right()
-        } catch (e: SerializationException) {
-            (
-                onInvalidPayload?.invoke()
-                    ?: MiruError.UpstreamUnavailable(
-                        provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                        message = "Invalid JSON payload from Jellyfin during $operation",
-                        cause = e,
-                    )
-            ).left()
-        } catch (e: IllegalArgumentException) {
-            (
-                onInvalidPayload?.invoke()
-                    ?: MiruError.UpstreamUnavailable(
-                        provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                        message = "Malformed payload from Jellyfin during $operation",
-                        cause = e,
-                    )
-            ).left()
-        }
-    }
-
-    private fun mapErrorStatus(
-        status: HttpStatusCode,
-        operation: String,
-    ): MiruError =
-        when (status) {
-            HttpStatusCode.Unauthorized,
-            HttpStatusCode.Forbidden,
-            ->
-                MiruError.UpstreamAuthError(
-                    provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                    message = "Jellyfin rejected authentication during $operation (HTTP ${status.value})",
-                )
-
-            HttpStatusCode.NotFound ->
-                MiruError.NotFound(
-                    resource = "Jellyfin Quick Connect resource",
-                    message = "Jellyfin resource not found during $operation",
-                )
-
-            else ->
-                MiruError.UpstreamUnavailable(
-                    provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
-                    message = "Jellyfin returned HTTP ${status.value} during $operation",
-                )
-        }
 
     private fun notJellyfinServerError(): MiruError.ValidationError =
         MiruError.ValidationError(

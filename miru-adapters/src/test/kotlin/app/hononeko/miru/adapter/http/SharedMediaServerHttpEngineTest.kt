@@ -1,5 +1,8 @@
 package app.hononeko.miru.adapter.http
 
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.domain.BlockedOutboundHostException
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -14,10 +17,11 @@ import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.JavaHttpConfig
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.sse.SSECapability
+import io.ktor.client.plugins.websocket.WebSocketCapability
 import io.ktor.client.request.get
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsText
@@ -33,14 +37,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
+import okhttp3.CookieJar
+import okhttp3.Protocol
+import okhttp3.internal.tls.OkHostnameVerifier
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ServerSocket
-import java.net.URI
-import java.util.concurrent.atomic.AtomicInteger
+import java.net.UnknownHostException
 
 private data class CapturedRawHttpRequest(
     val requestLine: String,
@@ -117,10 +123,14 @@ class SharedMediaServerHttpEngineTest :
                     captured.headers.keys shouldNotContain "http2-settings"
                     captured.headers["connection"].orEmpty().lowercase() shouldNotContain "upgrade"
 
-                    val schemeEngine = sharedEngine.engine.shouldBeInstanceOf<SchemeAwareJavaHttpEngine>()
-                    schemeEngine.isCleartextInitialized shouldBe true
-                    schemeEngine.isTlsInitialized shouldBe false
-                    schemeEngine.isClosed shouldBe false
+                    val managedEngine = sharedEngine.engine.shouldBeInstanceOf<ManagedOkHttpKtorEngine>()
+                    managedEngine.isClosed shouldBe false
+                    managedEngine.supportedCapabilities shouldContainExactly
+                        setOf(
+                            io.ktor.client.plugins.HttpTimeoutCapability,
+                            WebSocketCapability,
+                            SSECapability,
+                        )
                 } finally {
                     sharedServer.close()
                 }
@@ -136,7 +146,7 @@ class SharedMediaServerHttpEngineTest :
                                 connectTimeoutMillis = 5_000
                             }
                         }
-                    val ownedEngine = standaloneClient.engine.shouldBeInstanceOf<SchemeAwareJavaHttpEngine>()
+                    val ownedEngine = standaloneClient.engine.shouldBeInstanceOf<ManagedOkHttpKtorEngine>()
                     try {
                         val response = standaloneClient.get("http://127.0.0.1:${standaloneServer.localPort}/api/v1/status")
                         response.status shouldBe HttpStatusCode.OK
@@ -162,94 +172,166 @@ class SharedMediaServerHttpEngineTest :
             }
         }
 
-        test("SchemeAwareJavaHttpEngine routes http:// to cleartext engine, https:// to TLS engine, initializes lazily, and closes both") {
-            val cleartextCreations = AtomicInteger(0)
-            val tlsCreations = AtomicInteger(0)
-            val cleartextCalls = AtomicInteger(0)
-            val tlsCalls = AtomicInteger(0)
+        test("PolicyIsolatedHttpClientPools allocates distinct ConnectionPool per OutboundIpPolicy and closes cleanly") {
+            PolicyIsolatedHttpClientPools().use { pools ->
+                val publicClient = pools.clientFor(OutboundIpPolicy.PUBLIC_ONLY)
+                val lanClient = pools.clientFor(OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK)
+                val localClient = pools.clientFor(OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK)
 
-            val schemeEngine =
-                SchemeAwareJavaHttpEngine(
-                    cleartextEngineFactory = {
-                        cleartextCreations.incrementAndGet()
-                        MockEngine {
-                            cleartextCalls.incrementAndGet()
-                            respond(content = "cleartext-ok", status = HttpStatusCode.OK)
-                        }
-                    },
-                    tlsEngineFactory = {
-                        tlsCreations.incrementAndGet()
-                        MockEngine {
-                            tlsCalls.incrementAndGet()
-                            respond(content = "tls-ok", status = HttpStatusCode.OK)
-                        }
-                    },
-                )
+                (publicClient.connectionPool === lanClient.connectionPool) shouldBe false
+                (publicClient.connectionPool === localClient.connectionPool) shouldBe false
+                (lanClient.connectionPool === localClient.connectionPool) shouldBe false
 
-            schemeEngine.isCleartextInitialized shouldBe false
-            schemeEngine.isTlsInitialized shouldBe false
+                pools.connectionPoolFor(OutboundIpPolicy.PUBLIC_ONLY) shouldBe publicClient.connectionPool
+                pools.isInitialized(OutboundIpPolicy.PUBLIC_ONLY) shouldBe true
 
-            val client = HttpClient(schemeEngine)
-            try {
-                // Cleartext request initializes only the cleartext engine
-                client.get("http://seerr-ui.media:5055/api/v1/status").bodyAsText() shouldBe "cleartext-ok"
-                client.get("http://plex.local:32400/identity").bodyAsText() shouldBe "cleartext-ok"
-                cleartextCreations.get() shouldBe 1
-                cleartextCalls.get() shouldBe 2
-                tlsCreations.get() shouldBe 0
-                schemeEngine.isCleartextInitialized shouldBe true
-                schemeEngine.isTlsInitialized shouldBe false
-
-                // Secure request lazily initializes the TLS (HTTP/2 ALPN) engine
-                client.get("https://seerr.example.com/api/v1/status").bodyAsText() shouldBe "tls-ok"
-                client.get("https://plex.example.com/identity").bodyAsText() shouldBe "tls-ok"
-                tlsCreations.get() shouldBe 1
-                tlsCalls.get() shouldBe 2
-                schemeEngine.isTlsInitialized shouldBe true
-            } finally {
-                client.close()
-            }
-
-            // Closing borrowed HttpClient must not close SchemeAwareJavaHttpEngine
-            schemeEngine.isClosed shouldBe false
-            schemeEngine.close()
-            schemeEngine.isClosed shouldBe true
-            // Idempotent close
-            schemeEngine.close()
-
-            shouldThrow<IllegalStateException> {
-                HttpClient(schemeEngine).get("http://seerr-ui.media:5055/api/v1/status")
+                listOf(publicClient, lanClient, localClient).forEach { client ->
+                    client.followRedirects shouldBe false
+                    client.followSslRedirects shouldBe false
+                    client.proxy shouldBe Proxy.NO_PROXY
+                    client.cookieJar shouldBe CookieJar.NO_COOKIES
+                    client.cache shouldBe null
+                    client.hostnameVerifier shouldBe OkHostnameVerifier
+                    client.protocols shouldContainExactly listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
+                }
             }
         }
 
-        test("createHardenedJavaEngine configures Redirect.NEVER, NO_PROXY, and no CookieHandler for HTTP/1.1 and HTTP/2") {
-            val versions =
-                listOf(
-                    java.net.http.HttpClient.Version.HTTP_1_1,
-                    java.net.http.HttpClient.Version.HTTP_2,
+        test("PolicyValidatedDns and PinnedHostDns enforce OutboundIpPolicy and preserve multi-IP IPv4-first ordering") {
+            val v6 = InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946")
+            val v4 = InetAddress.getByName("93.184.216.34")
+            val privateIp = InetAddress.getByName("192.168.1.20")
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val imds = InetAddress.getByName("169.254.169.254")
+
+            val publicDns = PolicyValidatedDns(OutboundIpPolicy.PUBLIC_ONLY, dnsResolver = DnsResolver { listOf(v6, v4) })
+            publicDns.lookup("example.com") shouldContainExactly listOf(v4, v6)
+
+            shouldThrow<BlockedOutboundHostException> {
+                PolicyValidatedDns(OutboundIpPolicy.PUBLIC_ONLY, dnsResolver = DnsResolver { listOf(privateIp) }).lookup("lan.test")
+            }.error.shouldBeInstanceOf<MiruError.ValidationError>()
+
+            shouldThrow<BlockedOutboundHostException> {
+                PolicyValidatedDns(OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK, dnsResolver = DnsResolver { listOf(loopback) })
+                    .lookup("loop.test")
+            }.error.shouldBeInstanceOf<MiruError.ValidationError>()
+
+            shouldThrow<BlockedOutboundHostException> {
+                PolicyValidatedDns(OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK, dnsResolver = DnsResolver { listOf(imds) })
+                    .lookup("imds.test")
+            }.error.shouldBeInstanceOf<MiruError.ValidationError>()
+
+            shouldThrow<UnknownHostException> {
+                PolicyValidatedDns(
+                    OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+                    dnsResolver = DnsResolver { throw UnknownHostException("nxdomain") },
+                ).lookup("missing.test")
+            }
+
+            // PinnedHostDns equality matches same (host, IPs, policy) and differs when IPs rebind
+            val pinA = PinnedHostDns("Example.COM", listOf(v4), OutboundIpPolicy.PUBLIC_ONLY)
+            val pinASame = PinnedHostDns("example.com.", listOf(v4), OutboundIpPolicy.PUBLIC_ONLY)
+            val pinRebound = PinnedHostDns("example.com", listOf(InetAddress.getByName("93.184.216.35")), OutboundIpPolicy.PUBLIC_ONLY)
+            (pinA == pinASame) shouldBe true
+            pinA.hashCode() shouldBe pinASame.hashCode()
+            (pinA == pinRebound) shouldBe false
+            (pinA == PinnedHostDns("example.com", listOf(v4), OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK)) shouldBe false
+
+            pinA.lookup("example.com") shouldContainExactly listOf(v4)
+            shouldThrow<BlockedOutboundHostException> { pinA.lookup("other.com") }
+            shouldThrow<BlockedOutboundHostException> {
+                PinnedHostDns("example.com", emptyList(), OutboundIpPolicy.PUBLIC_ONLY).lookup("example.com")
+            }
+            shouldThrow<BlockedOutboundHostException> {
+                PinnedHostDns("example.com", listOf(loopback), OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK).lookup("example.com")
+            }
+        }
+
+        test("HardenedHttpClientFactory blocks IP literals and blocked hostnames even though OkHttp skips Dns.lookup for literals") {
+            val blockedUrls =
+                mapOf(
+                    OutboundIpPolicy.PUBLIC_ONLY to
+                        listOf("http://127.0.0.1:8080/", "http://[::1]:8080/", "http://192.168.1.10/", "http://169.254.169.254/"),
+                    OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK to
+                        listOf(
+                            "http://127.0.0.1:8080/",
+                            "http://[::1]:8080/",
+                            "http://localhost:8080/",
+                            "http://[::ffff:169.254.169.254]/",
+                        ),
+                    OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK to
+                        listOf("http://169.254.169.254/", "http://[::ffff:169.254.169.254]/", "http://metadata.google.internal/"),
                 )
-            for (expectedVersion in versions) {
-                val engine = createHardenedJavaEngine(connectTimeoutMs = 5_000L, protocolVersion = expectedVersion)
+            for ((policy, urls) in blockedUrls) {
+                val client = HardenedHttpClientFactory.createOkHttpClient(policy = policy)
                 try {
-                    val javaConfig = engine.config.shouldBeInstanceOf<JavaHttpConfig>()
-                    javaConfig.protocolVersion shouldBe expectedVersion
-
-                    val builder = java.net.http.HttpClient.newBuilder()
-                    configureHardenedJavaHttpClientBuilder(
-                        builder = builder,
-                        connectTimeoutMs = 5_000L,
-                        protocolVersion = expectedVersion,
-                    )
-                    val built = builder.build()
-
-                    built.version() shouldBe expectedVersion
-                    built.followRedirects() shouldBe java.net.http.HttpClient.Redirect.NEVER
-                    built.cookieHandler().isPresent shouldBe false
-                    built.proxy().isPresent shouldBe true
-                    built.proxy().get().select(URI("https://example.com")) shouldContainExactly listOf(Proxy.NO_PROXY)
+                    for (url in urls) {
+                        val req = okhttp3.Request.Builder().url(url).build()
+                        shouldThrow<BlockedOutboundHostException> {
+                            client.newCall(req).execute()
+                        }.error.shouldBeInstanceOf<MiruError.ValidationError>()
+                    }
                 } finally {
-                    engine.close()
+                    closeOkHttpClient(client)
                 }
+            }
+        }
+
+        test("HardenedHttpClientFactory blocks simulated DNS rebinding before opening a TCP socket") {
+            val (server, accept) = startSingleShotRawHttpServer("""{"shouldNotReach":true}""")
+            try {
+                val calls = java.util.concurrent.atomic.AtomicInteger(0)
+                val rebindingDns =
+                    DnsResolver {
+                        if (calls.incrementAndGet() == 1) {
+                            listOf(InetAddress.getByName("93.184.216.34"))
+                        } else {
+                            listOf(InetAddress.getByName("127.0.0.1"))
+                        }
+                    }
+                val client =
+                    HardenedHttpClientFactory.createOkHttpClient(
+                        policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                        dnsResolver = rebindingDns,
+                    )
+                try {
+                    // Simulate pre-flight validation passing on call #1
+                    rebindingDns.resolveAll("rebind.example.test") shouldContainExactly listOf(InetAddress.getByName("93.184.216.34"))
+                    // TCP connect on call #2 resolves 127.0.0.1 -> BlockedOutboundHostException before socket connect
+                    val req = okhttp3.Request.Builder().url("http://rebind.example.test:${server.localPort}/hook").build()
+                    val ex = shouldThrow<BlockedOutboundHostException> { client.newCall(req).execute() }
+                    ex.error.shouldBeInstanceOf<MiruError.ValidationError>()
+                    // Server socket must never receive a connection
+                    server.soTimeout = 100
+                    shouldThrow<java.net.SocketTimeoutException> { accept() }
+                } finally {
+                    closeOkHttpClient(client)
+                }
+            } finally {
+                server.close()
+            }
+        }
+
+        test("HardenedHttpClientFactory creates engine supporting HTTP timeouts, WebSockets, and SSE with zero cookies/redirects") {
+            val engine = createHardenedMediaServerEngine(connectTimeoutMs = 5_000L)
+            try {
+                val managed = engine.shouldBeInstanceOf<ManagedOkHttpKtorEngine>()
+                managed.okHttpClient.followRedirects shouldBe false
+                managed.okHttpClient.followSslRedirects shouldBe false
+                managed.okHttpClient.cookieJar shouldBe CookieJar.NO_COOKIES
+                managed.okHttpClient.proxy shouldBe Proxy.NO_PROXY
+                managed.okHttpClient.hostnameVerifier shouldBe OkHostnameVerifier
+                managed.okHttpClient.protocols shouldContainExactly listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
+                managed.supportedCapabilities shouldContainExactly
+                    setOf(
+                        io.ktor.client.plugins.HttpTimeoutCapability,
+                        WebSocketCapability,
+                        SSECapability,
+                    )
+            } finally {
+                engine.close()
+                // Idempotent close
+                engine.close()
             }
         }
 

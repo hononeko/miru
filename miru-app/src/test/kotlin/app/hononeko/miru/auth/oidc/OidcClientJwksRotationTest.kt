@@ -703,10 +703,54 @@ class OidcClientJwksRotationTest :
                 ).use { client ->
                     // Real default engine + real SystemDnsResolver accepts 127.0.0.1 loopback IdP
                     client.getDiscovery().shouldBeRight().issuer shouldBe issuerUrl
-                    // 302 redirect on JWKS must NOT be followed at either JDK or Ktor layer
+                    // 302 redirect on JWKS must NOT be followed at either OkHttp or Ktor layer
                     val err = client.verifyIdToken("a.b.c", null).shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                     err.message shouldContain "302"
                     redirectTargetHits.get() shouldBe 0
+                }
+            } finally {
+                server.stop(0)
+            }
+        }
+
+        test("closes DNS-rebinding TOCTOU at OkHttp TCP connect time before reaching metadata IP") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val hits = AtomicInteger(0)
+            server.createContext("/") { ex ->
+                hits.incrementAndGet()
+                val body = """{"issuer":"http://rebind-oidc.example.test:${server.address.port}"}""".toByteArray(StandardCharsets.UTF_8)
+                ex.responseHeaders.add("Content-Type", "application/json")
+                ex.sendResponseHeaders(200, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            server.start()
+            try {
+                val calls = AtomicInteger(0)
+                val rebindingDns =
+                    DnsResolver {
+                        if (calls.incrementAndGet() == 1) {
+                            listOf(InetAddress.getByName("93.184.216.34"))
+                        } else {
+                            listOf(InetAddress.getByName("169.254.169.254"))
+                        }
+                    }
+                val issuerUrl = "http://rebind-oidc.example.test:${server.address.port}"
+                OidcClient(
+                    config =
+                        OidcConfig(
+                            enabled = true,
+                            issuerUrl = issuerUrl,
+                            clientId = "miru-client",
+                            redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                            adminGroups = setOf("miru-admins"),
+                        ),
+                    dnsResolver = rebindingDns,
+                    validateSsrfDns = true,
+                ).use { client ->
+                    val err = client.getDiscovery().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                    err.message shouldContain "blocked"
+                    hits.get() shouldBe 0
+                    calls.get() shouldBe 2
                 }
             } finally {
                 server.stop(0)

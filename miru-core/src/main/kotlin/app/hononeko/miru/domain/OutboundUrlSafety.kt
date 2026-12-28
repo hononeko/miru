@@ -60,6 +60,17 @@ private fun isZeroOrLoopbackV4Tail(b: IntArray): Boolean =
     isAllZero(b, 12, 15) && b[15] <= 1
 
 /**
+ * Thrown when outbound DNS validation or literal-IP policy enforcement rejects a connect target
+ * (SSRF / DNS-rebinding block) or when DNS resolution returns no addresses.
+ *
+ * Extends [UnknownHostException] to satisfy socket/HTTP `Dns` contracts while carrying the
+ * structured [MiruError] so callers can distinguish SSRF validation blocks from DNS failures.
+ */
+class BlockedOutboundHostException(
+    val error: MiruError,
+) : UnknownHostException(error.message)
+
+/**
  * IP range policy enforced by [OutboundUrlSafety] across Miru's outbound HTTP surfaces.
  */
 enum class OutboundIpPolicy {

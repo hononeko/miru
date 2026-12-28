@@ -1,23 +1,27 @@
 package app.hononeko.miru.webhook.delivery
 
-import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
+import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.webhook.WebhookDeliverySink
+import app.hononeko.miru.webhook.WebhookPayload
+import app.hononeko.miru.webhook.WebhookTestDispatcher
+import app.hononeko.miru.webhook.WebhookUrlSafety
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.CancellationException
@@ -34,9 +38,6 @@ import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.util.UUID
-import app.hononeko.miru.webhook.WebhookPayload
-import app.hononeko.miru.webhook.WebhookTestDispatcher
-import app.hononeko.miru.webhook.WebhookUrlSafety
 
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 10_000L
@@ -54,11 +55,23 @@ private const val HEADER_DELIVERY = "X-Miru-Delivery"
 private const val HEADER_SIGNATURE = "X-Miru-Signature-256"
 
 fun createWebhookHttpClient(
-    engine: HttpClientEngine = Java.create(),
+    engine: HttpClientEngine? = null,
+    dnsResolver: DnsResolver = SystemDnsResolver,
+    policy: OutboundIpPolicy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
     connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
     requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
 ): HttpClient =
-    HttpClient(engine) {
+    HardenedHttpClientFactory.createKtorClient(
+        engine = engine,
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "Webhook target",
+        fieldName = "url",
+        provider = "webhook",
+        connectTimeoutMs = connectTimeoutMs,
+        readTimeoutMs = requestTimeoutMs,
+        writeTimeoutMs = requestTimeoutMs,
+    ) {
         expectSuccess = false
         followRedirects = false
         install(HttpTimeout) {
@@ -87,7 +100,7 @@ class WebhookDispatcher(
     queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
     private val maxRetainedDeliveries: Int = DEFAULT_MAX_RETAINED_DELIVERIES,
     private val httpPoster: WebhookHttpPoster =
-        httpClientProvider?.let(::HttpClientWebhookPoster) ?: PinnedWebhookHttpPoster(),
+        httpClientProvider?.let(::HttpClientWebhookPoster) ?: OkHttpWebhookHttpPoster(),
 ) : WebhookDeliverySink, WebhookTestDispatcher {
     private data class DispatchJob(
         val target: WebhookTargetRecord,

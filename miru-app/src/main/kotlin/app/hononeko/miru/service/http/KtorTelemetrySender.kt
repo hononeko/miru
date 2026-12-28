@@ -1,6 +1,10 @@
 package app.hononeko.miru.service.http
 
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.TelemetryStateRepository
 import app.hononeko.miru.service.TelemetrySender
@@ -8,7 +12,6 @@ import app.hononeko.miru.service.VersionTelemetryService
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -20,7 +23,6 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
-import java.time.Duration as JavaDuration
 import java.util.UUID
 import kotlin.time.Duration
 
@@ -38,32 +40,26 @@ private data class TelemetryPingRequest(
 
 fun createTelemetryHttpClient(
     engine: HttpClientEngine? = null,
+    dnsResolver: DnsResolver = SystemDnsResolver,
+    policy: OutboundIpPolicy = OutboundIpPolicy.PUBLIC_ONLY,
 ): HttpClient =
-    if (engine != null) {
-        HttpClient(engine) {
-            expectSuccess = false
-            followRedirects = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = TELEMETRY_CONNECT_TIMEOUT_MS
-                requestTimeoutMillis = TELEMETRY_REQUEST_TIMEOUT_MS
-                socketTimeoutMillis = TELEMETRY_SOCKET_TIMEOUT_MS
-            }
-        }
-    } else {
-        HttpClient(Java) {
-            engine {
-                config {
-                    connectTimeout(JavaDuration.ofMillis(TELEMETRY_CONNECT_TIMEOUT_MS))
-                    followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-                }
-            }
-            expectSuccess = false
-            followRedirects = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = TELEMETRY_CONNECT_TIMEOUT_MS
-                requestTimeoutMillis = TELEMETRY_REQUEST_TIMEOUT_MS
-                socketTimeoutMillis = TELEMETRY_SOCKET_TIMEOUT_MS
-            }
+    HardenedHttpClientFactory.createKtorClient(
+        engine = engine,
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "Version telemetry endpoint",
+        fieldName = "endpointUrl",
+        provider = "telemetry",
+        connectTimeoutMs = TELEMETRY_CONNECT_TIMEOUT_MS,
+        readTimeoutMs = TELEMETRY_SOCKET_TIMEOUT_MS,
+        writeTimeoutMs = TELEMETRY_SOCKET_TIMEOUT_MS,
+    ) {
+        expectSuccess = false
+        followRedirects = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = TELEMETRY_CONNECT_TIMEOUT_MS
+            requestTimeoutMillis = TELEMETRY_REQUEST_TIMEOUT_MS
+            socketTimeoutMillis = TELEMETRY_SOCKET_TIMEOUT_MS
         }
     }
 

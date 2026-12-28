@@ -436,12 +436,12 @@ object MediaGraphStore {
                 if (live != null) {
                     stmt.setString(1, live.first)
                     stmt.setString(2, live.second)
-                    stmt.setBoolean(3, true)
+                    dialect.bindBoolean(stmt, 3, true)
                     stmt.setNullableString(4, live.third)
                 } else {
                     stmt.setNull(1, Types.VARCHAR)
                     stmt.setNull(2, Types.VARCHAR)
-                    stmt.setBoolean(3, false)
+                    dialect.bindBoolean(stmt, 3, false)
                     stmt.setNull(4, Types.VARCHAR)
                 }
                 stmt.setLong(5, nowMs)
@@ -1491,7 +1491,7 @@ object MediaGraphStore {
                 stmt.setString(2, row.ratingKey)
                 stmt.setLong(3, row.entityId)
                 stmt.setString(4, row.mediaType)
-                stmt.setBoolean(5, row.isLive)
+                dialect.bindBoolean(stmt, 5, row.isLive)
                 stmt.setNullableString(6, row.thumbPath)
                 stmt.setLong(7, row.lastSeenAtMs)
                 stmt.addBatch()
@@ -1519,7 +1519,7 @@ object MediaGraphStore {
                 stmt.setString(2, row.ratingKey)
                 stmt.setLong(3, row.entityId)
                 stmt.setString(4, row.mediaType)
-                stmt.setBoolean(5, row.isLive)
+                dialect.bindBoolean(stmt, 5, row.isLive)
                 stmt.setNullableString(6, row.thumbPath)
                 stmt.setLong(7, row.lastSeenAtMs)
                 stmt.addBatch()

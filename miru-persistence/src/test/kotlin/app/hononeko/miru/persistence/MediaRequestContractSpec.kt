@@ -401,4 +401,170 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
             repo.deleteBySourceType("seerr").shouldBeRight()
             accountRepo.delete("mr-acc-1").shouldBeRight()
         }
+
+        test("merging duplicate media_entities repoints media_requests_cache.media_entity_id to the surviving entity") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val libraryRepo = ExposedLibraryRepository(handle)
+            val repo = ExposedMediaRequestRepository(handle)
+
+            val srv1 = "mr-merge-srv-1"
+            val srv2 = "mr-merge-srv-2"
+            val nowMs = 1_750_100_000_000L
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = srv1,
+                        name = "Plex Merge A",
+                        serverType = "PLEX",
+                        machineId = "mr-merge-mach-1",
+                        baseUrl = "http://plex-merge-a.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = srv2,
+                        name = "Silo Merge B",
+                        serverType = "SILO",
+                        machineId = "mr-merge-mach-2",
+                        baseUrl = "http://silo-merge-b.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            libraryRepo.upsertSection(LibrarySectionRecord(srv1, "sec-1", "Movies", "movie", updatedAtMs = 1_000L)).shouldBeRight()
+            libraryRepo.upsertSection(LibrarySectionRecord(srv2, "sec-1", "Movies", "movie", updatedAtMs = 1_000L)).shouldBeRight()
+
+            // Seed two separate entities with disjoint single GUIDs and distinct titles
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srv1,
+                            sectionKey = "sec-1",
+                            ratingKey = "rk-merge-a",
+                            mediaType = "movie",
+                            title = "Merge Entity Repoint Alpha",
+                            year = 2025,
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                            providerGuid = "tmdb://99887766",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srv2,
+                            sectionKey = "sec-1",
+                            ratingKey = "rk-merge-b",
+                            mediaType = "movie",
+                            title = "Merge Entity Repoint Beta",
+                            year = 2025,
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                            providerGuid = "imdb://tt99887766",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 2
+
+            val entityIdA =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://99887766"))
+                    .shouldBeRight()
+                    .getValue("tmdb://99887766")
+            val entityIdB =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("imdb://tt99887766"))
+                    .shouldBeRight()
+                    .getValue("imdb://tt99887766")
+            val survivorId = minOf(entityIdA, entityIdB)
+            val duplicateId = maxOf(entityIdA, entityIdB)
+            (survivorId < duplicateId) shouldBe true
+
+            // Attach media_requests_cache rows to the higher-ID duplicate entity that will be deleted on merge
+            val siloReq =
+                MediaRequestCacheRecord(
+                    id = "mr-merge-silo-1",
+                    sourceType = "silo",
+                    sourceInstanceId = srv2,
+                    serverId = srv2,
+                    externalRequestId = "silo-merge-repoint-1",
+                    requestStatus = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                    is4k = false,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
+                    title = "Merge Entity Repoint Alpha",
+                    year = 2025,
+                    tmdbId = 99887766L,
+                    ratingKey = "rk-merge-b",
+                    mediaEntityId = duplicateId,
+                    requesterDisplayName = "Alice",
+                    requestedAtMs = nowMs - MR_TEST_DAY_MS,
+                    availableAtMs = nowMs - 1_000L,
+                    syncedAtMs = nowMs,
+                )
+            val seerrReq =
+                siloReq.copy(
+                    id = "mr-merge-seerr-1",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-merge",
+                    serverId = null,
+                    externalRequestId = "7701",
+                )
+            repo.upsertBatch(listOf(siloReq, seerrReq)).shouldBeRight() shouldBe 2
+
+            // Upsert an item carrying both GUIDs -> triggers mergeDuplicateEntities(duplicateId -> survivorId)
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srv1,
+                            sectionKey = "sec-1",
+                            ratingKey = "rk-merge-a",
+                            mediaType = "movie",
+                            title = "Merge Entity Repoint Alpha",
+                            year = 2025,
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 3_000L,
+                            providerGuid = "tmdb://99887766",
+                            externalGuids = listOf("tmdb://99887766", "imdb://tt99887766"),
+                            metadataSyncedAtMs = 3_000L,
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 1
+
+            // media_requests_cache.media_entity_id must be repointed to survivorId, never nulled by ON DELETE SET NULL
+            repo.findById("mr-merge-silo-1").shouldBeRight().shouldNotBeNull().mediaEntityId shouldBe survivorId
+            repo.findById("mr-merge-seerr-1").shouldBeRight().shouldNotBeNull().mediaEntityId shouldBe survivorId
+
+            val resolvedAfterMerge =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://99887766", "imdb://tt99887766"))
+                    .shouldBeRight()
+            resolvedAfterMerge["tmdb://99887766"] shouldBe survivorId
+            resolvedAfterMerge["imdb://tt99887766"] shouldBe survivorId
+
+            // Media details request context still resolves through the surviving entity
+            val context =
+                repo
+                    .findMediaRequestContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.MOVIE,
+                            serverId = srv1,
+                            rootRatingKey = "rk-merge-a",
+                            itemRatingKey = "rk-merge-a",
+                            liveTmdbId = 99887766L,
+                        ),
+                    ).shouldBeRight()
+            context.mediaEntityId shouldBe survivorId
+            context.requests.any { it.id == "mr-merge-silo-1" || it.id == "mr-merge-seerr-1" } shouldBe true
+
+            // Cleanup
+            repo.deleteById("mr-merge-silo-1").shouldBeRight()
+            repo.deleteById("mr-merge-seerr-1").shouldBeRight()
+            serverRepo.delete(srv1).shouldBeRight()
+            serverRepo.delete(srv2).shouldBeRight()
+        }
     }

@@ -3,10 +3,13 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.ints.shouldBeLessThan
@@ -18,6 +21,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.sql.Connection
+import java.sql.PreparedStatement
 
 class MediaGraphMergerTest :
     FunSpec({
@@ -164,6 +168,17 @@ class MediaGraphMergerTest :
                               ('srv-1', 'rk-mov-60', 60, 'movie', 1, 100)
                             """.trimIndent(),
                         )
+                        st.execute(
+                            """
+                            INSERT INTO media_requests_cache
+                              (id, source_type, source_instance_id, server_id, external_request_id,
+                               request_status, media_status, is_4k, media_type, title, media_entity_id,
+                               requested_at_ms, synced_at_ms)
+                            VALUES
+                              ('req-mov-60', 'silo', 'srv-1', 'srv-1', 'ext-60',
+                               'completed', 'available', 0, 'movie', 'Movie Dup', 60, 100, 100)
+                            """.trimIndent(),
+                        )
                     }
 
                     // Transitive merge (40 -> 30 -> 20) + thumb-only merge (60 -> 50)
@@ -175,8 +190,18 @@ class MediaGraphMergerTest :
                             rawMergeMap = mapOf(40L to 30L, 30L to 20L, 60L to 50L),
                             nowMs = 2_000L,
                             hasSeerrRequestsTable = true,
+                            hasMediaRequestsTable = true,
                         )
                     survivors shouldContainExactlyInAnyOrder setOf(20L, 50L)
+
+                    conn
+                        .prepareStatement("SELECT media_entity_id FROM media_requests_cache WHERE id = 'req-mov-60'")
+                        .use { ps ->
+                            ps.executeQuery().use { rs ->
+                                rs.next().shouldBeTrue()
+                                rs.getLong(1) shouldBe 50L
+                            }
+                        }
 
                     val guidsByEntity = fetchEntityGuidsByEntityIds(conn, hasGuidsTable = true, entityIds = listOf(20L, 50L))
                     guidsByEntity[20L].orEmpty() shouldContainExactlyInAnyOrder setOf("tmdb://200", "tvdb://300")
@@ -201,4 +226,177 @@ class MediaGraphMergerTest :
                 Files.deleteIfExists(dbFile)
             }
         }
+
+        test("MediaGraphStore binds booleans via SqlDialectOps (setInt on SQLite, setBoolean on PostgreSQL)") {
+            val dbFile = Files.createTempFile("miru-graph-bool-bind-", ".db")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString())).shouldBeRight()
+            try {
+                transaction(handle.database) {
+                    val realConn = TransactionManager.current().connection.connection as Connection
+                    realConn.createStatement().use { st ->
+                        st.execute(
+                            "INSERT INTO media_servers (id, slug, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms) " +
+                                "VALUES ('srv-b', 'plex-b', 'Plex B', 'plex', 'mach-b', 'http://plex-b.local:32400', 100, 100)",
+                        )
+                    }
+
+                    val sqliteSetBooleanCalls = mutableListOf<String>()
+                    val sqliteSetIntBindings = mutableListOf<Triple<String, Int, Int>>()
+                    val sqliteProxy =
+                        wrapBooleanRecordingConnection(
+                            realConn = realConn,
+                            translatePostgresSyntax = false,
+                            onSetBoolean = { sql, idx, value -> sqliteSetBooleanCalls += "$sql [$idx=$value]" },
+                            onSetInt = { sql, idx, value -> sqliteSetIntBindings += Triple(sql, idx, value) },
+                        )
+
+                    // 1) syncFromCacheItems exercises upsertEntityKeys(isLive=true) + refreshEntitiesLiveState(isAvailable=true)
+                    MediaGraphStore.syncFromCacheItems(
+                        conn = sqliteProxy,
+                        items =
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-b",
+                                    sectionKey = "sec-1",
+                                    ratingKey = "rk-live",
+                                    mediaType = "movie",
+                                    title = "Arrival",
+                                    year = 2016,
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                    providerGuid = "tmdb://329865",
+                                ),
+                            ),
+                        nowMs = 1_000L,
+                    )
+
+                    // 2) markPrunedKeysOffline exercises refreshEntitiesLiveState(isAvailable=false)
+                    MediaGraphStore.markPrunedKeysOffline(
+                        conn = sqliteProxy,
+                        serverId = "srv-b",
+                        deletedRatingKeys = listOf("rk-live"),
+                        deletedGrandparentKeys = emptyList(),
+                        nowMs = 2_000L,
+                    )
+
+                    // 3) resolveEntitiesForHistoryMedia exercises insertEntityKeysIfAbsent(isLive=false)
+                    val resolved =
+                        MediaGraphStore.resolveEntitiesForHistoryMedia(
+                            conn = sqliteProxy,
+                            items =
+                                listOf(
+                                    HistoryMediaEntityInput(
+                                        fingerprint = "fp-hist-1",
+                                        serverId = "srv-b",
+                                        ratingKey = "rk-hist-only",
+                                        mediaType = "movie",
+                                        title = "Interstellar",
+                                        grandparentTitle = null,
+                                        year = 2014,
+                                        thumbPath = null,
+                                        providerGuid = "tmdb://157336",
+                                    ),
+                                ),
+                            nowMs = 3_000L,
+                        )
+                    val histEntityId = resolved.getValue("fp-hist-1")
+
+                    // SQLite must NEVER receive direct PreparedStatement.setBoolean calls from MediaGraphStore
+                    sqliteSetBooleanCalls.shouldBeEmpty()
+                    sqliteSetIntBindings.any { (sql, idx, v) ->
+                        sql.startsWith("INSERT INTO media_entity_keys") && idx == 5 && v == 1
+                    }.shouldBeTrue()
+                    sqliteSetIntBindings.any { (sql, idx, v) ->
+                        sql.startsWith("INSERT OR IGNORE INTO media_entity_keys") && idx == 5 && v == 0
+                    }.shouldBeTrue()
+                    sqliteSetIntBindings.any { (sql, idx, v) ->
+                        sql.startsWith("UPDATE media_entities SET live_server_id") && idx == 3 && v == 1
+                    }.shouldBeTrue()
+                    sqliteSetIntBindings.any { (sql, idx, v) ->
+                        sql.startsWith("UPDATE media_entities SET live_server_id") && idx == 3 && v == 0
+                    }.shouldBeTrue()
+
+                    // 4) PostgreSQL dialect binds native booleans via PreparedStatement.setBoolean
+                    realConn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET is_live = 1 WHERE server_id = 'srv-b' AND rating_key = 'rk-hist-only'",
+                        )
+                    }
+                    val pgSetBooleanBindings = mutableListOf<Triple<String, Int, Boolean>>()
+                    val pgProxy =
+                        wrapBooleanRecordingConnection(
+                            realConn = realConn,
+                            translatePostgresSyntax = true,
+                            onSetBoolean = { sql, idx, value -> pgSetBooleanBindings += Triple(sql, idx, value) },
+                            onSetInt = { _, _, _ -> },
+                        )
+                    MediaGraphStore.refreshEntitiesLiveState(pgProxy, SqlDialectOps.POSTGRES, listOf(histEntityId), nowMs = 4_000L)
+                    realConn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET is_live = 0 WHERE server_id = 'srv-b' AND rating_key = 'rk-hist-only'",
+                        )
+                    }
+                    MediaGraphStore.refreshEntitiesLiveState(pgProxy, SqlDialectOps.POSTGRES, listOf(histEntityId), nowMs = 5_000L)
+
+                    val pgAvailFlags =
+                        pgSetBooleanBindings
+                            .filter { (sql, idx, _) -> sql.startsWith("UPDATE media_entities SET live_server_id") && idx == 3 }
+                            .map { it.third }
+                    pgAvailFlags shouldContain true
+                    pgAvailFlags shouldContain false
+                }
+            } finally {
+                handle.close()
+                Files.deleteIfExists(dbFile)
+            }
+        }
     })
+
+private fun wrapBooleanRecordingConnection(
+    realConn: Connection,
+    translatePostgresSyntax: Boolean,
+    onSetBoolean: (String, Int, Boolean) -> Unit,
+    onSetInt: (String, Int, Int) -> Unit,
+): Connection =
+    Proxy.newProxyInstance(
+        Connection::class.java.classLoader,
+        arrayOf(Connection::class.java),
+    ) { _, method, args ->
+        val effectiveArgs = args?.copyOf()
+        val rawSql =
+            if (method.name == "prepareStatement" && effectiveArgs != null && effectiveArgs.isNotEmpty()) {
+                (effectiveArgs[0] as String).also { sql ->
+                    if (translatePostgresSyntax) {
+                        effectiveArgs[0] = sql.replace(" = TRUE", " = 1").replace(" = FALSE", " = 0")
+                    }
+                }
+            } else {
+                null
+            }
+        val result =
+            try {
+                @Suppress("SpreadOperator")
+                method.invoke(realConn, *effectiveArgs.orEmpty())
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        if (rawSql != null && result is PreparedStatement) {
+            Proxy.newProxyInstance(
+                PreparedStatement::class.java.classLoader,
+                arrayOf(PreparedStatement::class.java),
+            ) { _, stmtMethod, stmtArgs ->
+                when (stmtMethod.name) {
+                    "setBoolean" -> onSetBoolean(rawSql, stmtArgs[0] as Int, stmtArgs[1] as Boolean)
+                    "setInt" -> onSetInt(rawSql, stmtArgs[0] as Int, stmtArgs[1] as Int)
+                }
+                try {
+                    @Suppress("SpreadOperator")
+                    stmtMethod.invoke(result, *stmtArgs.orEmpty())
+                } catch (e: InvocationTargetException) {
+                    throw e.targetException
+                }
+            }
+        } else {
+            result
+        }
+    } as Connection

@@ -17054,7 +17054,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Target media server does not support library syncing, section is excluded or disabled by feature flags (e.g. ENABLE_MUSIC=false), or serverId is required when multiple servers are configured */
+            /** @description A deep library sync is already in progress for the target server, the target media server does not support library syncing, the section is excluded or disabled by feature flags (e.g. ENABLE_MUSIC=false), or serverId is required when multiple servers are configured */
             409: {
                 headers: {
                     [name: string]: unknown;

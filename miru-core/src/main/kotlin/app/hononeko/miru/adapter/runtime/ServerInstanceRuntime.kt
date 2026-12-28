@@ -28,9 +28,6 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
-import app.hononeko.miru.persistence.port.isUniqueConstraintError
-import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -77,6 +74,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.seconds
 
 private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.ServerInstanceRuntime")
@@ -181,8 +180,16 @@ class ServerInstanceRuntime(
     private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
     private val serverIdMutex = Mutex()
+    private val activationGeneration = AtomicLong(0L)
+    private val inFlightHealthProbe = AtomicReference<InFlightHealthProbe?>(null)
     private var managerScope = newManagerScope()
     private var started = false
+
+    private data class ActivationOutcome(
+        val generation: Long,
+        val needsRegistration: Boolean,
+        val triggerSync: Boolean,
+    )
 
     @Volatile
     private var activeBaseUrl: String? = null
@@ -306,15 +313,12 @@ class ServerInstanceRuntime(
     }
 
     /**
-     * Explicit lifecycle write path probing the active media server's health/identity and upserting
-     * its canonical [MediaServerRecord] into [mediaServerRepository] when not yet registered.
+     * Explicit lifecycle write path probing the active media server's health/identity outside
+     * [reloadMutex] and [serverIdMutex], then re-checking the active configuration generation under
+     * [serverIdMutex] before upserting its canonical [MediaServerRecord] into [mediaServerRepository].
      */
     override suspend fun ensureServerRegistered(): Either<MiruError, String> =
-        cachedServerId?.right()
-            ?: serverIdMutex.withLock {
-                cachedServerId?.right()
-                    ?: registerCurrentServerIdLocked()
-            }
+        ensureServerRegisteredForGeneration(expectedGeneration = null)
 
     override fun invalidateCachedSummary() {
         cachedServerSummary = null
@@ -464,44 +468,53 @@ class ServerInstanceRuntime(
         userSync?.start()
     }
 
-    override suspend fun initialize(): Either<MiruError, Boolean> =
-        reloadMutex.withLock {
-            val staticConfig = options.staticConfig
-            if (staticConfig != null) {
-                val startedGen = currentCacheGenerationOrNull()
-                val existingTarget =
-                    targetServerId
-                        ?.let { sid -> mediaServerRepository.findById(sid).getOrNull() }
-                        ?.takeIf { it.serverType.equals(serverType, ignoreCase = true) }
-                val persistedMachineId = existingTarget?.machineId ?: findPersistedEnvMachineId(staticConfig)
-                activateLocked(
-                    baseUrl = staticConfig.baseUrl,
-                    credentials = staticConfig.credentials,
-                    machineId = existingTarget?.machineId,
-                    persistedMachineId = persistedMachineId,
-                    clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
-                    source = CredentialSource.ENV_OVERRIDE,
-                    triggerSync = true,
-                    serverId = existingTarget?.id,
-                    serverSummary =
-                        existingTarget?.let { existing ->
-                            ServerSummary(
-                                id = existing.id,
-                                name = existing.name.trim().takeIf { it.isNotEmpty() } ?: staticConfig.name,
-                                externalUrl =
-                                    staticConfig.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-                                        ?: existing.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
-                            )
-                        },
-                    summaryGeneration = startedGen,
-                    pollIntervalSeconds = options.pollIntervalSeconds,
-                    websocketEnabled = options.websocketEnabled,
-                )
-                true.right()
-            } else {
-                loadAndActivateStoredLocked(triggerSync = true)
+    override suspend fun initialize(): Either<MiruError, Boolean> {
+        var activation: ActivationOutcome? = null
+        val result =
+            reloadMutex.withLock {
+                val staticConfig = options.staticConfig
+                if (staticConfig != null) {
+                    val startedGen = currentCacheGenerationOrNull()
+                    val existingTarget =
+                        targetServerId
+                            ?.let { sid -> mediaServerRepository.findById(sid).getOrNull() }
+                            ?.takeIf { it.serverType.equals(serverType, ignoreCase = true) }
+                    val persistedMachineId = existingTarget?.machineId ?: findPersistedEnvMachineId(staticConfig)
+                    activation =
+                        activateLocked(
+                            baseUrl = staticConfig.baseUrl,
+                            credentials = staticConfig.credentials,
+                            machineId = existingTarget?.machineId,
+                            persistedMachineId = persistedMachineId,
+                            clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
+                            source = CredentialSource.ENV_OVERRIDE,
+                            triggerSync = true,
+                            serverId = existingTarget?.id,
+                            serverSummary =
+                                existingTarget?.let { existing ->
+                                    ServerSummary(
+                                        id = existing.id,
+                                        name = existing.name.trim().takeIf { it.isNotEmpty() } ?: staticConfig.name,
+                                        externalUrl =
+                                            staticConfig.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?: existing.externalUrl?.trim()?.takeIf { it.isNotEmpty() },
+                                    )
+                                },
+                            summaryGeneration = startedGen,
+                            pollIntervalSeconds = options.pollIntervalSeconds,
+                            websocketEnabled = options.websocketEnabled,
+                        )
+                    true.right()
+                } else {
+                    loadAndActivateStoredLocked(triggerSync = true).map { outcome ->
+                        activation = outcome
+                        outcome != null
+                    }
+                }
             }
-        }
+        activation?.let { finishActivationOutsideReloadLock(it) }
+        return result
+    }
 
     private suspend fun findPersistedEnvMachineId(staticConfig: StaticServerConfig): String? {
         val normalizedUrl = staticConfig.baseUrl.trim().trimEnd('/')
@@ -518,14 +531,22 @@ class ServerInstanceRuntime(
         return matched?.machineId?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    override suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> =
-        reloadMutex.withLock {
-            if (options.staticConfig != null) {
-                false.right()
-            } else {
-                loadAndActivateStoredLocked(triggerSync = true)
+    override suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> {
+        var activation: ActivationOutcome? = null
+        val result =
+            reloadMutex.withLock {
+                if (options.staticConfig != null) {
+                    false.right()
+                } else {
+                    loadAndActivateStoredLocked(triggerSync = true).map { outcome ->
+                        activation = outcome
+                        outcome != null
+                    }
+                }
             }
-        }
+        activation?.let { finishActivationOutsideReloadLock(it) }
+        return result
+    }
 
     suspend fun reload(
         baseUrl: String,
@@ -535,16 +556,18 @@ class ServerInstanceRuntime(
         source: CredentialSource = CredentialSource.STORED_ENCRYPTED,
         credentials: ServerCredentials = ServerCredentials.Token(secret),
     ) {
-        reloadMutex.withLock {
-            activateLocked(
-                baseUrl = baseUrl,
-                credentials = credentials,
-                machineId = machineId,
-                clientIdentifier = clientIdentifier,
-                source = source,
-                triggerSync = true,
-            )
-        }
+        val activation =
+            reloadMutex.withLock {
+                activateLocked(
+                    baseUrl = baseUrl,
+                    credentials = credentials,
+                    machineId = machineId,
+                    clientIdentifier = clientIdentifier,
+                    source = source,
+                    triggerSync = true,
+                )
+            }
+        finishActivationOutsideReloadLock(activation)
     }
 
     override suspend fun discardExcludedSessions(
@@ -668,25 +691,36 @@ class ServerInstanceRuntime(
         return managerScope
     }
 
-    private fun clearActiveStateLocked() {
-        adapter.setDelegate(null)
-        activeSessionFilter = null
-        activeIgnoredUserFilter = null
-        activeBaseUrl = null
-        activeMachineId = null
-        lastIdentity = null
-        cachedServerId = targetServerId
-        cachedServerSummary = null
-        lastRegistrationError = null
-        reachabilityTracker.reset()
-        activeCredentialSource = CredentialSource.NOT_CONFIGURED
-        activeCredentials = null
-        activePollIntervalSeconds = options.pollIntervalSeconds
-        activeWebsocketEnabled = options.websocketEnabled && capabilities.supportsRealtime
-        _websocketConnected.value = false
+    private suspend fun clearActiveStateLocked() {
+        var lateSyncJob: Job? = null
+        val supersededProbe =
+            serverIdMutex.withLock {
+                synchronized(lifecycleLock) {
+                    activationGeneration.incrementAndGet()
+                    lateSyncJob = postReloadSyncJob.also { postReloadSyncJob = null }
+                }
+                adapter.setDelegate(null)
+                activeSessionFilter = null
+                activeIgnoredUserFilter = null
+                activeBaseUrl = null
+                activeMachineId = null
+                lastIdentity = null
+                cachedServerId = targetServerId
+                cachedServerSummary = null
+                lastRegistrationError = null
+                reachabilityTracker.reset()
+                activeCredentialSource = CredentialSource.NOT_CONFIGURED
+                activeCredentials = null
+                activePollIntervalSeconds = options.pollIntervalSeconds
+                activeWebsocketEnabled = options.websocketEnabled && capabilities.supportsRealtime
+                _websocketConnected.value = false
+                inFlightHealthProbe.getAndSet(null)
+            }
+        supersededProbe?.deferred?.complete(null)
+        lateSyncJob?.cancelAndJoin()
     }
 
-    private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
+    private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, ActivationOutcome?> =
         either {
             val startedGen = currentCacheGenerationOrNull()
             val stored =
@@ -700,10 +734,10 @@ class ServerInstanceRuntime(
                 }
             if (stored == null) {
                 runtimeLogger.debug("No {} server configured yet; runtime remains dormant", displayName)
-                return@either false
+                return@either null
             }
 
-            val encrypted = stored.encryptedToken ?: return@either false
+            val encrypted = stored.encryptedToken ?: return@either null
             val decrypted =
                 secretDecryptor.decrypt(encrypted = encrypted, recordId = stored.machineId).fold(
                     ifLeft = { error ->
@@ -751,7 +785,6 @@ class ServerInstanceRuntime(
                 pollIntervalSeconds = stored.pollIntervalSeconds ?: options.pollIntervalSeconds,
                 websocketEnabled = stored.websocketEnabled ?: options.websocketEnabled,
             )
-            true
         }
 
     @Suppress("LongParameterList")
@@ -768,7 +801,7 @@ class ServerInstanceRuntime(
         persistedMachineId: String? = machineId,
         pollIntervalSeconds: Int = options.pollIntervalSeconds,
         websocketEnabled: Boolean = options.websocketEnabled,
-    ) {
+    ): ActivationOutcome {
         stopActivePipelineLocked()
 
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
@@ -862,27 +895,30 @@ class ServerInstanceRuntime(
                 eventForwarderJob = forwarderJob,
             )
 
-        activeBaseUrl = normalizedBaseUrl
-        activeMachineId = machineId
-        activeCredentialSource = source
-        activeCredentials = credentials
-        activePollIntervalSeconds = pollIntervalSeconds
-        activeWebsocketEnabled = effectiveWebsocketEnabled
-        cachedServerId = serverId
-        if (serverSummary != null && summaryGeneration != null) {
-            storeCachedSummary(serverSummary, startedGeneration = summaryGeneration)
-        } else {
-            cachedServerSummary = null
-        }
-        lastRegistrationError = null
-        reachabilityTracker.reset()
-        adapter.setDelegate(connection.adapter)
-
-        if (cachedServerId == null) {
-            // Register env-configured or newly-reloaded servers during activation rather than
-            // performing lazy writes inside read-only serverIdProvider() lookups.
-            ensureServerRegistered()
-        }
+        val (newGeneration, supersededProbe) =
+            serverIdMutex.withLock {
+                val gen =
+                    synchronized(lifecycleLock) {
+                        activationGeneration.incrementAndGet()
+                    }
+                activeBaseUrl = normalizedBaseUrl
+                activeMachineId = machineId
+                activeCredentialSource = source
+                activeCredentials = credentials
+                activePollIntervalSeconds = pollIntervalSeconds
+                activeWebsocketEnabled = effectiveWebsocketEnabled
+                cachedServerId = serverId
+                if (serverSummary != null && summaryGeneration != null) {
+                    storeCachedSummary(serverSummary, startedGeneration = summaryGeneration)
+                } else {
+                    cachedServerSummary = null
+                }
+                lastRegistrationError = null
+                reachabilityTracker.reset()
+                adapter.setDelegate(connection.adapter)
+                gen to inFlightHealthProbe.getAndSet(null)
+            }
+        supersededProbe?.deferred?.complete(null)
 
         notificationSource?.start()
         reconciler.start()
@@ -895,17 +931,31 @@ class ServerInstanceRuntime(
             source,
         )
 
-        if (triggerSync) {
-            launchPostReloadSync()
+        return ActivationOutcome(
+            generation = newGeneration,
+            needsRegistration = serverId == null,
+            triggerSync = triggerSync,
+        )
+    }
+
+    private suspend fun finishActivationOutsideReloadLock(activation: ActivationOutcome) {
+        if (activation.needsRegistration) {
+            // Register env-configured or newly-reloaded servers outside reloadMutex/serverIdMutex
+            // so slow or unreachable upstream health probes never stall reloads or identity reads.
+            ensureServerRegisteredForGeneration(expectedGeneration = activation.generation)
+        }
+        if (activation.triggerSync) {
+            launchPostReloadSync(expectedGeneration = activation.generation)
         }
     }
 
-    private fun launchPostReloadSync() {
+    private fun launchPostReloadSync(expectedGeneration: Long) {
         val customCallback = onReloadLibrarySync
         val collector = if (capabilities.supportsLibraries) _libraryStatsCollector else null
         val userSync = if (capabilities.supportsUserRoster) _userSyncService else null
         if (customCallback == null && collector == null && userSync == null) return
         synchronized(lifecycleLock) {
+            if (activationGeneration.get() != expectedGeneration) return
             postReloadSyncJob?.cancel()
             postReloadSyncJob =
                 ensureManagerScopeLocked().launch(CoroutineName("$serverType-post-reload-sync")) {
@@ -1093,17 +1143,76 @@ class ServerInstanceRuntime(
         }
     }
 
-    private suspend fun registerCurrentServerIdLocked(): Either<MiruError, String> {
-        val normalizedBaseUrl =
-            activeBaseUrl?.trimEnd('/')
-                ?: return MiruError
-                    .UpstreamUnavailable(
-                        provider = serverType,
-                        message = "$displayName server is not configured",
-                        reason = UpstreamFailureReason.NOT_CONFIGURED,
-                    ).left()
+    private suspend fun ensureServerRegisteredForGeneration(expectedGeneration: Long?): Either<MiruError, String> {
+        if (expectedGeneration == null) {
+            cachedServerId?.let { return it.right() }
+        }
+        while (true) {
+            val plan = planRegistrationProbe(expectedGeneration)
+            val (probeContext, healthOutcome) =
+                when (plan) {
+                    is RegistrationProbePlan.Immediate -> return plan.outcome
+                    is RegistrationProbePlan.RunProbe ->
+                        plan.context to executeHealthProbeOutsideLocks(plan, inFlightHealthProbe)
+                    is RegistrationProbePlan.AwaitProbe -> {
+                        val awaited = plan.inFlight.deferred.await() ?: continue
+                        plan.context to awaited
+                    }
+                }
+            var resolvedToNotify: Pair<String, String>? = null
+            val commitOutcome =
+                serverIdMutex.withLock {
+                    if (activationGeneration.get() != probeContext.generation ||
+                        adapter.currentDelegate() !== probeContext.adapter
+                    ) {
+                        return@withLock staleRegistrationOutcomeLocked()
+                    }
+                    cachedServerId?.let { return@withLock it.right() }
+                    commitRegistrationLocked(
+                        probe = probeContext,
+                        healthOutcome = healthOutcome,
+                        onResolved = { sid, mid -> resolvedToNotify = sid to mid },
+                    )
+                }
+            resolvedToNotify?.let { (sid, mid) ->
+                onServerIdResolved?.invoke(runtimeKey, sid, mid)
+            }
+            return commitOutcome
+        }
+    }
 
-        return adapter.checkHealth().fold(
+    private suspend fun planRegistrationProbe(expectedGeneration: Long?): RegistrationProbePlan =
+        serverIdMutex.withLock {
+            buildRegistrationProbePlan(
+                expectedGeneration = expectedGeneration,
+                currentGeneration = activationGeneration.get(),
+                cachedServerId = cachedServerId,
+                activeBaseUrl = activeBaseUrl,
+                concreteAdapter = adapter.currentDelegate(),
+                activeCredentialSource = activeCredentialSource,
+                lastRegistrationError = lastRegistrationError,
+                serverType = serverType,
+                displayName = displayName,
+                inFlightHealthProbe = inFlightHealthProbe,
+            )
+        }
+
+    private fun staleRegistrationOutcomeLocked(): Either<MiruError, String> =
+        resolveStaleRegistrationOutcome(
+            cachedServerId = cachedServerId,
+            activeBaseUrl = activeBaseUrl,
+            concreteAdapter = adapter.currentDelegate(),
+            lastRegistrationError = lastRegistrationError,
+            serverType = serverType,
+            displayName = displayName,
+        )
+
+    private suspend fun commitRegistrationLocked(
+        probe: RegistrationProbeContext,
+        healthOutcome: Either<MiruError, ServerIdentity>,
+        onResolved: (serverId: String, machineId: String) -> Unit,
+    ): Either<MiruError, String> =
+        healthOutcome.fold(
             ifRight = { identity ->
                 val resolvedMachineId = identity.machineIdentifier.trim()
                 if (resolvedMachineId.isEmpty() || resolvedMachineId.equals(UNKNOWN_MACHINE_ID, ignoreCase = true)) {
@@ -1117,65 +1226,24 @@ class ServerInstanceRuntime(
                 }
                 activeMachineId = resolvedMachineId
                 lastIdentity = identity
-                val nowMs = clock()
-                val existing =
-                    mediaServerRepository
-                        .findByMachineId(resolvedMachineId)
-                        .getOrNull()
-                        ?.takeIf { it.serverType.equals(adapter.serverType, ignoreCase = true) }
-                val staticConfig = options.staticConfig
-                val effectiveName =
-                    when {
-                        activeCredentialSource == CredentialSource.ENV_OVERRIDE && !staticConfig?.name.isNullOrBlank() ->
-                            staticConfig.name
-                        activeCredentialSource == CredentialSource.STORED_ENCRYPTED && existing != null && existing.name.isNotBlank() ->
-                            existing.name
-                        else -> identity.friendlyName
-                    }
-                val explicitEnvSlug = staticConfig?.slug?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
-                val initialSlug = resolveInitialSlug(explicitEnvSlug, existing, effectiveName)
-                val record =
-                    MediaServerRecord(
-                        id = existing?.id ?: targetServerId ?: idGenerator(),
-                        slug = initialSlug,
-                        name = effectiveName,
-                        serverType = adapter.serverType,
-                        machineId = resolvedMachineId,
-                        baseUrl = normalizedBaseUrl,
-                        externalUrl = staticConfig?.externalUrl ?: existing?.externalUrl,
-                        pollIntervalSeconds = staticConfig?.pollIntervalOverrideSeconds ?: existing?.pollIntervalSeconds,
-                        websocketEnabled = staticConfig?.websocketEnabledOverride ?: existing?.websocketEnabled,
-                        createdAtMs = existing?.createdAtMs ?: nowMs,
-                        updatedAtMs = nowMs,
-                    )
-                upsertWithSlugFallback(
-                    record = record,
-                    existing = existing,
-                    explicitEnvSlug = explicitEnvSlug,
-                ).map { saved ->
-                    syncEnvConfiguredFields(
-                        saved = saved,
-                        existing = existing,
-                        explicitEnvSlug = explicitEnvSlug,
-                        staticConfig = staticConfig,
-                        nowMs = nowMs,
-                    )
+                persistVerifiedServerIdentity(
+                    probe = probe,
+                    identity = identity,
+                    resolvedMachineId = resolvedMachineId,
+                    serverType = adapter.serverType,
+                    displayName = displayName,
+                    options = options,
+                    targetServerId = targetServerId,
+                    mediaServerRepository = mediaServerRepository,
+                    clock = clock,
+                    idGenerator = idGenerator,
+                    logger = runtimeLogger,
+                ).map { committed ->
                     lastRegistrationError = null
-                    cachedServerId = saved.id
-                    storeCachedSummary(
-                        ServerSummary(
-                            id = saved.id,
-                            name = saved.name.trim().takeIf { it.isNotEmpty() } ?: staticConfig?.name,
-                            externalUrl =
-                                if (activeCredentialSource == CredentialSource.ENV_OVERRIDE && staticConfig != null) {
-                                    staticConfig.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-                                } else {
-                                    saved.externalUrl?.trim()?.takeIf { it.isNotEmpty() }
-                                },
-                        ),
-                    )
-                    onServerIdResolved?.invoke(runtimeKey, saved.id, resolvedMachineId)
-                    saved.id
+                    cachedServerId = committed.serverId
+                    storeCachedSummary(committed.summary)
+                    onResolved(committed.serverId, committed.machineId)
+                    committed.serverId
                 }
             },
             ifLeft = { healthError ->
@@ -1183,85 +1251,6 @@ class ServerInstanceRuntime(
                 healthError.left()
             },
         )
-    }
-
-    private suspend fun resolveInitialSlug(
-        explicitEnvSlug: String?,
-        existing: MediaServerRecord?,
-        effectiveName: String,
-    ): String {
-        if (explicitEnvSlug != null) return explicitEnvSlug
-        if (existing != null) return existing.slug
-        if (options.reservedSlugs.isEmpty()) return ""
-        val existingSlugs =
-            mediaServerRepository
-                .findAll()
-                .getOrNull()
-                .orEmpty()
-                .mapTo(HashSet()) { it.slug }
-        return MediaServerSlug.generateUnique(
-            effectiveName,
-            adapter.serverType,
-            existingSlugs + options.reservedSlugs,
-        )
-    }
-
-    private suspend fun syncEnvConfiguredFields(
-        saved: MediaServerRecord,
-        existing: MediaServerRecord?,
-        explicitEnvSlug: String?,
-        staticConfig: StaticServerConfig?,
-        nowMs: Long,
-    ) {
-        if (existing != null && explicitEnvSlug != null && saved.slug != explicitEnvSlug) {
-            mediaServerRepository.updateSlug(saved.id, explicitEnvSlug, nowMs).onLeft { err ->
-                runtimeLogger.warn(
-                    "Failed to apply configured slug '{}' for {} server '{}': {}",
-                    explicitEnvSlug,
-                    displayName,
-                    saved.name,
-                    err.message,
-                )
-            }
-        }
-        if (activeCredentialSource == CredentialSource.ENV_OVERRIDE &&
-            staticConfig != null &&
-            saved.externalUrl != staticConfig.externalUrl
-        ) {
-            mediaServerRepository.updateExternalUrl(saved.id, staticConfig.externalUrl, nowMs).onLeft { err ->
-                runtimeLogger.warn(
-                    "Failed to sync configured externalUrl for {} server '{}': {}",
-                    displayName,
-                    saved.name,
-                    err.message,
-                )
-            }
-        }
-    }
-
-    private suspend fun upsertWithSlugFallback(
-        record: MediaServerRecord,
-        existing: MediaServerRecord?,
-        explicitEnvSlug: String?,
-    ): Either<MiruError.PersistenceError, MediaServerRecord> {
-        val primary = mediaServerRepository.upsert(record)
-        if (primary is Either.Right || existing != null || record.slug.isBlank()) {
-            return primary
-        }
-        val err = (primary as Either.Left).value
-        if (!isUniqueConstraintError(err)) {
-            return primary
-        }
-        if (explicitEnvSlug != null) {
-            runtimeLogger.warn(
-                "Configured slug '{}' for {} server '{}' is already in use; falling back to an auto-generated slug",
-                explicitEnvSlug,
-                displayName,
-                record.name,
-            )
-        }
-        return mediaServerRepository.upsert(record.copy(slug = ""))
-    }
 
     private data class StopSnapshot(
         val pendingStartup: Job?,

@@ -5,9 +5,12 @@ import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
@@ -17,6 +20,8 @@ import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
+import kotlinx.coroutines.CompletableDeferred
 import org.slf4j.Logger
 
 private const val CACHE_MILLIS_PER_SECOND = 1_000L
@@ -109,6 +114,123 @@ internal class DirtySectionTracker(
 
     companion object {
         const val DEFAULT_MAX_PENDING_SECTIONS = 128
+    }
+}
+
+internal enum class ActiveCatalogSync {
+    NONE,
+    FAST,
+    DEEP,
+}
+
+/**
+ * Coordinates mutually-exclusive catalog syncs on a single server while allowing concurrent manual
+ * or timeline triggers to fail-fast or coalesce whenever a multi-minute deep sync is already active.
+ */
+internal class CatalogSyncCoordinator(
+    private val dirtyTracker: DirtySectionTracker,
+) {
+    private sealed interface LockAttempt {
+        data object Acquired : LockAttempt
+
+        data class Wait(
+            val done: CompletableDeferred<Unit>,
+        ) : LockAttempt
+
+        data object DeepActive : LockAttempt
+    }
+
+    private val lock = Any()
+    private var activeSync: ActiveCatalogSync = ActiveCatalogSync.NONE
+    private var activeSyncDone: CompletableDeferred<Unit>? = null
+    private var deferredTimelineAfterDeepSync: Boolean = false
+
+    @Volatile
+    var timelineWakeupCallback: (() -> Unit)? = null
+
+    fun isDeepSyncActive(): Boolean = synchronized(lock) { activeSync == ActiveCatalogSync.DEEP }
+
+    fun promoteToDeep() {
+        synchronized(lock) {
+            if (activeSync != ActiveCatalogSync.NONE) {
+                activeSync = ActiveCatalogSync.DEEP
+            }
+        }
+    }
+
+    fun markDeferredTimelineAfterDeepSync() {
+        val wakeImmediately =
+            synchronized(lock) {
+                if (activeSync == ActiveCatalogSync.DEEP) {
+                    deferredTimelineAfterDeepSync = true
+                    false
+                } else {
+                    true
+                }
+            }
+        if (wakeImmediately) {
+            timelineWakeupCallback?.invoke()
+        }
+    }
+
+    fun deferTimelineDuringDeepSync(sectionKeyFilter: String?) {
+        dirtyTracker.record(sectionKeyFilter)
+        markDeferredTimelineAfterDeepSync()
+    }
+
+    suspend fun <T> withLock(
+        initialMode: ActiveCatalogSync,
+        onDeepActive: (() -> T)? = null,
+        block: suspend () -> T,
+    ): T {
+        while (true) {
+            val attempt: LockAttempt =
+                synchronized(lock) {
+                    val activeDone = activeSyncDone
+                    when {
+                        activeSync == ActiveCatalogSync.DEEP && onDeepActive != null -> LockAttempt.DeepActive
+                        activeSync == ActiveCatalogSync.NONE || activeDone == null -> {
+                            activeSync = initialMode
+                            activeSyncDone = CompletableDeferred()
+                            LockAttempt.Acquired
+                        }
+                        else -> LockAttempt.Wait(activeDone)
+                    }
+                }
+            when (attempt) {
+                LockAttempt.DeepActive -> {
+                    val fallback = onDeepActive ?: continue
+                    return fallback()
+                }
+                is LockAttempt.Wait -> attempt.done.await()
+                LockAttempt.Acquired -> {
+                    return try {
+                        block()
+                    } finally {
+                        release()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun release() {
+        var doneToComplete: CompletableDeferred<Unit>? = null
+        var shouldWakeTimeline = false
+        synchronized(lock) {
+            val wasDeep = activeSync == ActiveCatalogSync.DEEP
+            activeSync = ActiveCatalogSync.NONE
+            doneToComplete = activeSyncDone
+            activeSyncDone = null
+            if (wasDeep && deferredTimelineAfterDeepSync) {
+                deferredTimelineAfterDeepSync = false
+                shouldWakeTimeline = true
+            }
+        }
+        doneToComplete?.complete(Unit)
+        if (shouldWakeTimeline) {
+            timelineWakeupCallback?.invoke()
+        }
     }
 }
 
@@ -530,37 +652,203 @@ internal fun buildUserLibraryAccessRecords(
         }
     }
 
+/**
+ * Streaming, strictly-bounded aggregator for newly added library items during deep and incremental
+ * scans. Groups items incrementally by `(mediaType, grandparentTitle ?: ratingKey)` without
+ * retaining [LibraryItemInfo] lists in memory, capping both per-group title samples
+ * ([MAX_ADDED_ITEM_TITLES]) and total distinct groups ([maxGroups]).
+ */
+internal class BoundedNewlyAddedAggregator(
+    val maxGroups: Int = DEFAULT_MAX_GROUPS,
+) {
+    init {
+        require(maxGroups > 0) { "maxGroups must be positive" }
+    }
+
+    private class GroupAccumulator(
+        val mediaType: MediaType,
+        val firstRatingKey: String,
+        val firstTitle: String,
+        val grandparentTitle: String?,
+        val year: Int?,
+        val videoResolution: String?,
+    ) {
+        var addedCount: Int = 0
+        val itemTitles: ArrayList<String> = ArrayList()
+        private var seenParent: String? = null
+        private var multipleParents: Boolean = false
+
+        val uniformParent: String?
+            get() = if (multipleParents) null else seenParent
+
+        fun record(item: LibraryItemInfo) {
+            addedCount++
+            if (item.title.isNotBlank() && itemTitles.size < MAX_ADDED_ITEM_TITLES) {
+                itemTitles += item.title
+            }
+            val normalizedParent = item.parentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            if (multipleParents) return
+            val current = seenParent
+            if (current == null) {
+                seenParent = normalizedParent
+            } else if (current != normalizedParent) {
+                multipleParents = true
+                seenParent = null
+            }
+        }
+    }
+
+    private val groups = LinkedHashMap<Pair<MediaType, String>, GroupAccumulator>()
+
+    var totalRecordedItems: Int = 0
+        private set
+
+    var omittedItemCount: Int = 0
+        private set
+
+    val groupCount: Int
+        get() = groups.size
+
+    fun isEmpty(): Boolean = groups.isEmpty()
+
+    fun record(item: LibraryItemInfo) {
+        totalRecordedItems++
+        val groupName = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: item.ratingKey
+        val key = item.mediaType to groupName
+        val existing = groups[key]
+        if (existing != null) {
+            existing.record(item)
+            return
+        }
+        if (groups.size >= maxGroups) {
+            omittedItemCount++
+            return
+        }
+        val created =
+            GroupAccumulator(
+                mediaType = item.mediaType,
+                firstRatingKey = item.ratingKey,
+                firstTitle = item.title,
+                grandparentTitle = item.grandparentTitle,
+                year = item.year,
+                videoResolution = item.videoResolution,
+            )
+        created.record(item)
+        groups[key] = created
+    }
+
+    fun buildEvents(
+        serverId: String,
+        section: LibrarySectionInfo,
+        timestampMs: Long,
+    ): List<WebhookEvent.LibraryItemAdded> {
+        if (groups.isEmpty()) return emptyList()
+        return groups.values.map { group ->
+            WebhookEvent.LibraryItemAdded(
+                serverId = serverId,
+                sectionKey = section.sectionKey,
+                sectionTitle = section.title,
+                mediaType = group.mediaType.name.lowercase(),
+                ratingKey = group.firstRatingKey,
+                title = group.firstTitle,
+                grandparentTitle = group.grandparentTitle,
+                parentTitle = group.uniformParent,
+                year = group.year,
+                videoResolution = group.videoResolution,
+                addedCount = group.addedCount,
+                itemTitles = group.itemTitles.ifEmpty { listOf(group.firstTitle) },
+                timestampMs = timestampMs,
+            )
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_GROUPS = 256
+    }
+}
+
+internal suspend fun resolveTargetLibrarySections(
+    catalog: LibraryCatalogCapability,
+    serverId: String,
+    sectionKeyFilter: String?,
+    sectionKeysFilter: Set<String>?,
+    allowSkipDisabledSectionFilter: Boolean,
+    excludedSectionsProvider: suspend (String) -> Set<String>,
+    featurePolicy: MediaFeaturePolicy,
+): Either<MiruError, List<LibrarySectionInfo>> =
+    either {
+        val normalizedFilter = sectionKeyFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val excludedKeys = excludedSectionsProvider(serverId)
+        if (normalizedFilter != null && normalizedFilter in excludedKeys) {
+            raise(MiruError.Conflict("Library section '$normalizedFilter' is excluded from syncing"))
+        }
+        val allSections = catalog.fetchLibrarySections().bind()
+        val nonExcluded =
+            if (excludedKeys.isEmpty()) {
+                allSections
+            } else {
+                allSections.filterNot { it.sectionKey in excludedKeys }
+            }
+        when {
+            normalizedFilter != null -> {
+                val matched = nonExcluded.filter { it.sectionKey == normalizedFilter }
+                ensure(matched.isNotEmpty()) {
+                    MiruError.NotFound(resource = "Library section", id = normalizedFilter)
+                }
+                val enabled = matched.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
+                if (enabled.isEmpty()) {
+                    if (allowSkipDisabledSectionFilter) {
+                        return@either emptyList()
+                    }
+                    raise(
+                        MiruError.Conflict(
+                            "Music is disabled (ENABLE_MUSIC=false); library section '$normalizedFilter' cannot be synced",
+                        ),
+                    )
+                }
+                enabled
+            }
+            sectionKeysFilter != null ->
+                nonExcluded.filter { it.sectionKey in sectionKeysFilter && featurePolicy.isLibrarySectionEnabled(it.type) }
+            else -> nonExcluded.filter { featurePolicy.isLibrarySectionEnabled(it.type) }
+        }
+    }
+
+internal fun isNotConfiguredSyncError(error: MiruError): Boolean =
+    error is MiruError.UpstreamUnavailable && error.reason == UpstreamFailureReason.NOT_CONFIGURED
+
+internal fun emptyLibrarySyncSummary(
+    mode: LibrarySyncMode,
+    syncedAtMs: Long,
+): LibrarySyncSummary =
+    LibrarySyncSummary(
+        mode = mode,
+        syncedSections = 0,
+        failedSections = 0,
+        totalItemsSynced = 0,
+        snapshotsCreated = 0,
+        prunedItems = 0,
+        syncedAtMs = syncedAtMs,
+    )
+
+internal fun computeTimelineFailureBackoffMs(consecutiveFailures: Int): Long {
+    val shift = minOf((consecutiveFailures - 1).coerceAtLeast(0), MAX_TIMELINE_BACKOFF_SHIFT)
+    return minOf(MAX_TIMELINE_FAILURE_BACKOFF_MS, BASE_TIMELINE_FAILURE_BACKOFF_MS shl shift)
+}
+
+private const val BASE_TIMELINE_FAILURE_BACKOFF_MS = 30_000L
+private const val MAX_TIMELINE_FAILURE_BACKOFF_MS = 300_000L
+private const val MAX_TIMELINE_BACKOFF_SHIFT = 4
+
 internal fun buildLibraryItemAddedEvents(
     serverId: String,
     section: LibrarySectionInfo,
     newlyAdded: List<LibraryItemInfo>,
     timestampMs: Long,
+    maxGroups: Int = BoundedNewlyAddedAggregator.DEFAULT_MAX_GROUPS,
 ): List<WebhookEvent.LibraryItemAdded> {
     if (newlyAdded.isEmpty()) return emptyList()
-    val grouped =
-        newlyAdded.groupBy { item ->
-            val groupName = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: item.ratingKey
-            item.mediaType to groupName
-        }
-    return grouped.values.map { items ->
-        val first = items.first()
-        val distinctParents = items.mapNotNull { it.parentTitle?.trim()?.takeIf(String::isNotEmpty) }.distinct()
-        val uniformParent = distinctParents.singleOrNull()
-        val itemTitles = items.map { it.title }.filter { it.isNotBlank() }.take(MAX_ADDED_ITEM_TITLES)
-        WebhookEvent.LibraryItemAdded(
-            serverId = serverId,
-            sectionKey = section.sectionKey,
-            sectionTitle = section.title,
-            mediaType = first.mediaType.name.lowercase(),
-            ratingKey = first.ratingKey,
-            title = first.title,
-            grandparentTitle = first.grandparentTitle,
-            parentTitle = uniformParent,
-            year = first.year,
-            videoResolution = first.videoResolution,
-            addedCount = items.size,
-            itemTitles = itemTitles.ifEmpty { listOf(first.title) },
-            timestampMs = timestampMs,
-        )
-    }
+    val aggregator = BoundedNewlyAddedAggregator(maxGroups = maxGroups)
+    newlyAdded.forEach(aggregator::record)
+    return aggregator.buildEvents(serverId = serverId, section = section, timestampMs = timestampMs)
 }

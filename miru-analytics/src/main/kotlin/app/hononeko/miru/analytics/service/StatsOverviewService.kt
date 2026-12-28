@@ -302,7 +302,7 @@ class StatsOverviewService(
                     endpoint = StatsCacheEndpoint.User,
                     serverId = normalizedServerId,
                     scopedUserIds = resolvedViewer.targetMediaUserIds,
-                    viewerId = viewerId,
+                    viewerId = resolvedViewer.canonicalId,
                     period = range.label,
                     metric = parseMetric(metricRaw).bind(),
                     utcDay = scopeSupport.rollingWindowDay(range, effectiveZone),

@@ -355,7 +355,8 @@ class StatsResultCacheTest :
         test("pre-compresses large JSON payloads and weighs entries by retained bytes") {
             val smallPayload = StatsCacheEndpoint.Overview.encode(overview(totalPlays = 1L))
             smallPayload.isCompressed shouldBe false
-            smallPayload.retainedBytes shouldBeGreaterThan 0L
+            smallPayload.retainedBytes shouldBe smallPayload.storedSizeBytes.toLong() + ENTRY_FIXED_OVERHEAD_BYTES
+            ENTRY_FIXED_OVERHEAD_BYTES shouldBe 384L
 
             val largeDto =
                 overview(
@@ -1181,5 +1182,257 @@ class StatsResultCacheTest :
                         StatsCacheInvalidationScope.ALL,
                     )
             }
+        }
+
+        test("lead() fast-path LookupResult.Fresh completes pending cleanly for coalesced waiters without cancellation") {
+            runTest {
+                val activeChecks = AtomicInteger(0)
+                val listener = RecordingListener()
+                val cache =
+                    StatsResultCache(
+                        ttlMs = 10_000L,
+                        isCacheActive = {
+                            activeChecks.incrementAndGet()
+                            true
+                        },
+                    ).also { it.listener = listener }
+                val key = overviewKey(serverId = "srv-fast", period = "30d")
+                val logicalKey = key.canonical()
+                val pending = CompletableDeferred<Either<MiruError, StatsResultCache.InFlightOutcome>>()
+                var completionCause: Throwable? = IllegalStateException("not completed")
+                pending.invokeOnCompletion { cause -> completionCause = cause }
+                cache.inFlight[logicalKey] = pending
+
+                val waiterComputes = AtomicInteger(0)
+                val decodedWaiter =
+                    async {
+                        cache.getOrCompute(key, nowMs = 100L) {
+                            waiterComputes.incrementAndGet()
+                            Either.Right(overview(totalPlays = 999L))
+                        }
+                    }
+                val encodedWaiter =
+                    async {
+                        cache.getOrComputeEncoded(key, nowMs = 100L) {
+                            waiterComputes.incrementAndGet()
+                            Either.Right(overview(totalPlays = 999L))
+                        }
+                    }
+                testScheduler.runCurrent()
+                // Each waiter checked enabled once and is now suspended on pending.await()
+                val checksBeforeLead = activeChecks.get()
+                checksBeforeLead shouldBe 2
+
+                // Another concurrent request finishes and stores a fresh payload before lead() re-checks lookup()
+                val freshDto = overview(totalPlays = 42L, titles = (1..40).map { "Fresh Movie $it" })
+                val encoded = StatsCacheEndpoint.Overview.encode(freshDto)
+                cache.store(
+                    logicalKey = logicalKey,
+                    readGeneration = 0L,
+                    payload = encoded,
+                    weight = encoded.retainedBytes,
+                    nowMs = 100L,
+                    allowStaleStore = false,
+                )
+                val checksAfterStore = activeChecks.get()
+
+                val leaderComputes = AtomicInteger(0)
+                val leadResult =
+                    cache.lead(
+                        logicalKey = logicalKey,
+                        readGeneration = 0L,
+                        nowMs = 100L,
+                        pending = pending,
+                        compute = {
+                            leaderComputes.incrementAndGet()
+                            Either.Right(overview(totalPlays = 777L))
+                        },
+                        recordMiss = true,
+                        allowStaleStore = false,
+                        encodeAndStore = true,
+                    )
+
+                // Pending must complete normally (never cancelled) and leader must not recompute
+                pending.isCancelled.shouldBeFalse()
+                pending.isCompleted.shouldBeTrue()
+                completionCause shouldBe null
+                leadResult.shouldBeRight().payload shouldBeSameInstanceAs encoded
+                leaderComputes.get() shouldBe 0
+
+                // Waiters receive the fresh payload directly without CancellationException retry or recomputation
+                decodedWaiter.await().shouldBeRight() shouldBe freshDto
+                encodedWaiter
+                    .await()
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
+                    .payload shouldBeSameInstanceAs encoded
+                waiterComputes.get() shouldBe 0
+                // Waiters did NOT re-enter the while(true) retry loop (only +1 enabled check inside lead())
+                activeChecks.get() shouldBe checksAfterStore + 1
+                listener.lookups.count { !it.second } shouldBe 0
+                listener.lookups.count { it.second } shouldBe 3
+
+                // Edge case: waiter saw cacheEnabled=false before leader hit LookupResult.Fresh -> safely decodes Direct
+                val activeFlag = AtomicBoolean(false)
+                val raceCache = StatsResultCache(ttlMs = 10_000L, isCacheActive = activeFlag::get)
+                val racePending = CompletableDeferred<Either<MiruError, StatsResultCache.InFlightOutcome>>()
+                raceCache.inFlight[logicalKey] = racePending
+                val followerWaiter =
+                    async {
+                        raceCache.getOrComputeEncoded(key, nowMs = 100L) {
+                            Either.Right(overview(totalPlays = 888L))
+                        }
+                    }
+                testScheduler.runCurrent()
+
+                activeFlag.set(true)
+                raceCache.store(
+                    logicalKey = logicalKey,
+                    readGeneration = 0L,
+                    payload = encoded,
+                    weight = encoded.retainedBytes,
+                    nowMs = 100L,
+                    allowStaleStore = false,
+                )
+                raceCache
+                    .lead(
+                        logicalKey = logicalKey,
+                        readGeneration = 0L,
+                        nowMs = 100L,
+                        pending = racePending,
+                        compute = { error("must hit fresh fast path") },
+                        recordMiss = true,
+                        allowStaleStore = false,
+                        encodeAndStore = true,
+                    ).shouldBeRight()
+                racePending.isCancelled.shouldBeFalse()
+                followerWaiter
+                    .await()
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStats>>()
+                    .value shouldBe freshDto
+            }
+        }
+
+        test("canonicalizes UTC and fixed-offset timeZoneId aliases while preserving DST IANA zones") {
+            val cache = StatsResultCache()
+            val computations = AtomicInteger()
+            val compute = suspend { Either.Right(overview(totalPlays = computations.incrementAndGet().toLong())) }
+
+            // All UTC aliases share one cache entry
+            val utcAliases = listOf("UTC", "  UTC  ", "Etc/UTC", "Etc/GMT", "GMT", "Z", "+00:00", "UTC+0", "Etc/Zulu")
+            utcAliases.forEach { tz ->
+                cache.getOrCompute(overviewKey().copy(timeZoneId = tz), nowMs = 0L, compute = compute)
+                    .shouldBeRight().totalPlays shouldBe 1L
+            }
+            computations.get() shouldBe 1
+
+            // Blank and null collapse to null and stay isolated from explicit UTC
+            cache.getOrCompute(overviewKey().copy(timeZoneId = null), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 2L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "   "), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 2L
+            computations.get() shouldBe 2
+
+            // Non-zero fixed-offset aliases collapse cleanly
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "Etc/GMT-5"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 3L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "+05:00"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 3L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "UTC+05:00"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 3L
+            computations.get() shouldBe 3
+
+            // DST/historical IANA region zones stay distinct and are NOT collapsed to fixed offsets
+            overviewKey().copy(timeZoneId = " America/New_York ").canonical().timeZoneId shouldBe "America/New_York"
+            overviewKey().copy(timeZoneId = "Europe/London").canonical().timeZoneId shouldBe "Europe/London"
+            overviewKey().copy(timeZoneId = "Asia/Tokyo").canonical().timeZoneId shouldBe "Asia/Tokyo"
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "America/New_York"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 4L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "  America/New_York  "), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 4L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "Etc/GMT+5"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 5L
+            cache.getOrCompute(overviewKey().copy(timeZoneId = "Europe/London"), nowMs = 0L, compute = compute)
+                .shouldBeRight().totalPlays shouldBe 6L
+            // Unparseable zone IDs trim safely without throwing
+            canonicalizeTimeZoneId(" Custom/Zone ") shouldBe "Custom/Zone"
+            computations.get() shouldBe 6
+        }
+
+        test("evictExpired watermark tracks earliest hard expiry including soft-invalidation tightening and notifies outside lock") {
+            val evictions = Collections.synchronizedList(mutableListOf<Pair<StatsCacheEvictionReason, Int>>())
+            val cache = StatsResultCache(ttlMs = 10_000L, staleWhileRevalidateMs = 2_000L)
+            cache.listener =
+                object : StatsCacheListener {
+                    override fun onLookup(
+                        endpoint: StatsCacheEndpoint<*>,
+                        hit: Boolean,
+                    ) = Unit
+
+                    override fun onEviction(reason: StatsCacheEvictionReason) {
+                        // Safe to inspect cache state from listener because store() notifies outside lock
+                        evictions += reason to cache.entryCount()
+                    }
+                }
+
+            val short1 = overviewKey(serverId = "s1", period = "30d") // hardExpiry = 10_000
+            val coarse = overviewKey(serverId = "s2", period = "all") // hardExpiry = 12_000
+            val short2 = overviewKey(serverId = "s3", period = "30d")
+
+            cache.getOrCompute(short1, nowMs = 0L) { Either.Right(overview(1L)) }.shouldBeRight()
+            cache.getOrCompute(coarse, nowMs = 0L) { Either.Right(overview(2L)) }.shouldBeRight()
+            cache.entryCount() shouldBe 2
+
+            // Soft playback invalidation on s2 at t=1_000 tightens coarse's hardExpiry from 12_000 down to 3_000
+            cache.invalidatePlayback(serverId = "s2", userId = "u-1", nowMs = 1_000L)
+
+            // Store at t=2_500 (< minHardExpiry 3_000): nothing expired yet
+            cache.getOrCompute(short2.copy(generation = cache.currentGeneration()), nowMs = 2_500L) {
+                Either.Right(overview(3L))
+            }.shouldBeRight()
+            cache.entryCount() shouldBe 3
+            evictions.size shouldBe 0
+
+            // Store at t=3_000 (>= tightened minHardExpiry 3_000): evicts coarse, leaves short1 & short2
+            val short3 = overviewKey(serverId = "s4", period = "30d")
+            cache.getOrCompute(short3.copy(generation = cache.currentGeneration()), nowMs = 3_000L) {
+                Either.Right(overview(4L))
+            }.shouldBeRight()
+            cache.entryCount() shouldBe 3
+            evictions.map { it.first } shouldContainExactly listOf(StatsCacheEvictionReason.EXPIRED)
+
+            // Store at t=10_000 (>= next watermark 10_000): evicts short1, leaves short2 (12_500) & short3 (13_000)
+            val short4 = overviewKey(serverId = "s5", period = "30d")
+            cache.getOrCompute(short4.copy(generation = cache.currentGeneration()), nowMs = 10_000L) {
+                Either.Right(overview(5L))
+            }.shouldBeRight()
+            cache.entryCount() shouldBe 3
+            evictions.map { it.first } shouldContainExactly
+                listOf(StatsCacheEvictionReason.EXPIRED, StatsCacheEvictionReason.EXPIRED)
+        }
+
+        test("reverse scopedInvalidations scan handles saturated log, early break, and concurrent soft/hard invalidations") {
+            val cache = StatsResultCache(ttlMs = 60_000L, staleWhileRevalidateMs = 5_000L)
+            // Saturate scopedInvalidations beyond MAX_SCOPED_INVALIDATION_LOG (512)
+            repeat(530) { idx ->
+                cache.invalidatePlayback(serverId = "srv-noise-$idx", userId = "u-noise", nowMs = idx.toLong())
+            }
+            val currentGen = cache.currentGeneration()
+            currentGen shouldBe 530L
+
+            // Normal store at current generation breaks immediately at tail and caches cleanly
+            val cleanKey = overviewKey(generation = currentGen, serverId = "srv-target", period = "30d")
+            cache.getOrCompute(cleanKey, nowMs = 1_000L) { Either.Right(overview(10L)) }.shouldBeRight()
+            cache.entryCount() shouldBe 1
+
+            // Concurrent hard user invalidation during compute aborts store even when earlier noise exists in log
+            val hardKey = overviewKey(generation = cache.currentGeneration(), serverId = "srv-hard", scopedUserIds = setOf("u-alice"))
+            cache.getOrCompute(hardKey, nowMs = 1_100L) {
+                cache.invalidateUser(userId = "u-alice", serverId = "srv-hard", nowMs = 1_110L)
+                cache.invalidatePlayback(serverId = "srv-other", userId = "u-other", nowMs = 1_120L)
+                Either.Right(overview(20L))
+            }.shouldBeRight()
+            cache.entryCount() shouldBe 1
         }
     })

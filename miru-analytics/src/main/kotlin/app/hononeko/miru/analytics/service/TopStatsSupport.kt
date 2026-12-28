@@ -33,7 +33,7 @@ private const val DEFAULT_TOP_DAYS = 30
 private const val MAX_TOP_DAYS = 36_500
 private const val DEFAULT_TOP_LIMIT = 10
 private const val MAX_TOP_LIMIT = 10_000
-private const val MAX_CACHEABLE_TOP_LIMIT = 100
+private val CACHEABLE_TOP_LIMITS = setOf(5, 10, 20, 25, 50, 100)
 private val CACHEABLE_TOP_DAYS = setOf(0, 1, 7, 30, 90, 365)
 
 data class TopStatsQueryParams(
@@ -118,7 +118,7 @@ internal fun validateTopStatsParams(
                 parsedDays != null &&
                 parsedDays in CACHEABLE_TOP_DAYS &&
                 offset == 0 &&
-                limit <= MAX_CACHEABLE_TOP_LIMIT
+                limit in CACHEABLE_TOP_LIMITS
 
         ValidatedTopStatsParams(
             entity = resolvedEntity,

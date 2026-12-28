@@ -37,6 +37,8 @@ import org.slf4j.LoggerFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -58,7 +60,13 @@ internal const val PRECOMPRESS_MIN_BYTES = 1024
 private const val GZIP_STREAM_BUFFER_BYTES = 4096
 private const val GUNZIP_COPY_BUFFER_BYTES = 8192
 private const val INITIAL_COMPRESSED_BUFFER_BYTES = 512
-private const val ENTRY_FIXED_OVERHEAD_BYTES = 128L
+
+/**
+ * Calibrated fixed JVM heap overhead per cached entry (64-bit compressed OOPs):
+ * LinkedHashMap node + table slot (~48 B) + Entry + optional deadline box (~56 B) +
+ * EncodedStatsPayload + byte[] header (~48 B) + StatsCacheKey + boxed utcDay + typical key strings/scope (~232 B).
+ */
+internal const val ENTRY_FIXED_OVERHEAD_BYTES = 384L
 
 private val statsCacheLogger = LoggerFactory.getLogger(StatsResultCache::class.java)
 
@@ -261,7 +269,14 @@ data class StatsCacheKey<T : Any>(
     /** Optional endpoint-specific variant discriminator (e.g. overview/user `granularity`, transcode-causes `scope`). */
     val variant: String? = null,
 ) {
-    internal fun canonical(): StatsCacheKey<T> = if (generation == 0L) this else copy(generation = 0L)
+    internal fun canonical(): StatsCacheKey<T> {
+        val canonicalTz = canonicalizeTimeZoneId(timeZoneId)
+        return if (generation == 0L && canonicalTz == timeZoneId) {
+            this
+        } else {
+            copy(generation = 0L, timeZoneId = canonicalTz)
+        }
+    }
 
     /**
      * Coarse, expensive analytics queries (`365d`, `all`, `wrapped`, `storage-roi`) are eligible for bounded
@@ -427,12 +442,7 @@ class StatsResultCache(
         val atMs: Long,
     )
 
-    private class InFlightOutcome(
-        val payload: EncodedStatsPayload?,
-        val value: Any,
-    )
-
-    private class LeadResult(
+    internal class InFlightOutcome(
         val payload: EncodedStatsPayload?,
         val value: Any?,
     )
@@ -444,7 +454,8 @@ class StatsResultCache(
     private var globalHardGeneration = 0L
     private var minRetainedSeq = 0L
     private var currentBytes = 0L
-    private val inFlight = ConcurrentHashMap<StatsCacheKey<*>, CompletableDeferred<Either<MiruError, InFlightOutcome>>>()
+    private var minHardExpiryMs = Long.MAX_VALUE
+    internal val inFlight = ConcurrentHashMap<StatsCacheKey<*>, CompletableDeferred<Either<MiruError, InFlightOutcome>>>()
 
     private val ownsRefreshScope = refreshScope == null && staleWhileRevalidateMs > 0L
     private val effectiveRefreshScope: CoroutineScope? =
@@ -473,6 +484,7 @@ class StatsResultCache(
             scopedInvalidations.clear()
             entries.clear()
             currentBytes = 0L
+            minHardExpiryMs = Long.MAX_VALUE
         }
         cancelBackgroundRefreshes()
         listener?.onInvalidation(StatsCacheInvalidationScope.ALL)
@@ -622,10 +634,7 @@ class StatsResultCache(
                     recordMiss = cacheEnabled,
                     allowStaleStore = false,
                     encodeAndStore = cacheEnabled,
-                ).map { outcome ->
-                    outcome.value?.let { key.endpoint.cast(it) }
-                        ?: key.endpoint.decode(checkNotNull(outcome.payload))
-                }
+                ).map { outcome -> resolveDecoded(key.endpoint, outcome) }
             }
             val shared =
                 try {
@@ -637,7 +646,7 @@ class StatsResultCache(
             if (cacheEnabled) {
                 listener?.onLookup(key.endpoint, true)
             }
-            return shared.map { key.endpoint.cast(it.value) }
+            return shared.map { outcome -> resolveDecoded(key.endpoint, outcome) }
         }
     }
 
@@ -682,14 +691,7 @@ class StatsResultCache(
                     recordMiss = cacheEnabled,
                     allowStaleStore = false,
                     encodeAndStore = cacheEnabled,
-                ).map { outcome ->
-                    val payload = outcome.payload
-                    if (cacheEnabled && payload != null) {
-                        StatsHttpResponse.PreEncoded(payload)
-                    } else {
-                        StatsHttpResponse.Direct(key.endpoint.cast(checkNotNull(outcome.value)))
-                    }
-                }
+                ).map { outcome -> resolveHttpResponse(key.endpoint, outcome, preferPreEncoded = cacheEnabled) }
             }
             val shared =
                 try {
@@ -701,18 +703,11 @@ class StatsResultCache(
             if (cacheEnabled) {
                 listener?.onLookup(key.endpoint, true)
             }
-            return shared.map { outcome ->
-                val payload = outcome.payload
-                if (cacheEnabled && payload != null) {
-                    StatsHttpResponse.PreEncoded(payload)
-                } else {
-                    StatsHttpResponse.Direct(key.endpoint.cast(outcome.value))
-                }
-            }
+            return shared.map { outcome -> resolveHttpResponse(key.endpoint, outcome, preferPreEncoded = cacheEnabled) }
         }
     }
 
-    private suspend fun <T : Any> lead(
+    internal suspend fun <T : Any> lead(
         logicalKey: StatsCacheKey<T>,
         readGeneration: Long,
         nowMs: Long,
@@ -721,7 +716,7 @@ class StatsResultCache(
         recordMiss: Boolean,
         allowStaleStore: Boolean,
         encodeAndStore: Boolean,
-    ): Either<MiruError, LeadResult> {
+    ): Either<MiruError, InFlightOutcome> {
         var outcome: Either<MiruError, InFlightOutcome>? = null
         try {
             val shouldCache = encodeAndStore && enabled
@@ -730,7 +725,9 @@ class StatsResultCache(
                 val stored = lookup(logicalKey, nowMs)
                 if (stored is LookupResult.Fresh) {
                     if (recordMiss) listener?.onLookup(logicalKey.endpoint, true)
-                    return Either.Right(LeadResult(payload = stored.payload, value = null))
+                    val freshOutcome = Either.Right(InFlightOutcome(payload = stored.payload, value = null))
+                    outcome = freshOutcome
+                    return freshOutcome
                 }
             }
             if (recordMiss) listener?.onLookup(logicalKey.endpoint, false)
@@ -750,11 +747,29 @@ class StatsResultCache(
                     InFlightOutcome(payload = payload, value = value)
                 }
             outcome = flightOutcome
-            return flightOutcome.map { LeadResult(payload = it.payload, value = it.value) }
+            return flightOutcome
         } finally {
             val finished = outcome
             if (finished != null) pending.complete(finished) else pending.cancel()
             inFlight.remove(logicalKey, pending)
+        }
+    }
+
+    private fun <T : Any> resolveDecoded(
+        endpoint: StatsCacheEndpoint<T>,
+        outcome: InFlightOutcome,
+    ): T = outcome.value?.let { endpoint.cast(it) } ?: endpoint.decode(checkNotNull(outcome.payload))
+
+    private fun <T : Any> resolveHttpResponse(
+        endpoint: StatsCacheEndpoint<T>,
+        outcome: InFlightOutcome,
+        preferPreEncoded: Boolean,
+    ): StatsHttpResponse<T> {
+        val payload = outcome.payload
+        return if (preferPreEncoded && payload != null) {
+            StatsHttpResponse.PreEncoded(payload)
+        } else {
+            StatsHttpResponse.Direct(resolveDecoded(endpoint, outcome))
         }
     }
 
@@ -836,14 +851,20 @@ class StatsResultCache(
                     val existingDeadline = entry.mutatedStaleUntilMs
                     entry.mutatedStaleUntilMs =
                         if (existingDeadline != null) minOf(existingDeadline, softDeadline) else softDeadline
-                    if (nowMs >= entry.hardExpiryMs(swrEligible = true, swrGraceMs = staleWhileRevalidateMs)) {
+                    val hardExpiry = entry.hardExpiryMs(swrEligible = true, swrGraceMs = staleWhileRevalidateMs)
+                    if (nowMs >= hardExpiry) {
                         iterator.remove()
                         currentBytes -= entry.weight
+                    } else if (hardExpiry < minHardExpiryMs) {
+                        minHardExpiryMs = hardExpiry
                     }
                 } else {
                     iterator.remove()
                     currentBytes -= entry.weight
                 }
+            }
+            if (entries.isEmpty()) {
+                minHardExpiryMs = Long.MAX_VALUE
             }
         }
     }
@@ -867,6 +888,7 @@ class StatsResultCache(
                 if (nowMs >= entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)) {
                     entries.remove(logicalKey)
                     currentBytes -= entry.weight
+                    if (entries.isEmpty()) minHardExpiryMs = Long.MAX_VALUE
                     expiredEvicted = true
                     LookupResult.Miss
                 } else if (entry.mutatedStaleUntilMs == null && nowMs < entry.expiresAtMs) {
@@ -881,7 +903,7 @@ class StatsResultCache(
         return result
     }
 
-    private fun store(
+    internal fun store(
         logicalKey: StatsCacheKey<*>,
         readGeneration: Long,
         payload: EncodedStatsPayload,
@@ -891,11 +913,14 @@ class StatsResultCache(
     ) {
         if (!enabled) return
         if (weight > maxEntryBytes || weight > maxBytes) return
+        var expiredEvictions = 0
+        var capacityEvictions = 0
         synchronized(lock) {
             if (!enabled || readGeneration < globalHardGeneration || readGeneration < minRetainedSeq) return
             var concurrentSoftAtMs: Long? = null
-            for (event in scopedInvalidations) {
-                if (event.seq <= readGeneration) continue
+            for (i in scopedInvalidations.lastIndex downTo 0) {
+                val event = scopedInvalidations[i]
+                if (event.seq <= readGeneration) break
                 if (!event.scope.matches(logicalKey)) continue
                 if (event.hard) return
                 val existingAt = concurrentSoftAtMs
@@ -906,8 +931,7 @@ class StatsResultCache(
 
             val previous = entries.remove(logicalKey)
             if (previous != null) currentBytes -= previous.weight
-            val expiredEvictions = evictExpiredLocked(nowMs)
-            var capacityEvictions = 0
+            expiredEvictions = evictExpiredLocked(nowMs)
             val iterator = entries.values.iterator()
             while (iterator.hasNext() && (entries.size >= maxEntries || currentBytes + weight > maxBytes)) {
                 val eldest = iterator.next()
@@ -921,37 +945,64 @@ class StatsResultCache(
                     val prevDeadline = previous?.mutatedStaleUntilMs
                     if (prevDeadline != null) minOf(prevDeadline, softDeadline) else softDeadline
                 }
-            entries[logicalKey] =
+            val newEntry =
                 Entry(
                     payload = payload,
                     weight = weight,
                     expiresAtMs = nowMs + ttlMs,
                     mutatedStaleUntilMs = mutatedDeadline,
                 )
+            entries[logicalKey] = newEntry
             currentBytes += weight
-            repeat(expiredEvictions) { listener?.onEviction(StatsCacheEvictionReason.EXPIRED) }
-            repeat(capacityEvictions) { listener?.onEviction(StatsCacheEvictionReason.CAPACITY) }
+            val newHardExpiry = newEntry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)
+            if (newHardExpiry < minHardExpiryMs) {
+                minHardExpiryMs = newHardExpiry
+            }
         }
+        repeat(expiredEvictions) { listener?.onEviction(StatsCacheEvictionReason.EXPIRED) }
+        repeat(capacityEvictions) { listener?.onEviction(StatsCacheEvictionReason.CAPACITY) }
     }
 
     private fun evictExpiredLocked(nowMs: Long): Int {
+        if (entries.isEmpty() || nowMs < minHardExpiryMs) return 0
         var removed = 0
+        var nextMinHardExpiry = Long.MAX_VALUE
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (key, entry) = iterator.next()
             val swrEligible = staleWhileRevalidateMs > 0L && key.isStaleWhileRevalidateEligible()
-            if (nowMs >= entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)) {
+            val hardExpiry = entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)
+            if (nowMs >= hardExpiry) {
                 iterator.remove()
                 currentBytes -= entry.weight
                 removed++
+            } else if (hardExpiry < nextMinHardExpiry) {
+                nextMinHardExpiry = hardExpiry
             }
         }
+        minHardExpiryMs = nextMinHardExpiry
         return removed
     }
 
     companion object {
         fun megabytes(value: Int): Long = value.toLong() * BYTES_PER_MEGABYTE
     }
+}
+
+/**
+ * Canonicalizes [StatsCacheKey.timeZoneId] without collapsing DST/historical IANA region zones:
+ * - `null` or blank -> `null`
+ * - Fixed zero-offset aliases (`UTC`, `Etc/UTC`, `Etc/GMT`, `GMT`, `Z`, `+00:00`, ...) -> `"UTC"`
+ * - Non-zero fixed-offset aliases (`Etc/GMT-5`, `UTC+05:00`, `+05:00`, ...) -> normalized offset ID (`"+05:00"`)
+ * - DST/historical IANA region zones (`America/New_York`, `Europe/London`, ...) -> trimmed IANA ID unchanged
+ */
+internal fun canonicalizeTimeZoneId(raw: String?): String? {
+    if (raw == null) return null
+    if (raw == "UTC") return "UTC"
+    val trimmed = raw.trim().takeIf { it.isNotEmpty() } ?: return null
+    val zone = Either.catch { ZoneId.of(trimmed) }.getOrNull() ?: return trimmed
+    val normalized = zone.normalized()
+    return if (normalized == ZoneOffset.UTC) "UTC" else normalized.id
 }
 
 /** Retained cache bytes for [value] after JSON serialization and threshold gzip compression. */

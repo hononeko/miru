@@ -64,6 +64,16 @@ class PostCommitCoroutineContext(
 }
 
 /**
+ * Returns `true` when executing inside an active write transaction (`isReadOnly == false`).
+ *
+ * Caching decorators must bypass in-memory caches and single-flight coalescing inside an active
+ * write transaction so callers observe their own uncommitted writes and rolled-back transactions
+ * can never poison shared caches.
+ */
+suspend fun isInActiveWriteTransaction(): Boolean =
+    coroutineContext[PostCommitCoroutineContext]?.registry?.isReadOnly == false
+
+/**
  * Runs [action] immediately when outside a write transaction, or defers it until strictly after
  * the enclosing write transaction commits and closes its connection.
  *

@@ -34,7 +34,7 @@ import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
-import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.ReferenceSnapshotMetadata
 import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
@@ -205,12 +205,12 @@ class ServerInstanceRuntime(
     private var cachedServerSummary: CachedSummarySnapshot? = null
 
     private fun currentCacheGenerationOrNull(): Long? {
-        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository
-        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+        val snapshotMeta = mediaServerRepository as? ReferenceSnapshotMetadata
+        if (snapshotMeta == null || !snapshotMeta.isCachingEnabled()) {
             cachedServerSummary = null
             return null
         }
-        return cachingRepo.snapshotGeneration()
+        return snapshotMeta.snapshotGeneration()
     }
 
     private fun storeCachedSummary(
@@ -221,18 +221,18 @@ class ServerInstanceRuntime(
             cachedServerSummary = null
             return
         }
-        val cachingRepo = mediaServerRepository as? CachingMediaServerRepository
-        if (cachingRepo == null || !cachingRepo.isCachingEnabled()) {
+        val snapshotMeta = mediaServerRepository as? ReferenceSnapshotMetadata
+        if (snapshotMeta == null || !snapshotMeta.isCachingEnabled()) {
             cachedServerSummary = null
             return
         }
-        val expectedGen = startedGeneration ?: cachingRepo.snapshotGeneration()
-        if (cachingRepo.snapshotGeneration() != expectedGen) {
+        val expectedGen = startedGeneration ?: snapshotMeta.snapshotGeneration()
+        if (snapshotMeta.snapshotGeneration() != expectedGen) {
             return
         }
         val snapshot = CachedSummarySnapshot(generation = expectedGen, summary = summary)
         cachedServerSummary = snapshot
-        if (!cachingRepo.isCachingEnabled() || cachingRepo.snapshotGeneration() != expectedGen) {
+        if (!snapshotMeta.isCachingEnabled() || snapshotMeta.snapshotGeneration() != expectedGen) {
             if (cachedServerSummary === snapshot) {
                 cachedServerSummary = null
             }

@@ -56,6 +56,7 @@ import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
@@ -87,7 +88,7 @@ internal class PersistenceRuntime(
     val databaseHandle: DatabaseHandle,
     val transactionRunner: DatabaseTransactionRunner,
     val dimensionStore: HistoryDimensionStore,
-    val mediaServerRepository: CachingMediaServerRepository,
+    val mediaServerRepository: MediaServerRepository,
     val userRepository: UserRepository,
     val playbackWriteRepository: PlaybackWriteRepository,
     val historyReadRepository: HistoryReadRepository,
@@ -119,6 +120,7 @@ internal class PersistenceRuntime(
     val identityCache: MediaUserIdentityCache,
     val trackingIgnoredUsersSnapshot: TrackingIgnoredUsersSnapshot,
     private val exposedLibraryRepository: ExposedLibraryRepository,
+    private val cachingMediaServerRepository: CachingMediaServerRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
     private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
@@ -210,7 +212,7 @@ internal class PersistenceRuntime(
     }
 
     fun invalidateCaches() {
-        mediaServerRepository.invalidateCache()
+        cachingMediaServerRepository.invalidateCache()
         identityCache.invalidate()
         trackingIgnoredUsersSnapshot.invalidate()
         exposedLibraryRepository.invalidateDeepSyncCache()
@@ -259,19 +261,26 @@ internal fun createPersistenceRuntime(
         )
     val rawUserRepository = ExposedUserRepository(databaseHandle)
     val trackingIgnoredUsersSnapshot = TrackingIgnoredUsersSnapshot(rawUserRepository, isLeader)
+    val cachingMediaServerRepository =
+        CachingMediaServerRepository(
+            delegate = ExposedMediaServerRepository(databaseHandle),
+            isCacheActive = isLeader,
+        )
     val mediaServerRepository =
-        createCachingMediaServerRepository(
-            databaseHandle = databaseHandle,
-            statsCache = statsCache,
-            isLeader = isLeader,
-            wrappedSnapshotRepository = wrappedSnapshotRepository,
-            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-            exposedLibraryRepository = exposedLibraryRepository,
-            cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
-            cachingLibraryBundleRepository = cachingLibraryBundleRepository,
-            cachingAccountLinksRepository = cachingAccountLinksRepository,
-            identityCache = identityCache,
-            trackingIgnoredUsersSnapshot = trackingIgnoredUsersSnapshot,
+        cachingMediaServerRepository.invalidatingStats(
+            cache = statsCache,
+            onServerDeleted = {
+                wrappedSnapshotRepository.deleteAll()
+                personalHighlightsSnapshotRepository.deleteAll()
+            },
+            onServerDeletedPostCommit = {
+                exposedLibraryRepository.invalidateDeepSyncCache()
+                cachingLibraryExclusionRepository.invalidateCache()
+                cachingLibraryBundleRepository.invalidateCache()
+                cachingAccountLinksRepository.invalidateCache()
+                trackingIgnoredUsersSnapshot.invalidate()
+            },
+            onMutated = { identityCache.invalidate() },
         )
     val userRepository =
         rawUserRepository.invalidatingStats(
@@ -348,6 +357,7 @@ internal fun createPersistenceRuntime(
         identityCache = identityCache,
         trackingIgnoredUsersSnapshot = trackingIgnoredUsersSnapshot,
         exposedLibraryRepository = exposedLibraryRepository,
+        cachingMediaServerRepository = cachingMediaServerRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
         cachingLibraryBundleRepository = cachingLibraryBundleRepository,
         cachingAccountLinksRepository = cachingAccountLinksRepository,
@@ -356,34 +366,3 @@ internal fun createPersistenceRuntime(
         onRollupsRebuilt = { statsCache.invalidateAll() },
     )
 }
-
-private fun createCachingMediaServerRepository(
-    databaseHandle: DatabaseHandle,
-    statsCache: StatsResultCache,
-    isLeader: () -> Boolean,
-    wrappedSnapshotRepository: ExposedWrappedSnapshotRepository,
-    personalHighlightsSnapshotRepository: ExposedPersonalHighlightsSnapshotRepository,
-    exposedLibraryRepository: ExposedLibraryRepository,
-    cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
-    cachingLibraryBundleRepository: CachingLibraryBundleRepository,
-    cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
-    identityCache: MediaUserIdentityCache,
-    trackingIgnoredUsersSnapshot: TrackingIgnoredUsersSnapshot,
-): CachingMediaServerRepository =
-    CachingMediaServerRepository(
-        delegate =
-            ExposedMediaServerRepository(databaseHandle).invalidatingStats(
-                cache = statsCache,
-                onServerDeleted = {
-                    wrappedSnapshotRepository.deleteAll()
-                    personalHighlightsSnapshotRepository.deleteAll()
-                    exposedLibraryRepository.invalidateDeepSyncCache()
-                    cachingLibraryExclusionRepository.invalidateCache()
-                    cachingLibraryBundleRepository.invalidateCache()
-                    cachingAccountLinksRepository.invalidateCache()
-                    trackingIgnoredUsersSnapshot.invalidate()
-                },
-                onMutated = { identityCache.invalidate() },
-            ),
-        isCacheActive = isLeader,
-    )

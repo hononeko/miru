@@ -6,14 +6,8 @@ import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import arrow.core.Either
 
-/**
- * Narrow CQRS catalog port for library section metadata, growth snapshots, cached media item writes/pruning,
- * and metadata-enrichment backfill tracking.
- */
-@Suppress("TooManyFunctions")
-interface LibraryCatalogRepository {
-    suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit>
-
+/** Read-only CQRS port for library section metadata, growth snapshots, cached item keys, and enrichment tracking. */
+interface LibraryCatalogReadRepository {
     suspend fun findAllSections(): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
 
     suspend fun findSection(
@@ -30,8 +24,6 @@ interface LibraryCatalogRepository {
         serverId: String,
     ): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
 
-    suspend fun insertSnapshot(snapshot: LibrarySnapshotRecord): Either<MiruError.PersistenceError, Unit>
-
     suspend fun findSnapshots(
         serverId: String,
         sectionKey: String,
@@ -39,31 +31,6 @@ interface LibraryCatalogRepository {
         fromMs: Long? = null,
         toMs: Long? = null,
     ): Either<MiruError.PersistenceError, List<LibrarySnapshotRecord>>
-
-    /**
-     * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
-     * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
-     */
-    suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int>
-
-    suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int>
-
-    suspend fun deleteItemsNotIn(
-        serverId: String,
-        sectionKey: String,
-        activeRatingKeys: Set<String>,
-    ): Either<MiruError.PersistenceError, Int>
-
-    /**
-     * Deletes cached media items for ([serverId], [sectionKey]) whose `updated_at_ms` is strictly
-     * less than [updatedBeforeMs] (generation-based pruning after a full deep scan), marking
-     * pruned keys offline in the Canonical Media Graph without materializing an O(N) heap key set.
-     */
-    suspend fun deleteItemsUpdatedBefore(
-        serverId: String,
-        sectionKey: String,
-        updatedBeforeMs: Long,
-    ): Either<MiruError.PersistenceError, Int>
 
     /** Cached rating keys already recorded for ([serverId], [sectionKey]), used to detect newly added items. */
     suspend fun findCachedRatingKeys(
@@ -114,3 +81,43 @@ interface LibraryCatalogRepository {
     /** Counts cached media items in `media_items_cache` for [serverId]. */
     suspend fun countCachedItemsByServer(serverId: String): Either<MiruError.PersistenceError, Long>
 }
+
+/** Write-only CQRS port for library section metadata, growth snapshots, and cached media item mutations/pruning. */
+interface LibraryCatalogWriteRepository {
+    suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit>
+
+    suspend fun insertSnapshot(snapshot: LibrarySnapshotRecord): Either<MiruError.PersistenceError, Unit>
+
+    /**
+     * Compacts snapshots older than the UTC day containing [olderThanMs] down to the latest snapshot per
+     * `(server_id, section_key, utc_day)`, returning the number of deleted rows.
+     */
+    suspend fun compactSnapshots(olderThanMs: Long): Either<MiruError.PersistenceError, Int>
+
+    suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int>
+
+    suspend fun deleteItemsNotIn(
+        serverId: String,
+        sectionKey: String,
+        activeRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Int>
+
+    /**
+     * Deletes cached media items for ([serverId], [sectionKey]) whose `updated_at_ms` is strictly
+     * less than [updatedBeforeMs] (generation-based pruning after a full deep scan), marking
+     * pruned keys offline in the Canonical Media Graph without materializing an O(N) heap key set.
+     */
+    suspend fun deleteItemsUpdatedBefore(
+        serverId: String,
+        sectionKey: String,
+        updatedBeforeMs: Long,
+    ): Either<MiruError.PersistenceError, Int>
+}
+
+/**
+ * Narrow CQRS catalog port for library section metadata, growth snapshots, cached media item writes/pruning,
+ * and metadata-enrichment backfill tracking.
+ */
+interface LibraryCatalogRepository :
+    LibraryCatalogReadRepository,
+    LibraryCatalogWriteRepository

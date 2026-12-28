@@ -3,13 +3,13 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
 import app.hononeko.miru.persistence.model.LibraryBundleRecord
-import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /**
  * Snapshot-cached [LibraryBundleRepository] backed by [ReferenceTableSnapshot].
  *
- * Invalidates cleanly after commit on create/update/delete or external server cascade via [invalidateCache].
+ * Invalidates cleanly after commit on create/update/delete, on persistence errors or thrown
+ * exceptions, or on external server cascade via [invalidateCache].
  */
 class CachingLibraryBundleRepository(
     private val delegate: LibraryBundleRepository,
@@ -35,10 +35,8 @@ class CachingLibraryBundleRepository(
         members: List<LibraryBundleMemberRefRecord>,
         nowMs: Long,
     ): Either<MiruError, LibraryBundleRecord> =
-        delegate.create(id, name, sectionType, members, nowMs).also { result ->
-            if (result.isRight()) {
-                runAfterTransactionCommit(snapshot::invalidate)
-            }
+        snapshot.invalidatingAfter(shouldInvalidate = ::shouldInvalidateBundleMutation) {
+            delegate.create(id, name, sectionType, members, nowMs)
         }
 
     override suspend fun update(
@@ -48,16 +46,13 @@ class CachingLibraryBundleRepository(
         members: List<LibraryBundleMemberRefRecord>,
         nowMs: Long,
     ): Either<MiruError, LibraryBundleRecord> =
-        delegate.update(id, name, sectionType, members, nowMs).also { result ->
-            if (result.isRight()) {
-                runAfterTransactionCommit(snapshot::invalidate)
-            }
+        snapshot.invalidatingAfter(shouldInvalidate = ::shouldInvalidateBundleMutation) {
+            delegate.update(id, name, sectionType, members, nowMs)
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
-        delegate.delete(id).also { result ->
-            if (result.isRight()) {
-                runAfterTransactionCommit(snapshot::invalidate)
-            }
-        }
+        snapshot.invalidatingAfter { delegate.delete(id) }
+
+    private fun shouldInvalidateBundleMutation(result: Either<MiruError, LibraryBundleRecord>): Boolean =
+        result.isRight() || result.leftOrNull() is MiruError.PersistenceError
 }

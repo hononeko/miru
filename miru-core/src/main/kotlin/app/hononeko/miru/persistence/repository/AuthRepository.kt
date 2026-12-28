@@ -13,13 +13,8 @@ import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import arrow.core.Either
 
-@Suppress("TooManyFunctions")
-interface AuthAccountRepository {
-    suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord>
-
-    /** Race-safe insert-if-absent (`INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`); returns true if inserted. */
-    suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean>
-
+/** Read-only CQRS port for Miru auth accounts, profiles, counts, and media-user account links. */
+interface AuthAccountReadRepository {
     suspend fun findById(id: String): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     suspend fun findAvatarById(id: String): Either<MiruError.PersistenceError, AuthAccountAvatarRecord?>
@@ -35,20 +30,6 @@ interface AuthAccountRepository {
     suspend fun findByProviderAndSubject(
         authProvider: String,
         externalSubject: String,
-    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
-
-    /**
-     * Stores what an SSO sign-in says about the account. [role] is stored only while the account is in AUTO
-     * role mode, checked in the same transaction, so the role an admin set is kept.
-     */
-    suspend fun updateOidcProfile(
-        id: String,
-        username: String,
-        usernameNormalized: String,
-        email: String?,
-        emailVerified: Boolean?,
-        role: String,
-        updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     suspend fun findAll(): Either<MiruError.PersistenceError, List<AuthAccountRecord>>
@@ -68,6 +49,41 @@ interface AuthAccountRepository {
      */
     suspend fun findPrimaryActiveLoginAdmin(
         preferredNormalizedUsername: String? = null,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?>
+
+    suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>>
+
+    /** Returns a map of `media_user_id -> account_id` across all linked media users. */
+    suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>>
+
+    /** Returns the owning Miru `account_id` for [mediaUserId], or `null` if unlinked. */
+    suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?>
+
+    /** Returns `media_user_id -> account_id` for every linked ID in [mediaUserIds]. */
+    suspend fun findAccountIdsByMediaUserIds(
+        mediaUserIds: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, String>>
+}
+
+/** Write-only CQRS port for Miru auth account lifecycle, profile updates, and media-user link mutations. */
+interface AuthAccountWriteRepository {
+    suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord>
+
+    /** Race-safe insert-if-absent (`INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`); returns true if inserted. */
+    suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean>
+
+    /**
+     * Stores what an SSO sign-in says about the account. [role] is stored only while the account is in AUTO
+     * role mode, checked in the same transaction, so the role an admin set is kept.
+     */
+    suspend fun updateOidcProfile(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        role: String,
+        updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     /**
@@ -132,19 +148,6 @@ interface AuthAccountRepository {
 
     suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean>
 
-    suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>>
-
-    /** Returns a map of `media_user_id -> account_id` across all linked media users. */
-    suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>>
-
-    /** Returns the owning Miru `account_id` for [mediaUserId], or `null` if unlinked. */
-    suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?>
-
-    /** Returns `media_user_id -> account_id` for every linked ID in [mediaUserIds]. */
-    suspend fun findAccountIdsByMediaUserIds(
-        mediaUserIds: Collection<String>,
-    ): Either<MiruError.PersistenceError, Map<String, String>>
-
     /**
      * Replaces the account's linked media users. When [linkMode] is given, the account's
      * media user link mode is set to it in the same transaction.
@@ -190,6 +193,10 @@ interface AuthAccountRepository {
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean>
 }
+
+interface AuthAccountRepository :
+    AuthAccountReadRepository,
+    AuthAccountWriteRepository
 
 interface AuthSessionRepository {
     suspend fun insert(session: AuthSessionRecord): Either<MiruError.PersistenceError, AuthSessionRecord>

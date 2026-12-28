@@ -13,7 +13,25 @@ data class ServerDataCounts(
     val libraries: Long = 0L,
 )
 
-interface MediaServerRepository {
+/** Read-only CQRS port for `media_servers` lookups and per-server data counts. */
+interface MediaServerReadRepository {
+    suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts>
+
+    suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>>
+
+    suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaServerRecord>>
+}
+
+/** Write-only CQRS port for `media_servers` mutations and deletions. */
+interface MediaServerWriteRepository {
     suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord>
 
     suspend fun updateCredentials(
@@ -54,19 +72,9 @@ interface MediaServerRepository {
         updatedAtMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, MediaServerRecord?>
 
-    suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts>
-
-    suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>>
-
-    suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?>
-
-    suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?>
-
-    suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?>
-
-    suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?>
-
-    suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaServerRecord>>
-
     suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean>
 }
+
+interface MediaServerRepository :
+    MediaServerReadRepository,
+    MediaServerWriteRepository

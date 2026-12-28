@@ -54,11 +54,13 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ReferenceSnapshotMetadata
 import app.hononeko.miru.registerLifecycleHandlers
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
@@ -594,6 +596,7 @@ class RuntimeBundlesTest :
                         identityCache = base.identityCache,
                         trackingIgnoredUsersSnapshot = base.trackingIgnoredUsersSnapshot,
                         exposedLibraryRepository = mockk(relaxed = true),
+                        cachingMediaServerRepository = mockk(relaxed = true),
                         cachingLibraryExclusionRepository = mockk(relaxed = true),
                         cachingLibraryBundleRepository = mockk(relaxed = true),
                         cachingAccountLinksRepository = mockk(relaxed = true),
@@ -1225,6 +1228,63 @@ class RuntimeBundlesTest :
                     cleanupOnStartupFailure(bundles = enabledRuntime.bundles)
                 }
             } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("createPersistenceRuntime wraps mediaServerRepository as StatsInvalidating(Caching) with post-commit delete invalidation") {
+            val dir = Files.createTempDirectory("miru-persistence-decorator-order-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("order.db").toString())).shouldBeRight()
+            try {
+                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
+                val runtime =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val serverMeta = runtime.mediaServerRepository as ReferenceSnapshotMetadata
+                serverMeta.isCachingEnabled().shouldBeTrue()
+                val server =
+                    MediaServerRecord(
+                        id = "srv-del-1",
+                        name = "Delete Test",
+                        serverType = "plex",
+                        machineId = "mach-del-1",
+                        baseUrl = "http://127.0.0.1:32400",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                runtime.mediaServerRepository.upsert(server).shouldBeRight()
+                runtime.mediaServerRepository.findAll().shouldBeRight() shouldHaveSize 1
+                val genBeforeRollback = serverMeta.snapshotGeneration()
+                val ignoredGenBefore = runtime.trackingIgnoredUsersSnapshot.generation()
+
+                // Rolling back a delete inside withTransaction must keep all in-memory snapshot generations untouched
+                runtime.transactionRunner
+                    .withTransaction<Unit>("rollback_server_delete") {
+                        runtime.mediaServerRepository.delete(server.id).map {}.bind()
+                        serverMeta.snapshotGeneration() shouldBe genBeforeRollback
+                        runtime.trackingIgnoredUsersSnapshot.generation() shouldBe ignoredGenBefore
+                        raise(MiruError.Conflict("rollback server delete"))
+                    }.shouldBeLeft()
+                serverMeta.snapshotGeneration() shouldBe genBeforeRollback
+                runtime.trackingIgnoredUsersSnapshot.generation() shouldBe ignoredGenBefore
+                runtime.mediaServerRepository.findById(server.id).shouldBeRight().shouldNotBeNull()
+
+                // Committing a delete invalidates both server snapshot and cascaded in-memory caches post-commit
+                runtime.transactionRunner
+                    .withTransaction("commit_server_delete") {
+                        runtime.mediaServerRepository.delete(server.id).bind() shouldBe true
+                        serverMeta.snapshotGeneration() shouldBe genBeforeRollback
+                        runtime.trackingIgnoredUsersSnapshot.generation() shouldBe ignoredGenBefore
+                    }.shouldBeRight()
+                serverMeta.snapshotGeneration() shouldBe genBeforeRollback + 1
+                runtime.trackingIgnoredUsersSnapshot.generation() shouldBe ignoredGenBefore + 1
+                runtime.mediaServerRepository.findById(server.id).shouldBeRight() shouldBe null
+            } finally {
+                handle.close()
                 dir.toFile().deleteRecursively()
             }
         }

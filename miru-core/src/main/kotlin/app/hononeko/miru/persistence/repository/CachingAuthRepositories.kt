@@ -2,21 +2,25 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.port.runAfterTransactionCommit
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.AvatarMutation
+import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
+import app.hononeko.miru.persistence.port.isInActiveWriteTransaction
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * In-memory caching wrapper for `user_preferences` keyed by account ID, avoiding repeated DB reads
  * on warm stats cache hits when `?tz=` is omitted. Bypassed when [isCacheActive] returns `false`
- * (e.g., HA multi-replica deployments where non-leader pods may update preferences).
+ * (e.g., HA multi-replica deployments where non-leader pods may update preferences) or when
+ * executing inside an active write transaction.
  */
 class CachingUserPreferencesRepository(
     private val delegate: UserPreferencesRepository,
     private val isCacheActive: () -> Boolean = { true },
     maxEntries: Int = DEFAULT_PREFS_CACHE_MAX_ENTRIES,
-) : UserPreferencesRepository by delegate {
+) : UserPreferencesRepository {
     private val cache =
         BoundedTtlCache<String, UserPreferencesRecord?>(
             maxEntries = maxEntries,
@@ -32,7 +36,7 @@ class CachingUserPreferencesRepository(
     }
 
     override suspend fun findByAccountId(accountId: String): Either<MiruError.PersistenceError, UserPreferencesRecord?> {
-        if (!isCacheActive()) return delegate.findByAccountId(accountId)
+        if (!isCacheActive() || isInActiveWriteTransaction()) return delegate.findByAccountId(accountId)
         val gen = cache.currentGeneration()
         cache.getEntry(accountId)?.let { return Either.Right(it.value) }
         val fetched = delegate.findByAccountId(accountId)
@@ -64,67 +68,63 @@ class CachingUserPreferencesRepository(
 
 /**
  * In-memory snapshot cache for the small `auth_account_media_users` join table so history queries,
- * viewer scoping, and stats cache keys avoid repeated link scans. Bypassed when [isCacheActive] is `false`.
+ * viewer scoping, and stats cache keys avoid repeated link scans.
+ *
+ * Uses [ReferenceTableSnapshot] for single-flight coalescing when [isCacheActive] is `true` and
+ * outside active write transactions. When [isCacheActive] is `false` (HA multi-replica mode) or
+ * inside an active write transaction, point lookups delegate directly to [delegate] so HA replicas
+ * never degrade point queries into full link-table scans and rolled-back transactions can never
+ * poison the cache.
+ *
+ * Implements [AuthAccountWriteRepository] explicitly (delegating only [AuthAccountReadRepository])
+ * so any new write method added to [AuthAccountWriteRepository] fails to compile until reviewed.
  */
 class CachingAuthAccountLinksRepository(
     private val delegate: AuthAccountRepository,
     private val isCacheActive: () -> Boolean = { true },
-) : AuthAccountRepository by delegate {
+) : AuthAccountRepository,
+    AuthAccountReadRepository by delegate {
     private data class LinksSnapshot(
         val accountByMediaUserId: Map<String, String>,
         val mediaUsersByAccountId: Map<String, Set<String>>,
     )
 
-    private val lock = Any()
-    private val generation = AtomicLong(0L)
-
-    @Volatile
-    private var snapshot: LinksSnapshot? = null
+    private val snapshot =
+        ReferenceTableSnapshot(isCacheActive) {
+            delegate.findAllMediaUserLinks().map { links ->
+                val byAccount = HashMap<String, LinkedHashSet<String>>()
+                for ((mediaUserId, accountId) in links) {
+                    byAccount.getOrPut(accountId) { LinkedHashSet() }.add(mediaUserId)
+                }
+                listOf(
+                    LinksSnapshot(
+                        accountByMediaUserId = links,
+                        mediaUsersByAccountId = byAccount,
+                    ),
+                )
+            }
+        }
 
     fun invalidateCache() {
-        synchronized(lock) {
-            generation.incrementAndGet()
-            snapshot = null
-        }
+        snapshot.invalidate()
     }
 
-    private suspend fun loadSnapshot(): Either<MiruError.PersistenceError, LinksSnapshot>? {
-        if (!isCacheActive()) return null
-        snapshot?.let { return Either.Right(it) }
-        val gen = generation.get()
-        val fetched = delegate.findAllMediaUserLinks()
-        return fetched.map { links ->
-            val byAccount = HashMap<String, LinkedHashSet<String>>()
-            for ((mediaUserId, accountId) in links) {
-                byAccount.getOrPut(accountId) { LinkedHashSet() }.add(mediaUserId)
-            }
-            val built =
-                LinksSnapshot(
-                    accountByMediaUserId = links,
-                    mediaUsersByAccountId = byAccount,
-                )
-            if (isCacheActive()) {
-                synchronized(lock) {
-                    if (isCacheActive() && generation.get() == gen) {
-                        snapshot = built
-                    }
-                }
-            }
-            built
-        }
+    private suspend fun loadSnapshotOrNull(): Either<MiruError.PersistenceError, LinksSnapshot>? {
+        if (!isCacheActive() || isInActiveWriteTransaction()) return null
+        return snapshot.rows().map { it.single() }
     }
 
     override suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>> =
-        loadSnapshot()?.map { it.accountByMediaUserId } ?: delegate.findAllMediaUserLinks()
+        loadSnapshotOrNull()?.map { it.accountByMediaUserId } ?: delegate.findAllMediaUserLinks()
 
     override suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?> =
-        loadSnapshot()?.map { it.accountByMediaUserId[mediaUserId] } ?: delegate.findAccountIdByMediaUserId(mediaUserId)
+        loadSnapshotOrNull()?.map { it.accountByMediaUserId[mediaUserId] } ?: delegate.findAccountIdByMediaUserId(mediaUserId)
 
     override suspend fun findAccountIdsByMediaUserIds(
         mediaUserIds: Collection<String>,
     ): Either<MiruError.PersistenceError, Map<String, String>> {
         if (mediaUserIds.isEmpty()) return Either.Right(emptyMap())
-        val cached = loadSnapshot() ?: return delegate.findAccountIdsByMediaUserIds(mediaUserIds)
+        val cached = loadSnapshotOrNull() ?: return delegate.findAccountIdsByMediaUserIds(mediaUserIds)
         return cached.map { snap ->
             val out = HashMap<String, String>()
             for (id in mediaUserIds) {
@@ -135,7 +135,7 @@ class CachingAuthAccountLinksRepository(
     }
 
     override suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>> =
-        loadSnapshot()?.map { it.mediaUsersByAccountId[accountId].orEmpty() } ?: delegate.findLinkedMediaUserIds(accountId)
+        loadSnapshotOrNull()?.map { it.mediaUsersByAccountId[accountId].orEmpty() } ?: delegate.findLinkedMediaUserIds(accountId)
 
     override suspend fun replaceLinkedMediaUserIds(
         accountId: String,
@@ -143,13 +143,8 @@ class CachingAuthAccountLinksRepository(
         createdAtMs: Long,
         linkMode: String?,
     ): Either<MiruError.PersistenceError, Unit> =
-        try {
-            val result = delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
-            runAfterTransactionCommit(::invalidateCache)
-            result
-        } catch (t: Throwable) {
-            invalidateCache()
-            throw t
+        snapshot.invalidatingAfter {
+            delegate.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
         }
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(
@@ -157,28 +152,111 @@ class CachingAuthAccountLinksRepository(
         mediaUserIds: Set<String>,
         createdAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
-        try {
-            val result = delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
-            val changed = result.fold(ifLeft = { true }, ifRight = { it })
-            if (changed) {
-                runAfterTransactionCommit(::invalidateCache)
-            }
-            result
-        } catch (t: Throwable) {
-            invalidateCache()
-            throw t
+        snapshot.invalidatingAfter(shouldInvalidate = { it.fold(ifLeft = { true }, ifRight = { changed -> changed }) }) {
+            delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
-        try {
-            val result = delegate.delete(id)
-            val deleted = result.fold(ifLeft = { true }, ifRight = { it })
-            if (deleted) {
-                runAfterTransactionCommit(::invalidateCache)
-            }
-            result
-        } catch (t: Throwable) {
-            invalidateCache()
-            throw t
+        snapshot.invalidatingAfter(shouldInvalidate = { it.fold(ifLeft = { true }, ifRight = { deleted -> deleted }) }) {
+            delegate.delete(id)
         }
+
+    // Account mutations that do not touch `auth_account_media_users` pass straight through.
+    override suspend fun insert(account: AuthAccountRecord): Either<MiruError.PersistenceError, AuthAccountRecord> =
+        delegate.insert(account)
+
+    override suspend fun insertIfAbsent(account: AuthAccountRecord): Either<MiruError.PersistenceError, Boolean> =
+        delegate.insertIfAbsent(account)
+
+    override suspend fun updateOidcProfile(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updateOidcProfile(id, username, usernameNormalized, email, emailVerified, role, updatedAtMs)
+
+    override suspend fun activateUnclaimedAccount(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        role: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.activateUnclaimedAccount(id, username, usernameNormalized, email, passwordHash, role, updatedAtMs)
+
+    override suspend fun promoteNoAuthToLocal(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.promoteNoAuthToLocal(id, username, usernameNormalized, email, passwordHash, updatedAtMs)
+
+    override suspend fun promoteNoAuthToOidc(
+        id: String,
+        username: String,
+        usernameNormalized: String,
+        email: String?,
+        emailVerified: Boolean?,
+        externalSubject: String,
+        mediaUserLinkMode: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.promoteNoAuthToOidc(
+            id,
+            username,
+            usernameNormalized,
+            email,
+            emailVerified,
+            externalSubject,
+            mediaUserLinkMode,
+            updatedAtMs,
+        )
+
+    override suspend fun updatePasswordHash(
+        id: String,
+        passwordHash: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updatePasswordHash(id, passwordHash, updatedAtMs)
+
+    override suspend fun updateAccount(
+        id: String,
+        role: String,
+        disabled: Boolean,
+        passwordHash: String?,
+        roleMode: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updateAccount(id, role, disabled, passwordHash, roleMode, updatedAtMs)
+
+    override suspend fun updateMediaUserLinkMode(
+        id: String,
+        linkMode: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updateMediaUserLinkMode(id, linkMode, updatedAtMs)
+
+    override suspend fun updateProfile(
+        id: String,
+        displayName: DisplayNameMutation,
+        avatar: AvatarMutation,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
+        delegate.updateProfile(id, displayName, avatar, updatedAtMs)
+
+    override suspend fun setDisplayNameIfUnset(
+        id: String,
+        displayName: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        delegate.setDisplayNameIfUnset(id, displayName, updatedAtMs)
 }

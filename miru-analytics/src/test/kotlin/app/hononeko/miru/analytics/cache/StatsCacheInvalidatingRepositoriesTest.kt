@@ -4,20 +4,34 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.LibraryBundleMemberRecord
+import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
+import app.hononeko.miru.persistence.model.LibraryBundleRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
+import app.hononeko.miru.persistence.port.PostCommitCoroutineContext
+import app.hononeko.miru.persistence.port.PostCommitHookRegistry
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.LibraryBundleRepository
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 private fun sampleAccount(id: String = "acc-1"): AuthAccountRecord =
     AuthAccountRecord(
@@ -199,5 +213,118 @@ class StatsCacheInvalidatingRepositoriesTest :
             globalInvalidations shouldBe 2
             repo.compactSnapshots(5_000L).shouldBeRight() shouldBe 3
             globalInvalidations shouldBe 3
+        }
+
+        test(
+            "StatsInvalidatingMediaServerRepository forwards ReferenceSnapshotMetadata and defers " +
+                "in-memory delete invalidations until post-commit while running DB deletes inline",
+        ) {
+            val rawDelegate = mockk<MediaServerRepository>()
+            val server =
+                MediaServerRecord(
+                    id = "srv-1",
+                    name = "Plex",
+                    serverType = "plex",
+                    machineId = "mach-1",
+                    baseUrl = "http://plex:32400",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            coEvery { rawDelegate.findAll() } returns Either.Right(listOf(server))
+            coEvery { rawDelegate.delete("srv-1") } returns Either.Right(true)
+            coEvery { rawDelegate.delete("srv-throw") } throws IllegalStateException("delete crash")
+
+            // Non-caching delegate: isCachingEnabled must be false and snapshotGeneration 0
+            val plainWrapped = StatsInvalidatingMediaServerRepository(delegate = rawDelegate, invalidate = {})
+            plainWrapped.isCachingEnabled() shouldBe false
+            plainWrapped.snapshotGeneration() shouldBe 0L
+
+            // Caching delegate: forwards snapshotGeneration and isCachingEnabled
+            val cacheActive = AtomicBoolean(true)
+            val cachingDelegate = CachingMediaServerRepository(rawDelegate, isCacheActive = cacheActive::get)
+            val events = mutableListOf<String>()
+            val repo =
+                StatsInvalidatingMediaServerRepository(
+                    delegate = cachingDelegate,
+                    invalidate = { events += "invalidate" },
+                    onServerDeleted = { events += "db-delete-inline" },
+                    onServerDeletedPostCommit = { events += "cache-delete-post-commit" },
+                )
+            repo.isCachingEnabled() shouldBe true
+            repo.snapshotGeneration() shouldBe cachingDelegate.snapshotGeneration()
+            cacheActive.set(false)
+            repo.isCachingEnabled() shouldBe false
+            cacheActive.set(true)
+
+            // Inside active write transaction: DB delete runs inline; in-memory invalidations are deferred until commit
+            val hooks = mutableListOf<() -> Unit>()
+            val txRegistry =
+                object : PostCommitHookRegistry {
+                    override val isReadOnly: Boolean = false
+
+                    override fun addPostCommitHook(action: () -> Unit) {
+                        hooks += action
+                    }
+                }
+            val genBefore = repo.snapshotGeneration()
+            withContext(PostCommitCoroutineContext(txRegistry)) {
+                repo.delete("srv-1").shouldBeRight() shouldBe true
+                events shouldContainExactly listOf("db-delete-inline")
+                repo.snapshotGeneration() shouldBe genBefore
+            }
+            // Commit runs hooks in order: CachingMediaServerRepository snapshot first, then StatsInvalidating caches
+            hooks.forEach { it() }
+            repo.snapshotGeneration() shouldBe genBefore + 1
+            events shouldContainExactly listOf("db-delete-inline", "invalidate", "cache-delete-post-commit")
+
+            // Thrown exception immediately fires both invalidate and onServerDeletedPostCommit
+            events.clear()
+            shouldThrow<IllegalStateException> { repo.delete("srv-throw") }
+            events shouldContainExactly listOf("invalidate", "cache-delete-post-commit")
+        }
+
+        test("StatsInvalidatingUserRepository passes updateLastSeen through without invalidating") {
+            val delegate = mockk<UserRepository>()
+            var invalidations = 0
+            val repo = StatsInvalidatingUserRepository(delegate = delegate, invalidate = { invalidations++ })
+            coEvery { delegate.updateLastSeen("u-1", 5_000L, 5_000L) } returns Either.Right(true)
+            coEvery { delegate.findAll() } returns Either.Right(emptyList())
+
+            repo.updateLastSeen("u-1", 5_000L, 5_000L).shouldBeRight() shouldBe true
+            repo.findAll().shouldBeRight() shouldBe emptyList()
+            invalidations shouldBe 0
+        }
+
+        test("StatsInvalidatingLibraryExclusionRepository and StatsInvalidatingLibraryBundleRepository invalidate writes only") {
+            val exclusionDelegate = mockk<LibraryExclusionRepository>()
+            var exclusionInvalidations = 0
+            val exclusionRepo = StatsInvalidatingLibraryExclusionRepository(exclusionDelegate) { exclusionInvalidations++ }
+            coEvery { exclusionDelegate.findByServer("srv-1") } returns Either.Right(setOf("1"))
+            coEvery { exclusionDelegate.replaceForServer("srv-1", setOf("1", "2"), 10L) } returns Either.Right(setOf("1", "2"))
+
+            exclusionRepo.findByServer("srv-1").shouldBeRight() shouldBe setOf("1")
+            exclusionInvalidations shouldBe 0
+            exclusionRepo.replaceForServer("srv-1", setOf("1", "2"), 10L).shouldBeRight() shouldBe setOf("1", "2")
+            exclusionInvalidations shouldBe 1
+
+            val bundleDelegate = mockk<LibraryBundleRepository>()
+            var bundleInvalidations = 0
+            val bundleRepo = StatsInvalidatingLibraryBundleRepository(bundleDelegate) { bundleInvalidations++ }
+            val member = LibraryBundleMemberRefRecord("srv-1", "1")
+            val memberRecord = LibraryBundleMemberRecord("b-1", "srv-1", "1", 10L)
+            val bundle = LibraryBundleRecord("b-1", "Movies", "movie", listOf(memberRecord), 10L, 10L)
+            coEvery { bundleDelegate.findAll() } returns Either.Right(listOf(bundle))
+            coEvery { bundleDelegate.create("b-1", "Movies", "movie", listOf(member), 10L) } returns Either.Right(bundle)
+            coEvery { bundleDelegate.update("b-1", "Movies 2", "movie", listOf(member), 20L) } returns Either.Right(bundle)
+            coEvery { bundleDelegate.delete("b-1") } returnsMany listOf(Either.Right(false), Either.Right(true))
+
+            bundleRepo.findAll().shouldBeRight() shouldBe listOf(bundle)
+            bundleInvalidations shouldBe 0
+            bundleRepo.create("b-1", "Movies", "movie", listOf(member), 10L).shouldBeRight()
+            bundleRepo.update("b-1", "Movies 2", "movie", listOf(member), 20L).shouldBeRight()
+            bundleRepo.delete("b-1").shouldBeRight() shouldBe false
+            bundleInvalidations shouldBe 2
+            bundleRepo.delete("b-1").shouldBeRight() shouldBe true
+            bundleInvalidations shouldBe 3
         }
     })

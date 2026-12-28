@@ -2,7 +2,6 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /**
@@ -33,23 +32,13 @@ class CachingWebhookTargetRepository(
         snapshot.rows().map { targets -> targets.firstOrNull { it.id == id } }
 
     override suspend fun insert(record: WebhookTargetRecord): Either<MiruError.PersistenceError, WebhookTargetRecord> =
-        invalidatingAfter { delegate.insert(record) }
+        snapshot.invalidatingAfter { delegate.insert(record) }
 
     override suspend fun update(record: WebhookTargetRecord): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter { delegate.update(record) }
+        snapshot.invalidatingAfter { delegate.update(record) }
 
-    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter { delegate.deleteById(id) }
-
-    // Defer invalidation until after commit inside a write transaction; invalidate immediately on exception or outside a transaction.
-    private suspend fun <T> invalidatingAfter(write: suspend () -> T): T =
-        try {
-            val result = write()
-            runAfterTransactionCommit(snapshot::invalidate)
-            result
-        } catch (t: Throwable) {
-            snapshot.invalidate()
-            throw t
-        }
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
+        snapshot.invalidatingAfter { delegate.deleteById(id) }
 
     override fun toString(): String = "CachingWebhookTargetRepository($snapshot)"
 }

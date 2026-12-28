@@ -303,7 +303,7 @@ class ExposedPlaybackWriteRepository(
         if (trimmedServerId.isEmpty()) {
             return Either.Right(false)
         }
-        return database.exposedQuery("playback_history_has_any_for_server") {
+        return readDatabase.exposedReadQuery("playback_history_has_any_for_server") {
             PlaybackHistoryTable
                 .select(PlaybackHistoryTable.id)
                 .where { PlaybackHistoryTable.serverId eq trimmedServerId }

@@ -1,6 +1,8 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.port.isInActiveWriteTransaction
+import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -10,12 +12,25 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
+ * Read-only metadata exposed by repositories backed by a [ReferenceTableSnapshot], enabling
+ * downstream caches to track snapshot generations across decorator layers without coupling to
+ * concrete caching repository implementations.
+ */
+interface ReferenceSnapshotMetadata {
+    fun snapshotGeneration(): Long
+
+    fun isCachingEnabled(): Boolean
+}
+
+/**
  * The full contents of a small reference table, loaded on first use and kept until [invalidate].
  *
  * Callers invalidate after every write to the table. Each load is tagged with the generation it started in and
  * only counts while that is still the current generation, so a load that raced a write can never be served after
  * the write returns. Even when [isCacheActive] returns `false` (e.g. standby followers), concurrent callers
  * coalesce onto a single in-flight load without persisting the result across sequential calls.
+ * Reads inside an active write transaction always bypass both the cached snapshot and single-flight coalescing
+ * so callers observe their own uncommitted writes and rolled-back transactions can never poison the cache.
  * Rows may carry secrets (encrypted tokens), so [toString] never prints them.
  */
 class ReferenceTableSnapshot<T>(
@@ -45,6 +60,9 @@ class ReferenceTableSnapshot<T>(
     fun isCachingEnabled(): Boolean = isCacheActive()
 
     suspend fun rows(): Either<MiruError.PersistenceError, List<T>> {
+        if (isInActiveWriteTransaction()) {
+            return load().map { it.toList() }
+        }
         while (true) {
             val active = isCacheActive()
             if (active) {
@@ -71,6 +89,27 @@ class ReferenceTableSnapshot<T>(
             return leadLoad(candidate)
         }
     }
+
+    /**
+     * Executes [write] and invalidates this snapshot after commit when [shouldInvalidate] returns `true`.
+     *
+     * Inside an active write transaction, invalidation is deferred via [runAfterTransactionCommit] so
+     * clean rollbacks preserve the cached snapshot; on thrown exceptions, invalidation runs immediately.
+     */
+    suspend fun <R> invalidatingAfter(
+        shouldInvalidate: (R) -> Boolean = { true },
+        write: suspend () -> R,
+    ): R =
+        try {
+            val result = write()
+            if (shouldInvalidate(result)) {
+                runAfterTransactionCommit(::invalidate)
+            }
+            result
+        } catch (t: Throwable) {
+            invalidate()
+            throw t
+        }
 
     private suspend fun leadLoad(
         flight: InFlightLoad<T>,

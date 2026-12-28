@@ -3,7 +3,6 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GuardrailRuleRecord
 import app.hononeko.miru.persistence.model.GuardrailRuleType
-import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import arrow.core.Either
 
 /**
@@ -33,14 +32,7 @@ class CachingGuardrailRuleRepository(
         snapshot.rows().map { rules -> rules.firstOrNull { it.ruleType == ruleType } }
 
     override suspend fun upsert(record: GuardrailRuleRecord): Either<MiruError.PersistenceError, GuardrailRuleRecord> =
-        try {
-            val result = delegate.upsert(record)
-            runAfterTransactionCommit(snapshot::invalidate)
-            result
-        } catch (t: Throwable) {
-            snapshot.invalidate()
-            throw t
-        }
+        snapshot.invalidatingAfter { delegate.upsert(record) }
 
     override fun toString(): String = "CachingGuardrailRuleRepository($snapshot)"
 }

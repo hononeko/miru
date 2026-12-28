@@ -5,15 +5,8 @@ import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import arrow.core.Either
 
-/**
- * Narrow CQRS access-control port for per-user library share records and section-key resolution.
- */
-interface LibraryAccessRepository {
-    suspend fun replaceUserLibraryAccess(
-        serverId: String,
-        records: List<UserLibraryAccessRecord>,
-    ): Either<MiruError.PersistenceError, Unit>
-
+/** Read-only CQRS access-control port for per-user library share records and section-key resolution. */
+interface LibraryAccessReadRepository {
     suspend fun findUserLibraryAccessByServer(
         serverId: String,
     ): Either<MiruError.PersistenceError, List<UserLibraryAccessRecord>>
@@ -35,3 +28,18 @@ interface LibraryAccessRepository {
         ratingKey: String,
     ): Either<MiruError.PersistenceError, String?>
 }
+
+/** Write-only CQRS access-control port for replacing per-user library share records. */
+interface LibraryAccessWriteRepository {
+    suspend fun replaceUserLibraryAccess(
+        serverId: String,
+        records: List<UserLibraryAccessRecord>,
+    ): Either<MiruError.PersistenceError, Unit>
+}
+
+/**
+ * Narrow CQRS access-control port for per-user library share records and section-key resolution.
+ */
+interface LibraryAccessRepository :
+    LibraryAccessReadRepository,
+    LibraryAccessWriteRepository

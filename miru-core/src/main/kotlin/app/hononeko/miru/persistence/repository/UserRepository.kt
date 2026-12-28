@@ -4,13 +4,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
 import arrow.core.Either
 
-interface UserRepository {
-    /**
-     * Writes everything a media server knows about the user. Never overwrites admin-managed
-     * [UserRecord.alias] or [UserRecord.trackingIgnored] on existing rows.
-     */
-    suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord>
-
+/** Read-only CQRS port for media-server users. */
+interface UserReadRepository {
     suspend fun findById(id: String): Either<MiruError.PersistenceError, UserRecord?>
 
     suspend fun findByIds(ids: Collection<String>): Either<MiruError.PersistenceError, List<UserRecord>>
@@ -27,6 +22,15 @@ interface UserRepository {
     /** Returns all media-server users whose [UserRecord.trackingIgnored] flag is enabled. */
     suspend fun findAllTrackingIgnored(): Either<MiruError.PersistenceError, List<UserRecord>> =
         findAll().map { users -> users.filter(UserRecord::trackingIgnored) }
+}
+
+/** Write-only CQRS port for media-server user mutations. */
+interface UserWriteRepository {
+    /**
+     * Writes everything a media server knows about the user. Never overwrites admin-managed
+     * [UserRecord.alias] or [UserRecord.trackingIgnored] on existing rows.
+     */
+    suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord>
 
     suspend fun updateLastSeen(
         id: String,
@@ -61,3 +65,7 @@ interface UserRepository {
             ),
         )
 }
+
+interface UserRepository :
+    UserReadRepository,
+    UserWriteRepository

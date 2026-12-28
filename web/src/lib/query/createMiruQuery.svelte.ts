@@ -188,13 +188,14 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 					) {
 						return null;
 					}
+					const latestOpts = untrack(() => getOptions());
 					data = value;
 					dataKey = key;
 					hasLoaded = true;
 					isPlaceholderData = false;
 					error = null;
 					errorObject = null;
-					opts.onSuccess?.(value);
+					latestOpts.onSuccess?.(value);
 					return value;
 				},
 				(err) => {
@@ -207,13 +208,17 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 					) {
 						return null;
 					}
-					if (opts.clearOnError) {
+					const latestOpts = untrack(() => getOptions());
+					if (latestOpts.clearOnError) {
 						data = null;
 						dataKey = null;
 						isPlaceholderData = false;
 					}
 					errorObject = err;
-					error = err instanceof MiruApiError ? err.detail : (opts.fallbackError ?? 'Request failed');
+					error =
+						err instanceof MiruApiError
+							? err.detail
+							: (latestOpts.fallbackError ?? 'Request failed');
 					return null;
 				}
 			)
@@ -237,13 +242,16 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 				const o = getOptions();
 				return !authStore.isUnlinkedUser && o.enabled !== false && o.key !== null;
 			}),
-		onCacheUpdate: (value) => {
+		onCacheUpdate: (value, updatedKey) => {
+			releaseActiveRun();
+			fetching = false;
+			refreshing = false;
+			loading = false;
 			const next = value as T | null;
 			data = next;
 			if (next !== null) {
-				dataKey = activeKey;
+				dataKey = updatedKey ?? activeKey ?? untrack(() => getOptions().key);
 				hasLoaded = true;
-				loading = false;
 				isPlaceholderData = false;
 				error = null;
 				errorObject = null;
@@ -369,11 +377,14 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 				typeof updater === 'function'
 					? (updater as (prev: T | null) => T | null)(data)
 					: updater;
+			releaseActiveRun();
+			fetching = false;
+			refreshing = false;
+			loading = false;
 			data = next;
 			if (next !== null) {
 				dataKey = opts.key;
 				hasLoaded = true;
-				loading = false;
 				isPlaceholderData = false;
 				error = null;
 				errorObject = null;

@@ -2,6 +2,7 @@ import { flushSync } from 'svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { MiruApiError } from '$api/client';
 import { authStore } from '$stores/auth.svelte';
+import { invalidateMiruQueries } from './createMiruQuery.svelte';
 import { createMiruPaginatedQuery } from './createMiruPaginatedQuery.svelte';
 
 interface OffsetPage {
@@ -196,6 +197,133 @@ describe('createMiruPaginatedQuery', () => {
 
 			query.resetPagination();
 			expect(query.hasMore).toBe(true);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('aborts pending loadMore on invalidateMiruQueries and rejects stale page appends even if refetch errors', async () => {
+		setAdminPrincipal();
+		const page2Deferred = deferred<OffsetPage>();
+		const refetchDeferred = deferred<OffsetPage>();
+		let page1Calls = 0;
+		let loadMoreSignal!: AbortSignal;
+
+		const fetchPage = vi.fn((offset: number | null, signal: AbortSignal) => {
+			if (offset === null) {
+				page1Calls += 1;
+				if (page1Calls === 1) {
+					return Promise.resolve({
+						items: [{ id: 1, name: 'Initial 1' }],
+						total: 3
+					});
+				}
+				return refetchDeferred.promise;
+			}
+			loadMoreSignal = signal;
+			return page2Deferred.promise;
+		});
+
+		let query!: ReturnType<typeof createMiruPaginatedQuery<OffsetPage, OffsetPage['items'][number], number>>;
+		const cleanup = $effect.root(() => {
+			query = createMiruPaginatedQuery(() => ({
+				key: 'test:invalidate:all',
+				cache: true,
+				fetchPage,
+				getItems: (page) => page.items,
+				getItemKey: (item) => item.id,
+				getNextCursor: (page, count) => (count < page.total ? count : null)
+			}));
+		});
+
+		try {
+			flushSync();
+			await vi.waitFor(() => expect(query.items.map((i) => i.id)).toEqual([1]));
+			expect(query.hasMore).toBe(true);
+
+			// Start loadMore; leave page 2 in flight
+			const pendingLoadMore = query.loadMore();
+			expect(query.loadingMore).toBe(true);
+			expect(loadMoreSignal.aborted).toBe(false);
+
+			// Invalidate while loadMore is pending -> must abort loadMore synchronously
+			const invalidation = invalidateMiruQueries('test:invalidate:');
+			expect(loadMoreSignal.aborted).toBe(true);
+			expect(query.loadingMore).toBe(false);
+
+			// Simulate page-1 refetch failing (so baseQuery.data stays on the initial page reference)
+			refetchDeferred.reject(new MiruApiError(503, { detail: 'Transient error' }));
+			await invalidation;
+
+			// Late stale page 2 resolves despite abort -> must be rejected and never appended
+			page2Deferred.resolve({
+				items: [{ id: 2, name: 'Stale Page 2' }],
+				total: 3
+			});
+			const result = await pendingLoadMore;
+			expect(result).toBeNull();
+			expect(query.items.map((i) => i.id)).toEqual([1]);
+			expect(query.loadMoreError).toBeNull();
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('does not abort loadMore or recompute items/nextCursor when unrelated getOptions state changes', async () => {
+		setAdminPrincipal();
+		const page2Deferred = deferred<OffsetPage>();
+		let unrelatedFlag = $state('a');
+		let loadMoreSignal!: AbortSignal;
+		const getItemsSpy = vi.fn((page: OffsetPage) => page.items);
+		const getNextCursorSpy = vi.fn((page: OffsetPage, count: number) =>
+			count < page.total ? count : null
+		);
+
+		let query!: ReturnType<typeof createMiruPaginatedQuery<OffsetPage, OffsetPage['items'][number], number>>;
+		const cleanup = $effect.root(() => {
+			query = createMiruPaginatedQuery(() => {
+				const _unused = unrelatedFlag;
+				return {
+					key: 'test:stable-options',
+					cache: false,
+					fallbackError: `err-${_unused}`,
+					fetchPage: (offset, signal) => {
+						if (offset === null) {
+							return Promise.resolve({ items: [{ id: 1, name: 'One' }], total: 2 });
+						}
+						loadMoreSignal = signal;
+						return page2Deferred.promise;
+					},
+					getItems: getItemsSpy,
+					getItemKey: (item) => item.id,
+					getNextCursor: getNextCursorSpy
+				};
+			});
+		});
+
+		try {
+			flushSync();
+			await vi.waitFor(() => expect(query.items.map((i) => i.id)).toEqual([1]));
+			expect(query.nextCursor).toBe(1);
+
+			const pendingLoadMore = query.loadMore();
+			expect(loadMoreSignal.aborted).toBe(false);
+
+			const itemsCallsBefore = getItemsSpy.mock.calls.length;
+			const cursorCallsBefore = getNextCursorSpy.mock.calls.length;
+
+			// Mutate unrelated reactive state read inside getOptions()
+			unrelatedFlag = 'b';
+			flushSync();
+			expect(query.items.map((i) => i.id)).toEqual([1]);
+			expect(query.nextCursor).toBe(1);
+			expect(getItemsSpy.mock.calls.length).toBe(itemsCallsBefore);
+			expect(getNextCursorSpy.mock.calls.length).toBe(cursorCallsBefore);
+			expect(loadMoreSignal.aborted).toBe(false);
+
+			page2Deferred.resolve({ items: [{ id: 2, name: 'Two' }], total: 2 });
+			await pendingLoadMore;
+			expect(query.items.map((i) => i.id)).toEqual([1, 2]);
 		} finally {
 			cleanup();
 		}

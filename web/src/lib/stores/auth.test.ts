@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse } from '$api/types';
+import { readRouteCache, writeRouteCache } from '$lib/routeCache';
+import { settingsDirty } from '$lib/settingsDirty.svelte';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
-import { AuthStore } from './auth.svelte';
+import { testPassword } from '$testing/testCredentials';
+import { AuthStore, authStore } from './auth.svelte';
+import { capabilitiesStore } from './capabilities.svelte';
 import { mediaDetailsModal } from './mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from './preferences.svelte';
+import { serversStore } from './servers.svelte';
+import { streamsStore } from './streams.svelte';
+import { terminationsStore } from './terminations.svelte';
+import { toastsStore } from './toasts.svelte';
 
 function jsonResponse(status: number): Response {
 	return new Response(null, { status });
@@ -293,5 +301,115 @@ describe('AuthStore provider initialization and logout', () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('clears all 10 session stores on direct account switch via login() and setupAdmin()', async () => {
+		const principalA: PrincipalResponse = {
+			accountId: 'acc-a',
+			username: 'alice',
+			email: 'alice@miru.local',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-a'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const principalB: PrincipalResponse = {
+			accountId: 'acc-b',
+			username: 'bob',
+			email: 'bob@miru.local',
+			role: 'USER',
+			linkedMediaUserIds: ['u-b'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const principalC: PrincipalResponse = {
+			accountId: 'acc-c',
+			username: 'carol',
+			email: 'carol@miru.local',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+
+		function seedAllTenStores(principal: PrincipalResponse) {
+			authStore.principal = principal;
+			writeRouteCache('users:all', ['cached-user']);
+			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo', theme: 'light' };
+			preferencesStore.loadedAccountId = principal.accountId;
+			localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
+			localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-12:festive');
+			streamsStore.status = 'connected';
+			streamsStore.serverName = 'Home Plex';
+			toastsStore.push({
+				tone: 'info',
+				title: 'Session toast',
+				detail: 'Should not leak across accounts'
+			});
+			capabilitiesStore.features = {
+				seerrIntegration: true,
+				tautulliCompatApi: true,
+				music: true,
+				liveTv: true
+			};
+			capabilitiesStore.loaded = true;
+			serversStore.applyServers([
+				{
+					id: 'srv-1',
+					name: 'Home Plex',
+					serverType: 'plex',
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED'
+				}
+			]);
+			mediaDetailsModal.isOpen = true;
+			mediaDetailsModal.ratingKey = 'rk-secret';
+			mediaDetailsModal.serverId = 'srv-1';
+			terminationsStore.start('srv-1:sess-1:rk-secret', 'Alice — Akira', '4K transcode');
+			settingsDirty.set(['Preferences']);
+		}
+
+		function expectAllTenStoresCleared() {
+			expect(readRouteCache('users:all')).toBeNull();
+			expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+			expect(preferencesStore.loadedAccountId).toBeNull();
+			expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+			expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+			expect(streamsStore.status).toBe('offline');
+			expect(streamsStore.serverName).toBeNull();
+			expect(toastsStore.items).toEqual([]);
+			expect(capabilitiesStore.loaded).toBe(false);
+			expect(capabilitiesStore.seerrIntegrationEnabled).toBe(false);
+			expect(serversStore.servers).toEqual([]);
+			expect(serversStore.loaded).toBe(false);
+			expect(mediaDetailsModal.isOpen).toBe(false);
+			expect(mediaDetailsModal.ratingKey).toBeNull();
+			expect(mediaDetailsModal.serverId).toBeNull();
+			expect(terminationsStore.items).toEqual([]);
+			expect(terminationsStore.completedNotices).toEqual([]);
+			expect(settingsDirty.sections).toEqual([]);
+		}
+
+		const postSpy = vi.spyOn(api, 'POST');
+		const pwd = testPassword({ seed: 'auth-switch' });
+
+		// 1. Direct account switch via login() (acc-a -> acc-b) clears all 10 stores
+		seedAllTenStores(principalA);
+		postSpy.mockResolvedValueOnce({ data: principalB, response: jsonResponse(200) } as never);
+		await authStore.login('bob', pwd);
+		expect(authStore.principal?.accountId).toBe('acc-b');
+		expectAllTenStoresCleared();
+
+		// 2. Direct account switch via setupAdmin() (acc-b -> acc-c) clears all 10 stores
+		seedAllTenStores(principalB);
+		postSpy.mockResolvedValueOnce({ data: principalC, response: jsonResponse(201) } as never);
+		await authStore.setupAdmin('carol', pwd, 'carol@miru.local');
+		expect(authStore.principal?.accountId).toBe('acc-c');
+		expectAllTenStoresCleared();
 	});
 });

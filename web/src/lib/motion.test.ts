@@ -15,6 +15,8 @@ import {
 	modeCrossfadeIn,
 	modeCrossfadeOut,
 	motionDuration,
+	popoverIn,
+	popoverOut,
 	prefersReducedMotion,
 	quickScrollToElement,
 	requestCardOut,
@@ -491,5 +493,35 @@ describe('motion helpers', () => {
 		runThemeTransition(apply, { origin: trigger });
 		expect(apply).toHaveBeenCalledTimes(1);
 		expect(startViewTransition).not.toHaveBeenCalled();
+	});
+
+	it('popoverIn and popoverOut shift along data-side, disable exit pointer events, and degrade to opacity-only under reduced motion', () => {
+		const el = document.createElement('div');
+		el.setAttribute('data-side', 'bottom');
+		const bottomIn = popoverIn(el);
+		const bottomOut = popoverOut(el);
+		expect(bottomIn.duration).toBe(180);
+		expect(bottomOut.duration).toBe(120);
+		expect(bottomIn.css?.(0, 1)).toContain('translate3d(0.00px, -8.00px, 0)');
+		expect(bottomIn.css?.(0, 1)).toContain('scale(0.9500)');
+		expect(bottomOut.css?.(0, 1)).toContain('pointer-events: none;');
+		expect(bottomOut.css?.(0, 1)).toContain('translate3d(0.00px, -5.00px, 0)');
+
+		el.setAttribute('data-side', 'top');
+		expect(popoverIn(el).css?.(0, 1)).toContain('translate3d(0.00px, 8.00px, 0)');
+
+		el.setAttribute('data-side', 'left');
+		expect(popoverIn(el).css?.(0, 1)).toContain('translate3d(8.00px, 0.00px, 0)');
+
+		el.setAttribute('data-side', 'right');
+		expect(popoverIn(el).css?.(0, 1)).toContain('translate3d(-8.00px, 0.00px, 0)');
+
+		applyMotionPreference('reduced');
+		const reducedIn = popoverIn(el);
+		const reducedOut = popoverOut(el);
+		expect(reducedIn.duration).toBe(100);
+		expect(reducedOut.duration).toBe(80);
+		expect(reducedIn.css?.(0.5, 0.5)).toBe('opacity: 0.5;');
+		expect(reducedOut.css?.(0.5, 0.5)).toBe('opacity: 0.5; pointer-events: none;');
 	});
 });

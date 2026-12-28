@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { settingsDirty } from '$lib/settingsDirty.svelte';
@@ -91,5 +93,13 @@ describe('resetSessionStores', () => {
 		expect(authStore.authMode).toBe('local');
 		expect(authStore.oidcEnabled).toBe(false);
 		expect(authStore.setupRequired).toBe(false);
+	});
+
+	it('keeps routeCache and sessionReset free of static auth.svelte imports to prevent bundler TDZ cycles', () => {
+		const routeCacheSrc = readFileSync(path.resolve(__dirname, '../routeCache.ts'), 'utf8');
+		const sessionResetSrc = readFileSync(path.resolve(__dirname, './sessionReset.ts'), 'utf8');
+
+		expect(routeCacheSrc).not.toMatch(/from\s+['"][^'"]*stores\//);
+		expect(sessionResetSrc).not.toMatch(/from\s+['"][^'"]*auth\.svelte['"]/);
 	});
 });

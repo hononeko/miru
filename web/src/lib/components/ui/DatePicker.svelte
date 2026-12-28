@@ -12,6 +12,7 @@
 		formatCalendarDate,
 		parseCalendarDateInput
 	} from '$lib/format/datetime';
+	import { popoverIn, popoverOut } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	type Props = {
@@ -547,6 +548,7 @@
 
 	<Popover.Portal>
 		<Popover.Content
+			forceMount
 			side="bottom"
 			align="end"
 			sideOffset={6}
@@ -555,122 +557,130 @@
 			aria-label={`${ariaLabel} calendar`}
 			class="miru-popover z-[60] w-[18.5rem] rounded-[20px] border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
-			<!-- Header: Prev · Month/Year Selects · Next -->
-			<div class="flex items-center justify-between gap-1.5 pb-2.5">
-				<button
-					type="button"
-					aria-label="Previous month"
-					disabled={!canGoPrevMonth}
-					onclick={() => stepMonth(-1)}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
-				>
-					<ChevronLeft aria-hidden="true" class="h-4 w-4" />
-				</button>
-
-				<div class="flex min-w-0 flex-1 items-center gap-1">
-					<Select
-						ariaLabel="Month"
-						size="sm"
-						surface="canvas"
-						options={MONTHS}
-						value={String(viewMonth)}
-						onchange={(next) => (viewMonth = Number(next))}
-						class="min-w-0 flex-1"
-						contentClass="min-w-[8.5rem]"
-					/>
-					<Select
-						ariaLabel="Year"
-						size="sm"
-						surface="canvas"
-						mono
-						options={yearOptions}
-						value={String(viewYear)}
-						onchange={(next) => (viewYear = Number(next))}
-						fullWidth={false}
-						class="w-[4.75rem] shrink-0"
-						contentClass="min-w-[5.5rem]"
-					/>
-				</div>
-
-				<button
-					type="button"
-					aria-label="Next month"
-					disabled={!canGoNextMonth}
-					onclick={() => stepMonth(1)}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
-				>
-					<ChevronRight aria-hidden="true" class="h-4 w-4" />
-				</button>
-			</div>
-
-			<!-- Calendar Grid: weekday header row + 7-day week rows -->
-			<div bind:this={gridEl} role="grid" aria-label="Calendar dates" class="flex flex-col gap-0.5">
-				<div role="row" class="grid grid-cols-7 gap-0.5 pb-1 text-center">
-					{#each WEEKDAYS as wd, idx (wd)}
-						<span
-							role="columnheader"
-							aria-label={WEEKDAY_LONG[idx]}
-							class="py-1 font-heading text-xs font-medium text-fg-muted"
-						>
-							{wd}
-						</span>
-					{/each}
-				</div>
-
-				{#each calendarWeeks as week, weekIdx (week[0]?.iso ?? weekIdx)}
-					<div role="row" class="grid grid-cols-7 gap-0.5">
-						{#each week as cell (cell.iso)}
-							<div role="gridcell" aria-selected={cell.isSelected}>
+			{#snippet child({ wrapperProps, props, open: isOpen })}
+				{#if isOpen}
+					<div {...wrapperProps}>
+						<div {...props} data-miru-transition="js" in:popoverIn out:popoverOut>
+							<!-- Header: Prev · Month/Year Selects · Next -->
+							<div class="flex items-center justify-between gap-1.5 pb-2.5">
 								<button
 									type="button"
-									disabled={cell.disabled}
-									tabindex={cell.iso === activeFocusIso ? 0 : -1}
-									aria-label={formatAccessibleDay(cell.iso)}
-									aria-pressed={cell.isSelected}
-									aria-current={cell.isToday ? 'date' : undefined}
-									data-date={cell.iso}
-									onclick={() => selectDay(cell)}
-									onfocus={() => (focusedIso = cell.iso)}
-									onkeydown={(e) => handleDayKeydown(e, cell)}
-									class={cn(
-										'inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg font-mono text-xs tabular-nums transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-30',
-										cell.isSelected
-											? 'bg-primary font-semibold text-primary-fg hover:bg-primary/90'
-											: cell.isToday
-												? 'border border-accent/60 bg-accent-soft/45 font-semibold text-accent-hi hover:bg-accent-soft/75'
-												: cell.inMonth
-													? 'text-fg-primary hover:bg-elevated'
-													: 'text-fg-muted/65 hover:bg-elevated/60 hover:text-fg-secondary'
-									)}
+									aria-label="Previous month"
+									disabled={!canGoPrevMonth}
+									onclick={() => stepMonth(-1)}
+									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
 								>
-									{cell.day}
+									<ChevronLeft aria-hidden="true" class="h-4 w-4" />
+								</button>
+
+								<div class="flex min-w-0 flex-1 items-center gap-1">
+									<Select
+										ariaLabel="Month"
+										size="sm"
+										surface="canvas"
+										options={MONTHS}
+										value={String(viewMonth)}
+										onchange={(next) => (viewMonth = Number(next))}
+										class="min-w-0 flex-1"
+										contentClass="min-w-[8.5rem]"
+									/>
+									<Select
+										ariaLabel="Year"
+										size="sm"
+										surface="canvas"
+										mono
+										options={yearOptions}
+										value={String(viewYear)}
+										onchange={(next) => (viewYear = Number(next))}
+										fullWidth={false}
+										class="w-[4.75rem] shrink-0"
+										contentClass="min-w-[5.5rem]"
+									/>
+								</div>
+
+								<button
+									type="button"
+									aria-label="Next month"
+									disabled={!canGoNextMonth}
+									onclick={() => stepMonth(1)}
+									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
+								>
+									<ChevronRight aria-hidden="true" class="h-4 w-4" />
 								</button>
 							</div>
-						{/each}
-					</div>
-				{/each}
-			</div>
 
-			<!-- Footer: Today + Clear -->
-			<div class="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2.5">
-				<button
-					type="button"
-					disabled={!canPickToday}
-					onclick={selectToday}
-					class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
-				>
-					Today
-				</button>
-				{#if value}
-					<button
-						type="button"
-						onclick={clearDate}
-						class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-medium text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						Clear
-					</button>
+							<!-- Calendar Grid: weekday header row + 7-day week rows -->
+							<div bind:this={gridEl} role="grid" aria-label="Calendar dates" class="flex flex-col gap-0.5">
+								<div role="row" class="grid grid-cols-7 gap-0.5 pb-1 text-center">
+									{#each WEEKDAYS as wd, idx (wd)}
+										<span
+											role="columnheader"
+											aria-label={WEEKDAY_LONG[idx]}
+											class="py-1 font-heading text-xs font-medium text-fg-muted"
+										>
+											{wd}
+										</span>
+									{/each}
+								</div>
+
+								{#each calendarWeeks as week, weekIdx (week[0]?.iso ?? weekIdx)}
+									<div role="row" class="grid grid-cols-7 gap-0.5">
+										{#each week as cell (cell.iso)}
+											<div role="gridcell" aria-selected={cell.isSelected}>
+												<button
+													type="button"
+													disabled={cell.disabled}
+													tabindex={cell.iso === activeFocusIso ? 0 : -1}
+													aria-label={formatAccessibleDay(cell.iso)}
+													aria-pressed={cell.isSelected}
+													aria-current={cell.isToday ? 'date' : undefined}
+													data-date={cell.iso}
+													onclick={() => selectDay(cell)}
+													onfocus={() => (focusedIso = cell.iso)}
+													onkeydown={(e) => handleDayKeydown(e, cell)}
+													class={cn(
+														'inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg font-mono text-xs tabular-nums transition-[background-color,color,border-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-30',
+														cell.isSelected
+															? 'bg-primary font-semibold text-primary-fg hover:bg-primary/90'
+															: cell.isToday
+																? 'border border-accent/60 bg-accent-soft/45 font-semibold text-accent-hi hover:bg-accent-soft/75'
+																: cell.inMonth
+																	? 'text-fg-primary hover:bg-elevated'
+																	: 'text-fg-muted/65 hover:bg-elevated/60 hover:text-fg-secondary'
+													)}
+												>
+													{cell.day}
+												</button>
+											</div>
+										{/each}
+									</div>
+								{/each}
+							</div>
+
+							<!-- Footer: Today + Clear -->
+							<div class="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2.5">
+								<button
+									type="button"
+									disabled={!canPickToday}
+									onclick={selectToday}
+									class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-40"
+								>
+									Today
+								</button>
+								{#if value}
+									<button
+										type="button"
+										onclick={clearDate}
+										class="inline-flex h-7 cursor-pointer items-center rounded-md px-2 font-heading text-xs font-medium text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+									>
+										Clear
+									</button>
+								{/if}
+							</div>
+						</div>
+					</div>
 				{/if}
-			</div>
+			{/snippet}
 		</Popover.Content>
 	</Popover.Portal>
 </Popover.Root>

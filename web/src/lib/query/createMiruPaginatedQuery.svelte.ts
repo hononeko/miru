@@ -68,12 +68,19 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 	let loadMoreError = $state<string | null>(null);
 
 	let loadMoreController: AbortController | null = null;
+	let loadMoreSeq = 0;
+	let loadMoreExpectedKey: string | null = null;
+	let loadMoreExpectedBasePage: TPage | null = null;
 
 	function abortLoadMore() {
+		loadMoreSeq += 1;
 		if (loadMoreController) {
 			loadMoreController.abort();
 			loadMoreController = null;
 		}
+		loadMoreExpectedKey = null;
+		loadMoreExpectedBasePage = null;
+		loadingMore = false;
 	}
 
 	function clearExtraPages() {
@@ -103,30 +110,55 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 			fallbackError: opts.fallbackError,
 			clearOnError: opts.clearOnError,
 			onSuccess: opts.onSuccess,
-			fetcher: (signal) => opts.fetchPage(null, signal)
+			fetcher: (signal) => {
+				abortLoadMore();
+				loadMoreError = null;
+				return opts.fetchPage(null, signal);
+			}
 		};
 	});
 
 	$effect(() => {
-		const opts = getOptions();
-		void opts.key;
-		void opts.enabled;
-		untrack(() => {
-			abortLoadMore();
-			loadingMore = false;
-			loadMoreError = null;
-		});
 		return () => {
 			abortLoadMore();
 		};
 	});
 
+	let lastKey: string | null | undefined = undefined;
+	let lastEnabled: boolean | undefined = undefined;
 	$effect(() => {
+		const opts = getOptions();
+		const key = opts.key;
+		const enabled = opts.enabled !== false;
+		untrack(() => {
+			if (lastKey !== undefined && key === lastKey && enabled === lastEnabled) {
+				return;
+			}
+			lastKey = key;
+			lastEnabled = enabled;
+			abortLoadMore();
+			loadMoreError = null;
+		});
+	});
+
+	$effect(() => {
+		const isFetching = baseQuery.fetching;
 		const currentKey = baseQuery.dataKey;
 		const currentPage = baseQuery.data;
 		untrack(() => {
+			if (isFetching) {
+				abortLoadMore();
+				loadMoreError = null;
+			}
 			if (extraKey !== null && (currentKey !== extraKey || currentPage !== extraBasePage)) {
 				clearExtraPages();
+			}
+			if (
+				loadMoreController !== null &&
+				(currentKey !== loadMoreExpectedKey || currentPage !== loadMoreExpectedBasePage)
+			) {
+				abortLoadMore();
+				loadMoreError = null;
 			}
 		});
 	});
@@ -147,7 +179,7 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 	const items = $derived.by<ReadonlyArray<TItem>>(() => {
 		const basePage = baseQuery.data;
 		if (!basePage) return [];
-		const opts = getOptions();
+		const opts = untrack(() => getOptions());
 		const firstPageItems = opts.getItems(basePage);
 		if (activeExtraItems.length === 0) return firstPageItems;
 		const seen = new Set<string | number>(firstPageItems.map((item) => opts.getItemKey(item)));
@@ -165,7 +197,7 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 	const nextCursor = $derived.by<TCursor | null>(() => {
 		if (hasActiveExtras && extraExhausted) return null;
 		if (!latestPage) return null;
-		const opts = getOptions();
+		const opts = untrack(() => getOptions());
 		return opts.getNextCursor(latestPage, items.length);
 	});
 
@@ -191,16 +223,21 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 		}
 
 		abortLoadMore();
+		const seq = ++loadMoreSeq;
 		const controller = new AbortController();
 		loadMoreController = controller;
+		loadMoreExpectedKey = expectedKey;
+		loadMoreExpectedBasePage = basePage;
 		loadingMore = true;
 		loadMoreError = null;
 
 		try {
 			const page = await opts.fetchPage(cursor, controller.signal);
 			if (
+				seq !== loadMoreSeq ||
 				loadMoreController !== controller ||
 				controller.signal.aborted ||
+				baseQuery.fetching ||
 				baseQuery.dataKey !== expectedKey ||
 				baseQuery.data !== basePage
 			) {
@@ -219,7 +256,12 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 			extraExhausted = pageItems.length === 0;
 			return page;
 		} catch (err) {
-			if (loadMoreController !== controller || controller.signal.aborted || isAbortError(err)) {
+			if (
+				seq !== loadMoreSeq ||
+				loadMoreController !== controller ||
+				controller.signal.aborted ||
+				isAbortError(err)
+			) {
 				return null;
 			}
 			loadMoreError =
@@ -228,8 +270,10 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 					: (opts.loadMoreFallbackError ?? 'Failed to load more items.');
 			return null;
 		} finally {
-			if (loadMoreController === controller) {
+			if (seq === loadMoreSeq && loadMoreController === controller) {
 				loadMoreController = null;
+				loadMoreExpectedKey = null;
+				loadMoreExpectedBasePage = null;
 				loadingMore = false;
 			}
 		}

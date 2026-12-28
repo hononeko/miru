@@ -1437,11 +1437,11 @@
 		--popover-exit-y: 0px;
 	}
 
-	.miru-popover[data-state='open'] {
+	.miru-popover:not([data-miru-transition='js'])[data-state='open'] {
 		animation: miru-popover-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 	}
 
-	.miru-popover[data-state='closed'] {
+	.miru-popover:not([data-miru-transition='js'])[data-state='closed'] {
 		animation: miru-popover-exit 120ms cubic-bezier(0.4, 0, 1, 1) both;
 	}
 
@@ -1514,11 +1514,11 @@
 				animation: miru-content-settle-reduced 90ms ease-out both !important;
 			}
 
-			.miru-popover[data-state='open'] {
+			.miru-popover:not([data-miru-transition='js'])[data-state='open'] {
 				animation: miru-fade-in 100ms ease-out both !important;
 			}
 
-			.miru-popover[data-state='closed'] {
+			.miru-popover:not([data-miru-transition='js'])[data-state='closed'] {
 				animation: miru-fade-out 80ms ease-in both !important;
 			}
 

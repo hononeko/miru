@@ -15,6 +15,7 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
+	import { popoverIn, popoverOut } from '$lib/motion';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
@@ -412,6 +413,7 @@
 
 	<BitsSelect.Portal>
 		<BitsSelect.Content
+			forceMount
 			side={resolvedSide}
 			align="start"
 			sideOffset={6}
@@ -425,33 +427,41 @@
 				contentClass
 			)}
 		>
-			<div class="relative">
-				<BitsSelect.Viewport
-					bind:ref={viewportEl}
-					class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
-				>
-					{#each options as option (option.value)}
-						<BitsSelect.Item
-							value={toInternal(option.value)}
-							label={option.label}
-							disabled={option.disabled}
-							class={cn(
-								'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
-								ITEM_SIZE_CLASSES[size],
-								mono && 'font-mono'
-							)}
-						>
-							{#snippet children({ selected })}
-								<span class="truncate">{option.label}</span>
-								{#if selected}
-									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
-								{/if}
-							{/snippet}
-						</BitsSelect.Item>
-					{/each}
-				</BitsSelect.Viewport>
-				<OverlayScrollbar target={viewportEl} alwaysVisible />
-			</div>
+			{#snippet child({ wrapperProps, props, open: isOpen })}
+				{#if isOpen}
+					<div {...wrapperProps}>
+						<div {...props} data-miru-transition="js" in:popoverIn out:popoverOut>
+							<div class="relative">
+								<BitsSelect.Viewport
+									bind:ref={viewportEl}
+									class="miru-overlay-scroll max-h-60 overflow-y-auto overscroll-contain"
+								>
+									{#each options as option (option.value)}
+										<BitsSelect.Item
+											value={toInternal(option.value)}
+											label={option.label}
+											disabled={option.disabled}
+											class={cn(
+												'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
+												ITEM_SIZE_CLASSES[size],
+												mono && 'font-mono'
+											)}
+										>
+											{#snippet children({ selected })}
+												<span class="truncate">{option.label}</span>
+												{#if selected}
+													<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-accent-hi" />
+												{/if}
+											{/snippet}
+										</BitsSelect.Item>
+									{/each}
+								</BitsSelect.Viewport>
+								<OverlayScrollbar target={viewportEl} alwaysVisible />
+							</div>
+						</div>
+					</div>
+				{/if}
+			{/snippet}
 		</BitsSelect.Content>
 	</BitsSelect.Portal>
 </BitsSelect.Root>

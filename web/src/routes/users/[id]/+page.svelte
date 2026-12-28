@@ -140,14 +140,18 @@
 
 	let actionNotice = $state<ActionNotice | null>(null);
 	let manageOpen = $state(false);
+	let manageMounted = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
 	let manageInitialTab = $state<ManageTab>('profile');
 	const manageAccountSheet = createLazyComponent(loadManageAccountSheet);
 	let createOpen = $state(false);
+	let createMounted = $state(false);
 	const createAccountSheet = createLazyComponent(loadCreateAccountSheet);
 	let createUnclaimedOpen = $state(false);
+	let createUnclaimedMounted = $state(false);
 	let linkSheetOpen = $state(false);
+	let linkSheetMounted = $state(false);
 	let redirectedAfterDelete = $state(false);
 	let trackingConfirmOpen = $state(false);
 	let trackingConfirmProfile = $state<LinkedUserProfileDto | null>(null);
@@ -155,13 +159,13 @@
 	let trackingBusyUserId = $state<string | null>(null);
 
 	$effect(() => {
-		if (manageOpen) {
+		if (manageMounted || manageOpen) {
 			void manageAccountSheet.load();
 		}
 	});
 
 	$effect(() => {
-		if (authStore.localEnabled && createOpen) {
+		if (authStore.localEnabled && (createMounted || createOpen)) {
 			void createAccountSheet.load();
 		}
 	});
@@ -191,6 +195,9 @@
 		const nextId = userId;
 		if (nextId !== lastRouteUserId) {
 			lastRouteUserId = nextId;
+			coldRangeOverride = null;
+			localRangeOverride = untrack(() => defaultRange);
+			wrappedYearOverride = null;
 			actionNotice = null;
 			selectedServerId = null;
 			manageOpen = false;
@@ -482,7 +489,23 @@
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
 		manageInitialTab = initialTab;
+		manageMounted = true;
 		manageOpen = true;
+	}
+
+	function openCreateAccount() {
+		createMounted = true;
+		createOpen = true;
+	}
+
+	function openCreateUnclaimedProfile() {
+		createUnclaimedMounted = true;
+		createUnclaimedOpen = true;
+	}
+
+	function openLinkSheet() {
+		linkSheetMounted = true;
+		linkSheetOpen = true;
 	}
 
 	async function handleAccountUpdated(updated: AccountResponse, notice: string) {
@@ -963,7 +986,7 @@
 								type="button"
 								variant="outline"
 								size="sm"
-								onclick={() => (linkSheetOpen = true)}
+								onclick={openLinkSheet}
 								class="min-h-11 sm:min-h-8"
 							>
 								<Link2 class="h-3.5 w-3.5" />
@@ -1493,7 +1516,7 @@
 </div>
 
 {#if accountsEnabled && detail}
-	{#if manageOpen}
+	{#if manageMounted || manageOpen}
 		{#if manageAccountSheet.Component}
 			{@const ManageAccountSheet = manageAccountSheet.Component}
 			<ManageAccountSheet
@@ -1508,7 +1531,7 @@
 				ondeleted={handleAccountDeleted}
 				ontrackingchanged={handleTrackingChanged}
 			/>
-		{:else if manageAccountSheet.error}
+		{:else if manageOpen && manageAccountSheet.error}
 			<LazyLoadFallback
 				variant="floating"
 				label="account manager"
@@ -1522,15 +1545,17 @@
 		{/if}
 	{/if}
 
-	{#if authStore.localEnabled && createOpen}
+	{#if authStore.localEnabled && (createMounted || createOpen)}
 		{#if createAccountSheet.Component}
 			{@const CreateAccountSheet = createAccountSheet.Component}
 			<CreateAccountSheet
 				bind:open={createOpen}
 				initialLinkedMediaUser={detail.user}
+				{accounts}
+				mediaUsers={unmergedMediaUsers}
 				oncreated={handleAccountCreated}
 			/>
-		{:else if createAccountSheet.error}
+		{:else if createOpen && createAccountSheet.error}
 			<LazyLoadFallback
 				variant="floating"
 				label="account creation sheet"
@@ -1544,7 +1569,7 @@
 		{/if}
 	{/if}
 
-	{#if createUnclaimedOpen}
+	{#if createUnclaimedMounted || createUnclaimedOpen}
 		<CreateUnclaimedProfileSheet
 			bind:open={createUnclaimedOpen}
 			{accounts}
@@ -1554,15 +1579,15 @@
 		/>
 	{/if}
 
-	{#if linkSheetOpen}
+	{#if linkSheetMounted || linkSheetOpen}
 		<LinkMediaUserSheet
 			bind:open={linkSheetOpen}
 			mediaUser={detail.user}
 			{accounts}
 			mediaUsers={unmergedMediaUsers}
 			onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
-			oncreateaccount={() => (createOpen = true)}
-			oncreateunclaimed={() => (createUnclaimedOpen = true)}
+			oncreateaccount={openCreateAccount}
+			oncreateunclaimed={openCreateUnclaimedProfile}
 		/>
 	{/if}
 

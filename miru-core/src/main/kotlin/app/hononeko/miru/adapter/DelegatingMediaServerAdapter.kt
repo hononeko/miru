@@ -275,6 +275,12 @@ class DelegatingMediaServerAdapter(
         override val capabilities: CanonicalRequestCapabilities
             get() = currentProvider()?.capabilities ?: CanonicalRequestCapabilities(supportsQueueRead = false, supportsCounts = false)
 
+        override val isEnabled: Boolean
+            get() = currentProvider()?.isEnabled ?: true
+
+        override val isTriageAllowed: Boolean
+            get() = currentProvider()?.isTriageAllowed ?: true
+
         override suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus> =
             currentProvider()?.fetchStatus() ?: notConfiguredError().left()
 
@@ -297,11 +303,13 @@ class DelegatingMediaServerAdapter(
             externalRequestId: String?,
             mediaType: CanonicalRequestMediaType?,
             tmdbId: Long?,
+            forAdmin: Boolean,
         ): String? =
             currentProvider()?.buildDeepLinkUrl(
                 externalRequestId = externalRequestId,
                 mediaType = mediaType,
                 tmdbId = tmdbId,
+                forAdmin = forAdmin,
             )
 
         override suspend fun applyDecision(

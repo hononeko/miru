@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.DeduplicatedMediaRequest
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
@@ -107,6 +108,7 @@ data class MediaRequestSourceInfo(
     val externalUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val lastError: String? = null,
+    val triageDisabledByAdmin: Boolean = false,
 )
 
 data class MediaRequestMirroredSourceInfo(
@@ -194,12 +196,25 @@ class MediaRequestQueryService(
         either {
             principal.requireAdmin().bind()
             val availability = sourceRegistry.availability().bind()
+            val providers = sourceRegistry.listSources().bind()
+            val settingsByKey =
+                mediaRequestRepository
+                    .findAllSourceSettings()
+                    .bind()
+                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val pausedServerSources =
+                providers.count { provider ->
+                    provider.source.serverId != null &&
+                        settingsByKey[provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId]
+                            ?.syncEnabled == false
+                }
+            val effectiveEnabledSources = (availability.enabledSourceCount - pausedServerSources).coerceAtLeast(0)
             val records = mediaRequestRepository.findAll().bind()
             val deduplicated = MediaRequestDeduplicator.deduplicate(records)
             MediaRequestSummaryResult(
                 hasSources = availability.hasAnySource,
                 configuredSourceCount = availability.configuredSourceCount,
-                enabledSourceCount = availability.enabledSourceCount,
+                enabledSourceCount = effectiveEnabledSources,
                 counts = computeQueueCounts(deduplicated),
             )
         }
@@ -228,13 +243,16 @@ class MediaRequestQueryService(
             val providers = sourceRegistry.listSources().bind()
             val availability = sourceRegistry.availability().bind()
             val statuses = mediaRequestRepository.findAllSourceStatuses().bind()
+            val settings = mediaRequestRepository.findAllSourceSettings().bind()
             val allRecords = mediaRequestRepository.findAll().bind()
 
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val statusByKey =
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val sourceInfos = buildSourceInfos(providers, statusByKey)
+            val settingsByKey =
+                settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val sourceInfos = buildSourceInfos(providers, statusByKey, settingsByKey)
 
             val deduplicated = MediaRequestDeduplicator.deduplicate(allRecords)
 
@@ -297,7 +315,7 @@ class MediaRequestQueryService(
             val offset = (params.page - 1) * params.pageSize
             val pagedEntries = sorted.drop(offset).take(params.pageSize)
 
-            val items = hydrateItems(pagedEntries, providerByKey, statusByKey).bind()
+            val items = hydrateItems(pagedEntries, providerByKey, statusByKey, settingsByKey).bind()
 
             MediaRequestListResult(
                 items = items,
@@ -329,10 +347,13 @@ class MediaRequestQueryService(
                     ?: raise(MiruError.NotFound("Media request", normalizedId))
             val providers = sourceRegistry.listSources().bind()
             val statuses = mediaRequestRepository.findAllSourceStatuses().bind()
+            val settings = mediaRequestRepository.findAllSourceSettings().bind()
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val statusByKey =
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val settingsByKey =
+                settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
 
             // Deduplicate over all cached rows so detail view shows any mirrored partner too
             val allRecords = mediaRequestRepository.findAll().bind()
@@ -343,7 +364,7 @@ class MediaRequestQueryService(
                         dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
                     } ?: DeduplicatedMediaRequest(primary = target)
 
-            val item = hydrateItems(listOf(entry), providerByKey, statusByKey).bind().single()
+            val item = hydrateItems(listOf(entry), providerByKey, statusByKey, settingsByKey).bind().single()
             val provider = providerByKey[entry.primary.sourceType.lowercase(Locale.ROOT) to entry.primary.sourceInstanceId]
             val eventsSupported = provider?.capabilities?.supportsEvents == true
             val (events, eventsError) =
@@ -370,17 +391,26 @@ class MediaRequestQueryService(
         either {
             val providers = sourceRegistry.listSources().bind()
             val statuses = mediaRequestRepository.findAllSourceStatuses().bind()
+            val settings = mediaRequestRepository.findAllSourceSettings().bind()
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val statusByKey =
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            hydrateItems(listOf(DeduplicatedMediaRequest(primary = record)), providerByKey, statusByKey).bind().single()
+            val settingsByKey =
+                settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            hydrateItems(
+                entries = listOf(DeduplicatedMediaRequest(primary = record)),
+                providerByKey = providerByKey,
+                statusByKey = statusByKey,
+                settingsByKey = settingsByKey,
+            ).bind().single()
         }
 
     private suspend fun hydrateItems(
         entries: List<DeduplicatedMediaRequest>,
         providerByKey: Map<Pair<String, String>, CanonicalRequestProvider>,
         statusByKey: Map<Pair<String, String>, MediaRequestSourceStatusRecord>,
+        settingsByKey: Map<Pair<String, String>, MediaRequestSourceSettingsRecord> = emptyMap(),
     ): Either<MiruError, List<MediaRequestItem>> =
         either {
             if (entries.isEmpty()) return@either emptyList()
@@ -395,20 +425,10 @@ class MediaRequestQueryService(
                 val key = primary.sourceType.lowercase(Locale.ROOT) to primary.sourceInstanceId
                 val provider = providerByKey[key]
                 val statusRecord = statusByKey[key]
+                val sourceSettings = settingsByKey[key]
                 val meta = merged.mediaEntityId?.let { entityMeta[it] }
-                val effectiveMode =
-                    when {
-                        provider == null -> CanonicalAccessMode.UNAVAILABLE
-                        statusRecord != null -> statusRecord.accessMode
-                        provider.capabilities.supportedDecisions.isEmpty() -> CanonicalAccessMode.READ_ONLY
-                        else -> CanonicalAccessMode.FULL
-                    }
-                val effectiveDecisions =
-                    when {
-                        provider == null -> emptySet()
-                        statusRecord != null -> statusRecord.effectiveDecisions
-                        else -> provider.capabilities.supportedDecisions
-                    }
+                val (effectiveMode, effectiveDecisions) =
+                    resolveItemSourceAccess(provider, statusRecord, sourceSettings)
                 val availableDecisions = computeAllowedDecisionsForRequest(merged, effectiveDecisions)
                 val liveServerId = meta?.liveServerId
                 val liveRatingKey = meta?.liveRatingKey
@@ -422,25 +442,7 @@ class MediaRequestQueryService(
                     merged.title?.trim()?.takeIf(String::isNotEmpty)
                         ?: meta?.title?.trim()?.takeIf(String::isNotEmpty)
                         ?: fallbackTitle(merged)
-                val mirroredSources =
-                    entry.mirroredPartners.map { partner ->
-                        val partnerKey = partner.sourceType.lowercase(Locale.ROOT) to partner.sourceInstanceId
-                        val partnerProvider = providerByKey[partnerKey]
-                        MediaRequestMirroredSourceInfo(
-                            sourceType = partner.sourceType,
-                            sourceInstanceId = partner.sourceInstanceId,
-                            displayName =
-                                partnerProvider?.source?.displayName
-                                    ?: partner.sourceType.replaceFirstChar { it.titlecase(Locale.ROOT) },
-                            externalRequestId = partner.externalRequestId,
-                            externalUrl =
-                                partnerProvider?.buildDeepLinkUrl(
-                                    externalRequestId = partner.externalRequestId,
-                                    mediaType = partner.mediaType,
-                                    tmdbId = partner.tmdbId ?: merged.tmdbId,
-                                ),
-                        )
-                    }
+                val mirroredSources = buildMirroredSourceInfos(entry, providerByKey)
                 val externalUrl =
                     provider?.buildDeepLinkUrl(
                         externalRequestId = primary.externalRequestId,
@@ -495,27 +497,103 @@ class MediaRequestQueryService(
             }
         }
 
+    private fun resolveItemSourceAccess(
+        provider: CanonicalRequestProvider?,
+        statusRecord: MediaRequestSourceStatusRecord?,
+        sourceSettings: MediaRequestSourceSettingsRecord?,
+    ): Pair<CanonicalAccessMode, Set<CanonicalRequestDecisionKind>> {
+        val syncEnabled = (sourceSettings?.syncEnabled ?: true) && (provider?.isEnabled ?: true)
+        val allowTriage = (sourceSettings?.allowTriage ?: true) && (provider?.isTriageAllowed ?: true)
+        val baseMode =
+            when {
+                provider == null -> CanonicalAccessMode.UNAVAILABLE
+                statusRecord != null -> statusRecord.accessMode
+                provider.capabilities.supportedDecisions.isEmpty() -> CanonicalAccessMode.READ_ONLY
+                else -> CanonicalAccessMode.FULL
+            }
+        val effectiveMode =
+            when {
+                !syncEnabled -> CanonicalAccessMode.DISABLED
+                !allowTriage && baseMode == CanonicalAccessMode.FULL -> CanonicalAccessMode.READ_ONLY
+                else -> baseMode
+            }
+        val baseDecisions =
+            when {
+                provider == null -> emptySet()
+                statusRecord != null -> statusRecord.effectiveDecisions
+                else -> provider.capabilities.supportedDecisions
+            }
+        val effectiveDecisions =
+            if (syncEnabled && allowTriage && effectiveMode == CanonicalAccessMode.FULL) {
+                baseDecisions
+            } else {
+                emptySet()
+            }
+        return effectiveMode to effectiveDecisions
+    }
+
+    private fun buildMirroredSourceInfos(
+        entry: DeduplicatedMediaRequest,
+        providerByKey: Map<Pair<String, String>, CanonicalRequestProvider>,
+    ): List<MediaRequestMirroredSourceInfo> =
+        entry.mirroredPartners.map { partner ->
+            val partnerKey = partner.sourceType.lowercase(Locale.ROOT) to partner.sourceInstanceId
+            val partnerProvider = providerByKey[partnerKey]
+            MediaRequestMirroredSourceInfo(
+                sourceType = partner.sourceType,
+                sourceInstanceId = partner.sourceInstanceId,
+                displayName =
+                    partnerProvider?.source?.displayName
+                        ?: partner.sourceType.replaceFirstChar { it.titlecase(Locale.ROOT) },
+                externalRequestId = partner.externalRequestId,
+                externalUrl =
+                    partnerProvider?.buildDeepLinkUrl(
+                        externalRequestId = partner.externalRequestId,
+                        mediaType = partner.mediaType,
+                        tmdbId = partner.tmdbId ?: entry.merged.tmdbId,
+                    ),
+            )
+        }
+
     private fun buildSourceInfos(
         providers: List<CanonicalRequestProvider>,
         statusByKey: Map<Pair<String, String>, MediaRequestSourceStatusRecord>,
+        settingsByKey: Map<Pair<String, String>, MediaRequestSourceSettingsRecord>,
     ): List<MediaRequestSourceInfo> =
         providers.map { provider ->
             val src = provider.source
             val key = src.providerType.lowercase(Locale.ROOT) to src.instanceId
             val status = statusByKey[key]
+            val sourceSettings = settingsByKey[key]
+            val syncEnabled = (sourceSettings?.syncEnabled ?: true) && provider.isEnabled
+            val allowTriage = (sourceSettings?.allowTriage ?: true) && provider.isTriageAllowed
+            val baseAccessMode =
+                status?.accessMode ?: if (provider.capabilities.supportedDecisions.isEmpty()) {
+                    CanonicalAccessMode.READ_ONLY
+                } else {
+                    CanonicalAccessMode.FULL
+                }
+            val effectiveAccessMode =
+                when {
+                    !syncEnabled -> CanonicalAccessMode.DISABLED
+                    !allowTriage && baseAccessMode == CanonicalAccessMode.FULL -> CanonicalAccessMode.READ_ONLY
+                    else -> baseAccessMode
+                }
+            val baseDecisions = status?.effectiveDecisions ?: provider.capabilities.supportedDecisions
+            val effectiveDecisions =
+                if (syncEnabled && allowTriage && effectiveAccessMode == CanonicalAccessMode.FULL) {
+                    baseDecisions
+                } else {
+                    emptySet()
+                }
             MediaRequestSourceInfo(
                 sourceType = src.providerType.lowercase(Locale.ROOT),
                 sourceInstanceId = src.instanceId,
                 displayName = src.displayName,
                 serverId = src.serverId,
-                requestsEnabled = status?.requestsEnabled ?: true,
-                accessMode =
-                    status?.accessMode ?: if (provider.capabilities.supportedDecisions.isEmpty()) {
-                        CanonicalAccessMode.READ_ONLY
-                    } else {
-                        CanonicalAccessMode.FULL
-                    },
-                effectiveDecisions = status?.effectiveDecisions ?: provider.capabilities.supportedDecisions,
+                requestsEnabled = syncEnabled && (status?.requestsEnabled ?: true),
+                accessMode = effectiveAccessMode,
+                effectiveDecisions = effectiveDecisions,
                 supportedDecisions = provider.capabilities.supportedDecisions,
                 supportsDeclineReason = provider.capabilities.supportsDeclineReason,
                 supportsCancelReason = provider.capabilities.supportsCancelReason,
@@ -523,6 +601,7 @@ class MediaRequestQueryService(
                 externalUrl = provider.buildDeepLinkUrl(),
                 lastSyncedAtMs = status?.lastSyncedAtMs,
                 lastError = status?.lastError,
+                triageDisabledByAdmin = !allowTriage,
             )
         }
 

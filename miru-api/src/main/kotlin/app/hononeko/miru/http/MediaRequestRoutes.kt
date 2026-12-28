@@ -6,6 +6,7 @@ import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.service.MediaRequestConfigService
 import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestTriageService
@@ -14,11 +15,13 @@ import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
 import io.ktor.http.Parameters
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 
 private const val REQUESTS_LEADER_ONLY_DETAIL =
@@ -28,6 +31,7 @@ fun Route.mediaRequestRoutes(
     queryService: MediaRequestQueryService,
     triageService: MediaRequestTriageService,
     syncService: MediaRequestSyncService,
+    configService: MediaRequestConfigService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAdmin {
@@ -75,6 +79,19 @@ fun Route.mediaRequestRoutes(
                 call.respondEither(result)
             }
 
+            if (configService != null) {
+                get("/config") {
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            configService.listSourceConfigs(principal).bind().toResponse()
+                        }
+                    call.respondEither(result)
+                }
+            }
+
             get("/{id}") {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val result =
@@ -91,6 +108,31 @@ fun Route.mediaRequestRoutes(
                 leadershipState = leadershipState,
                 detail = REQUESTS_LEADER_ONLY_DETAIL,
             ) {
+                if (configService != null) {
+                    put("/config/{sourceType}/{sourceInstanceId}") {
+                        call.response.header(HttpHeaders.CacheControl, "no-store")
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                principal.requireAdmin().bind()
+                                val sourceType = call.parameters["sourceType"].orEmpty()
+                                val sourceInstanceId = call.parameters["sourceInstanceId"].orEmpty()
+                                val request = call.receive<UpdateMediaRequestSourceConfigRequest>()
+                                configService
+                                    .updateSourceConfig(
+                                        principal = principal,
+                                        sourceType = sourceType,
+                                        sourceInstanceId = sourceInstanceId,
+                                        syncEnabled = request.syncEnabled,
+                                        allowTriage = request.allowTriage,
+                                        showExternalUrlToViewers = request.showExternalUrlToViewers,
+                                    ).bind()
+                                    .toDto()
+                            }
+                        call.respondEither(result)
+                    }
+                }
+
                 post("/sync") {
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     val result =

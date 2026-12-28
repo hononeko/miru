@@ -10,6 +10,7 @@ data class SeerrConfigResponse(
     val baseUrl: String? = null,
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
+    val allowTriage: Boolean = true,
     val enabled: Boolean,
     val hasApiKey: Boolean,
     val encryptionKeyConfigured: Boolean,
@@ -25,10 +26,11 @@ data class UpsertSeerrConfigRequest(
     val enabled: Boolean = true,
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
+    val allowTriage: Boolean = true,
 ) {
     override fun toString(): String =
         "UpsertSeerrConfigRequest(baseUrl=$baseUrl, externalUrl=$externalUrl, " +
-            "showExternalUrlToViewers=$showExternalUrlToViewers, " +
+            "showExternalUrlToViewers=$showExternalUrlToViewers, allowTriage=$allowTriage, " +
             "apiKey=${if (apiKey != null) "***" else "null"}, enabled=$enabled)"
 }
 
@@ -54,6 +56,7 @@ fun SeerrConfigStatus.toDto(): SeerrConfigResponse =
         baseUrl = baseUrl,
         externalUrl = externalUrl,
         showExternalUrlToViewers = showExternalUrlToViewers,
+        allowTriage = allowTriage,
         enabled = enabled,
         hasApiKey = hasApiKey,
         encryptionKeyConfigured = encryptionKeyConfigured,

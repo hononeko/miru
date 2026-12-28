@@ -18,6 +18,7 @@
 	import { cn } from '$lib/utils';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { themeStore } from '$stores/theme.svelte';
 	import { isNavRouteActive } from './navTypes';
 
@@ -73,7 +74,10 @@
 	] as const;
 
 	const adminSectionShortcuts = $derived(
-		getVisibleAdminSections({ seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled })
+		getVisibleAdminSections({
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			hasMediaRequestServer: serversStore.hasMediaRequestServer
+		})
 	);
 
 	const activeAdminSectionId = $derived.by(() => {
@@ -84,6 +88,7 @@
 				: '';
 		return resolveActiveAdminSection(url, {
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			hasMediaRequestServer: serversStore.hasMediaRequestServer,
 			liveHash
 		});
 	});

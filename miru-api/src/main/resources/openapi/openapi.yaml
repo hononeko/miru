@@ -4860,6 +4860,109 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/requests/config:
+    get:
+      tags: [Admin, System]
+      operationId: getMediaRequestsConfig
+      summary: List per-source media request settings and live status for media-server request sources (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Media request source configurations
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestConfigResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}:
+    put:
+      tags: [Admin, System]
+      operationId: updateMediaRequestSourceConfig
+      summary: Update per-source media request sync, inline triage, and viewer link settings (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMediaRequestSourceConfigRequest'
+      responses:
+        '200':
+          description: Updated media request source configuration
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaRequestSourceConfigDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request source not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Follower instance cannot accept write operations
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/requests/summary:
     get:
       tags: [Admin, System]
@@ -18030,6 +18133,7 @@ components:
       required:
         - configured
         - showExternalUrlToViewers
+        - allowTriage
         - enabled
         - hasApiKey
         - encryptionKeyConfigured
@@ -18048,6 +18152,10 @@ components:
           type: boolean
           default: false
           description: Whether non-admin viewers may see "Open in Seerr" deep-links when externalUrl is configured.
+        allowTriage:
+          type: boolean
+          default: true
+          description: Whether admins may perform inline Approve, Decline, Retry, and Cancel actions from Miru for Seerr requests.
         enabled:
           type: boolean
         hasApiKey:
@@ -18088,6 +18196,10 @@ components:
           type: boolean
           default: false
           description: Allow non-admin viewers to see "Open in Seerr" links. Automatically reset to false when externalUrl is blank.
+        allowTriage:
+          type: boolean
+          default: true
+          description: Allow inline Approve, Decline, Retry, and Cancel triage actions for Seerr requests from Miru.
 
     TestSeerrConnectionRequest:
       type: object
@@ -18763,6 +18875,7 @@ components:
         - supportsDeclineReason
         - supportsCancelReason
         - supportsEvents
+        - triageDisabledByAdmin
       properties:
         sourceType:
           type: string
@@ -18804,6 +18917,103 @@ components:
         lastError:
           type: string
           nullable: true
+        triageDisabledByAdmin:
+          type: boolean
+          default: false
+
+    MediaRequestSourceConfigDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - serverId
+        - syncEnabled
+        - allowTriage
+        - showExternalUrlToViewers
+        - hasExternalUrl
+        - requestsEnabled
+        - accessMode
+        - effectiveDecisions
+        - supportedDecisions
+        - cachedRequestCount
+        - usesManagedRealtimeKey
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        serverId:
+          type: string
+        syncEnabled:
+          type: boolean
+        allowTriage:
+          type: boolean
+        showExternalUrlToViewers:
+          type: boolean
+        hasExternalUrl:
+          type: boolean
+        externalUrl:
+          type: string
+          nullable: true
+        requestsEnabled:
+          type: boolean
+        accessMode:
+          type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
+        effectiveDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        supportedDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        cachedRequestCount:
+          type: integer
+          format: int64
+        lastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        usesManagedRealtimeKey:
+          type: boolean
+          default: false
+
+    MediaRequestConfigResponse:
+      type: object
+      required:
+        - sources
+      properties:
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaRequestSourceConfigDto'
+
+    UpdateMediaRequestSourceConfigRequest:
+      type: object
+      required:
+        - syncEnabled
+        - allowTriage
+        - showExternalUrlToViewers
+      properties:
+        syncEnabled:
+          type: boolean
+        allowTriage:
+          type: boolean
+        showExternalUrlToViewers:
+          type: boolean
 
     UnconfiguredRequestSourceDto:
       type: object

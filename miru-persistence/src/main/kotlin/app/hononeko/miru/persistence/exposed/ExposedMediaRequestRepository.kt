@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
 import app.hononeko.miru.persistence.model.MediaRequestJsonCodec
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
@@ -19,6 +20,7 @@ import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.persistence.table.MediaRequestSourceSettingsTable
 import app.hononeko.miru.persistence.table.MediaRequestSourceStatusTable
 import app.hononeko.miru.persistence.table.MediaRequestsCacheTable
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
@@ -39,6 +41,7 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.jdbc.upsert
 import java.util.Locale
 
 private const val MEDIA_REQUEST_DELETE_CHUNK_SIZE = 500
@@ -164,6 +167,25 @@ class ExposedMediaRequestRepository(
                 .count()
         }
 
+    override suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        readDatabase.exposedReadQuery("media_requests_count_by_source") {
+            val out = LinkedHashMap<Pair<String, String>, Long>()
+            val sql =
+                """
+                SELECT LOWER(source_type) AS src_type, source_instance_id, COUNT(*) AS cnt
+                FROM media_requests_cache
+                GROUP BY LOWER(source_type), source_instance_id
+                """.trimIndent()
+            exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+                while (rs.next()) {
+                    val srcType = rs.getString("src_type")?.trim()?.lowercase(Locale.ROOT) ?: continue
+                    val instanceId = rs.getString("source_instance_id") ?: continue
+                    out[srcType to instanceId] = rs.getLong("cnt")
+                }
+            }
+            out
+        }
+
     override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>> =
         readDatabase.exposedReadQuery("media_request_source_status_find_all") {
             MediaRequestSourceStatusTable
@@ -246,6 +268,77 @@ class ExposedMediaRequestRepository(
         database.exposedQuery("media_request_source_status_delete_type") {
             val normType = sourceType.trim().lowercase(Locale.ROOT)
             MediaRequestSourceStatusTable.deleteWhere { MediaRequestSourceStatusTable.sourceType eq normType }
+        }
+
+    override suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<MediaRequestSourceSettingsRecord>> =
+        readDatabase.exposedReadQuery("media_request_source_settings_find_all") {
+            MediaRequestSourceSettingsTable
+                .selectAll()
+                .orderBy(
+                    MediaRequestSourceSettingsTable.sourceType to SortOrder.ASC,
+                    MediaRequestSourceSettingsTable.sourceInstanceId to SortOrder.ASC,
+                ).map { it.toMediaRequestSourceSettingsRecord() }
+        }
+
+    override suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord?> =
+        readDatabase.exposedReadQuery("media_request_source_settings_find_one") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceSettingsTable
+                .selectAll()
+                .where {
+                    (MediaRequestSourceSettingsTable.sourceType eq normType) and
+                        (MediaRequestSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
+                }.singleOrNull()
+                ?.toMediaRequestSourceSettingsRecord()
+        }
+
+    override suspend fun upsertSourceSettings(
+        settings: MediaRequestSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord> =
+        database.exposedQuery("media_request_source_settings_upsert") {
+            val normType = settings.sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceSettingsTable.upsert(
+                MediaRequestSourceSettingsTable.sourceType,
+                MediaRequestSourceSettingsTable.sourceInstanceId,
+            ) {
+                it[sourceType] = normType
+                it[sourceInstanceId] = settings.sourceInstanceId
+                it[serverId] = settings.serverId
+                it[syncEnabled] = settings.syncEnabled
+                it[allowTriage] = settings.allowTriage
+                it[showExternalUrlToViewers] = settings.showExternalUrlToViewers
+                it[updatedAtMs] = settings.updatedAtMs
+            }
+            settings.copy(sourceType = normType)
+        }
+
+    override suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("media_request_source_settings_delete") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceSettingsTable.deleteWhere {
+                (MediaRequestSourceSettingsTable.sourceType eq normType) and
+                    (MediaRequestSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
+            } > 0
+        }
+
+    override suspend fun clearViewerExternalUrlByServerId(
+        serverId: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("media_request_source_settings_clear_viewer_url") {
+            MediaRequestSourceSettingsTable.update({
+                (MediaRequestSourceSettingsTable.serverId eq serverId) and
+                    (MediaRequestSourceSettingsTable.showExternalUrlToViewers eq true)
+            }) {
+                it[showExternalUrlToViewers] = false
+                it[MediaRequestSourceSettingsTable.updatedAtMs] = updatedAtMs
+            }
         }
 
     override suspend fun resolveMediaMetadataForEntities(
@@ -448,3 +541,14 @@ internal fun ResultRow.toMediaRequestSourceStatusRecord(): MediaRequestSourceSta
         lastError = this[MediaRequestSourceStatusTable.lastError],
     )
 }
+
+internal fun ResultRow.toMediaRequestSourceSettingsRecord(): MediaRequestSourceSettingsRecord =
+    MediaRequestSourceSettingsRecord(
+        sourceType = this[MediaRequestSourceSettingsTable.sourceType],
+        sourceInstanceId = this[MediaRequestSourceSettingsTable.sourceInstanceId],
+        serverId = this[MediaRequestSourceSettingsTable.serverId],
+        syncEnabled = this[MediaRequestSourceSettingsTable.syncEnabled],
+        allowTriage = this[MediaRequestSourceSettingsTable.allowTriage],
+        showExternalUrlToViewers = this[MediaRequestSourceSettingsTable.showExternalUrlToViewers],
+        updatedAtMs = this[MediaRequestSourceSettingsTable.updatedAtMs],
+    )

@@ -80,8 +80,13 @@ class SeerrCanonicalRequestProvider(
     private val enabled: Boolean,
     private val credentialsResolver: suspend () -> Either<MiruError, SeerrResolvedCredentials>,
     private val client: KtorSeerrClient,
+    private val allowTriage: Boolean = true,
 ) : CanonicalRequestProvider {
     override val capabilities: CanonicalRequestCapabilities = CAPABILITIES
+    override val isEnabled: Boolean
+        get() = enabled
+    override val isTriageAllowed: Boolean
+        get() = allowTriage
 
     override suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus> =
         either {
@@ -97,6 +102,7 @@ class SeerrCanonicalRequestProvider(
             // Seerr's /request/count omits a dedicated failed count and its `available` bucket overlaps
             // `completed` and `approved`; leave `failed` and `done` null so downstream cache queries
             // compute exact deduplicated counts without double-counting.
+            // Report raw upstream capability here; local `allowTriage` is overlaid at read/triage time.
             CanonicalRequestSourceStatus(
                 enabled = true,
                 accessMode = CanonicalAccessMode.FULL,
@@ -163,6 +169,7 @@ class SeerrCanonicalRequestProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? {
         val externalBase = source.validatedExternalBaseUrl ?: return null
         if (mediaType != null && tmdbId != null && tmdbId > 0L) {
@@ -186,6 +193,9 @@ class SeerrCanonicalRequestProvider(
             }
             val validId = CanonicalInputValidation.validateExternalId(decision.externalRequestId, "externalRequestId").bind()
             ensureEnabled().bind()
+            ensure(allowTriage) {
+                MiruError.Conflict("Inline triage actions are disabled for Seerr in Admin -> Integrations")
+            }
             val creds = credentialsResolver().bind()
             if (decision is CanonicalRequestDecision.Cancel) {
                 client

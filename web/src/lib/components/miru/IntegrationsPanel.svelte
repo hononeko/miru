@@ -24,17 +24,27 @@
 	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatCount } from '$lib/format/numbers';
 	import { cn } from '$lib/utils';
+	import MediaRequestsConfigCard from './MediaRequestsConfigCard.svelte';
 
 	interface Props {
 		onOpenTasks?: () => void;
+		onOpenServers?: () => void;
+		seerrIntegrationEnabled?: boolean;
+		showMediaServerRequests?: boolean;
 	}
 
-	let { onOpenTasks }: Props = $props();
+	let {
+		onOpenTasks,
+		onOpenServers,
+		seerrIntegrationEnabled = true,
+		showMediaServerRequests = false
+	}: Props = $props();
 
 	const badgePulses = createBadgePulseTracker();
 	let baseUrl = $state('');
 	let externalUrl = $state('');
 	let showExternalUrlToViewers = $state(false);
+	let allowTriage = $state(true);
 	let apiKey = $state('');
 	let enabled = $state(true);
 	let showApiKey = $state(false);
@@ -55,7 +65,8 @@
 	let apiKeyInputEl = $state<HTMLInputElement | null>(null);
 
 	const seerrQuery = createMiruQuery<SeerrConfigResponse>(() => ({
-		key: queryKeys.adminSeerrIntegration(),
+		key: seerrIntegrationEnabled ? queryKeys.adminSeerrIntegration() : null,
+		enabled: seerrIntegrationEnabled,
 		cache: false,
 		fallbackError: 'Could not load Seerr settings. Check that Miru is reachable and try again.',
 		fetcher: (signal) => api.GET('/api/v1/admin/integrations/seerr', { signal }).then(unwrap)
@@ -84,6 +95,7 @@
 			baseUrl.trim() !== (config.baseUrl ?? '') ||
 			apiKey.trim().length > 0 ||
 			enabled !== config.enabled ||
+			allowTriage !== (config.allowTriage ?? true) ||
 			trimmedExternalUrl !== (config.externalUrl ?? '') ||
 			effectiveShowToViewers !== Boolean(config.externalUrl && config.showExternalUrlToViewers)
 		);
@@ -105,12 +117,13 @@
 	});
 
 	function hydrateFromConfig(next: SeerrConfigResponse, force = false) {
-		const sig = `${next.configured}:${next.baseUrl ?? ''}:${next.externalUrl ?? ''}:${next.showExternalUrlToViewers}:${next.enabled}:${next.updatedAtMs ?? ''}`;
+		const sig = `${next.configured}:${next.baseUrl ?? ''}:${next.externalUrl ?? ''}:${next.showExternalUrlToViewers}:${next.allowTriage ?? true}:${next.enabled}:${next.updatedAtMs ?? ''}`;
 		if (!force && hydratedSignature === sig) return;
 		hydratedSignature = sig;
 		baseUrl = next.baseUrl ?? '';
 		externalUrl = next.externalUrl ?? '';
 		showExternalUrlToViewers = Boolean(next.externalUrl && next.showExternalUrlToViewers);
+		allowTriage = next.allowTriage ?? true;
 		apiKey = '';
 		showApiKey = false;
 		enabled = next.configured ? next.enabled : true;
@@ -123,7 +136,7 @@
 	});
 
 	function clearFieldFeedback(
-		field: 'baseUrl' | 'externalUrl' | 'apiKey' | 'enabled' | 'showExternalUrlToViewers'
+		field: 'baseUrl' | 'externalUrl' | 'apiKey' | 'enabled' | 'allowTriage' | 'showExternalUrlToViewers'
 	) {
 		if (field === 'baseUrl') baseUrlError = null;
 		if (field === 'externalUrl') externalUrlError = null;
@@ -290,12 +303,14 @@
 						apiKey: trimmedKey || null,
 						enabled,
 						externalUrl: trimmedExternalUrl || null,
-						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false
+						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false,
+						allowTriage
 					}
 				})
 				.then(unwrap);
 			seerrQuery.setData(saved);
 			void invalidateMiruQueries(
+				'admin:requests:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -336,6 +351,7 @@
 			}
 			const refreshed = await seerrQuery.refetch();
 			void invalidateMiruQueries(
+				'admin:requests:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -348,6 +364,7 @@
 				baseUrl = '';
 				externalUrl = '';
 				showExternalUrlToViewers = false;
+				allowTriage = true;
 				apiKey = '';
 				showApiKey = false;
 				enabled = true;
@@ -362,6 +379,11 @@
 	}
 </script>
 
+{#if showMediaServerRequests}
+	<MediaRequestsConfigCard {onOpenTasks} {onOpenServers} />
+{/if}
+
+{#if seerrIntegrationEnabled}
 <section
 	aria-labelledby="seerr-integration-heading"
 	data-testid="seerr-integration-panel"
@@ -609,6 +631,38 @@
 				/>
 			</div>
 
+			<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
+				<div class="min-w-0">
+					<label
+						for="seerr-allow-triage-switch"
+						id="seerr-allow-triage-label"
+						class={cn(
+							'block font-heading text-xs font-semibold',
+							enabled ? 'cursor-pointer text-fg-primary' : 'text-fg-secondary'
+						)}
+					>
+						Allow inline triage actions
+					</label>
+					<p id="seerr-allow-triage-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+						Allow admins to approve, decline, retry, or cancel Seerr requests directly from Miru. Turn off to keep Seerr view-only.
+						{#if !enabled}
+							<span>Enable Seerr above to change triage settings.</span>
+						{/if}
+					</p>
+				</div>
+				<Switch
+					id="seerr-allow-triage-switch"
+					checked={allowTriage}
+					disabled={saving || testing || !enabled}
+					onCheckedChange={(v) => {
+						allowTriage = v;
+						clearFieldFeedback('allowTriage');
+					}}
+					aria-labelledby="seerr-allow-triage-label"
+					aria-describedby="seerr-allow-triage-desc"
+				/>
+			</div>
+
 			<div class="grid gap-4 sm:grid-cols-2">
 				<div class="flex flex-col gap-1.5 text-xs">
 					<div class="flex min-h-6 items-center justify-between gap-2">
@@ -845,3 +899,4 @@
 		</form>
 	{/if}
 </section>
+{/if}

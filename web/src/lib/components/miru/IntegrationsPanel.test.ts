@@ -13,6 +13,7 @@ function makeConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrConfigRe
 		baseUrl: null,
 		externalUrl: null,
 		showExternalUrlToViewers: false,
+		allowTriage: true,
 		enabled: false,
 		hasApiKey: false,
 		encryptionKeyConfigured: true,
@@ -134,7 +135,8 @@ describe('IntegrationsPanel', () => {
 				apiKey: seerrApiKey,
 				enabled: true,
 				externalUrl: null,
-				showExternalUrlToViewers: false
+				showExternalUrlToViewers: false,
+				allowTriage: true
 			}
 		});
 		expect(keyInput.value).toBe('');
@@ -194,7 +196,8 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: null,
-					showExternalUrlToViewers: false
+					showExternalUrlToViewers: false,
+					allowTriage: true
 				}
 			});
 		});
@@ -343,7 +346,8 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: 'https://requests.example.com',
-					showExternalUrlToViewers: true
+					showExternalUrlToViewers: true,
+					allowTriage: true
 				}
 			});
 		});
@@ -360,9 +364,266 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: null,
-					showExternalUrlToViewers: false
+					showExternalUrlToViewers: false,
+					allowTriage: true
 				}
 			});
+		});
+	});
+
+	it('renders media server requests card with auto realtime key badge and updates per-source toggles', async () => {
+		const onOpenServers = vi.fn();
+		vi.spyOn(api, 'GET').mockImplementation(async (path: string) => {
+			if (path === '/api/v1/admin/requests/config') {
+				return {
+					data: {
+						sources: [
+							{
+								sourceType: 'silo',
+								sourceInstanceId: 'srv-silo-1',
+								displayName: 'Home Silo',
+								serverId: 'srv-silo-1',
+								syncEnabled: true,
+								allowTriage: true,
+								showExternalUrlToViewers: false,
+								hasExternalUrl: true,
+								externalUrl: 'https://silo.example.com/admin/requests',
+								requestsEnabled: true,
+								accessMode: 'FULL',
+								effectiveDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								cachedRequestCount: 12,
+								lastSyncedAtMs: 1_750_000_000_000,
+								lastError: null,
+								updatedAtMs: null,
+								usesManagedRealtimeKey: true
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				} as never;
+			}
+			return {
+				data: makeConfig(),
+				response: new Response(null, { status: 200 })
+			} as never;
+		});
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: {
+				sourceType: 'silo',
+				sourceInstanceId: 'srv-silo-1',
+				displayName: 'Home Silo',
+				serverId: 'srv-silo-1',
+				syncEnabled: true,
+				allowTriage: false,
+				showExternalUrlToViewers: false,
+				hasExternalUrl: true,
+				externalUrl: 'https://silo.example.com/admin/requests',
+				requestsEnabled: true,
+				accessMode: 'READ_ONLY',
+				effectiveDecisions: [],
+				supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+				cachedRequestCount: 12,
+				lastSyncedAtMs: 1_750_000_000_000,
+				lastError: null,
+				updatedAtMs: 1_750_000_100_000,
+				usesManagedRealtimeKey: true
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: false,
+				showMediaServerRequests: true,
+				onOpenServers
+			}
+		});
+
+		expect(await screen.findByText('Home Silo')).toBeTruthy();
+		expect(screen.getByText('Auto realtime key')).toBeTruthy();
+		expect(screen.getAllByText('12 cached requests').length).toBeGreaterThanOrEqual(1);
+		expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+
+		const triageSwitch = screen.getByRole('switch', { name: /Allow inline triage actions/i });
+		await fireEvent.click(triageSwitch);
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}',
+				{
+					params: { path: { sourceType: 'silo', sourceInstanceId: 'srv-silo-1' } },
+					body: {
+						syncEnabled: true,
+						allowTriage: false,
+						showExternalUrlToViewers: false
+					}
+				}
+			);
+		});
+		expect(await screen.findByTestId('media-server-requests-notice')).toBeTruthy();
+		expect(screen.getByText('Read-only')).toBeTruthy();
+	});
+
+	it('rolls back MediaRequestsConfigCard switch on PUT failure and renders error banner when sync fails', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/requests/config') {
+				return {
+					data: {
+						sources: [
+							{
+								sourceType: 'silo',
+								sourceInstanceId: 'srv-silo-1',
+								displayName: 'Home Silo',
+								serverId: 'srv-silo-1',
+								syncEnabled: true,
+								allowTriage: true,
+								showExternalUrlToViewers: false,
+								hasExternalUrl: true,
+								externalUrl: 'https://silo.example.com/admin/requests',
+								requestsEnabled: true,
+								accessMode: 'FULL',
+								effectiveDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								cachedRequestCount: 5,
+								lastSyncedAtMs: 1_750_000_000_000,
+								lastError: null,
+								updatedAtMs: null,
+								usesManagedRealtimeKey: false
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: makeConfig(), response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: undefined,
+			error: { title: 'Service Unavailable', status: 503, detail: 'Leader only' },
+			response: new Response(null, { status: 503 })
+		} as never);
+
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: {
+				syncedCount: 0,
+				matchedMediaCount: 0,
+				matchedUserCount: 0,
+				prunedCount: 0,
+				pagesFetched: 0,
+				sourcesAttempted: 1,
+				sourcesSucceeded: 0,
+				sourcesFailed: 1,
+				skippedReason: null,
+				summary: 'Silo sync failed',
+				sources: []
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: false,
+				showMediaServerRequests: true
+			}
+		});
+
+		expect(await screen.findByText('Home Silo')).toBeTruthy();
+		const syncSwitch = screen.getByRole('switch', { name: /Sync requests/i });
+		expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(syncSwitch);
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Leader only');
+			expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo sync failed');
+			expect(screen.queryByTestId('media-server-requests-notice')).toBeNull();
+		});
+	});
+
+	it('preserves source A saved change when concurrent source B PUT fails and rolls back', async () => {
+		const sourceA = {
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-a',
+			displayName: 'Silo A',
+			serverId: 'srv-a',
+			syncEnabled: true,
+			allowTriage: true,
+			showExternalUrlToViewers: false,
+			hasExternalUrl: false,
+			externalUrl: null,
+			requestsEnabled: true,
+			accessMode: 'FULL' as const,
+			effectiveDecisions: ['approve', 'decline', 'retry', 'cancel'] as const,
+			supportedDecisions: ['approve', 'decline', 'retry', 'cancel'] as const,
+			cachedRequestCount: 2,
+			lastSyncedAtMs: 1_750_000_000_000,
+			lastError: null,
+			updatedAtMs: null,
+			usesManagedRealtimeKey: false
+		};
+		const sourceB = {
+			...sourceA,
+			sourceInstanceId: 'srv-b',
+			displayName: 'Silo B',
+			serverId: 'srv-b'
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/requests/config') {
+				return {
+					data: { sources: [sourceA, sourceB] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: makeConfig(), response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		let rejectB!: (value: unknown) => void;
+		vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, opts?: { params?: { path?: { sourceInstanceId?: string } } }) => {
+			const id = opts?.params?.path?.sourceInstanceId;
+			if (id === 'srv-a') {
+				return {
+					data: { ...sourceA, syncEnabled: false, accessMode: 'DISABLED', effectiveDecisions: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return new Promise((resolve) => {
+				rejectB = resolve;
+			});
+		}) as never);
+
+		render(IntegrationsPanel, {
+			props: { seerrIntegrationEnabled: false, showMediaServerRequests: true }
+		});
+
+		expect(await screen.findByText('Silo A')).toBeTruthy();
+		const syncSwitches = screen.getAllByRole('switch', { name: /Sync requests/i });
+		expect(syncSwitches).toHaveLength(2);
+
+		// Start B first, then A succeeds before B fails
+		await fireEvent.click(syncSwitches[1]);
+		await fireEvent.click(syncSwitches[0]);
+		await waitFor(() => {
+			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
+		});
+
+		rejectB({
+			data: undefined,
+			error: { title: 'Error', status: 500, detail: 'Silo B failed' },
+			response: new Response(null, { status: 500 })
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo B failed');
+			// Source B rolled back to true while Source A stayed false!
+			expect(syncSwitches[1].getAttribute('aria-checked')).toBe('true');
+			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
 		});
 	});
 });

@@ -93,6 +93,7 @@ private class StubCanonicalCapableAdapter(
                 externalRequestId: String?,
                 mediaType: CanonicalRequestMediaType?,
                 tmdbId: Long?,
+                forAdmin: Boolean,
             ): String? = source.validatedExternalBaseUrl?.let { "$it/$label" }
         }
 

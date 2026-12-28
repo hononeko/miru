@@ -99,8 +99,9 @@
 			: null
 	);
 	const sourceSupportsDecisions = $derived(
-		sourceInfo ? sourceInfo.supportedDecisions.length > 0 : item?.sourceType !== 'silo'
+		sourceInfo ? sourceInfo.supportedDecisions.length > 0 : true
 	);
+	const triageDisabledByAdmin = $derived(sourceInfo?.triageDisabledByAdmin ?? false);
 	const status = $derived(item ? formatRequestStatus(item.requestStatus, item.mediaStatus) : null);
 	const seasonSummary = $derived(
 		item && item.mediaType === 'tv' ? formatSeasonSummary(item.seasons) : null
@@ -126,7 +127,7 @@
 			item &&
 				(pendingApproval ||
 					item.availableDecisions.length > 0 ||
-					(item.sourceAccessMode === 'READ_ONLY' &&
+					((item.sourceAccessMode === 'READ_ONLY' || item.sourceAccessMode === 'DISABLED') &&
 						(item.queueView === 'needs_approval' ||
 							item.queueView === 'in_progress' ||
 							item.queueView === 'failed')))
@@ -310,6 +311,8 @@
 						<RequestActionControls
 							{item}
 							{sourceSupportsDecisions}
+							{triageDisabledByAdmin}
+							sourceKnown={sourceInfo !== null}
 							{busyAction}
 							{pendingApproval}
 							popoverAlign="start"

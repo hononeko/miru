@@ -152,7 +152,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 		silo: {
 			description: 'Silo media server with real-time WebSocket updates.',
 			manualDescription:
-				'Connect directly using your Silo server URL and an administrator or monitoring API key',
+				'Connect using your Silo server URL and an unscoped admin API key (full access + inline request triage with an auto-managed realtime WebSocket key) or a scoped admin:monitor:read key (read-only monitoring)',
 			tokenLabel: 'Silo API Key',
 			tokenPlaceholder: 'Paste Silo API key (sa_…)',
 			connectLabel: 'Connect Silo',

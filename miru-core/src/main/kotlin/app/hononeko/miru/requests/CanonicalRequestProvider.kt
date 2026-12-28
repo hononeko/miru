@@ -19,6 +19,10 @@ import arrow.core.right
 interface CanonicalRequestProvider {
     val source: CanonicalSourceRef
     val capabilities: CanonicalRequestCapabilities
+    val isEnabled: Boolean
+        get() = true
+    val isTriageAllowed: Boolean
+        get() = true
 
     suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus>
 
@@ -47,6 +51,7 @@ interface CanonicalRequestProvider {
         externalRequestId: String? = null,
         mediaType: CanonicalRequestMediaType? = null,
         tmdbId: Long? = null,
+        forAdmin: Boolean = true,
     ): String?
 
     suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalRequestDecisionOutcome> =

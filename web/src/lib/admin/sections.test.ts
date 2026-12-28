@@ -44,6 +44,21 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'backups',
 			'import'
 		]);
+
+		const withRequestServerOnly = getVisibleAdminSections({
+			seerrIntegrationEnabled: false,
+			hasMediaRequestServer: true
+		});
+		expect(withRequestServerOnly.map((s) => s.id)).toEqual([
+			'servers',
+			'api-keys',
+			'guardrails',
+			'webhooks',
+			'integrations',
+			'tasks',
+			'backups',
+			'import'
+		]);
 	});
 
 	it('parses and resolves active sections from query params, hashes, and liveHash', () => {

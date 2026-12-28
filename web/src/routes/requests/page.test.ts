@@ -130,7 +130,8 @@ function makeListResponse(overrides: Partial<MediaRequestListResponse> = {}): Me
 				supportsEvents: true,
 				externalUrl: 'https://silo.example.com',
 				lastSyncedAtMs: 1_700_000_200_000,
-				lastError: null
+				lastError: null,
+				triageDisabledByAdmin: false
 			}
 		],
 		unconfiguredSources: [{ providerType: 'seerr', displayName: 'Seerr' }],
@@ -234,7 +235,8 @@ describe('/requests route', () => {
 					supportsEvents: false,
 					externalUrl: null,
 					lastSyncedAtMs: 1_700_000_200_000,
-					lastError: null
+					lastError: null,
+					triageDisabledByAdmin: false
 				}
 			]
 		});
@@ -608,7 +610,8 @@ describe('/requests route', () => {
 							supportsEvents: true,
 							externalUrl: 'https://silo.example.com/admin/requests',
 							lastSyncedAtMs: 1_700_000_200_000,
-							lastError: null
+							lastError: null,
+							triageDisabledByAdmin: false
 						}
 					]
 				}),
@@ -629,6 +632,129 @@ describe('/requests route', () => {
 			const notice = screen.getByTestId('request-readonly-notice');
 			expect(notice.textContent).toContain('view-only in Miru');
 			expect(notice.textContent).not.toContain('Update key in Admin');
+		});
+	});
+
+	it('links to Admin → Integrations in detail sheet when triage is disabled by admin', async () => {
+		const siloItem = makeItem({
+			id: 'silo-admin-disabled-1',
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-silo-1',
+			sourceDisplayName: 'Home Silo',
+			title: 'Arrival',
+			availableDecisions: [],
+			sourceAccessMode: 'READ_ONLY',
+			mirroredSources: [],
+			download: undefined
+		});
+		const detailResponse: MediaRequestDetailResponse = {
+			item: siloItem,
+			eventsSupported: true,
+			eventsError: null,
+			events: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: detailResponse,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [siloItem],
+					totalCount: 1,
+					counts: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 },
+					sources: [
+						{
+							sourceType: 'silo',
+							sourceInstanceId: 'srv-silo-1',
+							displayName: 'Home Silo',
+							serverId: 'srv-silo-1',
+							requestsEnabled: true,
+							accessMode: 'READ_ONLY',
+							effectiveDecisions: [],
+							supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+							supportsDeclineReason: true,
+							supportsCancelReason: true,
+							supportsEvents: true,
+							externalUrl: 'https://silo.example.com/admin/requests',
+							lastSyncedAtMs: 1_700_000_200_000,
+							lastError: null,
+							triageDisabledByAdmin: true
+						}
+					]
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Arrival')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByText('Arrival'));
+		await waitFor(() => {
+			const notice = screen.getByTestId('request-readonly-notice');
+			expect(notice.textContent).toContain('Admin → Integrations');
+			expect(notice.textContent).not.toContain('Update key in Admin');
+			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
+			expect(link.getAttribute('href')).toBe('/admin#integrations');
+		});
+	});
+
+	it('renders a paused-source explanation inside detail sheet when sourceAccessMode is DISABLED', async () => {
+		const pausedItem = makeItem({
+			id: 'silo-paused-1',
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-silo-1',
+			sourceDisplayName: 'Home Silo',
+			title: 'Ex Machina',
+			availableDecisions: [],
+			sourceAccessMode: 'DISABLED',
+			mirroredSources: [],
+			download: undefined
+		});
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: { item: pausedItem, eventsSupported: true, eventsError: null, events: [] },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [pausedItem],
+					totalCount: 1,
+					counts: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 },
+					sources: [
+						{
+							...makeListResponse().sources[0],
+							requestsEnabled: false,
+							accessMode: 'DISABLED',
+							effectiveDecisions: []
+						}
+					]
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+		await waitFor(() => expect(screen.getByText('Ex Machina')).toBeTruthy());
+		await fireEvent.click(screen.getByText('Ex Machina'));
+
+		await waitFor(() => {
+			const notice = screen.getByTestId('request-disabled-notice');
+			expect(notice.textContent).toContain('paused or disabled');
+			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
+			expect(link.getAttribute('href')).toBe('/admin#integrations');
 		});
 	});
 });

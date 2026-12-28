@@ -21,6 +21,8 @@
 	type Props = {
 		item: MediaRequestItemDto;
 		sourceSupportsDecisions?: boolean;
+		triageDisabledByAdmin?: boolean;
+		sourceKnown?: boolean;
 		busyAction?: RequestDecisionKind | null;
 		pendingApproval?: boolean;
 		compact?: boolean;
@@ -37,6 +39,8 @@
 	let {
 		item,
 		sourceSupportsDecisions = true,
+		triageDisabledByAdmin = false,
+		sourceKnown = true,
 		busyAction = null,
 		pendingApproval = false,
 		compact = false,
@@ -69,16 +73,23 @@
 	const canRetry = $derived(hasDecision(item, 'retry'));
 	const canCancel = $derived(hasDecision(item, 'cancel'));
 	const isReadOnly = $derived(item.sourceAccessMode === 'READ_ONLY');
+	const isDisabled = $derived(item.sourceAccessMode === 'DISABLED');
 	const isUnavailable = $derived(item.sourceAccessMode === 'UNAVAILABLE');
-	const readOnlyHint = $derived(readOnlyReasonForSource(item.sourceType, sourceSupportsDecisions));
+	const readOnlyHint = $derived(
+		readOnlyReasonForSource(item.sourceType, sourceSupportsDecisions, triageDisabledByAdmin)
+	);
+	const readOnlyIsKeyScopeWarning = $derived(sourceSupportsDecisions && !triageDisabledByAdmin);
 	const hasAnyAction = $derived(canApprove || canDecline || canRetry || canCancel);
+	const isActionableQueueView = $derived(
+		item.queueView === 'needs_approval' ||
+			item.queueView === 'in_progress' ||
+			item.queueView === 'failed'
+	);
 	const showReadOnlyNotice = $derived(
-		!compact &&
-			isReadOnly &&
-			!hasAnyAction &&
-			(item.queueView === 'needs_approval' ||
-				item.queueView === 'in_progress' ||
-				item.queueView === 'failed')
+		!compact && isReadOnly && sourceKnown && !hasAnyAction && isActionableQueueView
+	);
+	const showDisabledNotice = $derived(
+		!compact && isDisabled && !hasAnyAction && isActionableQueueView
 	);
 
 	async function submitDecline() {
@@ -139,7 +150,7 @@
 			<span>Undo</span>
 		</Button>
 	</div>
-{:else if hasAnyAction || showReadOnlyNotice}
+{:else if hasAnyAction || showReadOnlyNotice || showDisabledNotice}
 	<div
 		class={cn('flex flex-wrap items-center gap-2 sm:gap-1.5', className)}
 		data-testid="request-action-controls"
@@ -360,12 +371,32 @@
 			</Popover>
 		{/if}
 
+		{#if showDisabledNotice}
+			<div
+				data-testid="request-disabled-notice"
+				class="flex w-full flex-col gap-1.5 rounded-lg border border-border bg-surface/80 p-2.5 text-xs text-fg-secondary"
+			>
+				<div class="flex items-start gap-2">
+					<Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+					<p class="text-pretty">
+						Media requests are paused or disabled for {item.sourceDisplayName}. Re-enable syncing in Admin → Integrations to manage requests.
+					</p>
+				</div>
+				<a
+					href="/admin#integrations"
+					class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
+				>
+					Manage in Admin
+				</a>
+			</div>
+		{/if}
+
 		{#if showReadOnlyNotice}
 			<div
 				data-testid="request-readonly-notice"
 				class={cn(
 					'flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-xs text-fg-secondary',
-					sourceSupportsDecisions
+					readOnlyIsKeyScopeWarning
 						? 'border-warning/35 bg-warning-soft/45'
 						: 'border-border bg-surface/80'
 				)}
@@ -374,13 +405,20 @@
 					<Lock
 						class={cn(
 							'mt-0.5 h-3.5 w-3.5 shrink-0',
-							sourceSupportsDecisions ? 'text-warning' : 'text-fg-muted'
+							readOnlyIsKeyScopeWarning ? 'text-warning' : 'text-fg-muted'
 						)}
 						aria-hidden="true"
 					/>
 					<p class="text-pretty">{readOnlyHint}</p>
 				</div>
-				{#if sourceSupportsDecisions}
+				{#if triageDisabledByAdmin}
+					<a
+						href="/admin#integrations"
+						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
+					>
+						Manage in Admin
+					</a>
+				{:else if sourceSupportsDecisions}
 					<a
 						href={sourceSettingsHref(item)}
 						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"

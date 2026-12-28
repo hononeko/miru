@@ -81,15 +81,22 @@ class SiloMediaServerProvider(
             }
         val listener =
             wsClient?.let {
+                val realtimeKeyManager =
+                    SiloRealtimeKeyManager(
+                        httpClient = restClient,
+                        config = runtimeConfig,
+                    )
                 SiloNotificationListener(
                     connector =
                         KtorSiloNotificationConnector(
                             httpClient = it,
                             config = runtimeConfig,
                             ticketHttpClient = restClient,
+                            realtimeKeyManager = realtimeKeyManager,
                         ),
                     scope = pipelineScope,
                     secretToRedact = runtimeConfig.apiKey,
+                    realtimeKeyManager = realtimeKeyManager,
                 )
             }
         val concreteAdapter =

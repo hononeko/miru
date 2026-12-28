@@ -71,6 +71,10 @@ interface MediaServerNotificationSource {
     val reconnected: Flow<Unit>
     val connectionState: StateFlow<ConnectionState>
 
+    /** True when the realtime transport is authenticated via a runtime-managed companion credential. */
+    val usesManagedCompanionCredential: Boolean
+        get() = false
+
     /** Interrupts any active backoff sleep so the listener retries immediately after health recovery. */
     fun wakeUp()
 

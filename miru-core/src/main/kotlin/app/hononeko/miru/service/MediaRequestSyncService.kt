@@ -180,6 +180,18 @@ class MediaRequestSyncService(
         either {
             val source = provider.source
             val existingStatus = mediaRequestRepository.findSourceStatus(source.providerType, source.instanceId).bind()
+            val sourceSettings = mediaRequestRepository.findSourceSettings(source.providerType, source.instanceId).bind()
+            if (sourceSettings?.syncEnabled == false) {
+                // Keep the last known upstream status & counts intact while sync is locally paused;
+                // read-time overlays in MediaRequestQueryService / MediaRequestConfigService render DISABLED.
+                return@either MediaRequestSourceSyncOutcome(
+                    sourceType = source.providerType,
+                    sourceInstanceId = source.instanceId,
+                    displayName = source.displayName,
+                    accessMode = CanonicalAccessMode.DISABLED,
+                    skipped = true,
+                )
+            }
 
             val status =
                 when (val statusResult = provider.fetchStatus()) {
@@ -250,21 +262,7 @@ class MediaRequestSyncService(
                 }
 
             val activeExternalIds = records.mapTo(HashSet(records.size)) { it.externalRequestId }
-            val statusRecord =
-                MediaRequestSourceStatusRecord(
-                    sourceType = source.providerType,
-                    sourceInstanceId = source.instanceId,
-                    serverId = source.serverId,
-                    requestsEnabled = status.enabled,
-                    accessMode = status.accessMode,
-                    effectiveDecisions = status.effectiveDecisions,
-                    needsApprovalCount = status.needsApproval,
-                    inProgressCount = status.inProgress,
-                    failedCount = status.failed,
-                    doneCount = status.done,
-                    lastSyncedAtMs = syncedAtMs,
-                    lastError = null,
-                )
+            val statusRecord = buildSyncedStatusRecord(provider, status, syncedAtMs)
 
             val prunedCount =
                 transactionRunner
@@ -295,6 +293,28 @@ class MediaRequestSyncService(
                 pagesFetched = pagesFetched,
             )
         }
+
+    private fun buildSyncedStatusRecord(
+        provider: CanonicalRequestProvider,
+        status: app.hononeko.miru.requests.CanonicalRequestSourceStatus,
+        syncedAtMs: Long,
+    ): MediaRequestSourceStatusRecord {
+        val source = provider.source
+        return MediaRequestSourceStatusRecord(
+            sourceType = source.providerType,
+            sourceInstanceId = source.instanceId,
+            serverId = source.serverId,
+            requestsEnabled = status.enabled,
+            accessMode = status.accessMode,
+            effectiveDecisions = status.effectiveDecisions,
+            needsApprovalCount = status.needsApproval,
+            inProgressCount = status.inProgress,
+            failedCount = status.failed,
+            doneCount = status.done,
+            lastSyncedAtMs = syncedAtMs,
+            lastError = null,
+        )
+    }
 
     private suspend fun recordUnavailableSource(
         provider: CanonicalRequestProvider,

@@ -75,7 +75,14 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:audit:')
+				invalidateMiruQueries(
+					'libraries:',
+					'admin:console',
+					'admin:bundles',
+					'admin:audit:',
+					'admin:integrations:requests-config',
+					'admin:requests:'
+				)
 			]);
 		} catch (err) {
 			disconnectError = err instanceof MiruApiError ? err.detail : 'Failed to disconnect server';
@@ -111,7 +118,14 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('libraries:', 'admin:console', 'admin:bundles', 'admin:audit:')
+				invalidateMiruQueries(
+					'libraries:',
+					'admin:console',
+					'admin:bundles',
+					'admin:audit:',
+					'admin:integrations:requests-config',
+					'admin:requests:'
+				)
 			]);
 		} catch (err) {
 			removeError = err instanceof MiruApiError ? err.detail : 'Failed to remove server';

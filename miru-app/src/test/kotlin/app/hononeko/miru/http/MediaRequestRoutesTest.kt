@@ -32,6 +32,7 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalMediaRequest
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
@@ -46,6 +47,7 @@ import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.IntegrationRouteDeps
+import app.hononeko.miru.service.MediaRequestConfigService
 import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestTriageService
@@ -59,6 +61,7 @@ import io.kotest.matchers.shouldBe
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -115,6 +118,7 @@ private class RouteTestCanonicalProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? =
         source.validatedExternalBaseUrl?.let { base ->
             if (externalRequestId != null) "$base/admin/requests/$externalRequestId" else "$base/admin/requests"
@@ -168,14 +172,31 @@ class MediaRequestRoutesTest :
                 val adminKey = authService.createApiKey(adminLogin.principal.accountId, "Admin key", MiruRole.ADMIN).shouldBeRight().rawKey
                 val userKey = authService.createApiKey(adminLogin.principal.accountId, "Viewer key", MiruRole.USER).shouldBeRight().rawKey
 
+                val serverId = "srv-silo-1"
+                val serverRepo = ExposedMediaServerRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = serverId,
+                            slug = "silo-main",
+                            name = "Silo Main",
+                            serverType = "silo",
+                            machineId = "silo-route-test-1",
+                            baseUrl = "http://silo.local:8096",
+                            externalUrl = "https://silo.example.com",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
                 val provider =
                     RouteTestCanonicalProvider(
                         source =
                             CanonicalSourceRef(
                                 providerType = "silo",
-                                instanceId = "srv-silo-1",
+                                instanceId = serverId,
                                 displayName = "Silo Main",
-                                serverId = null,
+                                serverId = serverId,
                                 externalBaseUrl = "https://silo.example.com",
                             ),
                         items =
@@ -206,7 +227,6 @@ class MediaRequestRoutesTest :
 
                 val mediaRequestRepo = ExposedMediaRequestRepository(handle)
                 val libraryRepo = ExposedLibraryRepository(handle)
-                val serverRepo = ExposedMediaServerRepository(handle)
                 val userRepo = ExposedUserRepository(handle)
                 val accountRepo = ExposedAuthAccountRepository(handle)
 
@@ -235,6 +255,12 @@ class MediaRequestRoutesTest :
                         authAccountRepository = accountRepo,
                         queryService = queryService,
                     )
+                val configService =
+                    MediaRequestConfigService(
+                        sourceRegistry = registry,
+                        mediaRequestRepository = mediaRequestRepo,
+                        usesManagedRealtimeKeyProvider = { it == serverId },
+                    )
 
                 val appConfig =
                     AppConfig(
@@ -254,14 +280,45 @@ class MediaRequestRoutesTest :
                                     mediaRequestQueryService = queryService,
                                     mediaRequestTriageService = triageService,
                                     mediaRequestSyncService = syncService,
+                                    mediaRequestConfigService = configService,
                                 ),
                         )
                     }
 
                     // 401 unauthenticated, 403 non-admin
                     client.get("/api/v1/admin/requests/summary").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/requests/config").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
+                    client.get("/api/v1/admin/requests/config") { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
                     client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Config GET & PUT as admin
+                    val cfgRes = client.get("/api/v1/admin/requests/config") { header("X-Api-Key", adminKey) }
+                    cfgRes.status shouldBe HttpStatusCode.OK
+                    val cfgBody = MiruJson.decodeFromString(MediaRequestConfigResponse.serializer(), cfgRes.bodyAsText())
+                    cfgBody.sources shouldHaveSize 1
+                    cfgBody.sources.single().usesManagedRealtimeKey shouldBe true
+                    cfgBody.sources.single().allowTriage shouldBe true
+
+                    val putCfgRes =
+                        client.put("/api/v1/admin/requests/config/silo/$serverId") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"syncEnabled":true,"allowTriage":false,"showExternalUrlToViewers":true}""")
+                        }
+                    putCfgRes.status shouldBe HttpStatusCode.OK
+                    val updatedCfg = MiruJson.decodeFromString(MediaRequestSourceConfigDto.serializer(), putCfgRes.bodyAsText())
+                    updatedCfg.allowTriage shouldBe false
+                    updatedCfg.showExternalUrlToViewers shouldBe true
+                    updatedCfg.accessMode shouldBe "READ_ONLY"
+
+                    // Restore allowTriage = true for the triage decision assertions below
+                    client
+                        .put("/api/v1/admin/requests/config/silo/$serverId") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"syncEnabled":true,"allowTriage":true,"showExternalUrlToViewers":false}""")
+                        }.status shouldBe HttpStatusCode.OK
 
                     // Sync as admin
                     val syncRes = client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", adminKey) }
@@ -354,6 +411,7 @@ class MediaRequestRoutesTest :
                                     mediaRequestQueryService = queryService,
                                     mediaRequestTriageService = triageService,
                                     mediaRequestSyncService = syncService,
+                                    mediaRequestConfigService = configService,
                                 ),
                         )
                     }
@@ -361,6 +419,12 @@ class MediaRequestRoutesTest :
                         HttpStatusCode.ServiceUnavailable
                     client.post("/api/v1/admin/requests/any-id/approve") { header("X-Api-Key", adminKey) }.status shouldBe
                         HttpStatusCode.ServiceUnavailable
+                    client
+                        .put("/api/v1/admin/requests/config/silo/$serverId") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"syncEnabled":false,"allowTriage":true,"showExternalUrlToViewers":false}""")
+                        }.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
             } finally {
                 handle.close()

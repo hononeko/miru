@@ -43,6 +43,7 @@ private const val NOTIFICATION_EVENT_BUFFER_CAPACITY = 256
 data class NotificationSessionDisconnect(
     val authFailure: Boolean = false,
     val immediateReconnectDelay: Duration? = null,
+    val minimumReconnectDelay: Duration? = null,
     val reason: String? = null,
 )
 
@@ -71,7 +72,7 @@ abstract class ReconnectingNotificationListener(
     private val scope: CoroutineScope,
     protected val backoff: BackoffPolicy = BackoffPolicy(),
     private val random: Random = Random.Default,
-    private val timeSource: TimeSource = TimeSource.Monotonic,
+    protected val timeSource: TimeSource = TimeSource.Monotonic,
     private val coroutineName: String,
     private val transportLabel: String,
     private val stateLogKey: String,
@@ -195,12 +196,16 @@ abstract class ReconnectingNotificationListener(
                     stable -> 1
                     else -> failures + 1
                 }
-            val delay =
+            val baseDelay =
                 when {
                     disconnect.authFailure -> backoff.max
                     immediateDelay != null -> immediateDelay
                     else -> backoff.delayFor(failures, random)
                 }
+            val delay =
+                disconnect.minimumReconnectDelay?.let { minDelay ->
+                    if (minDelay > baseDelay) minDelay else baseDelay
+                } ?: baseDelay
             val reason = sanitizeReason(disconnect.reason ?: defaultClosedReason)
             if (disconnect.authFailure) {
                 logger.error(

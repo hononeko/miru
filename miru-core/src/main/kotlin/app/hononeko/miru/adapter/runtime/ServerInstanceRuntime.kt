@@ -404,6 +404,8 @@ class ServerInstanceRuntime(
     override fun connectionState(): ConnectionState =
         activePipeline?.connection?.notificationSource?.connectionState?.value ?: ConnectionState.Disconnected
 
+    override fun usesManagedRealtimeCredential() = activePipeline?.connection?.notificationSource?.usesManagedCompanionCredential == true
+
     override fun lastReconcileHealth(): ReconcileHealthSignal? = reachabilityTracker.currentHealth()
 
     override fun lastServerIdentity(): ServerIdentity? = lastIdentity

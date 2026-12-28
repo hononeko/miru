@@ -51,12 +51,13 @@ class SeerrActivatedIntegration(
     override suspend fun canonicalRequestSources(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> {
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
-        return resolveCanonicalContribution(service) { source, enabled ->
+        return resolveCanonicalContribution(service) { source, enabled, allowTriage ->
             SeerrCanonicalRequestProvider(
                 source = source,
                 enabled = enabled,
                 credentialsResolver = { resolveSeerrCredentials(service) },
                 client = client,
+                allowTriage = allowTriage,
             )
         }
     }
@@ -64,7 +65,7 @@ class SeerrActivatedIntegration(
     override suspend fun canonicalIssueSources(): List<CanonicalExternalSourceContribution<CanonicalIssueProvider>> {
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
-        return resolveCanonicalContribution(service) { source, enabled ->
+        return resolveCanonicalContribution(service) { source, enabled, _ ->
             SeerrCanonicalIssueProvider(
                 source = source,
                 enabled = enabled,
@@ -76,7 +77,7 @@ class SeerrActivatedIntegration(
 
     private suspend fun <P> resolveCanonicalContribution(
         service: ExternalIntegrationService,
-        buildProvider: (source: CanonicalSourceRef, enabled: Boolean) -> P,
+        buildProvider: (source: CanonicalSourceRef, enabled: Boolean, allowTriage: Boolean) -> P,
     ): List<CanonicalExternalSourceContribution<P>> {
         val summary =
             service.get(IntegrationType.SEERR).fold(
@@ -106,7 +107,7 @@ class SeerrActivatedIntegration(
             )
         return listOf(
             CanonicalExternalSourceContribution.Configured(
-                provider = buildProvider(source, summary.enabled),
+                provider = buildProvider(source, summary.enabled, settings.allowTriage),
                 enabled = summary.enabled,
             ),
         )

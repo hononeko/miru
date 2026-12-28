@@ -287,11 +287,26 @@ class MediaSeerrContextResolver(
                 CanonicalRequestMediaType.MOVIE
             }
 
+        val sourceSettingsByKey =
+            unifiedRepository
+                .findAllSourceSettings()
+                .getOrNull()
+                .orEmpty()
+                .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+
         val entries =
             if (principal.isAdmin()) {
                 mapUnifiedAdminEntries(principal, visibleRecords, providersByKey, canonicalMediaType, contextRecord.tmdbId)
             } else {
-                mapUnifiedViewerEntries(principal, visibleRecords, providersByKey, canonicalMediaType, contextRecord.tmdbId, canSeeSeerrUrl)
+                mapUnifiedViewerEntries(
+                    principal = principal,
+                    records = visibleRecords,
+                    providersByKey = providersByKey,
+                    sourceSettingsByKey = sourceSettingsByKey,
+                    canonicalMediaType = canonicalMediaType,
+                    contextTmdbId = contextRecord.tmdbId,
+                    canSeeSeerrUrl = canSeeSeerrUrl,
+                )
             }
 
         return MediaSeerrContext(
@@ -346,6 +361,7 @@ class MediaSeerrContextResolver(
         principal: MiruPrincipal,
         records: List<MediaRequestProvenanceRecord>,
         providersByKey: Map<Pair<String, String>, app.hononeko.miru.requests.CanonicalRequestProvider>,
+        sourceSettingsByKey: Map<Pair<String, String>, app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord>,
         canonicalMediaType: CanonicalRequestMediaType,
         contextTmdbId: Long?,
         canSeeSeerrUrl: Boolean,
@@ -358,12 +374,19 @@ class MediaSeerrContextResolver(
         return records.map { rec ->
             val srcType = rec.sourceType.lowercase(Locale.ROOT)
             val provider = providersByKey[srcType to rec.sourceInstanceId]
+            val canSeeSourceUrl =
+                if (srcType == IntegrationType.SEERR.wireValue) {
+                    canSeeSeerrUrl
+                } else {
+                    sourceSettingsByKey[srcType to rec.sourceInstanceId]?.showExternalUrlToViewers == true
+                }
             val externalUrl =
-                if (srcType == IntegrationType.SEERR.wireValue && canSeeSeerrUrl) {
+                if (canSeeSourceUrl) {
                     provider?.buildDeepLinkUrl(
                         externalRequestId = rec.externalRequestId,
                         mediaType = canonicalMediaType,
                         tmdbId = rec.tmdbId ?: contextTmdbId,
+                        forAdmin = false,
                     )
                 } else {
                     null

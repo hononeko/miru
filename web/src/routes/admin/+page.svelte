@@ -89,7 +89,8 @@
 	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let integrationsMounted = $state(
-		initialSection === 'integrations' && capabilitiesStore.seerrIntegrationEnabled
+		initialSection === 'integrations' &&
+			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
@@ -108,7 +109,8 @@
 
 	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
 		const visible = getVisibleAdminSections({
-			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			hasMediaRequestServer: hasMediaRequestServer
 		});
 		return visible.map((section) => ({
 			value: section.id,
@@ -181,6 +183,13 @@
 
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const hasMediaRequestServer = $derived(
+		serversStore.hasMediaRequestServer ||
+			adminServers.some((srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true)
+	);
+	const hasIntegrationsTab = $derived(
+		capabilitiesStore.seerrIntegrationEnabled || hasMediaRequestServer
+	);
 	const hasEligibleHistoryExportServer = $derived(
 		adminServers.some((srv) => isHistoryExportEligible(srv))
 	);
@@ -249,9 +258,9 @@
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
 		} else if (activeSection === 'integrations') {
-			if (capabilitiesStore.seerrIntegrationEnabled) {
+			if (hasIntegrationsTab) {
 				integrationsMounted = true;
-			} else if (capabilitiesStore.loaded) {
+			} else if (!capabilitiesStore.loading && (adminServersQuery.hasLoaded || adminServersQuery.error != null)) {
 				activeSection = 'servers';
 				serversMounted = true;
 				if (typeof window !== 'undefined') {
@@ -268,7 +277,7 @@
 	});
 
 	$effect(() => {
-		if (!capabilitiesStore.seerrIntegrationEnabled && integrationsMounted) {
+		if (!hasIntegrationsTab && integrationsMounted) {
 			integrationsMounted = false;
 		}
 	});
@@ -339,7 +348,7 @@
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
 		} else if (section === 'integrations') {
-			if (!capabilitiesStore.seerrIntegrationEnabled) {
+			if (!hasIntegrationsTab) {
 				activeSection = 'servers';
 				serversMounted = true;
 				return;
@@ -434,7 +443,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin"
-		subtitle={capabilitiesStore.seerrIntegrationEnabled
+		subtitle={hasIntegrationsTab
 			? 'Manage media servers, API keys, guardrails, webhooks, integrations, tasks, backups, and imports'
 			: 'Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports'}
 	/>
@@ -595,7 +604,20 @@
 		</div>
 	{/if}
 
-	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted}
+	{#if activeSection === 'integrations' && !hasIntegrationsTab}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+		>
+			<span class="sr-only">Loading Integrations…</span>
+			<Skeleton class="h-4 w-40" />
+			<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+			<Skeleton class="h-20 w-full rounded-lg" />
+		</div>
+	{/if}
+
+	{#if hasIntegrationsTab && integrationsMounted}
 		<div
 			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-integrations"
@@ -609,7 +631,12 @@
 		>
 			{#if integrationsPanel.Component}
 				{@const IntegrationsPanel = integrationsPanel.Component}
-				<IntegrationsPanel onOpenTasks={() => selectSection('tasks')} />
+				<IntegrationsPanel
+					seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
+					showMediaServerRequests={hasMediaRequestServer}
+					onOpenTasks={() => selectSection('tasks')}
+					onOpenServers={() => selectSection('servers')}
+				/>
 			{:else if integrationsPanel.error}
 				<LazyLoadFallback
 					variant="panel"

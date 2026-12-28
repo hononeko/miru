@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestProvenanceRecord
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaSeerrContextRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.MediaSeerrRequestRecord
@@ -568,9 +569,11 @@ class MediaSeerrContextResolverTest :
                             serverId = "srv-silo",
                             externalBaseUrl = "https://silo.example.com",
                         )
-                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L, true) } returns
                         "https://silo.example.com/requests/uuid-1"
-                    every { buildDeepLinkUrl("uuid-2", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L, false) } returns
+                        "https://silo.example.com/requests/uuid-1"
+                    every { buildDeepLinkUrl("uuid-2", CanonicalRequestMediaType.MOVIE, 693134L, any()) } returns
                         "https://silo.example.com/requests/uuid-2"
                 }
             val seerrProvider =
@@ -582,12 +585,13 @@ class MediaSeerrContextResolverTest :
                             displayName = "Seerr",
                             externalBaseUrl = "https://seerr.example.com",
                         )
-                    every { buildDeepLinkUrl("55", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("55", CanonicalRequestMediaType.MOVIE, 693134L, any()) } returns
                         "https://seerr.example.com/movie/693134"
                 }
 
             val unifiedRepo =
                 mockk<MediaRequestRepository> {
+                    coEvery { findAllSourceSettings() } returns emptyList<MediaRequestSourceSettingsRecord>().right()
                     coEvery { findMediaRequestContext(any()) } returns
                         MediaRequestContextRecord(
                             tmdbId = 693134L,
@@ -697,13 +701,29 @@ class MediaSeerrContextResolverTest :
             adminCtx.requests[2].requestStatus shouldBe ExternalRequestStatus.DECLINED
             adminCtx.requests[2].mediaStatus shouldBe ExternalMediaAvailabilityStatus.DELETED
 
-            // Alice (USER) sees only her own Silo request (no Silo admin URL, redacted IDs)
+            // Alice (USER) sees only her own Silo request (no Silo URL until admin enables showExternalUrlToViewers)
             val aliceCtx = resolver.resolveForLive(RESOLVER_VIEWER_ALICE, "srv-plex", movie, "m-1").shouldNotBeNull()
             aliceCtx.requests shouldHaveSize 1
             aliceCtx.requests[0].id shouldBe "silo-srv-silo-uuid-1"
             aliceCtx.requests[0].externalUrl.shouldBeNull()
             aliceCtx.requests[0].miruAccountId.shouldBeNull()
             aliceCtx.requests[0].requestedByViewer shouldBe true
+
+            // When admin enables showExternalUrlToViewers for Silo, Alice sees her Silo link
+            coEvery { unifiedRepo.findAllSourceSettings() } returns
+                listOf(
+                    MediaRequestSourceSettingsRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = true,
+                        updatedAtMs = 2_000L,
+                    ),
+                ).right()
+            val aliceWithLink = resolver.resolveForLive(RESOLVER_VIEWER_ALICE, "srv-plex", movie, "m-1").shouldNotBeNull()
+            aliceWithLink.requests.single().externalUrl shouldBe "https://silo.example.com/requests/uuid-1"
 
             // Bob (USER) sees his Seerr request with viewer-visible Seerr deep link
             val bobCtx = resolver.resolveForLive(RESOLVER_VIEWER_BOB, "srv-plex", movie, "m-1").shouldNotBeNull()

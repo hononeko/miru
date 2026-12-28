@@ -18,7 +18,9 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
@@ -55,6 +57,7 @@ import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
 import java.util.Locale
@@ -64,6 +67,7 @@ private class InMemoryMediaRequestRepository(
 ) : MediaRequestRepository {
     val records = LinkedHashMap<String, MediaRequestCacheRecord>()
     val statuses = LinkedHashMap<Pair<String, String>, MediaRequestSourceStatusRecord>()
+    val settings = LinkedHashMap<Pair<String, String>, MediaRequestSourceSettingsRecord>()
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> =
         records.values.sortedByDescending { it.requestedAtMs }.right()
@@ -131,6 +135,13 @@ private class InMemoryMediaRequestRepository(
     override suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> =
         records.values.count { it.sourceType.equals(sourceType, ignoreCase = true) }.toLong().right()
 
+    override suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        records.values
+            .groupingBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            .eachCount()
+            .mapValues { it.value.toLong() }
+            .right()
+
     override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>> =
         statuses.values.toList().right()
 
@@ -159,6 +170,29 @@ private class InMemoryMediaRequestRepository(
         keys.forEach { statuses.remove(it) }
         return keys.size.right()
     }
+
+    override suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<MediaRequestSourceSettingsRecord>> =
+        settings.values.toList().right()
+
+    override suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord?> =
+        settings[sourceType.lowercase(Locale.ROOT) to sourceInstanceId].right()
+
+    override suspend fun upsertSourceSettings(
+        settings: MediaRequestSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord> {
+        val norm = settings.copy(sourceType = settings.sourceType.lowercase(Locale.ROOT))
+        this.settings[norm.sourceType to norm.sourceInstanceId] = norm
+        return norm.right()
+    }
+
+    override suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        (settings.remove(sourceType.lowercase(Locale.ROOT) to sourceInstanceId) != null).right()
 
     override suspend fun resolveMediaMetadataForEntities(
         entityIds: Collection<Long>,
@@ -196,6 +230,9 @@ private class FakeCanonicalRequestProvider(
             accessMode = CanonicalAccessMode.FULL,
             effectiveDecisions = capabilities.supportedDecisions,
         ).right(),
+    var statusCalls: Int = 0,
+    override var isEnabled: Boolean = true,
+    override var isTriageAllowed: Boolean = true,
     var pages: Map<String?, Either<MiruError, CanonicalPage<CanonicalMediaRequest>>> = emptyMap(),
     var eventsResult: Either<MiruError, List<CanonicalRequestEvent>> = emptyList<CanonicalRequestEvent>().right(),
     var titleLookupHandler: (CanonicalRequestMediaType, Long) -> Either<MiruError, CanonicalMediaTitleInfo?> = { _, _ -> null.right() },
@@ -203,7 +240,10 @@ private class FakeCanonicalRequestProvider(
         MiruError.UpstreamUnavailable(source.providerType, "not stubbed").left()
     },
 ) : CanonicalRequestProvider {
-    override suspend fun fetchStatus() = statusResult
+    override suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus> {
+        statusCalls += 1
+        return statusResult
+    }
 
     override suspend fun fetchRequestsPage(
         cursor: String?,
@@ -221,6 +261,7 @@ private class FakeCanonicalRequestProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? {
         val base = source.validatedExternalBaseUrl ?: return null
         return if (externalRequestId != null) "$base/requests/$externalRequestId" else "$base/requests"
@@ -741,6 +782,7 @@ class MediaRequestServicesTest :
                         externalRequestId: String?,
                         mediaType: CanonicalRequestMediaType?,
                         tmdbId: Long?,
+                        forAdmin: Boolean,
                     ): String? = null
                 }
 
@@ -895,5 +937,310 @@ class MediaRequestServicesTest :
             byExt.getValue("silo-approved-sent").availableDecisions shouldBe emptySet()
             byExt.getValue("silo-failed").availableDecisions shouldContainExactlyInAnyOrder
                 listOf(CanonicalRequestDecisionKind.RETRY, CanonicalRequestDecisionKind.CANCEL)
+        }
+
+        test("MediaRequestConfigService persists per-source settings and enforces them across sync, query, and triage") {
+            val repo = InMemoryMediaRequestRepository()
+            val mediaGraph =
+                mockk<MediaGraphReadRepository> {
+                    coEvery { resolveMediaEntityIdsByExternalGuids(any(), any()) } returns emptyMap<String, Long>().right()
+                    coEvery { resolveMediaEntityIdsByRatingKeys(any(), any()) } returns emptyMap<String, Long>().right()
+                }
+            val userRepo =
+                mockk<UserRepository> {
+                    coEvery { findAll() } returns emptyList<UserRecord>().right()
+                }
+            val accountRepo =
+                mockk<AuthAccountRepository> {
+                    coEvery { findAllMediaUserLinks() } returns emptyMap<String, String>().right()
+                    coEvery { findAll() } returns emptyList<AuthAccountRecord>().right()
+                    coEvery { findProfilesByIds(any()) } returns emptyMap<String, AuthAccountProfileRecord>().right()
+                }
+            val serverRepo =
+                mockk<MediaServerRepository> {
+                    coEvery { findAll() } returns emptyList<MediaServerRecord>().right()
+                }
+
+            val siloProvider =
+                FakeCanonicalRequestProvider(
+                    source =
+                        CanonicalSourceRef(
+                            providerType = "silo",
+                            instanceId = "srv-silo-cfg",
+                            displayName = "Home Silo",
+                            serverId = "srv-silo-cfg",
+                            externalBaseUrl = "https://silo.example.com",
+                        ),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            CanonicalMediaRequest(
+                                                externalId = "req-cfg-1",
+                                                status = CanonicalRequestStatus.PENDING,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Interstellar",
+                                                year = 2014,
+                                                externalIds = CanonicalExternalIds(tmdbId = 157336L),
+                                                requestedAtMs = 10_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                    statusResult =
+                        CanonicalRequestSourceStatus(
+                            enabled = true,
+                            accessMode = CanonicalAccessMode.FULL,
+                            effectiveDecisions = CanonicalRequestDecisionKind.entries.toSet(),
+                            needsApproval = 1,
+                        ).right(),
+                )
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source =
+                        CanonicalSourceRef(
+                            providerType = "seerr",
+                            instanceId = "int-seerr-1",
+                            displayName = "Seerr",
+                            serverId = null,
+                        ),
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(siloProvider, seerrProvider))
+            var invalidated = 0
+            val configService =
+                MediaRequestConfigService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    usesManagedRealtimeKeyProvider = { it == "srv-silo-cfg" },
+                    onConfigChanged = { invalidated += 1 },
+                    clock = { 50_000L },
+                )
+            val syncService =
+                MediaRequestSyncService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            val triageService =
+                MediaRequestTriageService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    queryService = queryService,
+                )
+
+            // Initial sync succeeds and populates cached request
+            syncService.syncAll().shouldBeRight()
+            siloProvider.statusCalls shouldBe 1
+
+            // listSourceConfigs returns only media-server sources (Silo), excluding standalone Seerr
+            val initialConfig = configService.listSourceConfigs(admin).shouldBeRight()
+            initialConfig.sources shouldHaveSize 1
+            val siloCfg = initialConfig.sources.single()
+            siloCfg.syncEnabled shouldBe true
+            siloCfg.allowTriage shouldBe true
+            siloCfg.showExternalUrlToViewers shouldBe false
+            siloCfg.hasExternalUrl shouldBe true
+            siloCfg.cachedRequestCount shouldBe 1L
+            siloCfg.usesManagedRealtimeKey shouldBe true
+
+            // Updating Seerr via media-server config endpoint is rejected with ValidationError
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-1",
+                    syncEnabled = true,
+                    allowTriage = false,
+                    showExternalUrlToViewers = false,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Disable inline triage & enable viewer links on Silo
+            val readOnlyCfg =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = false,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            readOnlyCfg.allowTriage shouldBe false
+            readOnlyCfg.showExternalUrlToViewers shouldBe true
+            readOnlyCfg.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            readOnlyCfg.effectiveDecisions shouldBe emptySet()
+            invalidated shouldBe 1
+
+            val listedReadOnly = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            val siloSourceInfo = listedReadOnly.sources.first { it.sourceType == "silo" }
+            siloSourceInfo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            siloSourceInfo.triageDisabledByAdmin shouldBe true
+            siloSourceInfo.effectiveDecisions shouldBe emptySet()
+            val reqId = listedReadOnly.items.single().id
+            listedReadOnly.items.single().availableDecisions shouldBe emptySet()
+
+            // Triage service blocks write with 409 Conflict when allowTriage is disabled
+            triageService
+                .applyDecision(admin, reqId, CanonicalRequestDecisionKind.APPROVE)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Pause sync -> MediaRequestSyncService skips Silo without calling upstream
+            val pausedCfg =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = false,
+                        allowTriage = false,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            pausedCfg.syncEnabled shouldBe false
+            pausedCfg.accessMode shouldBe CanonicalAccessMode.DISABLED
+
+            val callsBeforePausedSync = siloProvider.statusCalls
+            syncService.syncAll().shouldBeRight()
+            siloProvider.statusCalls shouldBe callsBeforePausedSync
+
+            // Summary reflects locally paused media-server source in enabledSourceCount
+            val pausedSummary = queryService.getSummary(admin).shouldBeRight()
+            pausedSummary.configuredSourceCount shouldBe 2
+            pausedSummary.enabledSourceCount shouldBe 1
+
+            // Unpausing and re-enabling allowTriage immediately restores FULL without waiting for next sync
+            val restoredCfg =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            restoredCfg.accessMode shouldBe CanonicalAccessMode.FULL
+            restoredCfg.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+
+            // Syncing while allowTriage = false preserves raw upstream FULL so flipping back true recovers immediately
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-cfg",
+                    syncEnabled = true,
+                    allowTriage = false,
+                    showExternalUrlToViewers = true,
+                ).shouldBeRight()
+            syncService.syncAll().shouldBeRight()
+            val afterReenable =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            afterReenable.accessMode shouldBe CanonicalAccessMode.FULL
+            afterReenable.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+
+            // Pausing and unpausing a genuinely READ_ONLY Silo source never falsely promotes it to FULL
+            repo
+                .upsertSourceStatus(
+                    MediaRequestSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        serverId = "srv-silo-cfg",
+                        requestsEnabled = true,
+                        accessMode = CanonicalAccessMode.READ_ONLY,
+                        effectiveDecisions = emptySet(),
+                        needsApprovalCount = 1,
+                        lastSyncedAtMs = 45_000L,
+                    ),
+                ).shouldBeRight()
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-cfg",
+                    syncEnabled = false,
+                    allowTriage = true,
+                    showExternalUrlToViewers = false,
+                ).shouldBeRight()
+            syncService.syncAll().shouldBeRight()
+            val unpausedRo =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = false,
+                    ).shouldBeRight()
+            unpausedRo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            unpausedRo.effectiveDecisions shouldBe emptySet()
+            repo.findSourceStatus("silo", "srv-silo-cfg").shouldBeRight()?.needsApprovalCount shouldBe 1
+
+            // Pre-V81 upgraded disabled Seerr (no settings row, stale FULL status) renders DISABLED and blocks triage
+            seerrProvider.isEnabled = false
+            repo
+                .upsertBatch(
+                    listOf(
+                        MediaRequestCacheRecord(
+                            id = "seerr-legacy-1",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-seerr-1",
+                            serverId = null,
+                            externalRequestId = "900",
+                            requestStatus = CanonicalRequestStatus.PENDING,
+                            mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                            mediaType = CanonicalRequestMediaType.MOVIE,
+                            title = "Legacy Disabled Seerr Movie",
+                            requestedAtMs = 10_000L,
+                            syncedAtMs = 10_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            repo
+                .upsertSourceStatus(
+                    MediaRequestSourceStatusRecord(
+                        sourceType = "seerr",
+                        sourceInstanceId = "int-seerr-1",
+                        serverId = null,
+                        requestsEnabled = true,
+                        accessMode = CanonicalAccessMode.FULL,
+                        effectiveDecisions = CanonicalRequestDecisionKind.entries.toSet(),
+                        lastSyncedAtMs = 10_000L,
+                    ),
+                ).shouldBeRight()
+            val upgradedList = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            val upgradedSeerrSource = upgradedList.sources.first { it.sourceType == "seerr" }
+            upgradedSeerrSource.accessMode shouldBe CanonicalAccessMode.DISABLED
+            upgradedSeerrSource.requestsEnabled shouldBe false
+            upgradedList.items.first { it.id == "seerr-legacy-1" }.availableDecisions shouldBe emptySet()
+            triageService
+                .applyDecision(admin, "seerr-legacy-1", CanonicalRequestDecisionKind.APPROVE)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

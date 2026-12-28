@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
@@ -18,6 +19,7 @@ import arrow.core.Either
  * Provider-agnostic persistence port for unified `media_requests_cache` and
  * `media_request_source_status` tables (MRU-324).
  */
+@Suppress("TooManyFunctions")
 interface MediaRequestRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>>
 
@@ -55,6 +57,9 @@ interface MediaRequestRepository {
 
     suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long>
 
+    suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        Either.Right(emptyMap())
+
     suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>>
 
     suspend fun findSourceStatus(
@@ -72,6 +77,28 @@ interface MediaRequestRepository {
     ): Either<MiruError.PersistenceError, Boolean>
 
     suspend fun deleteSourceStatusesByType(sourceType: String): Either<MiruError.PersistenceError, Int>
+
+    suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<MediaRequestSourceSettingsRecord>> =
+        Either.Right(emptyList())
+
+    suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord?> = Either.Right(null)
+
+    suspend fun upsertSourceSettings(
+        settings: MediaRequestSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord> = Either.Right(settings)
+
+    suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    suspend fun clearViewerExternalUrlByServerId(
+        serverId: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 
     /**
      * Batch-loads lightweight title, year, live server/ratingKey, and thumbPath from `media_entities`

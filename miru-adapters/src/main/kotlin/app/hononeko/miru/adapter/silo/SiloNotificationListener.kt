@@ -142,6 +142,7 @@ class KtorSiloNotificationConnector(
     private val config: SiloConfig,
     channels: String = DEFAULT_DECLARED_CHANNELS,
     private val ticketHttpClient: HttpClient = httpClient,
+    private val realtimeKeyManager: SiloRealtimeKeyManager? = null,
 ) : SiloNotificationConnector {
     private val baseUrl = config.baseUrl.trimEnd('/')
     private val ticketUrl = "$baseUrl$EVENTS_WS_TICKET_PATH"
@@ -201,6 +202,64 @@ class KtorSiloNotificationConnector(
     }
 
     private suspend fun mintSocketTicket(): SiloEventsSocketTicketDto {
+        val cachedCompanionKey = realtimeKeyManager?.activeKeyOrNull()
+        if (cachedCompanionKey != null) {
+            return mintTicketWithCompanionKey(cachedCompanionKey)
+        }
+
+        val primaryOutcome = requestSocketTicket(config.apiKey)
+        return when (primaryOutcome) {
+            is TicketRequestOutcome.Success -> primaryOutcome.ticket
+            is TicketRequestOutcome.AuthRejected -> {
+                if (primaryOutcome.statusCode == HttpStatusCode.Forbidden.value && realtimeKeyManager != null) {
+                    val companionKey = realtimeKeyManager.ensureCompanionKey(forceRemint = false)
+                    if (companionKey != null) {
+                        return when (val companionOutcome = requestSocketTicket(companionKey)) {
+                            is TicketRequestOutcome.Success -> companionOutcome.ticket
+                            is TicketRequestOutcome.AuthRejected -> {
+                                realtimeKeyManager.invalidateCachedKey()
+                                throw companionOutcome.toException()
+                            }
+                        }
+                    }
+                }
+                throw primaryOutcome.toException()
+            }
+        }
+    }
+
+    private suspend fun mintTicketWithCompanionKey(companionKey: String): SiloEventsSocketTicketDto {
+        val firstAttempt = requestSocketTicket(companionKey)
+        if (firstAttempt is TicketRequestOutcome.Success) {
+            return firstAttempt.ticket
+        }
+        val authRejected = firstAttempt as TicketRequestOutcome.AuthRejected
+        val reminted = realtimeKeyManager?.ensureCompanionKey(forceRemint = true)
+            ?: throw authRejected.toException()
+        return when (val retryOutcome = requestSocketTicket(reminted)) {
+            is TicketRequestOutcome.Success -> retryOutcome.ticket
+            is TicketRequestOutcome.AuthRejected -> {
+                realtimeKeyManager.invalidateCachedKey()
+                throw retryOutcome.toException()
+            }
+        }
+    }
+
+    private sealed interface TicketRequestOutcome {
+        data class Success(
+            val ticket: SiloEventsSocketTicketDto,
+        ) : TicketRequestOutcome
+
+        data class AuthRejected(
+            val statusCode: Int,
+            val message: String,
+        ) : TicketRequestOutcome {
+            fun toException(): SiloWsAuthRejectedException =
+                SiloWsAuthRejectedException(statusCode = statusCode, message = message)
+        }
+    }
+
+    private suspend fun requestSocketTicket(bearerToken: String): TicketRequestOutcome {
         val validatedUrl =
             requireAllowedHttpOrigin(ticketUrl, allowedHttpOrigins).fold(
                 ifLeft = { throw it },
@@ -209,15 +268,15 @@ class KtorSiloNotificationConnector(
         val response =
             ticketHttpClient.post(validatedUrl) {
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
+                header(HttpHeaders.Authorization, "Bearer $bearerToken")
             }
         if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
             val detail =
                 Either.catch { response.bodyAsText() }.getOrNull()?.let {
-                    extractRedactedProblemDetail(it, config.apiKey)
+                    extractRedactedProblemDetail(it, bearerToken)
                 }
             val suffix = detail?.let { ": $it" }.orEmpty()
-            throw SiloWsAuthRejectedException(
+            return TicketRequestOutcome.AuthRejected(
                 statusCode = response.status.value,
                 message = "Silo rejected WebSocket ticket request (HTTP ${response.status.value})$suffix",
             )
@@ -226,7 +285,7 @@ class KtorSiloNotificationConnector(
             throw IllegalStateException("Silo returned HTTP ${response.status.value} while minting WebSocket ticket")
         }
         val body = response.bodyAsText()
-        return MiruJson.decodeFromString<SiloEventsSocketTicketDto>(body)
+        return TicketRequestOutcome.Success(MiruJson.decodeFromString<SiloEventsSocketTicketDto>(body))
     }
 }
 
@@ -247,6 +306,7 @@ class SiloNotificationListener(
             SiloNotificationParser.CHANNEL_SESSIONS,
             SiloNotificationParser.CHANNEL_CATALOG,
         ),
+    private val realtimeKeyManager: SiloRealtimeKeyManager? = null,
 ) : ReconnectingNotificationListener(
         scope = scope,
         backoff = backoff,
@@ -258,6 +318,14 @@ class SiloNotificationListener(
         logger = LoggerFactory.getLogger(SiloNotificationListener::class.java),
         authRejectedReason = "auth rejected by Silo (check server API key and admin:monitor:read scope)",
     ) {
+    override val usesManagedCompanionCredential: Boolean
+        get() = realtimeKeyManager?.isUsingManagedCompanionKey == true
+
+    override suspend fun stop() {
+        super.stop()
+        realtimeKeyManager?.revokeActiveKey()
+    }
+
     override suspend fun runSession(session: NotificationSessionHandle): NotificationSessionDisconnect {
         var accessChangedFrame = false
         val closeOutcome =
@@ -271,20 +339,27 @@ class SiloNotificationListener(
                 },
             )
         val closeCode = closeOutcome.code
-        val authFailure = closeCode == CLOSE_CODE_CREDENTIAL_INVALID
+        val companionInvalidated =
+            closeCode == CLOSE_CODE_CREDENTIAL_INVALID && realtimeKeyManager?.isUsingManagedCompanionKey == true
+        if (companionInvalidated) {
+            realtimeKeyManager.invalidateCachedKey()
+        }
+        val authFailure = closeCode == CLOSE_CODE_CREDENTIAL_INVALID && !companionInvalidated
         val immediateRotate =
             !authFailure &&
                 (
-                    accessChangedFrame ||
+                    companionInvalidated ||
+                        accessChangedFrame ||
                         closeCode == CLOSE_CODE_ACCESS_CHANGED ||
                         closeCode == CLOSE_CODE_LIFETIME_ENDED
                 )
         val reason =
             when {
+                companionInvalidated -> "Silo realtime companion key invalidated; provisioning replacement"
                 authFailure -> "auth rejected by Silo (check server API key and admin:monitor:read scope)"
                 closeCode == CLOSE_CODE_LIFETIME_ENDED -> "Silo socket lifetime ended; rotating ticket"
                 accessChangedFrame || closeCode == CLOSE_CODE_ACCESS_CHANGED -> "Silo access changed; rotating ticket"
-                !closeOutcome.reason.isNullOrBlank() -> redactSiloSecrets(closeOutcome.reason, secretToRedact)
+                !closeOutcome.reason.isNullOrBlank() -> sanitizeReason(closeOutcome.reason)
                 else -> "socket closed"
             }
         return NotificationSessionDisconnect(
@@ -294,7 +369,15 @@ class SiloNotificationListener(
         )
     }
 
-    override fun sanitizeReason(raw: String?): String = redactSiloSecrets(raw, secretToRedact)
+    override fun sanitizeReason(raw: String?): String {
+        val primaryRedacted = redactSiloSecrets(raw, secretToRedact)
+        val companionSecret = realtimeKeyManager?.currentSecretToRedact()
+        return if (!companionSecret.isNullOrEmpty()) {
+            redactSiloSecrets(primaryRedacted, companionSecret)
+        } else {
+            primaryRedacted
+        }
+    }
 
     override fun isAuthFailure(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.any { it is SiloWsAuthRejectedException } ||

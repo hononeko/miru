@@ -340,7 +340,14 @@ export function hasDecision(
 	return item.availableDecisions.includes(kind);
 }
 
-export function readOnlyReasonForSource(sourceType: string, supportsDecisions = true): string {
+export function readOnlyReasonForSource(
+	sourceType: string,
+	supportsDecisions = true,
+	triageDisabledByAdmin = false
+): string {
+	if (triageDisabledByAdmin) {
+		return 'Inline triage actions are disabled for this source. Re-enable them in Admin → Integrations.';
+	}
 	const normalized = sourceType.trim().toLowerCase();
 	if (!supportsDecisions) {
 		if (normalized === 'silo') {
@@ -349,7 +356,7 @@ export function readOnlyReasonForSource(sourceType: string, supportsDecisions = 
 		return 'This request source is view-only in Miru. Manage requests directly in the upstream app.';
 	}
 	if (normalized === 'silo') {
-		return 'Your Silo API key is read-only. Update its permissions in Admin → Servers to manage requests from Miru.';
+		return 'Your Silo API key is read-only. Switch to an unscoped admin API key in Admin → Servers to manage requests from Miru.';
 	}
 	return 'This request source is connected in read-only mode. Update its credentials in Admin to manage requests from Miru.';
 }

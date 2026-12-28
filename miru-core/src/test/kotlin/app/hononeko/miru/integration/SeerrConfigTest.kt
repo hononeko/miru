@@ -19,7 +19,8 @@ class SeerrConfigTest :
                 SeerrConfigSpec.requiredFeature shouldBe MiruFeature.SEERR_INTEGRATION
                 SeerrConfigSpec.secretFieldName shouldBe "apiKey"
                 SeerrConfigSpec.secretDisplayName shouldBe "Seerr API key"
-                SeerrConfigSpec.allowedConfigKeys shouldBe setOf("externalUrl", "showExternalUrlToViewers")
+                SeerrConfigSpec.allowedConfigKeys shouldBe
+                    setOf("externalUrl", "showExternalUrlToViewers", "allowTriage")
 
                 val normalized =
                     SeerrConfigSpec
@@ -78,6 +79,17 @@ class SeerrConfigTest :
                     .validateConfigObject(JsonObject(mapOf("showExternalUrlToViewers" to JsonObject(emptyMap()))))
                     .shouldBeLeft()
                     .fieldErrors shouldContainKey "showExternalUrlToViewers"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("allowTriage" to JsonPrimitive("false"))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "allowTriage"
+
+                val disabledTriage =
+                    SeerrConfigSpec
+                        .validateConfigObject(JsonObject(mapOf("allowTriage" to JsonPrimitive(false))))
+                        .shouldBeRight()
+                disabledTriage.toString() shouldBe """{"allowTriage":false}"""
             }
         }
 
@@ -131,7 +143,15 @@ class SeerrConfigTest :
                     )
                 cleared shouldBe "{}"
                 SeerrConfigJson.parse(cleared) shouldBe
-                    SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false)
+                    SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = true)
+
+                val triageOff =
+                    SeerrConfigJson.serialize(
+                        SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = false),
+                    )
+                triageOff shouldBe """{"allowTriage":false}"""
+                SeerrConfigJson.parse(triageOff) shouldBe
+                    SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = false)
             }
         }
 

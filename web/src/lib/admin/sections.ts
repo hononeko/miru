@@ -47,8 +47,9 @@ const VALID_ADMIN_SECTIONS = new Set<string>(ADMIN_SECTIONS.map((section) => sec
 /** Returns the ordered Admin sections currently visible for the active feature capabilities. */
 export function getVisibleAdminSections(options: {
 	seerrIntegrationEnabled: boolean;
+	hasMediaRequestServer?: boolean;
 }): ReadonlyArray<AdminSectionDefinition> {
-	if (options.seerrIntegrationEnabled) return ADMIN_SECTIONS;
+	if (options.seerrIntegrationEnabled || options.hasMediaRequestServer) return ADMIN_SECTIONS;
 	return ADMIN_SECTIONS.filter((section) => !section.requiresSeerr);
 }
 
@@ -64,10 +65,15 @@ export function parseAdminSection(raw: string | null | undefined): AdminSectionI
  */
 export function resolveActiveAdminSection(
 	url: { searchParams: Pick<URLSearchParams, 'get'>; hash: string },
-	options: { seerrIntegrationEnabled?: boolean; liveHash?: string } = {}
+	options: {
+		seerrIntegrationEnabled?: boolean;
+		hasMediaRequestServer?: boolean;
+		liveHash?: string;
+	} = {}
 ): AdminSectionId {
 	const visible = getVisibleAdminSections({
-		seerrIntegrationEnabled: options.seerrIntegrationEnabled ?? true
+		seerrIntegrationEnabled: options.seerrIntegrationEnabled ?? true,
+		hasMediaRequestServer: options.hasMediaRequestServer ?? false
 	});
 	const fromQuery = parseAdminSection(url.searchParams.get('section'));
 	const rawHash = (options.liveHash || url.hash).replace(/^#/, '');

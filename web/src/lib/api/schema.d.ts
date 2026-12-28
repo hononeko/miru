@@ -1458,6 +1458,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/requests/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List per-source media request settings and live status for media-server request sources (admin only) */
+        get: operations["getMediaRequestsConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update per-source media request sync, inline triage, and viewer link settings (admin only, leader only) */
+        put: operations["updateMediaRequestSourceConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/requests/summary": {
         parameters: {
             query?: never;
@@ -6369,6 +6403,11 @@ export interface components {
              * @default false
              */
             showExternalUrlToViewers: boolean;
+            /**
+             * @description Whether admins may perform inline Approve, Decline, Retry, and Cancel actions from Miru for Seerr requests.
+             * @default true
+             */
+            allowTriage: boolean;
             enabled: boolean;
             hasApiKey: boolean;
             encryptionKeyConfigured: boolean;
@@ -6392,6 +6431,11 @@ export interface components {
              * @default false
              */
             showExternalUrlToViewers: boolean;
+            /**
+             * @description Allow inline Approve, Decline, Retry, and Cancel triage actions for Seerr requests from Miru.
+             * @default true
+             */
+            allowTriage: boolean;
         };
         TestSeerrConnectionRequest: {
             baseUrl?: string | null;
@@ -6691,6 +6735,44 @@ export interface components {
             /** Format: int64 */
             lastSyncedAtMs?: number | null;
             lastError?: string | null;
+            /** @default false */
+            triageDisabledByAdmin: boolean;
+        };
+        MediaRequestSourceConfigDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            serverId: string;
+            syncEnabled: boolean;
+            allowTriage: boolean;
+            showExternalUrlToViewers: boolean;
+            hasExternalUrl: boolean;
+            externalUrl?: string | null;
+            requestsEnabled: boolean;
+            /** @enum {string} */
+            accessMode: "FULL" | "READ_ONLY" | "COUNTS_ONLY" | "DISABLED" | "UNAVAILABLE";
+            effectiveDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            supportedDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            /** Format: int64 */
+            cachedRequestCount: number;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            lastError?: string | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            /** @default false */
+            usesManagedRealtimeKey: boolean;
+        };
+        MediaRequestConfigResponse: {
+            sources: components["schemas"]["MediaRequestSourceConfigDto"][];
+        };
+        UpdateMediaRequestSourceConfigRequest: {
+            /** @default true */
+            syncEnabled: boolean;
+            /** @default true */
+            allowTriage: boolean;
+            /** @default false */
+            showExternalUrlToViewers: boolean;
         };
         UnconfiguredRequestSourceDto: {
             providerType: string;
@@ -12572,6 +12654,118 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMediaRequestsConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Media request source configurations */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestConfigResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateMediaRequestSourceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMediaRequestSourceConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated media request source configuration */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRequestSourceConfigDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media request source not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Follower instance cannot accept write operations */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

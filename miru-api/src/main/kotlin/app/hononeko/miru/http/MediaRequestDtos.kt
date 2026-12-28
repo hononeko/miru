@@ -5,11 +5,13 @@ import app.hononeko.miru.requests.CanonicalRequestDownload
 import app.hononeko.miru.requests.CanonicalRequestEvent
 import app.hononeko.miru.requests.CanonicalRequestSeasonProgress
 import app.hononeko.miru.requests.CanonicalRequestTarget
+import app.hononeko.miru.service.MediaRequestConfigResult
 import app.hononeko.miru.service.MediaRequestDetailResult
 import app.hononeko.miru.service.MediaRequestItem
 import app.hononeko.miru.service.MediaRequestListResult
 import app.hononeko.miru.service.MediaRequestMirroredSourceInfo
 import app.hononeko.miru.service.MediaRequestQueueCounts
+import app.hononeko.miru.service.MediaRequestSourceConfigItem
 import app.hononeko.miru.service.MediaRequestSourceInfo
 import app.hononeko.miru.service.MediaRequestSourceSyncOutcome
 import app.hononeko.miru.service.MediaRequestSummaryResult
@@ -53,6 +55,41 @@ data class MediaRequestSourceInfoDto(
     val externalUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val lastError: String? = null,
+    val triageDisabledByAdmin: Boolean = false,
+)
+
+@Serializable
+data class MediaRequestSourceConfigDto(
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val displayName: String,
+    val serverId: String,
+    val syncEnabled: Boolean,
+    val allowTriage: Boolean,
+    val showExternalUrlToViewers: Boolean,
+    val hasExternalUrl: Boolean,
+    val externalUrl: String? = null,
+    val requestsEnabled: Boolean,
+    val accessMode: String,
+    val effectiveDecisions: List<String> = emptyList(),
+    val supportedDecisions: List<String> = emptyList(),
+    val cachedRequestCount: Long = 0L,
+    val lastSyncedAtMs: Long? = null,
+    val lastError: String? = null,
+    val updatedAtMs: Long? = null,
+    val usesManagedRealtimeKey: Boolean = false,
+)
+
+@Serializable
+data class MediaRequestConfigResponse(
+    val sources: List<MediaRequestSourceConfigDto>,
+)
+
+@Serializable
+data class UpdateMediaRequestSourceConfigRequest(
+    val syncEnabled: Boolean = true,
+    val allowTriage: Boolean = true,
+    val showExternalUrlToViewers: Boolean = false,
 )
 
 @Serializable
@@ -249,7 +286,33 @@ fun MediaRequestSourceInfo.toDto(): MediaRequestSourceInfoDto =
         externalUrl = externalUrl,
         lastSyncedAtMs = lastSyncedAtMs,
         lastError = lastError,
+        triageDisabledByAdmin = triageDisabledByAdmin,
     )
+
+fun MediaRequestSourceConfigItem.toDto(): MediaRequestSourceConfigDto =
+    MediaRequestSourceConfigDto(
+        sourceType = sourceType,
+        sourceInstanceId = sourceInstanceId,
+        displayName = displayName,
+        serverId = serverId,
+        syncEnabled = syncEnabled,
+        allowTriage = allowTriage,
+        showExternalUrlToViewers = showExternalUrlToViewers,
+        hasExternalUrl = hasExternalUrl,
+        externalUrl = externalUrl,
+        requestsEnabled = requestsEnabled,
+        accessMode = accessMode.name,
+        effectiveDecisions = effectiveDecisions.map { it.wireValue }.sorted(),
+        supportedDecisions = supportedDecisions.map { it.wireValue }.sorted(),
+        cachedRequestCount = cachedRequestCount,
+        lastSyncedAtMs = lastSyncedAtMs,
+        lastError = lastError,
+        updatedAtMs = updatedAtMs,
+        usesManagedRealtimeKey = usesManagedRealtimeKey,
+    )
+
+fun MediaRequestConfigResult.toResponse(): MediaRequestConfigResponse =
+    MediaRequestConfigResponse(sources = sources.map { it.toDto() })
 
 fun CanonicalUnconfiguredSource.toDto(): UnconfiguredRequestSourceDto =
     UnconfiguredRequestSourceDto(

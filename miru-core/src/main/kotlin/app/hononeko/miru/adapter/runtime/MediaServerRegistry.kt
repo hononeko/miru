@@ -133,6 +133,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun connectionState(): ConnectionState
 
+    fun usesManagedRealtimeCredential(): Boolean = false
+
     fun lastReconcileHealth(): ReconcileHealthSignal?
 
     fun lastServerIdentity(): ServerIdentity? = null

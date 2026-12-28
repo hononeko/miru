@@ -142,6 +142,19 @@ data class MediaRequestSourceStatusRecord(
 )
 
 /**
+ * Admin-managed per-source configuration persisted in `media_request_source_settings` (MRU-327).
+ */
+data class MediaRequestSourceSettingsRecord(
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val serverId: String? = null,
+    val syncEnabled: Boolean = true,
+    val allowTriage: Boolean = true,
+    val showExternalUrlToViewers: Boolean = false,
+    val updatedAtMs: Long = 0L,
+)
+
+/**
  * Lightweight live library metadata hydrated from `media_entities` for `/requests` rows and
  * title/year backfilling with zero N+1 upstream calls.
  */

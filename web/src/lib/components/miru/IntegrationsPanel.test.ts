@@ -13,6 +13,7 @@ function makeConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrConfigRe
 		baseUrl: null,
 		externalUrl: null,
 		showExternalUrlToViewers: false,
+		allowTriage: true,
 		enabled: false,
 		hasApiKey: false,
 		encryptionKeyConfigured: true,
@@ -134,7 +135,8 @@ describe('IntegrationsPanel', () => {
 				apiKey: seerrApiKey,
 				enabled: true,
 				externalUrl: null,
-				showExternalUrlToViewers: false
+				showExternalUrlToViewers: false,
+				allowTriage: true
 			}
 		});
 		expect(keyInput.value).toBe('');
@@ -194,7 +196,8 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: null,
-					showExternalUrlToViewers: false
+					showExternalUrlToViewers: false,
+					allowTriage: true
 				}
 			});
 		});
@@ -343,7 +346,8 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: 'https://requests.example.com',
-					showExternalUrlToViewers: true
+					showExternalUrlToViewers: true,
+					allowTriage: true
 				}
 			});
 		});
@@ -360,9 +364,104 @@ describe('IntegrationsPanel', () => {
 					apiKey: null,
 					enabled: true,
 					externalUrl: null,
-					showExternalUrlToViewers: false
+					showExternalUrlToViewers: false,
+					allowTriage: true
 				}
 			});
 		});
+	});
+
+	it('renders media server requests card with auto realtime key badge and updates per-source toggles', async () => {
+		const onOpenServers = vi.fn();
+		vi.spyOn(api, 'GET').mockImplementation(async (path: string) => {
+			if (path === '/api/v1/admin/requests/config') {
+				return {
+					data: {
+						sources: [
+							{
+								sourceType: 'silo',
+								sourceInstanceId: 'srv-silo-1',
+								displayName: 'Home Silo',
+								serverId: 'srv-silo-1',
+								syncEnabled: true,
+								allowTriage: true,
+								showExternalUrlToViewers: false,
+								hasExternalUrl: true,
+								externalUrl: 'https://silo.example.com/admin/requests',
+								requestsEnabled: true,
+								accessMode: 'FULL',
+								effectiveDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								cachedRequestCount: 12,
+								lastSyncedAtMs: 1_750_000_000_000,
+								lastError: null,
+								updatedAtMs: null,
+								usesManagedRealtimeKey: true
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				} as never;
+			}
+			return {
+				data: makeConfig(),
+				response: new Response(null, { status: 200 })
+			} as never;
+		});
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: {
+				sourceType: 'silo',
+				sourceInstanceId: 'srv-silo-1',
+				displayName: 'Home Silo',
+				serverId: 'srv-silo-1',
+				syncEnabled: true,
+				allowTriage: false,
+				showExternalUrlToViewers: false,
+				hasExternalUrl: true,
+				externalUrl: 'https://silo.example.com/admin/requests',
+				requestsEnabled: true,
+				accessMode: 'READ_ONLY',
+				effectiveDecisions: [],
+				supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+				cachedRequestCount: 12,
+				lastSyncedAtMs: 1_750_000_000_000,
+				lastError: null,
+				updatedAtMs: 1_750_000_100_000,
+				usesManagedRealtimeKey: true
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: false,
+				showMediaServerRequests: true,
+				onOpenServers
+			}
+		});
+
+		expect(await screen.findByText('Home Silo')).toBeTruthy();
+		expect(screen.getByText('Auto realtime key')).toBeTruthy();
+		expect(screen.getAllByText('12 cached requests').length).toBeGreaterThanOrEqual(1);
+		expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+
+		const triageSwitch = screen.getByRole('switch', { name: /Allow inline triage actions/i });
+		await fireEvent.click(triageSwitch);
+
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}',
+				{
+					params: { path: { sourceType: 'silo', sourceInstanceId: 'srv-silo-1' } },
+					body: {
+						syncEnabled: true,
+						allowTriage: false,
+						showExternalUrlToViewers: false
+					}
+				}
+			);
+		});
+		expect(await screen.findByTestId('media-server-requests-notice')).toBeTruthy();
+		expect(screen.getByText('Read-only')).toBeTruthy();
 	});
 });

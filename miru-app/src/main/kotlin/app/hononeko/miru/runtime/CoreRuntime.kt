@@ -50,6 +50,7 @@ import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.MediaDetailsService
+import app.hononeko.miru.service.MediaRequestConfigService
 import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestTriageService
@@ -161,6 +162,7 @@ internal class CoreRuntime(
     val mediaRequestSyncService: MediaRequestSyncService? = null,
     val mediaRequestQueryService: MediaRequestQueryService? = null,
     val mediaRequestTriageService: MediaRequestTriageService? = null,
+    val mediaRequestConfigService: MediaRequestConfigService? = null,
     val zombieRequestService: ZombieRequestService? = null,
     val requestFunnelService: RequestFunnelService? = null,
 ) : RuntimeBundle {
@@ -355,6 +357,17 @@ internal fun createCoreRuntime(
             queryService = mediaRequestQueryService,
             onMutationCompleted = { analyticsRuntime.invalidateCaches() },
         )
+    val mediaRequestConfigService =
+        MediaRequestConfigService(
+            sourceRegistry = canonicalRequestSourceRegistry,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+            usesManagedRealtimeKeyProvider = { serverId ->
+                mediaServerRegistry.runtimes.any { runtime ->
+                    runtime.cachedServerIdOrNull() == serverId && runtime.usesManagedRealtimeCredential()
+                }
+            },
+            onConfigChanged = { analyticsRuntime.invalidateCaches() },
+        )
     val zombieRequestService =
         ZombieRequestService(
             externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
@@ -514,6 +527,7 @@ internal fun createCoreRuntime(
         mediaRequestSyncService = mediaRequestSyncService,
         mediaRequestQueryService = mediaRequestQueryService,
         mediaRequestTriageService = mediaRequestTriageService,
+        mediaRequestConfigService = mediaRequestConfigService,
         zombieRequestService = zombieRequestService,
         requestFunnelService = requestFunnelService,
     )

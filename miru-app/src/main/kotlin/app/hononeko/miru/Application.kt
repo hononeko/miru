@@ -635,6 +635,7 @@ internal fun Application.installProductionMiruModule(
                 mediaRequestQueryService = coreRuntime.mediaRequestQueryService,
                 mediaRequestTriageService = coreRuntime.mediaRequestTriageService,
                 mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
+                mediaRequestConfigService = coreRuntime.mediaRequestConfigService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
             ),
     )
@@ -1022,6 +1023,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             queryService = reqQuery,
             triageService = reqTriage,
             syncService = reqSync,
+            configService = integrations.mediaRequestConfigService,
             leadershipState = leadershipState,
         )
     }

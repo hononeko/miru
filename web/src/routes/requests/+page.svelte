@@ -681,16 +681,29 @@
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex min-w-0 items-center gap-2.5 text-fg-secondary">
 							<Lock class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-							<span>
-								<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
-								is connected with read-only access. Requests stay visible, while approval and decline actions require manage scope.
-							</span>
+							{#if src.triageDisabledByAdmin}
+								<span>
+									Inline triage actions are paused for
+									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>.
+									Requests stay visible in view-only mode.
+								</span>
+							{:else if src.sourceType.toLowerCase() === 'silo'}
+								<span>
+									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
+									is connected with a read-only key. Switch to an unscoped admin API key in Admin → Servers to enable approvals (Miru automatically manages a scoped realtime WebSocket key).
+								</span>
+							{:else}
+								<span>
+									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
+									is connected with read-only access. Requests stay visible, while approval and decline actions require manage scope.
+								</span>
+							{/if}
 						</div>
 						<a
-							href={sourceSettingsHref(src)}
+							href={src.triageDisabledByAdmin ? '/admin#integrations' : sourceSettingsHref(src)}
 							class="inline-flex min-h-11 shrink-0 items-center font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 						>
-							Update key in Admin
+							{src.triageDisabledByAdmin ? 'Manage in Admin' : 'Update key in Admin'}
 						</a>
 					</div>
 				{/each}

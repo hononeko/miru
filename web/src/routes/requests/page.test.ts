@@ -130,7 +130,8 @@ function makeListResponse(overrides: Partial<MediaRequestListResponse> = {}): Me
 				supportsEvents: true,
 				externalUrl: 'https://silo.example.com',
 				lastSyncedAtMs: 1_700_000_200_000,
-				lastError: null
+				lastError: null,
+				triageDisabledByAdmin: false
 			}
 		],
 		unconfiguredSources: [{ providerType: 'seerr', displayName: 'Seerr' }],
@@ -234,7 +235,8 @@ describe('/requests route', () => {
 					supportsEvents: false,
 					externalUrl: null,
 					lastSyncedAtMs: 1_700_000_200_000,
-					lastError: null
+					lastError: null,
+					triageDisabledByAdmin: false
 				}
 			]
 		});
@@ -608,7 +610,8 @@ describe('/requests route', () => {
 							supportsEvents: true,
 							externalUrl: 'https://silo.example.com/admin/requests',
 							lastSyncedAtMs: 1_700_000_200_000,
-							lastError: null
+							lastError: null,
+							triageDisabledByAdmin: false
 						}
 					]
 				}),

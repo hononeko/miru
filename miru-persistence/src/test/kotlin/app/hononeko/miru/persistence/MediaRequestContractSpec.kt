@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -356,9 +357,39 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
             context.requests.single().mirroredSources shouldHaveSize 1
             context.requests.single().mirroredSources.single().sourceType shouldBe "seerr"
 
-            // Cleanup (and verify server delete cascades silo row while keeping seerr row untouched until cleaned)
+            // Per-source settings CRUD + countBySource + cascade delete when media server is removed
+            val countsMap = repo.countBySource().shouldBeRight()
+            countsMap["silo" to serverId] shouldBe 1L
+            countsMap["seerr" to "int-seerr-analytics"] shouldBe 1L
+
+            repo
+                .upsertSourceSettings(
+                    MediaRequestSourceSettingsRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        serverId = serverId,
+                        syncEnabled = true,
+                        allowTriage = false,
+                        showExternalUrlToViewers = true,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            val loadedSettings = repo.findSourceSettings("silo", serverId).shouldBeRight().shouldNotBeNull()
+            loadedSettings.syncEnabled shouldBe true
+            loadedSettings.allowTriage shouldBe false
+            loadedSettings.showExternalUrlToViewers shouldBe true
+            repo.findAllSourceSettings().shouldBeRight().any { it.sourceInstanceId == serverId } shouldBe true
+
+            // Update existing settings row
+            repo
+                .upsertSourceSettings(loadedSettings.copy(syncEnabled = false, updatedAtMs = nowMs + 10L))
+                .shouldBeRight()
+            repo.findSourceSettings("silo", serverId).shouldBeRight().shouldNotBeNull().syncEnabled shouldBe false
+
+            // Cleanup (and verify server delete cascades silo request & settings rows while keeping seerr row untouched until cleaned)
             serverRepo.delete(serverId).shouldBeRight()
             repo.findById("mr-dedup-silo").shouldBeRight().shouldBeNull()
+            repo.findSourceSettings("silo", serverId).shouldBeRight().shouldBeNull()
             repo.deleteBySourceType("seerr").shouldBeRight()
             accountRepo.delete("mr-acc-1").shouldBeRight()
         }

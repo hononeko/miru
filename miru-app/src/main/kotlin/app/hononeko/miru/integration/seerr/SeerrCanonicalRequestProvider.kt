@@ -80,6 +80,7 @@ class SeerrCanonicalRequestProvider(
     private val enabled: Boolean,
     private val credentialsResolver: suspend () -> Either<MiruError, SeerrResolvedCredentials>,
     private val client: KtorSeerrClient,
+    private val allowTriage: Boolean = true,
 ) : CanonicalRequestProvider {
     override val capabilities: CanonicalRequestCapabilities = CAPABILITIES
 
@@ -97,10 +98,12 @@ class SeerrCanonicalRequestProvider(
             // Seerr's /request/count omits a dedicated failed count and its `available` bucket overlaps
             // `completed` and `approved`; leave `failed` and `done` null so downstream cache queries
             // compute exact deduplicated counts without double-counting.
+            val accessMode = if (allowTriage) CanonicalAccessMode.FULL else CanonicalAccessMode.READ_ONLY
+            val effectiveDecisions = if (allowTriage) capabilities.supportedDecisions else emptySet()
             CanonicalRequestSourceStatus(
                 enabled = true,
-                accessMode = CanonicalAccessMode.FULL,
-                effectiveDecisions = capabilities.supportedDecisions,
+                accessMode = accessMode,
+                effectiveDecisions = effectiveDecisions,
                 needsApproval = counts.pending,
                 inProgress = counts.processing,
                 failed = null,
@@ -186,6 +189,9 @@ class SeerrCanonicalRequestProvider(
             }
             val validId = CanonicalInputValidation.validateExternalId(decision.externalRequestId, "externalRequestId").bind()
             ensureEnabled().bind()
+            ensure(allowTriage) {
+                MiruError.Conflict("Inline triage actions are disabled for Seerr in Admin -> Integrations")
+            }
             val creds = credentialsResolver().bind()
             if (decision is CanonicalRequestDecision.Cancel) {
                 client

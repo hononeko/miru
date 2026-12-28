@@ -79,6 +79,20 @@ class MediaRequestTriageService(
                     "Request source '${provider.source.displayName}' does not support '${kind.wireValue}'",
                 )
             }
+            val sourceSettings =
+                mediaRequestRepository
+                    .findSourceSettings(existing.sourceType, existing.sourceInstanceId)
+                    .bind()
+            ensure(sourceSettings?.syncEnabled != false) {
+                MiruError.Conflict(
+                    "Media request sync is paused for '${provider.source.displayName}' in Admin -> Integrations",
+                )
+            }
+            ensure(sourceSettings?.allowTriage != false) {
+                MiruError.Conflict(
+                    "Inline triage actions are disabled for '${provider.source.displayName}' in Admin -> Integrations",
+                )
+            }
 
             val decision: CanonicalRequestDecision =
                 when (kind) {

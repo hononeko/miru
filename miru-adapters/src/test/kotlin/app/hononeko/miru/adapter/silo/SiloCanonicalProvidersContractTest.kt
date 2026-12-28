@@ -8,6 +8,7 @@ import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.canonical.RecordedCanonicalRequest
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.issues.CanonicalIssueCapabilities
 import app.hononeko.miru.issues.CanonicalIssueCategory
@@ -16,6 +17,9 @@ import app.hononeko.miru.issues.CanonicalIssueProviderContractSpec
 import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestCapabilities
+import app.hononeko.miru.requests.CanonicalRequestDecision
+import app.hononeko.miru.requests.CanonicalRequestDecisionKind
+import app.hononeko.miru.requests.CanonicalRequestDecisionOutcome
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestProviderContractSpec
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
@@ -417,6 +421,8 @@ private object SiloRequestContractHarness : CanonicalRequestProviderContractSpec
                 when {
                     path == "/api/v2/admin/requests/counts" ->
                         respondJson("""{"requests_enabled":true,"needs_approval":1,"in_progress":1,"failed":0,"done":1}""")
+                    path == "/api/v2/admin/request-settings" ->
+                        respondJson("""{"enabled":true}""")
                     path == "/api/v2/admin/requests" && req.url.parameters["cursor"] == null ->
                         respondJson(SILO_REQUEST_PAGE_1)
                     path == "/api/v2/admin/requests" && req.url.parameters["cursor"] == "cur-page-2" ->
@@ -435,6 +441,30 @@ private object SiloRequestContractHarness : CanonicalRequestProviderContractSpec
                               }]
                             }
                             """.trimIndent(),
+                        )
+                    path == "/api/v2/admin/requests/req-101/approve" ->
+                        respondJson(
+                            """{"id":"req-101","provider":"tmdb","media_type":"movie","tmdb_id":693134,""" +
+                                """"title":"Dune: Part Two","year":2024,"status":"approved","outcome":"active",""" +
+                                """"state":"processing","created_at":"2026-12-20T10:00:00.000Z"}""",
+                        )
+                    path == "/api/v2/admin/requests/req-101/decline" ->
+                        respondJson(
+                            """{"id":"req-101","provider":"tmdb","media_type":"movie","tmdb_id":693134,""" +
+                                """"title":"Dune: Part Two","year":2024,"status":"declined","outcome":"declined",""" +
+                                """"outcome_reason":"Duplicate","state":"pending","created_at":"2026-12-20T10:00:00.000Z"}""",
+                        )
+                    path == "/api/v2/admin/requests/req-101/retry" ->
+                        respondJson(
+                            """{"id":"req-101","provider":"tmdb","media_type":"movie","tmdb_id":693134,""" +
+                                """"title":"Dune: Part Two","year":2024,"status":"queued","outcome":"active",""" +
+                                """"state":"processing","created_at":"2026-12-20T10:00:00.000Z"}""",
+                        )
+                    path == "/api/v2/admin/requests/req-101/cancel" ->
+                        respondJson(
+                            """{"id":"req-101","provider":"tmdb","media_type":"movie","tmdb_id":693134,""" +
+                                """"title":"Dune: Part Two","year":2024,"status":"cancelled","outcome":"cancelled",""" +
+                                """"outcome_reason":"No longer needed","state":"pending","created_at":"2026-12-20T10:00:00.000Z"}""",
                         )
                     else -> respond("", HttpStatusCode.NotFound)
                 }
@@ -570,16 +600,39 @@ class SiloCanonicalProvidersContractTest :
             severance.externalIds.contentId shouldBe "series:95396"
         }
 
-        test("Silo requests fetchStatus returns READ_ONLY in one call, DISABLED when off, and propagates 503") {
-            val (readOnlyAdapter, readOnlyRecorded) =
+        test("Silo requests fetchStatus distinguishes FULL vs READ_ONLY (403), DISABLED when off, and propagates 503") {
+            val full =
                 buildSiloAdapter { req ->
                     when (req.url.encodedPath) {
                         "/api/v2/admin/requests/counts" ->
                             respondJson("""{"requests_enabled":true,"needs_approval":2,"in_progress":1,"failed":1,"done":5}""")
-                        else -> respond("", HttpStatusCode.InternalServerError)
+                        "/api/v2/admin/request-settings" -> respondJson("""{"enabled":true}""")
+                        else -> respond("", HttpStatusCode.NotFound)
                     }
-                }
-            val readOnly = readOnlyAdapter.bindMediaRequests(siloSource())
+                }.first.bindMediaRequests(siloSource())
+
+            val fullStatus = full.fetchStatus().shouldBeRight()
+            fullStatus.enabled shouldBe true
+            fullStatus.accessMode shouldBe CanonicalAccessMode.FULL
+            fullStatus.effectiveDecisions shouldBe
+                setOf(
+                    CanonicalRequestDecisionKind.APPROVE,
+                    CanonicalRequestDecisionKind.DECLINE,
+                    CanonicalRequestDecisionKind.RETRY,
+                    CanonicalRequestDecisionKind.CANCEL,
+                )
+            fullStatus.needsApproval shouldBe 2
+            fullStatus.total shouldBe 9
+
+            val readOnly =
+                buildSiloAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/requests/counts" ->
+                            respondJson("""{"requests_enabled":true,"needs_approval":2,"in_progress":1,"failed":1,"done":5}""")
+                        "/api/v2/admin/request-settings" -> respond("", HttpStatusCode.Forbidden)
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }.first.bindMediaRequests(siloSource())
 
             val roStatus = readOnly.fetchStatus().shouldBeRight()
             roStatus.enabled shouldBe true
@@ -587,7 +640,6 @@ class SiloCanonicalProvidersContractTest :
             roStatus.effectiveDecisions shouldBe emptySet()
             roStatus.needsApproval shouldBe 2
             roStatus.total shouldBe 9
-            readOnlyRecorded() shouldHaveSize 1
 
             val (disabledAdapter, disabledRecorded) =
                 buildSiloAdapter { req ->
@@ -605,16 +657,64 @@ class SiloCanonicalProvidersContractTest :
             disabledStatus.effectiveDecisions shouldBe emptySet()
             disabledRecorded() shouldHaveSize 1
 
-            val countsError =
+            val probeError =
                 buildSiloAdapter { req ->
                     when (req.url.encodedPath) {
-                        "/api/v2/admin/requests/counts" -> respond("", HttpStatusCode.ServiceUnavailable)
+                        "/api/v2/admin/requests/counts" ->
+                            respondJson("""{"requests_enabled":true,"needs_approval":1,"in_progress":0,"failed":0,"done":0}""")
+                        "/api/v2/admin/request-settings" -> respond("", HttpStatusCode.ServiceUnavailable)
                         else -> respond("", HttpStatusCode.NotFound)
                     }
                 }.first.bindMediaRequests(siloSource())
 
-            countsError.fetchStatus().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
+            probeError.fetchStatus().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
                 UpstreamFailureReason.SERVER_ERROR
+
+            val forbiddenDecision =
+                buildSiloAdapter { respond("", HttpStatusCode.Forbidden) }
+                    .first
+                    .bindMediaRequests(siloSource())
+            val authErr =
+                forbiddenDecision
+                    .applyDecision(CanonicalRequestDecision.Approve("req-101"))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+            authErr.reason shouldBe UpstreamAuthReason.INSUFFICIENT_SCOPE
+            authErr.httpStatusCode shouldBe 403
+
+            val conflictDecision =
+                buildSiloAdapter { respond("", HttpStatusCode.Conflict) }
+                    .first
+                    .bindMediaRequests(siloSource())
+            conflictDecision
+                .applyDecision(CanonicalRequestDecision.Decline("req-101", "Already approved"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+        }
+
+        test("Silo requests applyDecision returns Updated outcome for approve, decline, retry, and cancel") {
+            val (provider, _) = SiloRequestContractHarness.createHealthyProvider()
+            val approved =
+                provider
+                    .applyDecision(CanonicalRequestDecision.Approve("req-101"))
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+            approved.request.status shouldBe CanonicalRequestStatus.APPROVED
+
+            val declined =
+                provider
+                    .applyDecision(CanonicalRequestDecision.Decline("req-101", "Duplicate"))
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+            declined.request.status shouldBe CanonicalRequestStatus.DECLINED
+            declined.request.outcomeReason shouldBe "Duplicate"
+
+            val cancelled =
+                provider
+                    .applyDecision(CanonicalRequestDecision.Cancel("req-101", "No longer needed"))
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<CanonicalRequestDecisionOutcome.Updated>()
+            cancelled.request.status shouldBe CanonicalRequestStatus.CANCELLED
         }
 
         test("Silo issues fetchStatus classifies admin:monitor:read (403) as COUNTS_ONLY, disabled as DISABLED, and propagates 503") {

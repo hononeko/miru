@@ -89,7 +89,8 @@
 	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let integrationsMounted = $state(
-		initialSection === 'integrations' && capabilitiesStore.seerrIntegrationEnabled
+		initialSection === 'integrations' &&
+			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
@@ -108,7 +109,8 @@
 
 	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
 		const visible = getVisibleAdminSections({
-			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled
+			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
+			hasMediaRequestServer: hasMediaRequestServer
 		});
 		return visible.map((section) => ({
 			value: section.id,
@@ -181,6 +183,13 @@
 
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const hasMediaRequestServer = $derived(
+		serversStore.hasMediaRequestServer ||
+			adminServers.some((srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true)
+	);
+	const hasIntegrationsTab = $derived(
+		capabilitiesStore.seerrIntegrationEnabled || hasMediaRequestServer
+	);
 	const hasEligibleHistoryExportServer = $derived(
 		adminServers.some((srv) => isHistoryExportEligible(srv))
 	);
@@ -249,9 +258,9 @@
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
 		} else if (activeSection === 'integrations') {
-			if (capabilitiesStore.seerrIntegrationEnabled) {
+			if (hasIntegrationsTab) {
 				integrationsMounted = true;
-			} else if (capabilitiesStore.loaded) {
+			} else if (capabilitiesStore.loaded && (serversStore.loaded || adminServersQuery.hasLoaded)) {
 				activeSection = 'servers';
 				serversMounted = true;
 				if (typeof window !== 'undefined') {
@@ -268,7 +277,7 @@
 	});
 
 	$effect(() => {
-		if (!capabilitiesStore.seerrIntegrationEnabled && integrationsMounted) {
+		if (!hasIntegrationsTab && integrationsMounted) {
 			integrationsMounted = false;
 		}
 	});
@@ -595,7 +604,7 @@
 		</div>
 	{/if}
 
-	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted}
+	{#if hasIntegrationsTab && integrationsMounted}
 		<div
 			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-integrations"
@@ -609,7 +618,12 @@
 		>
 			{#if integrationsPanel.Component}
 				{@const IntegrationsPanel = integrationsPanel.Component}
-				<IntegrationsPanel onOpenTasks={() => selectSection('tasks')} />
+				<IntegrationsPanel
+					seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
+					showMediaServerRequests={hasMediaRequestServer}
+					onOpenTasks={() => selectSection('tasks')}
+					onOpenServers={() => selectSection('servers')}
+				/>
 			{:else if integrationsPanel.error}
 				<LazyLoadFallback
 					variant="panel"

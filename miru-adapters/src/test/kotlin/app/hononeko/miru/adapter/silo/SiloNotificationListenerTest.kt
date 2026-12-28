@@ -30,6 +30,8 @@ import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.ktor.server.response.respondText
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.websocket.webSocket
@@ -570,5 +572,253 @@ class SiloNotificationListenerTest :
                 }
             }
             engineHits.get() shouldBe 0
+        }
+
+        test("SiloRealtimeKeyManager auto-provisions companion admin:monitor:read key on 403, prunes orphans, and revokes on stop") {
+            val primaryKey = TestCredentials.siloApiKey("silo-unscoped-primary")
+            val companionKey = TestCredentials.siloApiKey("silo-companion-minted")
+            val deletedKeyIds = mutableListOf<String>()
+            val deletedIfMatch = mutableListOf<String?>()
+            val mintedLabels = mutableListOf<String>()
+            val wsConnected = CompletableDeferred<Unit>()
+            val server =
+                embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+                    install(ServerWebSockets)
+                    routing {
+                        get("/api/v2/admin/api-keys") {
+                            call.request.headers[HttpHeaders.Authorization] shouldBe "Bearer $primaryKey"
+                            val expectedLabel = buildSiloRealtimeCompanionLabel("miru-inst-1", "http://127.0.0.1")
+                            call.respondText(
+                                """
+                                {
+                                  "items": [
+                                    {"id":"91","label":"$expectedLabel","scopes":["admin:monitor:read"]},
+                                    {"id":"92","label":"$expectedLabel","scopes":[]},
+                                    {"id":"93","label":"Unrelated Monitor Key","scopes":["admin:monitor:read"]}
+                                  ],
+                                  "page":{"has_more":false}
+                                }
+                                """.trimIndent(),
+                                ContentType.Application.Json,
+                            )
+                        }
+                        delete("/api/v2/admin/api-keys/{id}") {
+                            call.request.headers[HttpHeaders.Authorization] shouldBe "Bearer $primaryKey"
+                            deletedKeyIds += call.parameters["id"].orEmpty()
+                            deletedIfMatch += call.request.headers[HttpHeaders.IfMatch]
+                            call.respondText("", status = HttpStatusCode.NoContent)
+                        }
+                        post("/api/v2/admin/api-keys") {
+                            call.request.headers[HttpHeaders.Authorization] shouldBe "Bearer $primaryKey"
+                            val expectedLabel = buildSiloRealtimeCompanionLabel("miru-inst-1", "http://127.0.0.1")
+                            mintedLabels += expectedLabel
+                            call.respondText(
+                                """{"id":"105","label":"$expectedLabel","key":"$companionKey","scopes":["admin:monitor:read"]}""",
+                                ContentType.Application.Json,
+                                HttpStatusCode.Created,
+                            )
+                        }
+                        post("/api/v2/events/ws-ticket") {
+                            when (call.request.headers[HttpHeaders.Authorization]) {
+                                "Bearer $primaryKey" ->
+                                    call.respondText(
+                                        """{"detail":"Only an API key with the admin:monitor:read scope may open the realtime socket."}""",
+                                        ContentType.Application.Json,
+                                        HttpStatusCode.Forbidden,
+                                    )
+                                "Bearer $companionKey" ->
+                                    call.respondText(
+                                        """{"ticket":"tk-companion-1","expires_in":30,""" +
+                                            """"max_connection_seconds":14400,"protocol":"silo.events.v2"}""",
+                                        ContentType.Application.Json,
+                                    )
+                                else -> call.respondText("", status = HttpStatusCode.Unauthorized)
+                            }
+                        }
+                        webSocket("/api/v2/events/ws") {
+                            wsConnected.complete(Unit)
+                            send(Frame.Text("""{"type":"hello","schema_version":2}"""))
+                            for (ignored in incoming) {
+                                // hold open until stopped
+                            }
+                        }
+                    }
+                }.start(wait = false)
+            val port = server.engine.resolvedConnectors().single().port
+            val baseUrl = "http://127.0.0.1:$port"
+            val config = SiloConfig(baseUrl = baseUrl, apiKey = primaryKey, clientIdentifier = "miru-inst-1")
+            val restClient = createSiloHttpClient(allowedOrigins = siloAllowedRestOrigins(baseUrl))
+            val wsClient = createSiloWebSocketClient(allowedOrigins = webSocketAllowedOrigins(baseUrl))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val keyManager = SiloRealtimeKeyManager(httpClient = restClient, config = config)
+            val connector =
+                KtorSiloNotificationConnector(
+                    httpClient = wsClient,
+                    config = config,
+                    ticketHttpClient = restClient,
+                    realtimeKeyManager = keyManager,
+                )
+            val listener =
+                SiloNotificationListener(
+                    connector = connector,
+                    scope = scope,
+                    secretToRedact = primaryKey,
+                    realtimeKeyManager = keyManager,
+                )
+            try {
+                listener.start()
+                withTimeout(5.seconds) {
+                    wsConnected.await()
+                    listener.connectionState.first { it == ConnectionState.Connected }
+                }
+                listener.usesManagedCompanionCredential shouldBe true
+                mintedLabels shouldHaveSize 1
+                // Only stale matching admin:monitor:read key #91 should have been pruned before minting
+                deletedKeyIds shouldContainExactly listOf("91")
+                deletedIfMatch shouldContainExactly listOf("*")
+
+                listener.stop()
+                listener.usesManagedCompanionCredential shouldBe false
+                // Graceful stop revokes the minted companion key #105
+                deletedKeyIds shouldContainExactly listOf("91", "105")
+                deletedIfMatch shouldContainExactly listOf("*", "*")
+            } finally {
+                listener.stop()
+                wsClient.close()
+                restClient.close()
+                scope.cancel()
+                server.stop(100, 500)
+            }
+        }
+
+        test("SiloRealtimeKeyManager self-heals after companion key 4002 revocation and skips minting when primary key works") {
+            val primaryKey = TestCredentials.siloApiKey("silo-self-heal-primary")
+            val companion1 = TestCredentials.siloApiKey("silo-self-heal-c1")
+            val companion2 = TestCredentials.siloApiKey("silo-self-heal-c2")
+            val mintCount = AtomicInteger(0)
+            val secondConnectReady = CompletableDeferred<Unit>()
+            val server =
+                embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+                    install(ServerWebSockets)
+                    routing {
+                        get("/api/v2/admin/api-keys") {
+                            call.respondText("""{"items":[],"page":{"has_more":false}}""", ContentType.Application.Json)
+                        }
+                        delete("/api/v2/admin/api-keys/{id}") {
+                            call.respondText("", status = HttpStatusCode.NoContent)
+                        }
+                        post("/api/v2/admin/api-keys") {
+                            val n = mintCount.incrementAndGet()
+                            val key = if (n == 1) companion1 else companion2
+                            call.respondText(
+                                """{"id":"${200 + n}","label":"Miru Realtime","key":"$key","scopes":["admin:monitor:read"]}""",
+                                ContentType.Application.Json,
+                                HttpStatusCode.Created,
+                            )
+                        }
+                        post("/api/v2/events/ws-ticket") {
+                            when (call.request.headers[HttpHeaders.Authorization]) {
+                                "Bearer $companion1" ->
+                                    call.respondText(
+                                        """{"ticket":"tk-1","expires_in":30,"max_connection_seconds":14400,"protocol":"silo.events.v2"}""",
+                                        ContentType.Application.Json,
+                                    )
+                                "Bearer $companion2" ->
+                                    call.respondText(
+                                        """{"ticket":"tk-2","expires_in":30,"max_connection_seconds":14400,"protocol":"silo.events.v2"}""",
+                                        ContentType.Application.Json,
+                                    )
+                                else ->
+                                    call.respondText(
+                                        """{"detail":"scoped key required"}""",
+                                        ContentType.Application.Json,
+                                        HttpStatusCode.Forbidden,
+                                    )
+                            }
+                        }
+                        webSocket("/api/v2/events/ws") {
+                            val offered = call.request.headers.getAll(HttpHeaders.SecWebSocketProtocol).orEmpty()
+                            if (offered.any { it.contains("tk-1") }) {
+                                send(Frame.Text("""{"type":"hello","schema_version":2}"""))
+                                close(CloseReason(4002.toShort(), "credential_invalid"))
+                            } else {
+                                send(Frame.Text("""{"type":"hello","schema_version":2}"""))
+                                secondConnectReady.complete(Unit)
+                                for (ignored in incoming) {
+                                    // keep alive
+                                }
+                            }
+                        }
+                    }
+                }.start(wait = false)
+            val port = server.engine.resolvedConnectors().single().port
+            val baseUrl = "http://127.0.0.1:$port"
+            val config = SiloConfig(baseUrl = baseUrl, apiKey = primaryKey, clientIdentifier = "miru-self-heal")
+            val restClient = createSiloHttpClient(allowedOrigins = siloAllowedRestOrigins(baseUrl))
+            val wsClient = createSiloWebSocketClient(allowedOrigins = webSocketAllowedOrigins(baseUrl))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val keyManager = SiloRealtimeKeyManager(httpClient = restClient, config = config)
+            val listener =
+                SiloNotificationListener(
+                    connector =
+                        KtorSiloNotificationConnector(
+                            httpClient = wsClient,
+                            config = config,
+                            ticketHttpClient = restClient,
+                            realtimeKeyManager = keyManager,
+                        ),
+                    scope = scope,
+                    secretToRedact = primaryKey,
+                    realtimeKeyManager = keyManager,
+                )
+            try {
+                listener.start()
+                withTimeout(5.seconds) {
+                    secondConnectReady.await()
+                }
+                mintCount.get() shouldBe 2
+                listener.usesManagedCompanionCredential shouldBe true
+            } finally {
+                listener.stop()
+                wsClient.close()
+                restClient.close()
+                scope.cancel()
+                server.stop(100, 500)
+            }
+
+            // Direct-pass verification: scoped admin:monitor:read key succeeds on ws-ticket without calling /admin/api-keys
+            val adminKeyCalls = AtomicInteger(0)
+            val directKey = TestCredentials.siloApiKey("silo-direct-monitor")
+            val directMock =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/api-keys" -> {
+                            adminKeyCalls.incrementAndGet()
+                            respond("", HttpStatusCode.Forbidden)
+                        }
+                        "/api/v2/events/ws-ticket" ->
+                            respond(
+                                """{"ticket":"tk-direct","expires_in":30,"max_connection_seconds":14400,"protocol":"silo.events.v2"}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val directBase = "http://silo.direct.local:8096"
+            val directClient = createSiloHttpClient(engine = directMock, allowedOrigins = siloAllowedRestOrigins(directBase))
+            val directManager =
+                SiloRealtimeKeyManager(
+                    httpClient = directClient,
+                    config = SiloConfig(baseUrl = directBase, apiKey = directKey),
+                )
+            try {
+                // When admin API key management itself returns 403 (scoped/demo key), ensureCompanionKey returns null cleanly
+                directManager.ensureCompanionKey() shouldBe null
+                adminKeyCalls.get() shouldBe 1
+                directManager.isUsingManagedCompanionKey shouldBe false
+            } finally {
+                directClient.close()
+            }
         }
     })

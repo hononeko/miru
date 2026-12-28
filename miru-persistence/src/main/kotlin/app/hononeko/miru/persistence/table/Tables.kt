@@ -656,6 +656,18 @@ object MediaRequestSourceStatusTable : Table("media_request_source_status") {
     override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
 }
 
+object MediaRequestSourceSettingsTable : Table("media_request_source_settings") {
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
+    val syncEnabled = bool("sync_enabled").default(true)
+    val allowTriage = bool("allow_triage").default(true)
+    val showExternalUrlToViewers = bool("show_external_url_to_viewers").default(false)
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
+}
+
 object LibraryBundlesTable : Table("library_bundles") {
     val id = text("id")
     val name = text("name")

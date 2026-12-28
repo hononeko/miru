@@ -71,6 +71,32 @@ internal class SqlDialectOps private constructor(
     fun castDouble(expr: String): String =
         if (isPostgres) "($expr)::double precision" else "CAST($expr AS REAL)"
 
+    /** Rounds a non-negative `completion_percent` double to basis points, matching Kotlin `(x * 100.0).roundToLong()`. */
+    fun completionPercentBpExpr(columnExpr: String): String =
+        if (isPostgres) {
+            "CAST(FLOOR(($columnExpr) * 100.0 + 0.5) AS BIGINT)"
+        } else {
+            "CAST(ROUND(($columnExpr) * 100.0) AS INTEGER)"
+        }
+
+    /** Computes clamped `[0, 10000]` watch ratio basis points per play row, matching `watchRatioToBp(...)`. */
+    fun watchRatioBpExpr(
+        watchedSecExpr: String,
+        durationMsExpr: String,
+        isWatchedExpr: String,
+    ): String {
+        val rawRatio =
+            if (isPostgres) {
+                "CAST(FLOOR(((($watchedSecExpr)::double precision * 1000.0) / " +
+                    "($durationMsExpr)::double precision) * 10000.0 + 0.5) AS BIGINT)"
+            } else {
+                "CAST(ROUND(((($watchedSecExpr) * 1000.0) / ($durationMsExpr)) * 10000.0) AS INTEGER)"
+            }
+        val clamped = least("10000", greatest("0", rawRatio))
+        return "CASE WHEN ($durationMsExpr) > 0 AND ($watchedSecExpr) > 0 THEN $clamped " +
+            "WHEN ($isWatchedExpr) = $trueLiteral THEN 10000 ELSE 0 END"
+    }
+
     fun epochMs(expr: String): String = castBigInt(expr)
 
     /** Exact 64-bit floor-divided UTC hour bucket (`Math.floorDiv(epochMs, 3_600_000)`). */

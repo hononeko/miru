@@ -38,6 +38,9 @@ import java.time.Instant
 private val ROLLUP_PARITY_TABLES =
     listOf(
         "daily_playback_rollups",
+        "daily_decision_rollups",
+        "daily_media_rollups",
+        "server_daily_media_rollups",
         "hourly_playback_rollups",
         "server_hourly_playback_rollups",
         "monthly_stream_tech_rollups",

@@ -456,7 +456,13 @@ private fun queryDecisionsRollup(
 
     var partialExcludedPlays = 0L
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        partialExcludedPlays += foldPartialDecisionsSql(jdbc, dialect, scope, partial, decisions)
+        val partialDaySplit = splitRangeByUtcDay(partial.fromMs, partial.toMs)
+        if (partialDaySplit.hasFullDays) {
+            partialExcludedPlays += foldFullDailyDecisionsSql(jdbc, dialect, scope, partialDaySplit, decisions)
+        }
+        for (dayPartial in listOfNotNull(partialDaySplit.partialStart, partialDaySplit.partialEnd)) {
+            partialExcludedPlays += foldPartialDecisionsSql(jdbc, dialect, scope, dayPartial, decisions)
+        }
     }
 
     return decisions.entries.map { (key, vals) ->
@@ -471,6 +477,41 @@ private fun queryDecisionsRollup(
     } to partialExcludedPlays
 }
 
+private fun foldFullDailyDecisionsSql(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    scope: StatsQueryScope,
+    split: DailyRangeSplit,
+    decisions: MutableMap<Pair<String, Boolean>, LongArray>,
+): Long {
+    val cast = dialect.bigintCastSuffix
+    val where = buildDailyRollupWhereQuery(scope.serverId, scope.userIds, split.fullFromDay, split.fullToDay, dialect)
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT stream_decision, hw_transcode, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
+                    "SUM(completed_plays)$cast, SUM(completion_percent_bp)$cast, SUM(completion_excluded_plays)$cast " +
+                    "FROM daily_decision_rollups ",
+            )
+            appendQuery(where)
+            append(" GROUP BY stream_decision, hw_transcode")
+        }
+    var excludedPlays = 0L
+    query.forEachRow(jdbc, dialect) { rs ->
+        addDecisionCounts(
+            target = decisions,
+            decision = rs.getString(1),
+            hwTranscode = rs.getBoolean(2),
+            plays = rs.getLong(3),
+            watchSec = rs.getLong(4),
+            completed = rs.getLong(5),
+            bp = rs.getLong(6),
+        )
+        excludedPlays += rs.getLong(7)
+    }
+    return excludedPlays
+}
+
 private fun foldPartialDecisionsSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -478,22 +519,44 @@ private fun foldPartialDecisionsSql(
     partial: TimeRange,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
 ): Long {
+    val cast = dialect.bigintCastSuffix
+    val bpExpr = dialect.completionPercentBpExpr("p.completion_percent")
     val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
     val query =
         buildSql(dialect) {
             append(
-                "SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type, " +
-                    "p.watched_duration_sec, p.is_watched, p.completion_percent " +
-                    "FROM playback_history p " +
-                    "JOIN history_stream_profile_dim s ON s.id = p.stream_profile_dim_id ",
+                """
+                SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type,
+                       a.is_watched, a.play_count, a.watch_duration_sec, a.completion_percent_bp
+                FROM (
+                    SELECT p.stream_profile_dim_id,
+                           p.is_watched,
+                           COUNT(*)$cast AS play_count,
+                           COALESCE(SUM(p.watched_duration_sec)$cast, 0) AS watch_duration_sec,
+                           COALESCE(SUM($bpExpr)$cast, 0) AS completion_percent_bp
+                    FROM playback_history p
+                """.trimIndent(),
             )
+            append("\n")
             appendQuery(where)
+            append(
+                """
+
+                    GROUP BY p.stream_profile_dim_id, p.is_watched
+                ) a
+                JOIN history_stream_profile_dim s ON s.id = a.stream_profile_dim_id
+                """.trimIndent(),
+            )
         }
     var excludedPlays = 0L
     query.forEachRow(jdbc, dialect) { rs ->
         val mediaType = rs.getString(5)
-        if (!MediaPlaybackSemantics.supportsCompletionPercent(mediaType)) {
-            excludedPlays++
+        val isWatched = rs.getBoolean(6)
+        val playCount = rs.getLong(7)
+        val watchSec = rs.getLong(8)
+        val supportsCompletion = MediaPlaybackSemantics.supportsCompletionPercent(mediaType)
+        if (!supportsCompletion) {
+            excludedPlays += playCount
         }
         val effective =
             classifyStreamDecision(
@@ -503,14 +566,13 @@ private fun foldPartialDecisionsSql(
                 hwTranscode = rs.getBoolean(4),
                 mediaType = mediaType,
             )
-        val watchSec = rs.getInt(6).toLong()
-        val completed = if (rs.getBoolean(7)) 1L else 0L
-        val bp = effectiveCompletionPercentBp(mediaType, rs.getDouble(8))
+        val completed = if (isWatched) playCount else 0L
+        val bp = if (supportsCompletion) rs.getLong(9) else 0L
         addDecisionCounts(
             target = decisions,
             decision = effective.rollupKey,
             hwTranscode = effective == EffectiveStreamDecision.HW_TRANSCODE,
-            plays = 1L,
+            plays = playCount,
             watchSec = watchSec,
             completed = completed,
             bp = bp,
@@ -593,22 +655,28 @@ private fun foldPartialDailyBucketsSql(
     includePerDayUsers: Boolean,
     daily: MutableMap<Pair<Long, String?>, LongArray>,
 ) {
+    val cast = dialect.bigintCastSuffix
+    val utcDay = rollupUtcDay(partial.fromMs)
     val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), dialect = dialect)
     val query =
         buildSql(dialect) {
             if (includePerDayUsers) {
-                append("SELECT stopped_at_ms, user_id, watched_duration_sec FROM playback_history ")
+                append("SELECT user_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ")
+                appendQuery(where)
+                append(" GROUP BY user_id")
             } else {
-                append("SELECT stopped_at_ms, watched_duration_sec FROM playback_history ")
+                append("SELECT COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ")
+                appendQuery(where)
             }
-            appendQuery(where)
         }
     query.forEachRow(jdbc, dialect) { rs ->
-        val utcDay = rollupUtcDay(rs.getLong(1))
         if (includePerDayUsers) {
-            addDailyCounts(daily, utcDay, rs.getString(2), 1L, rs.getInt(3).toLong())
+            addDailyCounts(daily, utcDay, rs.getString(1), rs.getLong(2), rs.getLong(3))
         } else {
-            addDailyCounts(daily, utcDay, null, 1L, rs.getInt(2).toLong())
+            val plays = rs.getLong(1)
+            if (plays > 0L) {
+                addDailyCounts(daily, utcDay, null, plays, rs.getLong(2))
+            }
         }
     }
 }

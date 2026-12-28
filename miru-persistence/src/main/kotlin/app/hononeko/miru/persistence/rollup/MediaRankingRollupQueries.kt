@@ -131,7 +131,7 @@ private fun queryTopMediaOverview(
                 foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals, channelTotals)
             }
             for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-                foldPartialMonthlyMediaSql(jdbc, dialect, scope, partial, movieTotals, showTotals, channelTotals)
+                foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals, channelTotals)
             }
             RankedMediaRollupResult(
                 uniqueMoviesCount = movieTotals.size,
@@ -170,7 +170,7 @@ private fun queryTopMediaWrappedPersonal(
         foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals)
     }
     for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMonthlyMediaSql(jdbc, dialect, scope, partial, movieTotals, showTotals)
+        foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals)
     }
 
     val allMovies =
@@ -852,6 +852,68 @@ private fun foldFullMonthlyMediaSql(
     }
 }
 
+private fun foldPartialMediaViaDailyRollups(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    scope: StatsQueryScope,
+    partial: TimeRange,
+    movieTotals: MutableMap<String, LongArray>,
+    showTotals: MutableMap<String, LongArray>,
+    channelTotals: MutableMap<String, LongArray>? = null,
+) {
+    val daySplit = splitRangeByUtcDay(partial.fromMs, partial.toMs)
+    if (daySplit.hasFullDays) {
+        foldFullDailyMediaSql(jdbc, dialect, scope, daySplit, movieTotals, showTotals, channelTotals)
+    }
+    for (dayPartial in listOfNotNull(daySplit.partialStart, daySplit.partialEnd)) {
+        foldPartialMonthlyMediaSql(jdbc, dialect, scope, dayPartial, movieTotals, showTotals, channelTotals)
+    }
+}
+
+private fun foldFullDailyMediaSql(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    scope: StatsQueryScope,
+    split: DailyRangeSplit,
+    movieTotals: MutableMap<String, LongArray>,
+    showTotals: MutableMap<String, LongArray>,
+    channelTotals: MutableMap<String, LongArray>? = null,
+) {
+    val cast = dialect.bigintCastSuffix
+    val tableName = if (scope.userIds == null) "server_daily_media_rollups" else "daily_media_rollups"
+    val mediaInClause =
+        if (channelTotals != null) {
+            "media_type IN ('movie', 'episode', 'live_tv')"
+        } else {
+            "media_type IN ('movie', 'episode')"
+        }
+    val where =
+        buildWhere(dialect) {
+            andDailyRollupScope(scope.serverId, scope.userIds, split.fullFromDay, split.fullToDay)
+            andRaw(mediaInClause)
+        }
+    val query =
+        buildSql(dialect) {
+            append(
+                "SELECT media_type, media_key, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
+                    "SUM(completed_plays)$cast, SUM(watch_ratio_bp)$cast " +
+                    "FROM $tableName ",
+            )
+            appendQuery(where)
+            append(" GROUP BY media_type, media_key")
+        }
+    query.forEachRow(jdbc, dialect) { rs ->
+        val target =
+            when (rs.getString(1)) {
+                "movie" -> movieTotals
+                "episode" -> showTotals
+                "live_tv" -> channelTotals
+                else -> null
+            } ?: return@forEachRow
+        addMediaCounts4(target, rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6))
+    }
+}
+
 private fun foldPartialMonthlyMediaSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -861,16 +923,31 @@ private fun foldPartialMonthlyMediaSql(
     showTotals: MutableMap<String, LongArray>,
     channelTotals: MutableMap<String, LongArray>? = null,
 ) {
-    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val cast = dialect.bigintCastSuffix
+    val ratioExpr = dialect.watchRatioBpExpr("p.watched_duration_sec", "m.duration_ms", "p.is_watched")
+    val mediaFilter =
+        if (channelTotals != null) {
+            "LOWER(m.media_type) IN ('movie', 'episode', 'live_tv')"
+        } else {
+            "LOWER(m.media_type) IN ('movie', 'episode')"
+        }
+    val where =
+        buildWhere(dialect) {
+            andRaw(mediaFilter)
+            andHistoryScope(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
+        }
     val query =
         buildSql(dialect) {
             append(
-                "SELECT m.media_type, m.title, m.grandparent_title, m.year, m.duration_ms, " +
-                    "p.watched_duration_sec, p.is_watched " +
+                "SELECT m.media_type, m.title, m.grandparent_title, m.year, p.is_watched, " +
+                    "COUNT(*)$cast, COALESCE(SUM(p.watched_duration_sec)$cast, 0), " +
+                    "COALESCE(SUM(CASE WHEN p.watched_duration_sec > 0 THEN p.watched_duration_sec$cast ELSE 0 END), 0), " +
+                    "COALESCE(SUM($ratioExpr)$cast, 0) " +
                     "FROM playback_history p " +
                     "JOIN history_media_dim m ON m.id = p.media_dim_id ",
             )
             appendQuery(where)
+            append(" GROUP BY p.media_dim_id, p.is_watched, m.media_type, m.title, m.grandparent_title, m.year")
         }
     query.forEachRow(jdbc, dialect) { rs ->
         foldPartialMonthlyMediaRow(rs, movieTotals, showTotals, channelTotals)
@@ -887,19 +964,20 @@ private fun foldPartialMonthlyMediaRow(
     val title = rs.getString(2)
     val grandparentTitle = rs.getString(3)
     val year = rs.getObject(4)?.let { (it as Number).toInt() }
-    val durationMs = rs.getLong(5)
-    val watchedSec = rs.getInt(6)
-    val isWatched = rs.getBoolean(7)
-    val completed = if (isWatched) 1L else 0L
-    val ratioBp = watchRatioToBp(watchedSec, durationMs, isWatched)
+    val isWatched = rs.getBoolean(5)
+    val playCount = rs.getLong(6)
+    val watchSec = rs.getLong(7)
+    val posWatchSec = rs.getLong(8)
+    val ratioBp = rs.getLong(9)
+    val completed = if (isWatched) playCount else 0L
     when {
         mediaType.equals("movie", ignoreCase = true) ->
-            addMediaCounts4(movieTotals, normalizeMovieKey(title, year), 1L, watchedSec.toLong(), completed, ratioBp)
+            addMediaCounts4(movieTotals, normalizeMovieKey(title, year), playCount, watchSec, completed, ratioBp)
         mediaType.equals("episode", ignoreCase = true) ->
-            addMediaCounts4(showTotals, normalizeShowKey(grandparentTitle, title), 1L, watchedSec.toLong(), completed, ratioBp)
+            addMediaCounts4(showTotals, normalizeShowKey(grandparentTitle, title), playCount, watchSec, completed, ratioBp)
         channelTotals != null && MediaPlaybackSemantics.isLiveTv(mediaType) ->
             MediaPlaybackSemantics.rollupGroupKey(mediaType, title, grandparentTitle, year)?.let { channelKey ->
-                addMediaCounts4(channelTotals, channelKey, 1L, watchedSec.coerceAtLeast(0).toLong(), 0L, 0L)
+                addMediaCounts4(channelTotals, channelKey, playCount, posWatchSec, 0L, 0L)
             }
     }
 }

@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -291,6 +292,10 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
 
             test("partitions tied stopped_at_ms plays without drops or duplicates via composite beforePlayId cursor") {
                 assertPriorHistoryTieBoundaryCursorParity(handleProvider())
+            }
+
+            test("matches raw rows on day-2 rolling 30d window across daily rollups, partial-day GROUP BY, rounding, and rebuilds") {
+                assertDailyRollupDay2AndPartialDayParity(handleProvider())
             }
         }
     }
@@ -675,6 +680,9 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
         conn.createStatement().use { stmt ->
             stmt.executeUpdate("DELETE FROM stats_rollup_state")
             stmt.executeUpdate("DELETE FROM daily_playback_rollups")
+            stmt.executeUpdate("DELETE FROM daily_decision_rollups")
+            stmt.executeUpdate("DELETE FROM daily_media_rollups")
+            stmt.executeUpdate("DELETE FROM server_daily_media_rollups")
             stmt.executeUpdate("DELETE FROM hourly_playback_rollups")
             stmt.executeUpdate("DELETE FROM server_hourly_playback_rollups")
             stmt.executeUpdate("DELETE FROM monthly_stream_tech_rollups")
@@ -2639,4 +2647,201 @@ private suspend fun assertPriorHistoryTieBoundaryCursorParity(handle: DatabaseHa
     prior.titlesByKey.containsKey("movie:$movie2Key") shouldBe true
     prior.titlesByKey.containsKey("movie:$movie4Key") shouldBe false
     (prior.completedMovieCount + bounded.size) shouldBe 6
+}
+
+@Suppress("LongMethod")
+private suspend fun assertDailyRollupDay2AndPartialDayParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    val reference = RawRowReference(history)
+
+    servers
+        .upsert(
+            MediaServerRecord("srv-d2", "Day2 Plex", "plex", "mach-d2", "http://d2.local", createdAtMs = 1_000L, updatedAtMs = 1_000L),
+        ).shouldBeRight()
+    users.upsert(UserRecord("u-d2-1", "srv-d2", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+    users.upsert(UserRecord("u-d2-2", "srv-d2", "2", "bob", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+    // Anchor on day 2 of a month so 30d window puts 29 days into split.partialStart (1 partial day + 28 full daily-rollup days).
+    val nowMs = Instant.parse("2026-06-02T14:30:00Z").toEpochMilli()
+    val partialStartFrom = Instant.parse("2026-05-03T14:30:00Z").toEpochMilli()
+    val partialMidEnd = Instant.parse("2026-05-18T18:45:00Z").toEpochMilli()
+
+    val plays =
+        listOf(
+            // Partial start day (< 1 UTC day) — exercises grouped foldPartialDecisionsSql / foldPartialMonthlyMediaSql / rewatch
+            PlaybackHistoryRecord(
+                id = "d2-p1",
+                serverId = "srv-d2",
+                userId = "u-d2-1",
+                media = MediaMetadataRecord("m-1", "movie", "Blade Runner", year = 1982, durationMs = 7_000_000L),
+                viewOffsetMs = 1_000_000L,
+                watchedDurationSec = 1_235,
+                completionPercent = 12.345,
+                isWatched = false,
+                streamTech = StreamTechRecord("transcode", videoDecision = "transcode", hwTranscode = true),
+                player = PlayerRecord(playerName = "Web", playerProduct = "Plex", playerPlatform = "Chrome"),
+                startedAtMs = Instant.parse("2026-05-03T15:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-03T15:20:35Z").toEpochMilli(),
+            ),
+            PlaybackHistoryRecord(
+                id = "d2-p2",
+                serverId = "srv-d2",
+                userId = "u-d2-1",
+                media = MediaMetadataRecord("m-1", "movie", "Blade Runner", year = 1982, durationMs = 7_000_000L),
+                viewOffsetMs = 7_000_000L,
+                watchedDurationSec = 7_200,
+                completionPercent = 50.005,
+                isWatched = true,
+                streamTech = StreamTechRecord("transcode", videoDecision = "transcode", hwTranscode = true),
+                player = PlayerRecord(playerName = "Web", playerProduct = "Plex", playerPlatform = "Chrome"),
+                startedAtMs = Instant.parse("2026-05-03T18:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-03T20:00:00Z").toEpochMilli(),
+            ),
+            PlaybackHistoryRecord(
+                id = "d2-p3",
+                serverId = "srv-d2",
+                userId = "u-d2-2",
+                media = MediaMetadataRecord("ltv-1", "live_tv", "Evening News", grandparentTitle = "News HD", durationMs = 0L),
+                viewOffsetMs = 600_000L,
+                watchedDurationSec = 600,
+                completionPercent = 42.5,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+                startedAtMs = Instant.parse("2026-05-03T21:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-03T21:10:00Z").toEpochMilli(),
+            ),
+            // Full UTC days inside partialStart (May 4..31) — served from daily_decision/daily_media/server_daily_media rollups
+            PlaybackHistoryRecord(
+                id = "d2-p4",
+                serverId = "srv-d2",
+                userId = "u-d2-1",
+                media = MediaMetadataRecord("m-1", "movie", "Blade Runner", year = 1982, durationMs = 7_000_000L),
+                viewOffsetMs = 6_900_000L,
+                watchedDurationSec = 6_900,
+                completionPercent = 98.575,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+                startedAtMs = Instant.parse("2026-05-10T10:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-10T11:55:00Z").toEpochMilli(),
+            ),
+            PlaybackHistoryRecord(
+                id = "d2-p5",
+                serverId = "srv-d2",
+                userId = "u-d2-2",
+                media = MediaMetadataRecord("ep-1", "episode", "Pilot", grandparentTitle = "Andor", durationMs = 2_400_000L),
+                viewOffsetMs = 2_400_000L,
+                watchedDurationSec = 2_400,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+                startedAtMs = Instant.parse("2026-05-18T12:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-18T12:40:00Z").toEpochMilli(),
+            ),
+            PlaybackHistoryRecord(
+                id = "d2-p6",
+                serverId = "srv-d2",
+                userId = "u-d2-2",
+                media = MediaMetadataRecord("trk-1", "track", "Intro", grandparentTitle = "Nujabes", durationMs = 180_000L),
+                viewOffsetMs = 180_000L,
+                watchedDurationSec = 180,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Plexamp", playerProduct = "Plexamp", playerPlatform = "iOS"),
+                startedAtMs = Instant.parse("2026-05-18T14:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-18T14:03:00Z").toEpochMilli(),
+            ),
+            PlaybackHistoryRecord(
+                id = "d2-p7",
+                serverId = "srv-d2",
+                userId = "u-d2-1",
+                media = MediaMetadataRecord("m-2", "movie", "Dune", year = 2021, durationMs = 9_000_000L),
+                viewOffsetMs = 0L,
+                watchedDurationSec = 0,
+                completionPercent = 0.0,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Shield", playerProduct = "Plex", playerPlatform = "Android"),
+                startedAtMs = Instant.parse("2026-05-18T16:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-05-18T16:30:00Z").toEpochMilli(),
+            ),
+            // Current month (June 1..2)
+            PlaybackHistoryRecord(
+                id = "d2-p8",
+                serverId = "srv-d2",
+                userId = "u-d2-2",
+                media = MediaMetadataRecord("ltv-1", "live_tv", "Evening News", grandparentTitle = "News HD", durationMs = 0L),
+                viewOffsetMs = 900_000L,
+                watchedDurationSec = 900,
+                completionPercent = 88.0,
+                isWatched = true,
+                streamTech = StreamTechRecord("direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", playerProduct = "Plex", playerPlatform = "tvOS"),
+                startedAtMs = Instant.parse("2026-06-01T20:00:00Z").toEpochMilli(),
+                stoppedAtMs = Instant.parse("2026-06-01T20:15:00Z").toEpochMilli(),
+            ),
+        )
+    plays.forEach { history.insert(it).shouldBeRight() }
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+
+    // Tracks must NOT be written into daily_media_rollups or server_daily_media_rollups
+    handle.dataSource.connection.use { conn ->
+        for (table in listOf("daily_media_rollups", "server_daily_media_rollups")) {
+            conn.createStatement().use { stmt ->
+                stmt.executeQuery("SELECT COUNT(*) FROM $table WHERE media_type = 'track'").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getLong(1) shouldBe 0L
+                }
+            }
+        }
+    }
+
+    val pushed = createTestAnalyticsServices(history, users, mediaServerRepository = servers, clock = { nowMs })
+    val raw = createTestAnalyticsServices(reference, users, mediaServerRepository = servers, clock = { nowMs })
+    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+    val user1 = MiruPrincipal(accountId = "acc-u1", username = "alice", role = MiruRole.USER, linkedMediaUserIds = setOf("u-d2-1"))
+
+    suspend fun assertAllMatch() {
+        for (tz in listOf("UTC", "America/New_York")) {
+            for (principal in listOf(admin, user1)) {
+                pushed.statsOverview.getOverviewStats(principal, "30d", "plays", null, tz).shouldBeRight() shouldBe
+                    raw.statsOverview.getOverviewStats(principal, "30d", "plays", null, tz).shouldBeRight()
+            }
+            pushed.statsOverview.getUserStats(admin, "u-d2-1", "30d", "duration", null, tz).shouldBeRight() shouldBe
+                raw.statsOverview.getUserStats(admin, "u-d2-1", "30d", "duration", null, tz).shouldBeRight()
+        }
+        // Closed mid-month range exercises both partialStart AND partialEnd + daily rollups + rewatch partial GROUP BY
+        for (userIds in listOf(null, setOf("u-d2-1"))) {
+            history.aggregateDailyPlaybackStats(null, userIds, partialStartFrom, partialMidEnd, true, true).shouldBeRight() shouldBe
+                reference.aggregateDailyPlaybackStats(null, userIds, partialStartFrom, partialMidEnd, true, true).shouldBeRight()
+            history.aggregateTopMediaStats(null, userIds, partialStartFrom, partialMidEnd).shouldBeRight() shouldBe
+                reference.aggregateTopMediaStats(null, userIds, partialStartFrom, partialMidEnd).shouldBeRight()
+            history.aggregateMostRewatched(null, userIds, partialStartFrom, partialMidEnd).shouldBeRight() shouldBe
+                reference.aggregateMostRewatched(null, userIds, partialStartFrom, partialMidEnd).shouldBeRight()
+        }
+    }
+
+    assertAllMatch()
+
+    // Merge on partialStart day preserves parity across daily rollups and state sync
+    history.updateMergedSession(plays[0].copy(watchedDurationSec = 1_500, completionPercent = 21.425, isWatched = true)).shouldBeRight()
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAllMatch()
+
+    // Delete & rebuild preserve exact parity
+    history.deleteDuplicatesBatch(listOf(DuplicateRemovalSpec(loserId = "d2-p5", keeperId = "d2-p4"))).shouldBeRight() shouldBe 1
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAllMatch()
+
+    handle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+    }
+    history.reconcileStatsRollupsChunked(nowMs = nowMs + 1_000L, chunkSize = 2).shouldBeRight().rebuilt shouldBe true
+    transaction(handle.database) { isStatsRollupStateInSync() } shouldBe true
+    assertAllMatch()
 }

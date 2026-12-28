@@ -5,24 +5,24 @@ import app.hononeko.miru.artwork.CachedArtwork
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coalesces concurrent upstream artwork and source-original fetches on an app-owned supervised
- * [CoroutineScope] so a disconnecting HTTP caller cannot abort in-flight work shared by peers,
- * while [close] cleanly cancels all owned background work during runtime shutdown.
+ * [CoroutineScope] using lightweight [CompletableDeferred] leader/follower slots so contended
+ * followers avoid coroutine allocation, a disconnecting caller cannot abort in-flight work shared
+ * by peers, and [close] cleanly cancels all owned background work during runtime shutdown.
  */
 internal class ArtworkSingleflight(
     private val tieredCache: TieredArtworkCache,
@@ -42,11 +42,13 @@ internal class ArtworkSingleflight(
     private val executionScope: CoroutineScope =
         scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("artwork-proxy"))
 
-    private val inFlightCached = ConcurrentHashMap<String, Deferred<FlightOutcome<CachedArtwork>>>()
-    private val inFlightOriginals = ConcurrentHashMap<String, Deferred<FlightOutcome<ArtworkData>>>()
+    private val inFlightCached = ConcurrentHashMap<String, CompletableDeferred<FlightOutcome<CachedArtwork>>>()
+    private val inFlightOriginals = ConcurrentHashMap<String, CompletableDeferred<FlightOutcome<ArtworkData>>>()
 
     val isScopeActive: Boolean
         get() = executionScope.isActive
+
+    internal fun inFlightCount(): Int = inFlightCached.size + inFlightOriginals.size
 
     suspend fun coalesceCached(
         key: String,
@@ -85,35 +87,65 @@ internal class ArtworkSingleflight(
     }
 
     private suspend fun <T> runOrJoin(
-        table: ConcurrentHashMap<String, Deferred<FlightOutcome<T>>>,
+        table: ConcurrentHashMap<String, CompletableDeferred<FlightOutcome<T>>>,
         key: String,
         fetch: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T>? {
-        lateinit var mine: Deferred<FlightOutcome<T>>
-        mine =
-            executionScope.async(start = CoroutineStart.LAZY) {
-                try {
-                    FlightOutcome.Value(fetch())
-                } catch (e: TimeoutCancellationException) {
-                    FlightOutcome.TimedOut(e)
-                } finally {
-                    table.remove(key, mine)
-                }
-            }
+        table[key]?.let { existing ->
+            return awaitOrRetry(existing, isOwner = false)
+        }
 
+        val mine = CompletableDeferred<FlightOutcome<T>>()
         val running = table.putIfAbsent(key, mine)
         if (running != null) {
-            mine.cancel()
             return awaitOrRetry(running, isOwner = false)
         }
 
-        mine.invokeOnCompletion { table.remove(key, mine) }
-        mine.start()
+        val job =
+            try {
+                executionScope.launch {
+                    try {
+                        val outcome =
+                            try {
+                                FlightOutcome.Value(fetch())
+                            } catch (e: TimeoutCancellationException) {
+                                FlightOutcome.TimedOut(e)
+                            }
+                        table.remove(key, mine)
+                        mine.complete(outcome)
+                    } catch (e: CancellationException) {
+                        table.remove(key, mine)
+                        mine.cancel(e)
+                        throw e
+                    } catch (e: Throwable) {
+                        table.remove(key, mine)
+                        mine.completeExceptionally(e)
+                    } finally {
+                        table.remove(key, mine)
+                    }
+                }
+            } catch (e: Throwable) {
+                table.remove(key, mine)
+                mine.completeExceptionally(e)
+                throw e
+            }
+
+        job.invokeOnCompletion { cause ->
+            table.remove(key, mine)
+            if (!mine.isCompleted) {
+                when (cause) {
+                    is CancellationException -> mine.cancel(cause)
+                    null -> mine.cancel(CancellationException("Artwork singleflight job completed without result"))
+                    else -> mine.completeExceptionally(cause)
+                }
+            }
+        }
+
         return awaitOrRetry(mine, isOwner = true)
     }
 
     private suspend fun <T> awaitOrRetry(
-        deferred: Deferred<FlightOutcome<T>>,
+        deferred: CompletableDeferred<FlightOutcome<T>>,
         isOwner: Boolean,
     ): Either<MiruError, T>? {
         val outcome =

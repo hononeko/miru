@@ -13,6 +13,7 @@ import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
+import app.hononeko.miru.artwork.runtime.ArtworkProxyRuntimeOptions
 import app.hononeko.miru.artwork.runtime.ArtworkProxyService
 import app.hononeko.miru.artwork.runtime.NativeImageTranscoder
 import app.hononeko.miru.artwork.runtime.TieredArtworkCache
@@ -794,6 +795,7 @@ private fun createCoreArtworkComponents(
                     ),
                 tieredCache = artworkCache,
                 mediaServerRepository = persistenceRuntime.mediaServerRepository,
+                runtimeOptions = ArtworkProxyRuntimeOptions.fromConfig(appConfig.artworkCache),
             )
     return artworkCache to artworkProxyService
 }

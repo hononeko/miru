@@ -46,7 +46,7 @@ data class CachedArtwork(
  * and bounded short-TTL negative caching for upstream 404 misses.
  */
 class BoundedArtworkCache(
-    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    val maxBytes: Long = DEFAULT_MAX_BYTES,
     private val ttlMs: Long = DEFAULT_TTL_MS,
     private val maxEntryBytes: Long = DEFAULT_MAX_ENTRY_BYTES,
     private val negativeTtlMs: Long = DEFAULT_NEGATIVE_TTL_MS,

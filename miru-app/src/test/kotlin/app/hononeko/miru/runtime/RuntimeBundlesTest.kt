@@ -21,6 +21,7 @@ import app.hononeko.miru.http.auth.publicApi
 import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.cleanupOnStartupFailure
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.ArtworkCacheConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
@@ -1285,6 +1286,86 @@ class RuntimeBundlesTest :
                 runtime.mediaServerRepository.findById(server.id).shouldBeRight() shouldBe null
             } finally {
                 handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("createServerRuntime and createCoreRuntime wire ARTWORK_CACHE_MAX_MB=0 to disable both tiered L1 and originalCache") {
+            val dir = Files.createTempDirectory("miru-artwork-max-mb-zero-")
+            try {
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dir.resolve("server.db").toString()),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        artworkCache = ArtworkCacheConfig(maxMegabytes = 0, diskMaxMegabytes = 0),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+                val serverHandle = DatabaseFactory.createAndMigrate(config.database).shouldBeRight()
+                val serverRuntime =
+                    createServerRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        databaseHandle = serverHandle,
+                    ).shouldBeRight()
+                try {
+                    serverRuntime.coreRuntime.artworkCache.l1.maxBytes shouldBe 0L
+                    serverRuntime.coreRuntime.artworkProxyService.originalCacheMaxBytes shouldBe 0L
+                } finally {
+                    cleanupOnStartupFailure(bundles = serverRuntime.bundles)
+                }
+
+                // Direct createCoreRuntime path (without prebuilt artwork overrides) also respects ARTWORK_CACHE_MAX_MB=0
+                val coreConfig = config.copy(database = DatabaseConfig.Sqlite(dir.resolve("core.db").toString()))
+                val coreHandle = DatabaseFactory.createAndMigrate(coreConfig.database).shouldBeRight()
+                val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
+                val persistence =
+                    createPersistenceRuntime(
+                        databaseHandle = coreHandle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val engine = SharedMediaServerHttpEngine()
+                val mediaInfra =
+                    createMediaServerInfrastructure(
+                        appConfig = coreConfig,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaServerHttpEngine = engine,
+                        isCacheActive = { true },
+                    )
+                val analytics =
+                    createAnalyticsRuntime(
+                        appConfig = coreConfig,
+                        persistenceRuntime = persistence,
+                        statsCache = statsCache,
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    )
+                val auth =
+                    createAuthRuntime(
+                        appConfig = coreConfig,
+                        persistenceRuntime = persistence,
+                        principalCacheActive = { true },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    ).shouldBeRight()
+                val coreRuntime =
+                    createCoreRuntime(
+                        appConfig = coreConfig,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        authRuntime = auth,
+                        analyticsRuntime = analytics,
+                        mediaInfrastructure = mediaInfra,
+                    )
+                try {
+                    coreRuntime.artworkCache.l1.maxBytes shouldBe 0L
+                    coreRuntime.artworkProxyService.originalCacheMaxBytes shouldBe 0L
+                } finally {
+                    cleanupOnStartupFailure(bundles = listOf(coreRuntime, auth, analytics, persistence))
+                }
+            } finally {
                 dir.toFile().deleteRecursively()
             }
         }

@@ -301,6 +301,20 @@ class MediaSectionAccessChecker(
             ensure(allowedAcrossServers) { forbiddenError(ratingKey) }
         }
 
+    /**
+     * Returns the distinct server IDs known to own [ratingKey] from `media_items_cache`,
+     * `playback_history`, or `active_sessions`, backed by [dbSectionKeysCache] when active.
+     * Returns `null` when no [LibraryAccessRepository] is configured on this checker.
+     */
+    suspend fun findKnownServerIdsForRatingKey(
+        ratingKey: String,
+    ): Either<MiruError.PersistenceError, Set<String>?> =
+        either {
+            val repo = libraryAccessRepository ?: return@either null
+            val pairs = lookupMatchingDbSectionPairs(repo, ratingKey, normalizedServerId = null).bind()
+            pairs.mapTo(linkedSetOf()) { it.first }
+        }
+
     private suspend fun lookupMatchingDbSectionPairs(
         repo: LibraryAccessRepository,
         ratingKey: String,

@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.adapter.MediaFeaturePolicy
+import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
@@ -8,6 +9,7 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
+import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
@@ -91,5 +93,42 @@ class WrappedStatsServiceMusicGatingTest :
             enabledStats.totalListenDurationSec shouldBe 3_000L
             enabledStats.topTracks shouldHaveSize 1
             coVerify(exactly = 1) { analyticsRepo.aggregateTopMusicStats(any(), any(), any(), any(), any()) }
+        }
+
+        test("deduplicates Wrapped cache entries across omitted tz and UTC aliases while isolating DST zones") {
+            val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+            val userRepo = mockk<UserRepository>(relaxed = true)
+            val cache = StatsResultCache()
+
+            coEvery { analyticsRepo.aggregateDailyPlaybackStats(any(), any(), any(), any(), any(), any()) } returns
+                DailyPlaybackStatsRollup(decisions = emptyList(), dailyBuckets = emptyList()).right()
+            coEvery { analyticsRepo.aggregateDailyDimensionStats(any(), any(), any(), any(), any(), any()) } returns
+                DailyDimensionStatsRollup(platforms = emptyMap(), clients = emptyMap(), libraries = emptyMap()).right()
+            coEvery {
+                analyticsRepo.aggregateTopMediaStats(any(), any(), any(), any(), any(), any(), any(), any(), any())
+            } returns TopMediaStatsRollup(0, 0, emptyList(), emptyList()).right()
+            coEvery { analyticsRepo.aggregateMostRewatched(any(), any(), any(), any(), any(), any()) } returns
+                emptyList<RewatchedMediaRollupCandidate>().right()
+            coEvery { analyticsRepo.aggregatePlaysByUtcHour(any(), any(), any(), any()) } returns
+                emptyList<HourlyPlayBucket>().right()
+
+            val svc =
+                WrappedStatsService(
+                    analyticsQueryRepository = analyticsRepo,
+                    userRepository = userRepo,
+                    statsCache = cache,
+                )
+
+            svc.getWrappedStats(admin, yearRaw = "2026", tzRaw = null).shouldBeRight().timeZone shouldBe "UTC"
+            svc.getWrappedStats(admin, yearRaw = "2026", tzRaw = "UTC").shouldBeRight().timeZone shouldBe "UTC"
+            svc.getWrappedStats(admin, yearRaw = "2026", tzRaw = "Etc/UTC").shouldBeRight().timeZone shouldBe "UTC"
+            svc.getWrappedStats(admin, yearRaw = "2026", tzRaw = "GMT").shouldBeRight().timeZone shouldBe "UTC"
+            cache.entryCount() shouldBe 1
+            coVerify(exactly = 1) { analyticsRepo.aggregateDailyPlaybackStats(any(), any(), any(), any(), any(), any()) }
+
+            svc.getWrappedStats(admin, yearRaw = "2026", tzRaw = "America/New_York").shouldBeRight().timeZone shouldBe
+                "America/New_York"
+            cache.entryCount() shouldBe 2
+            coVerify(exactly = 2) { analyticsRepo.aggregateDailyPlaybackStats(any(), any(), any(), any(), any(), any()) }
         }
     })

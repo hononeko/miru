@@ -3,6 +3,7 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
+import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
@@ -10,16 +11,22 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
+import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopStatRow
 import app.hononeko.miru.persistence.model.TopStatsEntity
 import app.hononeko.miru.persistence.model.TopStatsPageRecord
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -92,6 +99,21 @@ class TopStatsSupportTest :
                     ).shouldBeRight()
                 usersDefault.entity shouldBe TopStatsEntity.USERS
                 usersDefault.isCacheEligible shouldBe false
+            }
+
+            test("restricts cache eligibility to standard limit buckets to prevent key cardinality explosion") {
+                listOf(5, 10, 20, 25, 50, 100).forEach { limit ->
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "movies", daysRaw = "30", limitRaw = limit.toString()),
+                        nowMs,
+                    ).shouldBeRight().isCacheEligible shouldBe true
+                }
+                listOf(1, 7, 13, 37, 99, 200).forEach { limit ->
+                    validateTopStatsParams(
+                        TopStatsQueryParams(entityRaw = "movies", daysRaw = "30", limitRaw = limit.toString()),
+                        nowMs,
+                    ).shouldBeRight().isCacheEligible shouldBe false
+                }
             }
 
             test("rejects invalid entity, sortBy, conflicting days+from/to, reversed bounds, and bad integers") {
@@ -551,6 +573,66 @@ class TopStatsSupportTest :
                 coVerify(exactly = 1) {
                     analyticsRepo.queryTopStats(match { it.entity == TopStatsEntity.MOVIES }, setOf("srv-disp"))
                 }
+            }
+
+            test("StatsOverviewService deduplicates UserStats cache entries by canonical viewerId across linked aliases") {
+                val admin =
+                    MiruPrincipal(
+                        accountId = "acc-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+                val analyticsRepo = mockk<AnalyticsQueryRepository>(relaxed = true)
+                val userRepo = mockk<UserRepository>(relaxed = true)
+                val authRepo = mockk<AuthAccountRepository>(relaxed = true)
+                val cache = StatsResultCache()
+
+                val plexAlice = UserRecord("u-plex-alice", "srv-plex", "10", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)
+                val jfAlice = UserRecord("u-jf-alice", "srv-jf", "20", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)
+                val aliceAccount =
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                coEvery { userRepo.findById("u-plex-alice") } returns plexAlice.right()
+                coEvery { userRepo.findById("u-jf-alice") } returns jfAlice.right()
+                coEvery { userRepo.findById("acc-alice") } returns (null as UserRecord?).right()
+                coEvery { userRepo.findByIds(any()) } returns listOf(plexAlice, jfAlice).right()
+                coEvery { authRepo.findById("acc-alice") } returns aliceAccount.right()
+                coEvery { authRepo.findProfilesByIds(any()) } returns emptyMap<String, AuthAccountProfileRecord>().right()
+                coEvery { authRepo.findAccountIdByMediaUserId("u-plex-alice") } returns "acc-alice".right()
+                coEvery { authRepo.findAccountIdByMediaUserId("u-jf-alice") } returns "acc-alice".right()
+                coEvery { authRepo.findLinkedMediaUserIds("acc-alice") } returns setOf("u-plex-alice", "u-jf-alice").right()
+                coEvery { analyticsRepo.aggregateDailyPlaybackStats(any(), any(), any(), any(), any(), any()) } returns
+                    DailyPlaybackStatsRollup(decisions = emptyList(), dailyBuckets = emptyList()).right()
+                coEvery { analyticsRepo.aggregateDailyDimensionStats(any(), any(), any(), any(), any(), any(), any()) } returns
+                    DailyDimensionStatsRollup(platforms = emptyMap(), clients = emptyMap(), libraries = emptyMap()).right()
+                coEvery {
+                    analyticsRepo.aggregateTopMediaStats(any(), any(), any(), any(), any(), any(), any(), any(), any())
+                } returns TopMediaStatsRollup(0, 0, emptyList(), emptyList()).right()
+                coEvery { analyticsRepo.aggregateMostRewatched(any(), any(), any(), any(), any(), any()) } returns
+                    emptyList<RewatchedMediaRollupCandidate>().right()
+
+                val svc =
+                    StatsOverviewService(
+                        analyticsQueryRepository = analyticsRepo,
+                        userRepository = userRepo,
+                        clock = { nowMs },
+                        authAccountRepository = authRepo,
+                        statsCache = cache,
+                    )
+
+                svc.getUserStats(admin, userId = "acc-alice", rangeRaw = "all").shouldBeRight().userId shouldBe "acc-alice"
+                svc.getUserStats(admin, userId = "u-plex-alice", rangeRaw = "all").shouldBeRight().userId shouldBe "acc-alice"
+                svc.getUserStats(admin, userId = "u-jf-alice", rangeRaw = "all").shouldBeRight().userId shouldBe "acc-alice"
+                cache.entryCount() shouldBe 1
+                coVerify(exactly = 1) { analyticsRepo.aggregateDailyPlaybackStats(any(), any(), any(), any(), any(), any()) }
             }
         }
     })

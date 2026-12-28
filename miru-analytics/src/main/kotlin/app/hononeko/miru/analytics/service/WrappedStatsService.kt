@@ -154,11 +154,11 @@ class WrappedStatsService(
                 endpoint = StatsCacheEndpoint.Wrapped,
                 serverId = normalizedServerId,
                 scopedUserIds = resolvedViewer?.targetMediaUserIds ?: principal.scopedMediaUserIds(),
-                viewerId = viewerId,
+                viewerId = resolvedViewer?.canonicalId,
                 period = year.toString(),
                 metric = parseMetric(metricRaw).bind(),
                 utcDay = null,
-                timeZoneId = timeZone?.id,
+                timeZoneId = normalizedTimeZoneId(timeZone ?: ZoneOffset.UTC),
             )
         }
 

@@ -45,6 +45,57 @@ internal const val DEFAULT_HEATMAP_RANGE = "7d"
 internal val HEATMAP_RANGE_DAYS = mapOf("7d" to 7, "30d" to 30)
 internal val SHORT_DAILY_MEDIA_RANGES = setOf("1d", "7d", "30d", "90d")
 private val AVAILABLE_IANA_ZONE_IDS: Set<String> = ZoneId.getAvailableZoneIds()
+private val ISO_DATE_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+
+internal fun parseIsoDate(dateRaw: String?): Either<MiruError.ValidationError, LocalDate> =
+    either {
+        val trimmed = dateRaw?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmed == null || !ISO_DATE_REGEX.matches(trimmed)) {
+            raise(
+                MiruError.ValidationError(
+                    message = "Invalid date parameter",
+                    fieldErrors = mapOf("date" to "Must be a valid ISO-8601 calendar date (YYYY-MM-DD)"),
+                ),
+            )
+        }
+        Either.catch { LocalDate.parse(trimmed) }.getOrElse {
+            raise(
+                MiruError.ValidationError(
+                    message = "Invalid date parameter",
+                    fieldErrors = mapOf("date" to "Must be a valid ISO-8601 calendar date (YYYY-MM-DD)"),
+                ),
+            )
+        }
+    }
+
+internal fun parseOptionalBoolean(
+    raw: String?,
+    fieldName: String,
+    default: Boolean = false,
+): Either<MiruError.ValidationError, Boolean> =
+    either {
+        val normalized = raw?.trim()?.takeIf { it.isNotEmpty() }?.lowercase() ?: return@either default
+        when (normalized) {
+            "true" -> true
+            "false" -> false
+            else ->
+                raise(
+                    MiruError.ValidationError(
+                        message = "Invalid $fieldName parameter",
+                        fieldErrors = mapOf(fieldName to "Must be true or false"),
+                    ),
+                )
+        }
+    }
+
+internal fun localDayBoundsMs(
+    date: LocalDate,
+    zone: ZoneId,
+): Pair<Long, Long> {
+    val fromMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+    val toMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+    return fromMs to toMs
+}
 
 enum class AnalyticsMetric(
     val code: String,

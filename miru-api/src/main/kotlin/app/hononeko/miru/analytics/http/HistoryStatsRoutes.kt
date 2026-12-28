@@ -108,11 +108,13 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                         tzRaw = qp["tz"],
                         granularityRaw = qp["granularity"],
+                        includeDailyMediaRaw = qp["includeDailyMedia"],
                     ).bind()
             }
         call.respondCachedStats(result)
     }
 
+    registerDailyAndUserStatsRoutes(statsOverviewService)
     registerTopStatsRoute(statsOverviewService)
 
     get("/stats/heatmap") {
@@ -200,6 +202,44 @@ private fun Route.registerStatsRoutes(
             }
         call.respondCachedStats(result)
     }
+}
+
+private fun Route.registerDailyAndUserStatsRoutes(statsOverviewService: StatsOverviewService) {
+    get("/stats/overview/daily-media") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val qp = call.request.queryParameters
+                statsOverviewService
+                    .getOverviewDailyMediaEncoded(
+                        principal = principal,
+                        dateRaw = qp["date"],
+                        metricRaw = qp["metric"],
+                        serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
+                    ).bind()
+            }
+        call.respondCachedStats(result)
+    }
+
+    get("/stats/users/{userId}/daily-media") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val userId = call.parameters["userId"].orEmpty()
+                val qp = call.request.queryParameters
+                statsOverviewService
+                    .getUserDailyMediaEncoded(
+                        principal = principal,
+                        userId = userId,
+                        dateRaw = qp["date"],
+                        metricRaw = qp["metric"],
+                        serverId = qp["serverId"],
+                        tzRaw = qp["tz"],
+                    ).bind()
+            }
+        call.respondCachedStats(result)
+    }
 
     get("/users/{id}/stats") {
         val result =
@@ -216,6 +256,7 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                         tzRaw = qp["tz"],
                         granularityRaw = qp["granularity"],
+                        includeDailyMediaRaw = qp["includeDailyMedia"],
                     ).bind()
             }
         call.respondCachedStats(result)

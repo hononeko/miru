@@ -2134,6 +2134,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/overview/daily-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Retrieve top played media for a single calendar day across accessible users
+         * @description Returns the top 10 titles played on a single local calendar day (`date`) in the resolved time zone, scoped to the authenticated principal's accessible users (all users for `ADMIN`, linked media user IDs for `USER`).
+         */
+        get: operations["getOverviewDailyMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/users/{userId}/daily-media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Retrieve top played media for a single calendar day for a user
+         * @description Accepts either a canonical Miru `accountId` or any linked media server `users.id`. Aggregates across all linked media user profiles unless narrowed with `serverId`, enforcing the same viewer RBAC scope as `/api/v1/users/{id}/stats`.
+         */
+        get: operations["getUserDailyMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/stats/top": {
         parameters: {
             query?: never;
@@ -3667,10 +3707,30 @@ export interface components {
             playCount: number;
             /** Format: int64 */
             watchDurationSec: number;
-            /** @description Top 10 titles played on this calendar day (populated for daily granularity up to 90d; empty for coarse buckets, 365d, and all). */
+            /** @description Top 10 titles played on this calendar day (empty by default; populated only when `includeDailyMedia=true` with daily granularity up to `90d`). Use `/api/v1/stats/overview/daily-media` or `/api/v1/stats/users/{userId}/daily-media` for on-demand single-day breakdowns. */
             media: components["schemas"]["DailyMediaPlayDto"][];
             /** @description Per-day viewer breakdown (populated for daily granularity; empty for coarse `week`/`month` buckets). */
             users: components["schemas"]["DailyUserPlayDto"][];
+        };
+        DailyMediaResponse: {
+            /**
+             * Format: date
+             * @description Local calendar date in `YYYY-MM-DD` format (in the response's `timeZone`)
+             */
+            date: string;
+            /**
+             * @description Effective IANA time zone used to bound `date` (e.g. `Europe/Berlin`, `UTC`).
+             * @default UTC
+             */
+            timeZone: string;
+            /**
+             * @description Ranking metric applied to `media` and viewer ordering.
+             * @default plays
+             * @enum {string}
+             */
+            metric: "plays" | "duration";
+            /** @description Top 10 titles played on this calendar day. */
+            media: components["schemas"]["DailyMediaPlayDto"][];
         };
         TopMediaStatDto: {
             ratingKey: string;
@@ -15242,6 +15302,8 @@ export interface operations {
                 tz?: string;
                 /** @description Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`, `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. Coarse (`week`/`month`) buckets omit per-bucket `users` and `media` arrays to keep long-range payloads compact. */
                 granularity?: "auto" | "day" | "week" | "month";
+                /** @description When `true` (and `granularity=day` for `1d`/`7d`/`30d`/`90d`), populates per-day `media` arrays inline on `playsPerDay`. Defaults to `false`; callers should prefer the lazy single-day endpoint `/api/v1/stats/overview/daily-media` for tooltip breakdowns. */
+                includeDailyMedia?: boolean;
             };
             header?: never;
             path?: never;
@@ -15258,7 +15320,7 @@ export interface operations {
                     "application/json": components["schemas"]["OverviewStatsResponse"];
                 };
             };
-            /** @description Invalid range, metric, tz, or granularity parameter */
+            /** @description Invalid range, metric, tz, granularity, or includeDailyMedia parameter */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15269,6 +15331,121 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getOverviewDailyMedia: {
+        parameters: {
+            query: {
+                /** @description Local calendar date in `YYYY-MM-DD` format (evaluated in the effective `tz`) */
+                date: string;
+                /** @description Optional media server ID or slug to narrow results to one server */
+                serverId?: string;
+                /** @description Whether daily media items and viewer ordering are ranked by plays or watch duration */
+                metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bound `date`. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
+                tz?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-day top played media breakdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DailyMediaResponse"];
+                };
+            };
+            /** @description Invalid date, metric, or tz parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getUserDailyMedia: {
+        parameters: {
+            query: {
+                /** @description Local calendar date in `YYYY-MM-DD` format (evaluated in the effective `tz`) */
+                date: string;
+                /** @description Optional media server ID or slug to narrow results to one server */
+                serverId?: string;
+                /** @description Whether daily media items are ranked by plays or watch duration */
+                metric?: "plays" | "duration";
+                /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bound `date`. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
+                tz?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Canonical Miru `accountId` or media server `users.id` */
+                userId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description User-scoped single-day top played media breakdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DailyMediaResponse"];
+                };
+            };
+            /** @description Invalid userId, date, metric, or tz parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden access to target media user */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media user not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15638,6 +15815,8 @@ export interface operations {
                 tz?: string;
                 /** @description Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`, `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. `longestBingeStreakDays` and `maxDailyPlays` are always computed from daily activity regardless of granularity. */
                 granularity?: "auto" | "day" | "week" | "month";
+                /** @description When `true` (and `granularity=day` for `1d`/`7d`/`30d`/`90d`), populates per-day `media` arrays inline on `playsPerDay`. Defaults to `false`; callers should prefer the lazy single-day endpoint `/api/v1/stats/users/{userId}/daily-media` for tooltip breakdowns. */
+                includeDailyMedia?: boolean;
             };
             header?: never;
             path: {
@@ -15657,7 +15836,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserStatsResponse"];
                 };
             };
-            /** @description Invalid range, metric, tz, or granularity parameter */
+            /** @description Invalid range, metric, tz, granularity, or includeDailyMedia parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

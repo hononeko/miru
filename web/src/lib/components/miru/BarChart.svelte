@@ -40,6 +40,7 @@
 		highlightSegment?: string | null;
 		ariaLabel?: string;
 		class?: string;
+		onOpenChange?: (point: BarPoint | null, idx: number | null) => void;
 		detail?: Snippet<[BarPoint, number, () => void]>;
 	};
 
@@ -55,6 +56,7 @@
 		highlightSegment = null,
 		ariaLabel = 'Bar chart',
 		class: className = '',
+		onOpenChange,
 		detail
 	}: Props = $props();
 
@@ -78,6 +80,11 @@
 			}
 		}
 		return null;
+	});
+
+	$effect(() => {
+		const entry = openEntry;
+		onOpenChange?.(entry ? entry.point : null, entry ? entry.idx : null);
 	});
 
 	const hoveredPoint = $derived.by(() => {

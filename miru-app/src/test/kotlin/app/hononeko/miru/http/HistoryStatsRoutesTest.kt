@@ -10,6 +10,7 @@ import app.hononeko.miru.analytics.service.StoredWrappedPattern
 import app.hononeko.miru.analytics.service.StoredWrappedPatternMediaRef
 import app.hononeko.miru.analytics.service.WrappedPatternsSnapshotPayload
 import app.hononeko.miru.analytics.http.ClientStatsResponse
+import app.hononeko.miru.analytics.http.DailyMediaResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
 import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
@@ -1414,10 +1415,25 @@ class HistoryStatsRoutesTest :
                 testApplication {
                     setupApp(harness)
 
-                    val playsOverview =
+                    // Default /overview omits inline daily media (lazy single-day endpoint serves tooltips)
+                    val defaultOverview =
                         MiruJson.decodeFromString<OverviewStatsResponse>(
                             client
                                 .get("/api/v1/stats/overview?range=7d&metric=plays") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    val defaultApril14 = defaultOverview.playsPerDay.first { it.date == "2026-04-14" }
+                    defaultApril14.playCount shouldBe 6L
+                    defaultApril14.watchDurationSec shouldBe 10_800L
+                    defaultApril14.media.shouldBeEmpty()
+                    defaultApril14.users.map { (it.displayName ?: it.username) to it.playCount } shouldContainExactly
+                        listOf("Bob" to 4L, "Alice" to 2L)
+
+                    val playsOverview =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client
+                                .get("/api/v1/stats/overview?range=7d&metric=plays&includeDailyMedia=true") {
                                     cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                                 }.bodyAsText(),
                         )
@@ -1433,10 +1449,23 @@ class HistoryStatsRoutesTest :
                     april14Plays.users.map { (it.displayName ?: it.username) to it.playCount } shouldContainExactly
                         listOf("Bob" to 4L, "Alice" to 2L)
 
+                    val lazyOverviewPlays =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=2026-04-14&metric=plays") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    lazyOverviewPlays.date shouldBe "2026-04-14"
+                    lazyOverviewPlays.timeZone shouldBe "UTC"
+                    lazyOverviewPlays.metric shouldBe "plays"
+                    lazyOverviewPlays.media shouldBe april14Plays.media
+
                     val durationOverview =
                         MiruJson.decodeFromString<OverviewStatsResponse>(
                             client
-                                .get("/api/v1/stats/overview?range=7d&metric=duration") {
+                                .get("/api/v1/stats/overview?range=7d&metric=duration&includeDailyMedia=true") {
                                     cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                                 }.bodyAsText(),
                         )
@@ -1446,10 +1475,20 @@ class HistoryStatsRoutesTest :
                     april14Duration.users.map { (it.displayName ?: it.username) to it.watchDurationSec } shouldContainExactly
                         listOf("Alice" to 5_500L, "Bob" to 5_300L)
 
+                    val lazyOverviewDuration =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=2026-04-14&metric=duration") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    lazyOverviewDuration.media shouldBe april14Duration.media
+
                     val scopedOverview =
                         MiruJson.decodeFromString<OverviewStatsResponse>(
                             client
-                                .get("/api/v1/stats/overview?range=7d") {
+                                .get("/api/v1/stats/overview?range=7d&includeDailyMedia=true") {
                                     cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
                                 }.bodyAsText(),
                         )
@@ -1458,10 +1497,29 @@ class HistoryStatsRoutesTest :
                     scopedApril14.media.map { it.title } shouldContainExactly listOf("Frieren")
                     scopedApril14.users.map { it.userId } shouldContainExactly listOf(aliceAccount.account.id)
 
-                    val bobStats =
+                    val lazyScopedOverview =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=2026-04-14") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    lazyScopedOverview.media shouldBe scopedApril14.media
+
+                    val bobStatsDefault =
                         MiruJson.decodeFromString<UserStatsResponse>(
                             client
                                 .get("/api/v1/users/u-bob/stats?range=7d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        )
+                    bobStatsDefault.playsPerDay.first { it.date == "2026-04-14" }.media.shouldBeEmpty()
+
+                    val bobStats =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client
+                                .get("/api/v1/users/u-bob/stats?range=7d&includeDailyMedia=true") {
                                     cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                                 }.bodyAsText(),
                         )
@@ -1470,6 +1528,16 @@ class HistoryStatsRoutesTest :
                     bobApril14.media.map { it.title to it.playCount } shouldContainExactly
                         listOf("Short Clip" to 3L, "Long Epic" to 1L)
                     bobApril14.users.map { it.displayName } shouldContainExactly listOf("Bob")
+
+                    val lazyBobMedia =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/users/u-bob/daily-media?date=2026-04-14") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    lazyBobMedia.media shouldBe bobApril14.media
                 }
             }
         }
@@ -2168,9 +2236,18 @@ class HistoryStatsRoutesTest :
                         mapOf("mov-deleted" to false, "mov-present" to true)
                     overview.topShows.associate { it.ratingKey to it.mediaAvailable } shouldBe
                         mapOf("show-present" to true)
-                    overview.playsPerDay
-                        .flatMap { it.media }
-                        .associate { it.ratingKey to it.mediaAvailable } shouldBe
+                    overview.playsPerDay.all { it.media.isEmpty() } shouldBe true
+
+                    val lazyDayMedia =
+                        overview.playsPerDay
+                            .flatMap { day ->
+                                MiruJson.decodeFromString<DailyMediaResponse>(
+                                    client.get("/api/v1/stats/overview/daily-media?date=${day.date}") {
+                                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                    }.bodyAsText(),
+                                ).media
+                            }.associate { it.ratingKey to it.mediaAvailable }
+                    lazyDayMedia shouldBe
                         mapOf("mov-deleted" to false, "mov-present" to true, "show-present" to true)
 
                     val userStats =
@@ -3041,7 +3118,24 @@ class HistoryStatsRoutesTest :
                         )
                     overviewBerlin.timeZone shouldBe "Europe/Berlin"
                     overviewBerlin.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-21")
-                    overviewBerlin.playsPerDay.single().media.map { it.title } shouldContainExactly listOf("Midnight Express")
+                    overviewBerlin.playsPerDay.single().media.shouldBeEmpty()
+
+                    val berlinDailyMedia =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client.get("/api/v1/stats/overview/daily-media?date=2026-11-21&tz=Europe/Berlin") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    berlinDailyMedia.timeZone shouldBe "Europe/Berlin"
+                    berlinDailyMedia.media.map { it.title } shouldContainExactly listOf("Midnight Express")
+
+                    val utcNov21DailyMedia =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client.get("/api/v1/stats/overview/daily-media?date=2026-11-21&tz=UTC") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    utcNov21DailyMedia.media.shouldBeEmpty()
 
                     val overviewBerlinAll =
                         MiruJson.decodeFromString<OverviewStatsResponse>(
@@ -3460,7 +3554,15 @@ class HistoryStatsRoutesTest :
                     overviewShow.mediaAvailable shouldBe true
                     overviewShow.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
 
-                    val dailyShow = overview.playsPerDay.flatMap { it.media }.single()
+                    val dailyDayDate = overview.playsPerDay.single().date
+                    overview.playsPerDay.single().media.shouldBeEmpty()
+                    val dailyShow =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=$dailyDayDate") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        ).media.single()
                     dailyShow.ratingKey shouldBe "show-mentalist"
                     dailyShow.serverId shouldBe "srv-1"
                     dailyShow.mediaAvailable shouldBe true
@@ -3655,7 +3757,15 @@ class HistoryStatsRoutesTest :
                                     cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                                 }.bodyAsText(),
                         )
-                    val dailyTrack = overview.playsPerDay.flatMap { it.media }.single()
+                    val trackDayDate = overview.playsPerDay.single().date
+                    overview.playsPerDay.single().media.shouldBeEmpty()
+                    val dailyTrack =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=$trackDayDate") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.bodyAsText(),
+                        ).media.single()
                     dailyTrack.mediaType shouldBe "track"
                     dailyTrack.playCount shouldBe 2L
                     dailyTrack.grandparentTitle shouldBe "NUJABES"
@@ -5121,6 +5231,168 @@ class HistoryStatsRoutesTest :
                     val lanDetail = MiruJson.decodeFromString<HistoryDetailResponse>(lanResp.bodyAsText())
                     lanDetail.player.ipAddress shouldBe scopedLanIpv6
                     lanDetail.player.location shouldBe "lan"
+                }
+            }
+        }
+
+        test(
+            "GET /api/v1/stats/overview/daily-media and /api/v1/stats/users/{userId}/daily-media " +
+                "enforce validation, RBAC, and serverId scoping",
+        ) {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndHistory(harness)
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            slug = "jelly-two",
+                            name = "Jelly Two",
+                            serverType = "JELLYFIN",
+                            machineId = "mach-2",
+                            baseUrl = "http://jelly.local:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice-jf",
+                            serverId = "srv-2",
+                            externalUserId = "jf-101",
+                            username = "alice_jf",
+                            displayName = "Alice JF",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_daily",
+                            email = "alice-daily@miru.test",
+                            password = "User-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice", "u-alice-jf"),
+                        ).shouldBeRight()
+                val aliceLogin =
+                    harness.authService.login("alice_daily", "User-strong-password-123").shouldBeRight()
+                val unlinkedAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "unlinked_daily",
+                            email = "unlinked-daily@miru.test",
+                            password = "User-strong-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = emptySet(),
+                        ).shouldBeRight()
+                val unlinkedLogin =
+                    harness.authService.login(unlinkedAccount.account.username, "User-strong-password-123").shouldBeRight()
+
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "hist-jf-apr14",
+                            userId = "u-alice-jf",
+                            ratingKey = "jf-mov-1",
+                            title = "Dune Part Two",
+                            year = 2024,
+                            thumbPath = null,
+                            watchedDurationSec = 6_000,
+                            pausedDurationSec = 0,
+                            completionPercent = 99.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome"),
+                            startedAt = "2026-04-14T15:00:00Z",
+                            stoppedAt = "2026-04-14T16:40:00Z",
+                        ).copy(serverId = "srv-2"),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 401 unauthenticated
+                    client.get("/api/v1/stats/overview/daily-media?date=2026-04-14").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/stats/users/u-alice/daily-media?date=2026-04-14").status shouldBe HttpStatusCode.Unauthorized
+
+                    // 400 validation errors
+                    for (badUrl in listOf(
+                        "/api/v1/stats/overview/daily-media",
+                        "/api/v1/stats/overview/daily-media?date=2026-02-30",
+                        "/api/v1/stats/overview/daily-media?date=invalid",
+                        "/api/v1/stats/overview/daily-media?date=2026-04-14&metric=bogus",
+                        "/api/v1/stats/overview/daily-media?date=2026-04-14&tz=Bad/Zone",
+                        "/api/v1/stats/users/u-alice/daily-media",
+                        "/api/v1/stats/users/u-alice/daily-media?date=2026-04-99",
+                        "/api/v1/stats/overview?range=7d&includeDailyMedia=maybe",
+                        "/api/v1/users/u-alice/stats?range=7d&includeDailyMedia=yes",
+                    )) {
+                        val resp =
+                            client.get(badUrl) {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }
+                        resp.status shouldBe HttpStatusCode.BadRequest
+                        val problem = MiruJson.decodeFromString<ProblemDetails>(resp.bodyAsText())
+                        problem.status shouldBe 400
+                    }
+
+                    // 403 USER accessing another user's daily media; 404 unknown user
+                    val forbiddenResp =
+                        client.get("/api/v1/stats/users/u-bob/daily-media?date=2026-04-14") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }
+                    forbiddenResp.status shouldBe HttpStatusCode.Forbidden
+
+                    val notFoundResp =
+                        client.get("/api/v1/stats/users/u-does-not-exist/daily-media?date=2026-04-14") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    notFoundResp.status shouldBe HttpStatusCode.NotFound
+
+                    // Unlinked USER gets empty list on overview daily-media
+                    val unlinkedResp =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=2026-04-14") {
+                                    cookie(SESSION_COOKIE_NAME, unlinkedLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    unlinkedResp.media.shouldBeEmpty()
+
+                    // Linked cross-server account aggregates both servers by canonical accountId and narrows by serverId slug
+                    val aliceAllServers =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/users/${aliceAccount.account.id}/daily-media?date=2026-04-14") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceAllServers.media.map { it.title } shouldContainExactly listOf("Dune Part Two", "Frieren")
+
+                    val aliceSlugFiltered =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/users/${aliceAccount.account.id}/daily-media?date=2026-04-14&serverId=jelly-two") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceSlugFiltered.media.map { it.title } shouldContainExactly listOf("Dune Part Two")
+
+                    // Empty day returns 200 with empty media array
+                    val emptyDay =
+                        MiruJson.decodeFromString<DailyMediaResponse>(
+                            client
+                                .get("/api/v1/stats/overview/daily-media?date=2026-04-01") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    emptyDay.date shouldBe "2026-04-01"
+                    emptyDay.media.shouldBeEmpty()
                 }
             }
         }

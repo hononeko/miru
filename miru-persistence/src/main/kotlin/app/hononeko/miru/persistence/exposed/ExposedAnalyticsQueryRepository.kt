@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.rollup.SqlColumnPrefix
 import app.hononeko.miru.persistence.rollup.StatsQueryScope
 import app.hononeko.miru.persistence.rollup.andHistoryScope
 import app.hononeko.miru.persistence.rollup.buildHistoryWhereQuery
+import app.hononeko.miru.persistence.rollup.forEachDailyMediaBucketSql
 import app.hononeko.miru.persistence.rollup.queryActiveUserIdsInWindow
 import app.hononeko.miru.persistence.rollup.queryActiveUserIdsRollup
 import app.hononeko.miru.persistence.rollup.queryBulkImportedMovieDays
@@ -72,7 +73,6 @@ import java.time.ZoneId
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 
 private const val STATS_STREAM_FETCH_SIZE = 500
-private const val MAX_PAIR_ID_OFFSET = 20
 
 class ExposedAnalyticsQueryRepository(
     private val readDatabase: Database,
@@ -611,72 +611,60 @@ class ExposedAnalyticsQueryRepository(
         return readDatabase.exposedReadQuery("playback_history_aggregate_daily_media_buckets") {
             val jdbc = connection.connection as Connection
             val dialect = SqlDialectOps.forConnection(jdbc)
-            val bigintCast = dialect.bigintCastSuffix
-            val maxPairExpr = dialect.maxLexPairExpr("ph.stopped_at_ms", "ph.id")
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
-            val query =
-                buildSql(dialect) {
-                    append(
-                        """
-                        WITH agg AS (
-                            SELECT ph.server_id,
-                                   ph.user_id,
-                                   ph.media_dim_id,
-                                   COUNT(*)$bigintCast AS play_count,
-                                   COALESCE(SUM(ph.watched_duration_sec)$bigintCast, 0) AS watch_duration_sec,
-                                   MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
-                                   MAX($maxPairExpr) AS max_pair
-                            FROM playback_history ph
-                        """.trimIndent(),
-                    )
-                    append("\n")
-                    appendQuery(where)
-                    append("\n    GROUP BY (ph.stopped_at_ms / ")
-                    param(bucketWidthMs)
-                    append(
-                        """
-                        ), ph.server_id, ph.user_id, ph.media_dim_id
-                        )
-                        SELECT a.server_id,
-                               a.user_id,
-                               a.play_count,
-                               a.watch_duration_sec,
-                               a.max_stopped_at_ms,
-                               a.max_pair,
-                               m.media_type,
-                               m.rating_key,
-                               m.title,
-                               m.grandparent_title,
-                               m.thumb_path
-                        FROM agg a
-                        JOIN history_media_dim m ON m.id = a.media_dim_id
-                        """.trimIndent(),
-                    )
-                }
-            query.forEachRow(jdbc, dialect, fetchSize = STATS_STREAM_FETCH_SIZE) { rs ->
-                val maxPair = rs.getString(6)
-                val maxId =
-                    if (maxPair != null && maxPair.length >= MAX_PAIR_ID_OFFSET) {
-                        maxPair.substring(MAX_PAIR_ID_OFFSET)
-                    } else {
-                        ""
-                    }
-                onBucket(
+            forEachDailyMediaBucketSql(
+                jdbc = jdbc,
+                dialect = dialect,
+                where = where,
+                bucketWidthMs = bucketWidthMs,
+                fetchSize = STATS_STREAM_FETCH_SIZE,
+                onBucket = onBucket,
+            )
+        }
+    }
+
+    override suspend fun listDailyMediaBucketsForWindow(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long,
+        toMs: Long,
+    ): Either<MiruError.PersistenceError, List<DailyMediaBucketRow>> {
+        if ((userIds != null && userIds.isEmpty()) || fromMs > toMs) {
+            return Either.Right(emptyList())
+        }
+        if (fromMs < 0L) {
+            val rows = ArrayList<DailyMediaBucketRow>()
+            return forEachDailyMediaPlay(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+                rows +=
                     DailyMediaBucketRow(
-                        serverId = rs.getString(1),
-                        userId = rs.getString(2),
-                        playCount = rs.getLong(3),
-                        watchDurationSec = rs.getLong(4),
-                        maxStoppedAtMs = rs.getLong(5),
-                        maxId = maxId,
-                        mediaType = rs.getString(7),
-                        ratingKey = rs.getString(8),
-                        title = rs.getString(9),
-                        grandparentTitle = rs.getString(10),
-                        thumbPath = rs.getString(11),
-                    ),
-                )
-            }
+                        userId = row.userId,
+                        mediaType = row.mediaType,
+                        ratingKey = row.ratingKey,
+                        title = row.title,
+                        grandparentTitle = row.grandparentTitle,
+                        thumbPath = row.thumbPath,
+                        playCount = 1L,
+                        watchDurationSec = row.watchedDurationSec.toLong(),
+                        maxStoppedAtMs = row.stoppedAtMs,
+                        serverId = row.serverId,
+                        maxId = row.id,
+                    )
+            }.map { rows }
+        }
+        return readDatabase.exposedReadQuery("playback_history_list_daily_media_buckets_window") {
+            val jdbc = connection.connection as Connection
+            val dialect = SqlDialectOps.forConnection(jdbc)
+            val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
+            val rows = ArrayList<DailyMediaBucketRow>()
+            forEachDailyMediaBucketSql(
+                jdbc = jdbc,
+                dialect = dialect,
+                where = where,
+                bucketWidthMs = null,
+                fetchSize = STATS_STREAM_FETCH_SIZE,
+                onBucket = rows::add,
+            )
+            rows
         }
     }
 

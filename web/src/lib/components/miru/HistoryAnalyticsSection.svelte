@@ -17,7 +17,7 @@
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -306,6 +306,7 @@
 
 	function refreshAllAnalytics() {
 		void overviewQuery.refetch();
+		void invalidateMiruQueries('history:daily-media:');
 		void clientsQuery.refetch();
 		if (showTranscodeCauses) void transcodeCausesQuery.refetch();
 		void heatmapQuery.refetch();

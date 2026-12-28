@@ -69,6 +69,14 @@ data class DailyPlayStat(
 )
 
 @Serializable
+data class DailyMediaResult(
+    val date: String,
+    val timeZone: String = "UTC",
+    val metric: String = "plays",
+    val media: List<DailyMediaPlay> = emptyList(),
+)
+
+@Serializable
 data class TopMediaStat(
     val ratingKey: String,
     val title: String,

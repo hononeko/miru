@@ -347,7 +347,23 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
     }
 
     val overview90d = pushedDown.statsOverview.getOverviewStats(admin, "90d").shouldBeRight()
-    overview90d.playsPerDay.any { it.media.isNotEmpty() } shouldBe true
+    overview90d.playsPerDay.all { it.media.isEmpty() } shouldBe true
+    val overview90dWithMedia =
+        pushedDown.statsOverview.getOverviewStats(admin, "90d", includeDailyMediaRaw = "true").shouldBeRight()
+    overview90dWithMedia.playsPerDay.any { it.media.isNotEmpty() } shouldBe true
+    overview90dWithMedia shouldBe
+        rawRows.statsOverview.getOverviewStats(admin, "90d", includeDailyMediaRaw = "true").shouldBeRight()
+    val sampleMediaDay = overview90dWithMedia.playsPerDay.first { it.media.isNotEmpty() }.date
+    for (tz in listOf("UTC", "Europe/Berlin", "Asia/Kolkata")) {
+        for (metric in listOf("plays", "duration")) {
+            pushedDown.statsOverview.getOverviewDailyMedia(admin, sampleMediaDay, metric, tzRaw = tz).shouldBeRight() shouldBe
+                rawRows.statsOverview.getOverviewDailyMedia(admin, sampleMediaDay, metric, tzRaw = tz).shouldBeRight()
+            pushedDown.statsOverview.getOverviewDailyMedia(viewer, sampleMediaDay, metric, tzRaw = tz).shouldBeRight() shouldBe
+                rawRows.statsOverview.getOverviewDailyMedia(viewer, sampleMediaDay, metric, tzRaw = tz).shouldBeRight()
+            pushedDown.statsOverview.getUserDailyMedia(admin, "acc-alice", sampleMediaDay, metric, tzRaw = tz).shouldBeRight() shouldBe
+                rawRows.statsOverview.getUserDailyMedia(admin, "acc-alice", sampleMediaDay, metric, tzRaw = tz).shouldBeRight()
+        }
+    }
     val overviewAll = pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
     overviewAll.granularity shouldBe "month"
     overviewAll.topMovies shouldHaveSize 10
@@ -363,6 +379,10 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
     clients.transcodeReasons.shouldNotBeEmpty()
 
     assertDirectRollupBoundaryParity(history, RawRowReference(history))
+    // Direct edge-case coverage for listDailyMediaBucketsForWindow (empty userIds, inverted bounds, pre-1970 fallback)
+    history.listDailyMediaBucketsForWindow(userIds = emptySet(), fromMs = 0L, toMs = 1_000L).shouldBeRight().shouldBeEmpty()
+    history.listDailyMediaBucketsForWindow(fromMs = 2_000L, toMs = 1_000L).shouldBeRight().shouldBeEmpty()
+    history.listDailyMediaBucketsForWindow(fromMs = -86_400_000L, toMs = -1L).shouldBeRight().shouldBeEmpty()
 }
 
 private suspend fun assertDirectRollupBoundaryParity(
@@ -2169,8 +2189,12 @@ private suspend fun assertLiveTvRollupAndCompletionParity(handle: DatabaseHandle
     enabledOverview.activeUsers shouldBe 1
     enabledOverview.topChannels.map { it.title to it.playCount } shouldBe listOf("ESPN HD" to 3L, "BBC News" to 1L)
     enabledOverview.playsPerDay.flatMap { it.users }.none { it.userId == "u-synth-tivimate" } shouldBe true
-    enabledOverview.playsPerDay.flatMap { it.media }.flatMap { it.users }.none { it == "TiviMate" } shouldBe true
-    enabledOverview.playsPerDay
+    enabledOverview.playsPerDay.all { it.media.isEmpty() } shouldBe true
+
+    val enabledOverviewWithMedia =
+        enabledOverviewSvc.getOverviewStats(admin, rangeRaw = "90d", includeDailyMediaRaw = "true").shouldBeRight()
+    enabledOverviewWithMedia.playsPerDay.flatMap { it.media }.flatMap { it.users }.none { it == "TiviMate" } shouldBe true
+    enabledOverviewWithMedia.playsPerDay
         .flatMap { it.media }
         .filter { it.mediaType == "live_tv" }
         .forEach { it.mediaAvailable.shouldBeNull() }
@@ -2182,7 +2206,11 @@ private suspend fun assertLiveTvRollupAndCompletionParity(handle: DatabaseHandle
     dispOnlyOverview.playsPerDay shouldHaveSize 3
     dispOnlyOverview.playsPerDay.forEach { day ->
         day.users.shouldBeEmpty()
-        day.media.forEach { m ->
+        day.media.shouldBeEmpty()
+        val dailyMedia =
+            enabledOverviewSvc.getOverviewDailyMedia(admin, dateRaw = day.date, serverId = "srv-disp").shouldBeRight()
+        dailyMedia.media.shouldNotBeEmpty()
+        dailyMedia.media.forEach { m ->
             m.users.shouldBeEmpty()
             m.mediaAvailable.shouldBeNull()
         }

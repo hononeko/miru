@@ -2,9 +2,16 @@
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Button from '$components/ui/Button.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
+	import type {
+		AnalyticsMetricPreference,
+		DailyMediaPlayDto,
+		DailyPlayStatDto,
+		StatsGranularity,
+		StatsRange
+	} from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -26,6 +33,12 @@
 		colorClass: string;
 	}
 
+	export type DailyMediaState =
+		| { status: 'idle' }
+		| { status: 'loading' }
+		| { status: 'loaded'; items: DailyMediaPlayDto[] }
+		| { status: 'error'; message: string };
+
 	type Props = {
 		dailyDays: DailyPlayStatDto[];
 		peakDay: DailyPlayStatDto | null;
@@ -41,6 +54,9 @@
 		userId?: string | null;
 		timeZone?: string | null;
 		loading?: boolean;
+		dailyMediaState?: DailyMediaState;
+		onRetryDailyMedia?: () => void;
+		onSelectedDateChange?: (date: string | null) => void;
 		formatTick: (value: number) => string;
 		onToggleByViewer: () => void;
 		onToggleHighlightViewer: (label: string) => void;
@@ -63,6 +79,9 @@
 		userId = null,
 		timeZone = null,
 		loading = false,
+		dailyMediaState = { status: 'idle' },
+		onRetryDailyMedia,
+		onSelectedDateChange,
 		formatTick,
 		onToggleByViewer,
 		onToggleHighlightViewer,
@@ -199,6 +218,16 @@
 	const selectedDay = $derived(
 		visibleDays.find((d) => d.date === selectedDate) ?? visibleDays.at(-1) ?? null
 	);
+
+	$effect(() => {
+		onSelectedDateChange?.(selectedDay?.date ?? null);
+	});
+
+	const resolvedMediaState = $derived.by<DailyMediaState>(() => {
+		if (!selectedDay || selectedDay.playCount === 0) return { status: 'idle' };
+		if (selectedDay.media.length > 0) return { status: 'loaded', items: selectedDay.media };
+		return dailyMediaState;
+	});
 	const peakInCurrentWindow = $derived(
 		peakDay !== null && visibleDays.some((d) => d.date === peakDay.date)
 	);
@@ -570,7 +599,38 @@
 						</div>
 					{/if}
 
-					{#if selectedDay.media.length > 0}
+					{#if resolvedMediaState.status === 'loading'}
+						<div
+							role="status"
+							aria-busy="true"
+							data-testid="daily-mobile-media-loading"
+							class="flex flex-col gap-1.5 border-t border-border/70 pt-2"
+						>
+							<span class="sr-only">Loading played media…</span>
+							{#each [0, 1] as idx (idx)}
+								<div class="flex items-center justify-between gap-2 py-1">
+									<div class="flex min-w-0 flex-1 flex-col gap-1">
+										<Skeleton class="h-3.5 w-36 max-w-full" />
+										<Skeleton tone="muted" class="h-3 w-20" />
+									</div>
+									<Skeleton tone="muted" class="h-3 w-16 shrink-0" />
+								</div>
+							{/each}
+						</div>
+					{:else if resolvedMediaState.status === 'error'}
+						<div
+							role="alert"
+							data-testid="daily-mobile-media-error"
+							class="flex items-center justify-between gap-2 border-t border-border/70 pt-2 text-xs text-danger"
+						>
+							<span class="min-w-0 text-pretty">{resolvedMediaState.message}</span>
+							{#if onRetryDailyMedia}
+								<Button variant="outline" size="sm" onclick={onRetryDailyMedia} class="min-h-8 shrink-0">
+									Retry
+								</Button>
+							{/if}
+						</div>
+					{:else if resolvedMediaState.status === 'loaded' && resolvedMediaState.items.length > 0}
 						<div class="border-t border-border/70">
 							<div class="relative">
 								<div
@@ -578,7 +638,7 @@
 									data-testid="daily-mobile-played-media-list"
 									class="miru-overlay-scroll flex max-h-48 flex-col divide-y divide-border/70 overflow-y-auto overscroll-contain pt-1 pr-2"
 								>
-									{#each selectedDay.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
+									{#each resolvedMediaState.items as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
 										{@const normalizedType = item.mediaType.toLowerCase()}
 										{@const displayTitle = normalizedType === 'track' && item.grandparentTitle
 											? `${item.grandparentTitle} · ${item.title}`
@@ -635,6 +695,10 @@
 								<OverlayScrollbar target={playedMediaScrollEl} />
 							</div>
 						</div>
+					{:else if resolvedMediaState.status === 'loaded'}
+						<p data-testid="daily-mobile-media-empty" class="border-t border-border/70 pt-2 text-xs text-fg-muted">
+							No played media details recorded
+						</p>
 					{/if}
 
 					<div class="border-t border-border/70 pt-2">

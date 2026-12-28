@@ -103,6 +103,7 @@ export type HistoryDetailResponse = Schemas['HistoryDetailResponse'];
 
 export type StatsGranularity = Schemas['StatsGranularity'];
 export type DailyMediaPlayDto = Schemas['DailyMediaPlayDto'];
+export type DailyMediaResponse = Schemas['DailyMediaResponse'];
 export type DailyUserPlayDto = Schemas['DailyUserPlayDto'];
 export type DailyPlayStatDto = Schemas['DailyPlayStatDto'];
 export type TopMediaStatDto = Schemas['TopMediaStatDto'];

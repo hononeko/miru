@@ -1,9 +1,17 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.domain.logging.LogField
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import org.slf4j.LoggerFactory
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
@@ -26,6 +34,10 @@ private class FakeJdbcState(
     tryLockResults: List<Boolean> = listOf(true),
     val failExecuteContaining: String? = null,
     val failUnlock: Boolean = false,
+    val hasTrgmRow: Boolean = true,
+    val hasTrgmExtension: Boolean = true,
+    val hasTrgmIndex: Boolean = true,
+    val failTrgmQuery: Boolean = false,
 ) {
     private val remainingStates = ArrayDeque(indexStates)
     private var lastState: FakeIndexState = indexStates.lastOrNull() ?: FakeIndexState.ABSENT
@@ -52,20 +64,27 @@ private fun fakeResultSet(
     val isStateQuery = sql.contains("indisvalid")
     val isTryLockQuery = sql.contains("pg_try_advisory_lock")
     val isUnlockQuery = sql.contains("pg_advisory_unlock")
+    val isTrgmQuery = sql.contains("pg_extension")
     val indexState = if (isStateQuery) state.nextIndexState() else FakeIndexState.ABSENT
     val lockAcquired = if (isTryLockQuery) state.nextTryLockResult() else true
     return Proxy.newProxyInstance(
         ResultSet::class.java.classLoader,
         arrayOf(ResultSet::class.java),
-    ) { _, method, _ ->
+    ) { _, method, args ->
         when (method.name) {
             "next" ->
                 when {
+                    isTrgmQuery -> state.hasTrgmRow
                     isStateQuery -> indexState != FakeIndexState.ABSENT
                     isTryLockQuery || isUnlockQuery -> true
                     else -> state.hasCorrelationRow
                 }
-            "getBoolean" -> if (isTryLockQuery) lockAcquired else indexState == FakeIndexState.VALID
+            "getBoolean" ->
+                when {
+                    isTrgmQuery -> if ((args?.get(0) as? Int) == 1) state.hasTrgmExtension else state.hasTrgmIndex
+                    isTryLockQuery -> lockAcquired
+                    else -> indexState == FakeIndexState.VALID
+                }
             "getDouble" -> state.correlation ?: 0.0
             "wasNull" -> state.correlation == null
             "close" -> Unit
@@ -91,6 +110,9 @@ private fun fakeStatement(state: FakeJdbcState): Statement =
             "executeQuery" -> {
                 val sql = args[0] as String
                 state.executedSql += sql
+                if (state.failTrgmQuery && sql.contains("pg_extension")) {
+                    throw SQLException("simulated pg_indexes failure")
+                }
                 if (state.failUnlock && sql.contains("pg_advisory_unlock")) {
                     throw SQLException("simulated unlock failure")
                 }
@@ -321,5 +343,62 @@ class PostgresStorageTuningTest :
             val emptyState =
                 FakeJdbcState(autoCommit = true, correlation = null, hasCorrelationRow = false, indexStates = listOf(FakeIndexState.VALID))
             PostgresStorageTuning.reconcileBrinIndex(fakeDataSource(emptyState), enabled = true) shouldBe null
+        }
+
+        test("checkHistorySearchTrgmIndex reports index presence, missing extension, missing index, and query failures") {
+            val logger = LoggerFactory.getLogger(PostgresStorageTuning::class.java) as Logger
+            val appender = ListAppender<ILoggingEvent>().apply { start() }
+            logger.addAppender(appender)
+            try {
+                val presentState = FakeJdbcState(hasTrgmExtension = true, hasTrgmIndex = true)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(presentState)) shouldBe
+                    HistorySearchTrgmStatus.INDEX_PRESENT
+                appender.list.last().level shouldBe Level.INFO
+
+                val missingExtState = FakeJdbcState(hasTrgmExtension = false, hasTrgmIndex = false)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(missingExtState)) shouldBe
+                    HistorySearchTrgmStatus.EXTENSION_MISSING
+                appender.list.last().let { event ->
+                    event.level shouldBe Level.WARN
+                    event.formattedMessage shouldContain "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+                    event.formattedMessage shouldContain PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
+                    event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_index_present", false)
+                    event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", false)
+                }
+
+                val missingIdxState = FakeJdbcState(hasTrgmExtension = true, hasTrgmIndex = false)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(missingIdxState)) shouldBe
+                    HistorySearchTrgmStatus.INDEX_MISSING
+                appender.list.last().let { event ->
+                    event.level shouldBe Level.WARN
+                    event.formattedMessage shouldContain "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
+                    event.formattedMessage shouldContain PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
+                    event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_index_present", false)
+                    event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", true)
+                }
+
+                val emptyRsState = FakeJdbcState(hasTrgmRow = false)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(emptyRsState)) shouldBe
+                    HistorySearchTrgmStatus.CHECK_FAILED
+
+                val failingState = FakeJdbcState(failTrgmQuery = true)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(failingState)) shouldBe
+                    HistorySearchTrgmStatus.CHECK_FAILED
+                appender.list.last().level shouldBe Level.WARN
+            } finally {
+                logger.detachAppender(appender)
+            }
+        }
+
+        test("DatabaseReadinessCheck surfaces healthyDetail only when pg_trgm search index is degraded or unchecked") {
+            val ds = fakeDataSource(FakeJdbcState())
+            DatabaseReadinessCheck(ds, ds, HistorySearchTrgmStatus.INDEX_PRESENT).healthyDetail() shouldBe null
+            DatabaseReadinessCheck(ds, ds, null).healthyDetail() shouldBe null
+            DatabaseReadinessCheck(ds, ds, HistorySearchTrgmStatus.EXTENSION_MISSING).healthyDetail()!! shouldContain
+                "pg_trgm extension missing"
+            DatabaseReadinessCheck(ds, ds, HistorySearchTrgmStatus.INDEX_MISSING).healthyDetail()!! shouldContain
+                PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
+            DatabaseReadinessCheck(ds, ds, HistorySearchTrgmStatus.CHECK_FAILED).healthyDetail()!! shouldContain
+                "check failed"
         }
     })

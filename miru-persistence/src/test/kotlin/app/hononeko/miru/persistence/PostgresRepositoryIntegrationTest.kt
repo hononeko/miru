@@ -30,20 +30,30 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
+import app.hononeko.miru.domain.logging.LogField
+import app.hononeko.miru.health.NamedReadinessCheck
+import app.hononeko.miru.health.ReadinessService
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldContainIgnoringCase
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.postgresql.PGConnection
+import org.slf4j.LoggerFactory
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.Locale
@@ -214,6 +224,66 @@ class PostgresRepositoryIntegrationTest :
             assertQueryIndexesBuildOverExistingRows(
                 SharedPostgresContainer.createDatabaseConfig("miru_query_indexes", maxPoolSize = 2),
             )
+        }
+
+        test("V83 hot and partial indexes eliminate sequential scans on PostgreSQL query plans") {
+            assertHotIndexQueryPlans(
+                SharedPostgresContainer.createDatabaseConfig("miru_pg_hot_plans", maxPoolSize = 2),
+            )
+        }
+
+        test("surfaces missing pg_trgm index and extension via startup WARN log and readiness detail without failing readiness") {
+            val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_trgm_diagnostics", maxPoolSize = 2)
+            DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { initial ->
+                initial.historySearchTrgmStatus shouldBe HistorySearchTrgmStatus.INDEX_PRESENT
+                DatabaseReadinessCheck(initial).healthyDetail() shouldBe null
+                initial.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.execute("DROP INDEX IF EXISTS ${PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME}")
+                    }
+                }
+            }
+
+            val logger = LoggerFactory.getLogger(PostgresStorageTuning::class.java) as Logger
+            val appender = ListAppender<ILoggingEvent>().apply { start() }
+            logger.addAppender(appender)
+            try {
+                DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { missingIdx ->
+                    missingIdx.historySearchTrgmStatus shouldBe HistorySearchTrgmStatus.INDEX_MISSING
+                    val (ready, readiness) =
+                        ReadinessService(listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(missingIdx)))).evaluate()
+                    ready shouldBe true
+                    readiness.checks["database"]?.status shouldBe "healthy"
+                    readiness.checks["database"]?.detail!! shouldContain PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
+                    appender.list.last().let { event ->
+                        event.level shouldBe Level.WARN
+                        event.formattedMessage shouldContain "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
+                        event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_index_present", false)
+                        event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", true)
+                    }
+                    missingIdx.dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            stmt.execute("DROP EXTENSION IF EXISTS pg_trgm")
+                        }
+                    }
+                }
+
+                DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { missingExt ->
+                    missingExt.historySearchTrgmStatus shouldBe HistorySearchTrgmStatus.EXTENSION_MISSING
+                    val (ready, readiness) =
+                        ReadinessService(listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(missingExt)))).evaluate()
+                    ready shouldBe true
+                    readiness.checks["database"]?.status shouldBe "healthy"
+                    readiness.checks["database"]?.detail!! shouldContain "pg_trgm extension missing"
+                    appender.list.last().let { event ->
+                        event.level shouldBe Level.WARN
+                        event.formattedMessage shouldContain "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+                        event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", false)
+                    }
+                }
+            } finally {
+                logger.detachAppender(appender)
+            }
         }
 
         test("V41 backfills deterministic unique slugs for existing media servers") {

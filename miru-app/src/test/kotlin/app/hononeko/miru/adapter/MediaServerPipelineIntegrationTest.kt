@@ -225,6 +225,9 @@ private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionConte
     val jfRuntime = mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 
+    // Quiesce background startup bootstrap (syncInitial -> deep scan on unsnapshotted sections)
+    // before triggering the explicit deep sync so fail-fast Conflict protection does not race.
+    mediaServerRegistry.runtimes.forEach { it.libraryStatsCollector?.stop() }
     env.coreRuntime.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
     mediaServerRegistry.runUserSyncAll().shouldBeRight()
 

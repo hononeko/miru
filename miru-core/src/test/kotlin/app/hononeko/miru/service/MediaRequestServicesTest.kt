@@ -259,6 +259,7 @@ private class FakeCanonicalRequestProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? {
         val base = source.validatedExternalBaseUrl ?: return null
         return if (externalRequestId != null) "$base/requests/$externalRequestId" else "$base/requests"
@@ -779,6 +780,7 @@ class MediaRequestServicesTest :
                         externalRequestId: String?,
                         mediaType: CanonicalRequestMediaType?,
                         tmdbId: Long?,
+                        forAdmin: Boolean,
                     ): String? = null
                 }
 
@@ -1115,5 +1117,86 @@ class MediaRequestServicesTest :
             val callsBeforePausedSync = siloProvider.statusCalls
             syncService.syncAll().shouldBeRight()
             siloProvider.statusCalls shouldBe callsBeforePausedSync
+
+            // Summary reflects locally paused media-server source in enabledSourceCount
+            val pausedSummary = queryService.getSummary(admin).shouldBeRight()
+            pausedSummary.configuredSourceCount shouldBe 2
+            pausedSummary.enabledSourceCount shouldBe 1
+
+            // Unpausing and re-enabling allowTriage immediately restores FULL without waiting for next sync
+            val restoredCfg =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            restoredCfg.accessMode shouldBe CanonicalAccessMode.FULL
+            restoredCfg.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+
+            // Syncing while allowTriage = false preserves raw upstream FULL so flipping back true recovers immediately
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-cfg",
+                    syncEnabled = true,
+                    allowTriage = false,
+                    showExternalUrlToViewers = true,
+                ).shouldBeRight()
+            syncService.syncAll().shouldBeRight()
+            val afterReenable =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            afterReenable.accessMode shouldBe CanonicalAccessMode.FULL
+            afterReenable.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+
+            // Pausing and unpausing a genuinely READ_ONLY Silo source never falsely promotes it to FULL
+            repo
+                .upsertSourceStatus(
+                    MediaRequestSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        serverId = "srv-silo-cfg",
+                        requestsEnabled = true,
+                        accessMode = CanonicalAccessMode.READ_ONLY,
+                        effectiveDecisions = emptySet(),
+                        needsApprovalCount = 1,
+                        lastSyncedAtMs = 45_000L,
+                    ),
+                ).shouldBeRight()
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-cfg",
+                    syncEnabled = false,
+                    allowTriage = true,
+                    showExternalUrlToViewers = false,
+                ).shouldBeRight()
+            syncService.syncAll().shouldBeRight()
+            val unpausedRo =
+                configService
+                    .updateSourceConfig(
+                        principal = admin,
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        syncEnabled = true,
+                        allowTriage = true,
+                        showExternalUrlToViewers = false,
+                    ).shouldBeRight()
+            unpausedRo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            unpausedRo.effectiveDecisions shouldBe emptySet()
+            repo.findSourceStatus("silo", "srv-silo-cfg").shouldBeRight()?.needsApprovalCount shouldBe 1
         }
     })

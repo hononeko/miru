@@ -634,4 +634,76 @@ describe('/requests route', () => {
 			expect(notice.textContent).not.toContain('Update key in Admin');
 		});
 	});
+
+	it('links to Admin → Integrations in detail sheet when triage is disabled by admin', async () => {
+		const siloItem = makeItem({
+			id: 'silo-admin-disabled-1',
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-silo-1',
+			sourceDisplayName: 'Home Silo',
+			title: 'Arrival',
+			availableDecisions: [],
+			sourceAccessMode: 'READ_ONLY',
+			mirroredSources: [],
+			download: undefined
+		});
+		const detailResponse: MediaRequestDetailResponse = {
+			item: siloItem,
+			eventsSupported: true,
+			eventsError: null,
+			events: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: detailResponse,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [siloItem],
+					totalCount: 1,
+					counts: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 },
+					sources: [
+						{
+							sourceType: 'silo',
+							sourceInstanceId: 'srv-silo-1',
+							displayName: 'Home Silo',
+							serverId: 'srv-silo-1',
+							requestsEnabled: true,
+							accessMode: 'READ_ONLY',
+							effectiveDecisions: [],
+							supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+							supportsDeclineReason: true,
+							supportsCancelReason: true,
+							supportsEvents: true,
+							externalUrl: 'https://silo.example.com/admin/requests',
+							lastSyncedAtMs: 1_700_000_200_000,
+							lastError: null,
+							triageDisabledByAdmin: true
+						}
+					]
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('Arrival')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByText('Arrival'));
+		await waitFor(() => {
+			const notice = screen.getByTestId('request-readonly-notice');
+			expect(notice.textContent).toContain('Admin → Integrations');
+			expect(notice.textContent).not.toContain('Update key in Admin');
+			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
+			expect(link.getAttribute('href')).toBe('/admin#integrations');
+		});
+	});
 });

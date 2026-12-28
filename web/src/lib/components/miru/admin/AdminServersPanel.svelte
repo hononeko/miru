@@ -144,7 +144,9 @@
 				'libraries:',
 				'admin:console',
 				'admin:bundles',
-				'admin:server-libraries:'
+				'admin:server-libraries:',
+				'admin:integrations:requests-config',
+				'admin:requests:'
 			)
 		]);
 	}
@@ -190,7 +192,9 @@
 				'libraries:',
 				'admin:console',
 				'admin:bundles',
-				'admin:server-libraries:'
+				'admin:server-libraries:',
+				'admin:integrations:requests-config',
+				'admin:requests:'
 			)
 		]);
 	}

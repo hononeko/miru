@@ -23,6 +23,7 @@ import arrow.core.raise.either
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -130,7 +131,7 @@ internal class SiloMediaRequestsAdapter(
                     null
                 }
             CanonicalPage(
-                items = collection.items.mapNotNull { it.toCanonicalMediaRequest() },
+                items = collection.items.orEmpty().mapNotNull { it.toCanonicalMediaRequest() },
                 nextCursor = nextCursor,
             )
         }
@@ -151,16 +152,17 @@ internal class SiloMediaRequestsAdapter(
                     ) {
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
-            collection.items.mapNotNull { it.toCanonicalEvent() }
+            collection.items.orEmpty().mapNotNull { it.toCanonicalEvent() }
         }
 
     override fun buildDeepLinkUrl(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? {
         val externalBase = source.validatedExternalBaseUrl ?: return null
-        return "$externalBase/admin/requests"
+        return if (forAdmin) "$externalBase/admin/requests" else "$externalBase/requests"
     }
 
     override suspend fun applyDecision(
@@ -169,13 +171,14 @@ internal class SiloMediaRequestsAdapter(
         either {
             val validId = CanonicalInputValidation.validateExternalId(decision.externalRequestId, "externalRequestId").bind()
             val encodedId = CanonicalExternalUrl.encodeComponent(validId)
-            val (actionSegment, reason) =
+            val (actionSegment, rawReason) =
                 when (decision) {
                     is CanonicalRequestDecision.Approve -> "approve" to null
-                    is CanonicalRequestDecision.Decline -> "decline" to decision.reason?.trim()?.takeIf(String::isNotEmpty)
+                    is CanonicalRequestDecision.Decline -> "decline" to decision.reason
                     is CanonicalRequestDecision.Retry -> "retry" to null
-                    is CanonicalRequestDecision.Cancel -> "cancel" to decision.reason?.trim()?.takeIf(String::isNotEmpty)
+                    is CanonicalRequestDecision.Cancel -> "cancel" to decision.reason
                 }
+            val reason = CanonicalInputValidation.validateOptionalText(rawReason, "reason").bind()
 
             val dto =
                 sharedHttp
@@ -216,9 +219,12 @@ internal class SiloMediaRequestsAdapter(
                     ) {
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
+            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
             when {
                 response.status.value in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX -> true
-                response.status == HttpStatusCode.Forbidden -> false
+                response.status == HttpStatusCode.Forbidden ||
+                    response.status == HttpStatusCode.NotFound ||
+                    response.status == HttpStatusCode.MethodNotAllowed -> false
                 else ->
                     raise(
                         sharedHttp.mapStatusError(

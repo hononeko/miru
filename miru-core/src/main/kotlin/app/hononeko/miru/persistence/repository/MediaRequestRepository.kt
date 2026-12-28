@@ -95,6 +95,11 @@ interface MediaRequestRepository {
         sourceInstanceId: String,
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
+    suspend fun clearViewerExternalUrlByServerId(
+        serverId: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Int> = Either.Right(0)
+
     /**
      * Batch-loads lightweight title, year, live server/ratingKey, and thumbPath from `media_entities`
      * for [entityIds] with zero N+1 upstream calls.

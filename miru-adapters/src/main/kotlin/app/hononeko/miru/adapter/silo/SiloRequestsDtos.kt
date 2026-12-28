@@ -70,7 +70,7 @@ internal data class SiloRequestSeasonProgressDto(
 @Serializable
 internal data class SiloMediaRequestDto(
     val id: String = "",
-    val provider: String = "",
+    val provider: String? = null,
     @SerialName("media_type") val mediaType: String = "",
     @SerialName("tmdb_id") val tmdbId: Long? = null,
     @SerialName("tvdb_id") val tvdbId: Long? = null,
@@ -78,12 +78,12 @@ internal data class SiloMediaRequestDto(
     @SerialName("library_content_id") val libraryContentId: String? = null,
     val title: String? = null,
     val year: Int? = null,
-    val status: String = "",
-    val outcome: String = "",
+    val status: String? = null,
+    val outcome: String? = null,
     @SerialName("outcome_reason") val outcomeReason: String? = null,
-    val state: String = "",
-    val seasons: List<Int> = emptyList(),
-    @SerialName("season_progress") val seasonProgress: List<SiloRequestSeasonProgressDto> = emptyList(),
+    val state: String? = null,
+    val seasons: List<Int>? = null,
+    @SerialName("season_progress") val seasonProgress: List<SiloRequestSeasonProgressDto>? = null,
     val source: String? = null,
     @SerialName("is_anime") val isAnime: Boolean = false,
     @SerialName("requested_by_user_id") val requestedByUserId: String? = null,
@@ -91,7 +91,7 @@ internal data class SiloMediaRequestDto(
     @SerialName("requested_by_app") val requestedByApp: String? = null,
     @SerialName("integration_kind") val integrationKind: String? = null,
     @SerialName("external_id") val externalId: String? = null,
-    val targets: List<SiloRequestTargetDto> = emptyList(),
+    val targets: List<SiloRequestTargetDto>? = null,
     val download: SiloRequestDownloadDto? = null,
     @SerialName("approved_at") val approvedAt: String? = null,
     @SerialName("completed_at") val completedAt: String? = null,
@@ -101,7 +101,7 @@ internal data class SiloMediaRequestDto(
 
 @Serializable
 internal data class SiloMediaRequestCollectionDto(
-    val items: List<SiloMediaRequestDto> = emptyList(),
+    val items: List<SiloMediaRequestDto>? = null,
     val page: SiloPageInfoDto? = null,
 )
 
@@ -117,7 +117,7 @@ internal data class SiloAdminRequestEventDto(
 
 @Serializable
 internal data class SiloAdminRequestEventCollectionDto(
-    val items: List<SiloAdminRequestEventDto> = emptyList(),
+    val items: List<SiloAdminRequestEventDto>? = null,
     val page: SiloPageInfoDto? = null,
 )
 
@@ -129,9 +129,9 @@ internal data class SiloAdminRequestActionBodyDto(
 internal fun SiloMediaRequestDto.toCanonicalMediaRequest(): CanonicalMediaRequest? {
     val trimmedId = id.trim().takeIf(String::isNotEmpty) ?: return null
     val resolvedMediaType = CanonicalRequestMediaType.parse(mediaType) ?: return null
-    val normalizedStatus = mapSiloRequestStatus(status = status, outcome = outcome)
-    val normalizedMediaStatus = mapSiloMediaAvailability(state = state, status = normalizedStatus)
-    val mappedTargets = targets.map { it.toCanonicalTarget() }
+    val normalizedStatus = mapSiloRequestStatus(status = status.orEmpty(), outcome = outcome.orEmpty())
+    val normalizedMediaStatus = mapSiloMediaAvailability(state = state.orEmpty(), status = normalizedStatus)
+    val mappedTargets = targets.orEmpty().map { it.toCanonicalTarget() }
     val is4k =
         mappedTargets.any { target ->
             target.quality?.trim()?.lowercase(Locale.ROOT) in SILO_4K_QUALITIES
@@ -176,9 +176,9 @@ internal fun SiloMediaRequestDto.toCanonicalMediaRequest(): CanonicalMediaReques
         is4k = is4k,
         title = title.trimmedOrNull(),
         year = year?.takeIf { it > 0 },
-        seasons = seasons.filter { it >= 0 }.distinct(),
+        seasons = seasons.orEmpty().filter { it >= 0 }.distinct(),
         seasonProgress =
-            seasonProgress.map { sp ->
+            seasonProgress.orEmpty().map { sp ->
                 CanonicalRequestSeasonProgress(
                     seasonNumber = sp.seasonNumber,
                     episodesAired = sp.episodesAired.coerceAtLeast(0),

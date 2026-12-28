@@ -87,9 +87,9 @@ data class MediaRequestConfigResponse(
 
 @Serializable
 data class UpdateMediaRequestSourceConfigRequest(
-    val syncEnabled: Boolean = true,
-    val allowTriage: Boolean = true,
-    val showExternalUrlToViewers: Boolean = false,
+    val syncEnabled: Boolean,
+    val allowTriage: Boolean,
+    val showExternalUrlToViewers: Boolean,
 )
 
 @Serializable

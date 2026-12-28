@@ -47,6 +47,7 @@ interface CanonicalRequestProvider {
         externalRequestId: String? = null,
         mediaType: CanonicalRequestMediaType? = null,
         tmdbId: Long? = null,
+        forAdmin: Boolean = true,
     ): String?
 
     suspend fun applyDecision(decision: CanonicalRequestDecision): Either<MiruError, CanonicalRequestDecisionOutcome> =

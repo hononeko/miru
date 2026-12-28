@@ -140,12 +140,6 @@ class MediaRequestConfigService(
                     ).bind()
 
             val existingStatus = mediaRequestRepository.findSourceStatus(normalizedType, normalizedId).bind()
-            val updatedStatus =
-                syncStatusWithSettings(
-                    provider = provider,
-                    existingStatus = existingStatus,
-                    settings = savedSettings,
-                ).bind()
             val cachedCount =
                 mediaRequestRepository
                     .countBySource()
@@ -155,57 +149,10 @@ class MediaRequestConfigService(
             onConfigChanged()
             buildConfigItem(
                 provider = provider,
-                status = updatedStatus,
+                status = existingStatus,
                 settings = savedSettings,
                 cachedCount = cachedCount,
             )
-        }
-
-    private suspend fun syncStatusWithSettings(
-        provider: CanonicalRequestProvider,
-        existingStatus: MediaRequestSourceStatusRecord?,
-        settings: MediaRequestSourceSettingsRecord,
-    ): Either<MiruError.PersistenceError, MediaRequestSourceStatusRecord?> =
-        either {
-            val source = provider.source
-            if (!settings.syncEnabled) {
-                return@either mediaRequestRepository
-                    .upsertSourceStatus(
-                        MediaRequestSourceStatusRecord(
-                            sourceType = source.providerType,
-                            sourceInstanceId = source.instanceId,
-                            serverId = source.serverId,
-                            requestsEnabled = false,
-                            accessMode = CanonicalAccessMode.DISABLED,
-                            effectiveDecisions = emptySet(),
-                            needsApprovalCount = existingStatus?.needsApprovalCount,
-                            inProgressCount = existingStatus?.inProgressCount,
-                            failedCount = existingStatus?.failedCount,
-                            doneCount = existingStatus?.doneCount,
-                            lastSyncedAtMs = existingStatus?.lastSyncedAtMs,
-                            lastError = null,
-                        ),
-                    ).bind()
-            }
-            if (existingStatus != null && existingStatus.accessMode == CanonicalAccessMode.DISABLED && !existingStatus.requestsEnabled) {
-                val restoredMode =
-                    when {
-                        !settings.allowTriage || provider.capabilities.supportedDecisions.isEmpty() -> CanonicalAccessMode.READ_ONLY
-                        else -> CanonicalAccessMode.FULL
-                    }
-                val restoredDecisions =
-                    if (restoredMode == CanonicalAccessMode.FULL) provider.capabilities.supportedDecisions else emptySet()
-                return@either mediaRequestRepository
-                    .upsertSourceStatus(
-                        existingStatus.copy(
-                            requestsEnabled = true,
-                            accessMode = restoredMode,
-                            effectiveDecisions = restoredDecisions,
-                            lastError = null,
-                        ),
-                    ).bind()
-            }
-            existingStatus
         }
 
     private fun buildConfigItem(

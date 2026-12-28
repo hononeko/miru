@@ -297,11 +297,13 @@ class DelegatingMediaServerAdapter(
             externalRequestId: String?,
             mediaType: CanonicalRequestMediaType?,
             tmdbId: Long?,
+            forAdmin: Boolean,
         ): String? =
             currentProvider()?.buildDeepLinkUrl(
                 externalRequestId = externalRequestId,
                 mediaType = mediaType,
                 tmdbId = tmdbId,
+                forAdmin = forAdmin,
             )
 
         override suspend fun applyDecision(

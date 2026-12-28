@@ -386,6 +386,7 @@ class MediaSeerrContextResolver(
                         externalRequestId = rec.externalRequestId,
                         mediaType = canonicalMediaType,
                         tmdbId = rec.tmdbId ?: contextTmdbId,
+                        forAdmin = false,
                     )
                 } else {
                     null

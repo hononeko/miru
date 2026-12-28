@@ -348,7 +348,7 @@
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
 		} else if (section === 'integrations') {
-			if (!capabilitiesStore.seerrIntegrationEnabled) {
+			if (!hasIntegrationsTab) {
 				activeSection = 'servers';
 				serversMounted = true;
 				return;
@@ -443,7 +443,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin"
-		subtitle={capabilitiesStore.seerrIntegrationEnabled
+		subtitle={hasIntegrationsTab
 			? 'Manage media servers, API keys, guardrails, webhooks, integrations, tasks, backups, and imports'
 			: 'Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports'}
 	/>

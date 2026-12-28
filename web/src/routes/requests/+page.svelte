@@ -792,7 +792,7 @@
 							</span>
 						</div>
 						<a
-							href={sourceSettingsHref(src)}
+							href="/admin#integrations"
 							class="inline-flex min-h-11 shrink-0 items-center font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 						>
 							Manage in Admin

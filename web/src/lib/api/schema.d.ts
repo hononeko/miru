@@ -6767,11 +6767,8 @@ export interface components {
             sources: components["schemas"]["MediaRequestSourceConfigDto"][];
         };
         UpdateMediaRequestSourceConfigRequest: {
-            /** @default true */
             syncEnabled: boolean;
-            /** @default true */
             allowTriage: boolean;
-            /** @default false */
             showExternalUrlToViewers: boolean;
         };
         UnconfiguredRequestSourceDto: {

@@ -21,6 +21,7 @@
 	type Props = {
 		item: MediaRequestItemDto;
 		sourceSupportsDecisions?: boolean;
+		triageDisabledByAdmin?: boolean;
 		busyAction?: RequestDecisionKind | null;
 		pendingApproval?: boolean;
 		compact?: boolean;
@@ -37,6 +38,7 @@
 	let {
 		item,
 		sourceSupportsDecisions = true,
+		triageDisabledByAdmin = false,
 		busyAction = null,
 		pendingApproval = false,
 		compact = false,
@@ -70,7 +72,10 @@
 	const canCancel = $derived(hasDecision(item, 'cancel'));
 	const isReadOnly = $derived(item.sourceAccessMode === 'READ_ONLY');
 	const isUnavailable = $derived(item.sourceAccessMode === 'UNAVAILABLE');
-	const readOnlyHint = $derived(readOnlyReasonForSource(item.sourceType, sourceSupportsDecisions));
+	const readOnlyHint = $derived(
+		readOnlyReasonForSource(item.sourceType, sourceSupportsDecisions, triageDisabledByAdmin)
+	);
+	const readOnlyIsKeyScopeWarning = $derived(sourceSupportsDecisions && !triageDisabledByAdmin);
 	const hasAnyAction = $derived(canApprove || canDecline || canRetry || canCancel);
 	const showReadOnlyNotice = $derived(
 		!compact &&
@@ -365,7 +370,7 @@
 				data-testid="request-readonly-notice"
 				class={cn(
 					'flex w-full flex-col gap-1.5 rounded-lg border p-2.5 text-xs text-fg-secondary',
-					sourceSupportsDecisions
+					readOnlyIsKeyScopeWarning
 						? 'border-warning/35 bg-warning-soft/45'
 						: 'border-border bg-surface/80'
 				)}
@@ -374,13 +379,20 @@
 					<Lock
 						class={cn(
 							'mt-0.5 h-3.5 w-3.5 shrink-0',
-							sourceSupportsDecisions ? 'text-warning' : 'text-fg-muted'
+							readOnlyIsKeyScopeWarning ? 'text-warning' : 'text-fg-muted'
 						)}
 						aria-hidden="true"
 					/>
 					<p class="text-pretty">{readOnlyHint}</p>
 				</div>
-				{#if sourceSupportsDecisions}
+				{#if triageDisabledByAdmin}
+					<a
+						href="/admin#integrations"
+						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
+					>
+						Manage in Admin
+					</a>
+				{:else if sourceSupportsDecisions}
 					<a
 						href={sourceSettingsHref(item)}
 						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"

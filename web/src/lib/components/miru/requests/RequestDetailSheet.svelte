@@ -99,8 +99,9 @@
 			: null
 	);
 	const sourceSupportsDecisions = $derived(
-		sourceInfo ? sourceInfo.supportedDecisions.length > 0 : item?.sourceType !== 'silo'
+		sourceInfo ? sourceInfo.supportedDecisions.length > 0 : true
 	);
+	const triageDisabledByAdmin = $derived(sourceInfo?.triageDisabledByAdmin ?? false);
 	const status = $derived(item ? formatRequestStatus(item.requestStatus, item.mediaStatus) : null);
 	const seasonSummary = $derived(
 		item && item.mediaType === 'tv' ? formatSeasonSummary(item.seasons) : null
@@ -310,6 +311,7 @@
 						<RequestActionControls
 							{item}
 							{sourceSupportsDecisions}
+							{triageDisabledByAdmin}
 							{busyAction}
 							{pendingApproval}
 							popoverAlign="start"

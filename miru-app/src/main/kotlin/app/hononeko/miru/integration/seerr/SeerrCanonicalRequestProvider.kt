@@ -98,12 +98,11 @@ class SeerrCanonicalRequestProvider(
             // Seerr's /request/count omits a dedicated failed count and its `available` bucket overlaps
             // `completed` and `approved`; leave `failed` and `done` null so downstream cache queries
             // compute exact deduplicated counts without double-counting.
-            val accessMode = if (allowTriage) CanonicalAccessMode.FULL else CanonicalAccessMode.READ_ONLY
-            val effectiveDecisions = if (allowTriage) capabilities.supportedDecisions else emptySet()
+            // Report raw upstream capability here; local `allowTriage` is overlaid at read/triage time.
             CanonicalRequestSourceStatus(
                 enabled = true,
-                accessMode = accessMode,
-                effectiveDecisions = effectiveDecisions,
+                accessMode = CanonicalAccessMode.FULL,
+                effectiveDecisions = capabilities.supportedDecisions,
                 needsApproval = counts.pending,
                 inProgress = counts.processing,
                 failed = null,
@@ -166,6 +165,7 @@ class SeerrCanonicalRequestProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? {
         val externalBase = source.validatedExternalBaseUrl ?: return null
         if (mediaType != null && tmdbId != null && tmdbId > 0L) {

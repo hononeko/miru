@@ -182,16 +182,15 @@ class MediaRequestSyncService(
             val existingStatus = mediaRequestRepository.findSourceStatus(source.providerType, source.instanceId).bind()
             val sourceSettings = mediaRequestRepository.findSourceSettings(source.providerType, source.instanceId).bind()
             if (sourceSettings?.syncEnabled == false) {
-                return@either recordDisabledSource(
-                    provider = provider,
-                    existingStatus = existingStatus,
-                    status =
-                        app.hononeko.miru.requests.CanonicalRequestSourceStatus(
-                            enabled = false,
-                            accessMode = CanonicalAccessMode.DISABLED,
-                            effectiveDecisions = emptySet(),
-                        ),
-                ).bind()
+                // Keep the last known upstream status & counts intact while sync is locally paused;
+                // read-time overlays in MediaRequestQueryService / MediaRequestConfigService render DISABLED.
+                return@either MediaRequestSourceSyncOutcome(
+                    sourceType = source.providerType,
+                    sourceInstanceId = source.instanceId,
+                    displayName = source.displayName,
+                    accessMode = CanonicalAccessMode.DISABLED,
+                    skipped = true,
+                )
             }
 
             val status =
@@ -263,7 +262,7 @@ class MediaRequestSyncService(
                 }
 
             val activeExternalIds = records.mapTo(HashSet(records.size)) { it.externalRequestId }
-            val statusRecord = buildSyncedStatusRecord(provider, status, sourceSettings, syncedAtMs)
+            val statusRecord = buildSyncedStatusRecord(provider, status, syncedAtMs)
 
             val prunedCount =
                 transactionRunner
@@ -298,30 +297,16 @@ class MediaRequestSyncService(
     private fun buildSyncedStatusRecord(
         provider: CanonicalRequestProvider,
         status: app.hononeko.miru.requests.CanonicalRequestSourceStatus,
-        sourceSettings: app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord?,
         syncedAtMs: Long,
     ): MediaRequestSourceStatusRecord {
         val source = provider.source
-        val allowTriage = sourceSettings?.allowTriage ?: true
-        val effectiveAccessMode =
-            if (!allowTriage && status.accessMode == CanonicalAccessMode.FULL) {
-                CanonicalAccessMode.READ_ONLY
-            } else {
-                status.accessMode
-            }
-        val effectiveDecisions =
-            if (allowTriage && effectiveAccessMode == CanonicalAccessMode.FULL) {
-                status.effectiveDecisions
-            } else {
-                emptySet()
-            }
         return MediaRequestSourceStatusRecord(
             sourceType = source.providerType,
             sourceInstanceId = source.instanceId,
             serverId = source.serverId,
             requestsEnabled = status.enabled,
-            accessMode = effectiveAccessMode,
-            effectiveDecisions = effectiveDecisions,
+            accessMode = status.accessMode,
+            effectiveDecisions = status.effectiveDecisions,
             needsApprovalCount = status.needsApproval,
             inProgressCount = status.inProgress,
             failedCount = status.failed,

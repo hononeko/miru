@@ -196,12 +196,25 @@ class MediaRequestQueryService(
         either {
             principal.requireAdmin().bind()
             val availability = sourceRegistry.availability().bind()
+            val providers = sourceRegistry.listSources().bind()
+            val settingsByKey =
+                mediaRequestRepository
+                    .findAllSourceSettings()
+                    .bind()
+                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val pausedServerSources =
+                providers.count { provider ->
+                    provider.source.serverId != null &&
+                        settingsByKey[provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId]
+                            ?.syncEnabled == false
+                }
+            val effectiveEnabledSources = (availability.enabledSourceCount - pausedServerSources).coerceAtLeast(0)
             val records = mediaRequestRepository.findAll().bind()
             val deduplicated = MediaRequestDeduplicator.deduplicate(records)
             MediaRequestSummaryResult(
                 hasSources = availability.hasAnySource,
                 configuredSourceCount = availability.configuredSourceCount,
-                enabledSourceCount = availability.enabledSourceCount,
+                enabledSourceCount = effectiveEnabledSources,
                 counts = computeQueueCounts(deduplicated),
             )
         }

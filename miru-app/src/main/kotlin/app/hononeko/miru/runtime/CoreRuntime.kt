@@ -362,9 +362,10 @@ internal fun createCoreRuntime(
             sourceRegistry = canonicalRequestSourceRegistry,
             mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
             usesManagedRealtimeKeyProvider = { serverId ->
-                mediaServerRegistry.runtimes.any { runtime ->
-                    runtime.cachedServerIdOrNull() == serverId && runtime.usesManagedRealtimeCredential()
-                }
+                mediaServerRegistry.runtimeForServerId(serverId)?.usesManagedRealtimeCredential() == true ||
+                    mediaServerRegistry.runtimes.any { runtime ->
+                        runtime.cachedServerIdOrNull() == serverId && runtime.usesManagedRealtimeCredential()
+                    }
             },
             onConfigChanged = { analyticsRuntime.invalidateCaches() },
         )
@@ -488,6 +489,7 @@ internal fun createCoreRuntime(
             mediaServerStatusService = onboarding.mediaServerStatusService,
             webhookBundle = webhookBundle,
             mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
             metricsRuntime = operations.metricsRuntime,
             authRuntime = authRuntime,
         )
@@ -923,6 +925,7 @@ private fun createMediaServerManagementService(
     mediaServerStatusService: MediaServerStatusService,
     webhookBundle: WebhookServicesBundle,
     mediaServerRepository: MediaServerRepository,
+    mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
     metricsRuntime: MetricsRuntime?,
     authRuntime: AuthRuntime,
 ): MediaServerManagementService =
@@ -941,6 +944,9 @@ private fun createMediaServerManagementService(
             webhookBundle.targetRepository.invalidateCache()
             mediaInfrastructure.sectionAccessChecker.invalidateCache()
             authRuntime.authService.invalidateAll()
+        },
+        onExternalUrlCleared = { serverId ->
+            mediaRequestRepository.clearViewerExternalUrlByServerId(serverId, System.currentTimeMillis())
         },
     )
 

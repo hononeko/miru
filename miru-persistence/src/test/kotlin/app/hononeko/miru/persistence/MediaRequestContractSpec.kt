@@ -386,6 +386,14 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
                 .shouldBeRight()
             repo.findSourceSettings("silo", serverId).shouldBeRight().shouldNotBeNull().syncEnabled shouldBe false
 
+            // Clearing server externalUrl resets showExternalUrlToViewers so new URLs are not silently exposed
+            repo.clearViewerExternalUrlByServerId(serverId, nowMs + 20L).shouldBeRight() shouldBe 1
+            repo
+                .findSourceSettings("silo", serverId)
+                .shouldBeRight()
+                .shouldNotBeNull()
+                .showExternalUrlToViewers shouldBe false
+
             // Cleanup (and verify server delete cascades silo request & settings rows while keeping seerr row untouched until cleaned)
             serverRepo.delete(serverId).shouldBeRight()
             repo.findById("mr-dedup-silo").shouldBeRight().shouldBeNull()

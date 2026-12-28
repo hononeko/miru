@@ -2626,4 +2626,102 @@ describe('Admin console System Status release update badge & sheet', () => {
 			window.history.replaceState(null, '', `/admin${originalHash}`);
 		}
 	});
+
+	it('opens the Integrations tab when Seerr is disabled and a Silo server is connected', async () => {
+		const originalHash = window.location.hash;
+		try {
+			window.history.replaceState(null, '', '/admin#servers');
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: {
+							servers: [
+								{
+									id: 'srv-silo-1',
+									name: 'Home Silo',
+									serverType: 'silo',
+									configured: true,
+									credentialSource: 'DATABASE',
+									envManaged: false,
+									envKey: null,
+									machineId: 'silo-1',
+									baseUrl: 'http://silo.local:8096',
+									reachable: true,
+									websocketEnabled: true,
+									websocketState: 'CONNECTED',
+									statusMessage: null,
+									canDisconnect: true,
+									canRemove: false,
+									capabilities: {
+										supportsMediaRequests: true
+									}
+								}
+							],
+							activeCount: 1,
+							maxServers: 10,
+							encryptionKeyConfigured: true
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/requests/config') {
+					return {
+						data: {
+							sources: [
+								{
+									sourceType: 'silo',
+									sourceInstanceId: 'srv-silo-1',
+									displayName: 'Home Silo',
+									serverId: 'srv-silo-1',
+									syncEnabled: true,
+									allowTriage: true,
+									showExternalUrlToViewers: false,
+									hasExternalUrl: false,
+									externalUrl: null,
+									requestsEnabled: true,
+									accessMode: 'FULL',
+									effectiveDecisions: ['approve', 'decline', 'retry', 'cancel'],
+									supportedDecisions: ['approve', 'decline', 'retry', 'cancel'],
+									cachedRequestCount: 3,
+									lastSyncedAtMs: 1_750_000_000_000,
+									lastError: null,
+									updatedAtMs: null,
+									usesManagedRealtimeKey: true
+								}
+							]
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails') {
+					return { data: { rules: makeRules() }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/guardrails/audit') {
+					return { data: { items: [], totalCount: 0, limit: 20, offset: 0 }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/healthz') {
+					return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/readyz') {
+					return { data: { status: 'ready', checks: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as unknown as typeof api.GET);
+
+			render(AdminPage);
+			const integrationsTab = await screen.findByRole('tab', { name: 'Integrations' });
+			await fireEvent.click(integrationsTab);
+
+			await waitFor(() => {
+				expect(integrationsTab.getAttribute('aria-selected')).toBe('true');
+				expect(screen.getByTestId('media-server-requests-config-panel')).toBeTruthy();
+			});
+			expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+		} finally {
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
 });

@@ -901,4 +901,32 @@ class SiloCanonicalProvidersContractTest :
                     CanonicalMirrorRef(providerHint = "seerr", externalId = "78", externalUrl = null),
                 )
         }
+
+        test("Silo requests separate viewer vs admin deep-links, degrade 404 write probe to READ_ONLY, and validate reason") {
+            val provider =
+                buildSiloAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/requests/counts" ->
+                            respondJson("""{"requests_enabled":true,"needs_approval":2,"in_progress":0,"failed":0,"done":0}""")
+                        "/api/v2/admin/request-settings" -> respond("", HttpStatusCode.NotFound)
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }.first.bindMediaRequests(siloSource())
+
+            provider.buildDeepLinkUrl(forAdmin = true) shouldBe "$SILO_EXTERNAL_URL/admin/requests"
+            provider.buildDeepLinkUrl(forAdmin = false) shouldBe "$SILO_EXTERNAL_URL/requests"
+
+            val status = provider.fetchStatus().shouldBeRight()
+            status.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            status.effectiveDecisions shouldBe emptySet()
+
+            provider
+                .applyDecision(
+                    CanonicalRequestDecision.Decline(
+                        externalRequestId = "req-101",
+                        reason = "bad\u0000control",
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
     })

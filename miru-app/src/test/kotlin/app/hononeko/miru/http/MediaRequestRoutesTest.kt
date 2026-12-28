@@ -118,6 +118,7 @@ private class RouteTestCanonicalProvider(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,
         tmdbId: Long?,
+        forAdmin: Boolean,
     ): String? =
         source.validatedExternalBaseUrl?.let { base ->
             if (externalRequestId != null) "$base/admin/requests/$externalRequestId" else "$base/admin/requests"

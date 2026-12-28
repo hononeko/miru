@@ -38,6 +38,7 @@ class MediaServerManagementService(
     private val encryptionKey: String? = null,
     private val onServerDisconnected: suspend (String) -> Unit = {},
     private val onServerRemoved: suspend (String) -> Unit = {},
+    private val onExternalUrlCleared: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val logger = LoggerFactory.getLogger(MediaServerManagementService::class.java)
@@ -250,6 +251,13 @@ class MediaServerManagementService(
                         }
                     }.bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+
+            if (validatedExternalUrl is ExternalUrlUpdate.Set &&
+                validatedExternalUrl.value == null &&
+                existing.externalUrl != null
+            ) {
+                onExternalUrlCleared(updated.id)
+            }
 
             mediaServerRegistry.notifyServerStatusChanged()
             logServerUpdate(principal, existing, updated, validatedExternalUrl, validatedSlug, validatedName)

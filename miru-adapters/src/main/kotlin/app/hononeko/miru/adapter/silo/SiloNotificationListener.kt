@@ -25,7 +25,9 @@ import io.ktor.http.isSuccess
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -35,6 +37,7 @@ import java.nio.charset.StandardCharsets
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 private const val EVENTS_WS_PATH = "/api/v2/events/ws"
@@ -45,11 +48,16 @@ private const val DEFAULT_DECLARED_CHANNELS = "sessions,catalog"
 private const val CLOSE_CODE_ACCESS_CHANGED: Short = 4001
 private const val CLOSE_CODE_CREDENTIAL_INVALID: Short = 4002
 private const val CLOSE_CODE_LIFETIME_ENDED: Short = 4003
+private const val MAX_IMMEDIATE_COMPANION_RETRIES = 1
+private const val MAX_CONSECUTIVE_COMPANION_INVALIDATIONS = 3
+private const val MAX_RATE_LIMIT_DELAY_SECONDS = 60L
 private val IMMEDIATE_RECONNECT_DELAY: Duration = 100.milliseconds
 
 private val BEARER_TOKEN_REGEX = Regex("""(\bBearer\s+)[^\s,"']+""", RegexOption.IGNORE_CASE)
 private val SILO_TICKET_PROTOCOL_REGEX = Regex("""(silo\.ticket\.)[^\s,"']+""", RegexOption.IGNORE_CASE)
-private val SILO_API_KEY_REGEX = Regex("""\bsa_[A-Za-z0-9_\-.]+""")
+private val SILO_API_KEY_REGEX = Regex("""\bsa_[A-Za-z0-9_\-.+/=]+""")
+private val JSON_SECRET_FIELD_REGEX =
+    Regex("""("(?:key|ticket|token|secret|api_key|apiKey)"\s*:\s*")([^"]*)(")""", RegexOption.IGNORE_CASE)
 
 /**
  * Dedicated client for the long-lived Silo events WebSocket. Intentionally omits `HttpTimeout` so
@@ -74,7 +82,7 @@ fun siloWebSocketUrl(
     return toWebSocketUrl(baseUrl, suffix)
 }
 
-/** Redacts Bearer tokens, Silo API keys, single-use WS tickets, and explicit secrets before logging. */
+/** Redacts Bearer tokens, Silo API keys, single-use WS tickets, JSON secrets, and explicit secrets before logging. */
 internal fun redactSiloSecrets(
     raw: String?,
     secret: String? = null,
@@ -83,6 +91,7 @@ internal fun redactSiloSecrets(
     text = BEARER_TOKEN_REGEX.replace(text, "$1***")
     text = SILO_TICKET_PROTOCOL_REGEX.replace(text, "$1***")
     text = SILO_API_KEY_REGEX.replace(text, "***")
+    text = JSON_SECRET_FIELD_REGEX.replace(text, "$1***$3")
     if (!secret.isNullOrEmpty()) {
         text = text.replace(secret, "***")
         val encoded = URLEncoder.encode(secret, StandardCharsets.UTF_8)
@@ -204,43 +213,69 @@ class KtorSiloNotificationConnector(
     private suspend fun mintSocketTicket(): SiloEventsSocketTicketDto {
         val cachedCompanionKey = realtimeKeyManager?.activeKeyOrNull()
         if (cachedCompanionKey != null) {
-            return mintTicketWithCompanionKey(cachedCompanionKey)
+            return mintTicketWithCachedCompanionKey(cachedCompanionKey)
         }
+        return mintTicketStartingWithPrimary(replaceIfKey = null)
+    }
 
-        val primaryOutcome = requestSocketTicket(config.apiKey)
-        return when (primaryOutcome) {
-            is TicketRequestOutcome.Success -> primaryOutcome.ticket
+    private suspend fun mintTicketStartingWithPrimary(replaceIfKey: String?): SiloEventsSocketTicketDto {
+        return when (val primaryOutcome = requestSocketTicket(config.apiKey)) {
+            is TicketRequestOutcome.Success -> {
+                realtimeKeyManager?.markPrimaryKeyAuthenticated()
+                primaryOutcome.ticket
+            }
+
             is TicketRequestOutcome.AuthRejected -> {
                 if (primaryOutcome.statusCode == HttpStatusCode.Forbidden.value && realtimeKeyManager != null) {
-                    val companionKey = realtimeKeyManager.ensureCompanionKey(forceRemint = false)
-                    if (companionKey != null) {
-                        return when (val companionOutcome = requestSocketTicket(companionKey)) {
-                            is TicketRequestOutcome.Success -> companionOutcome.ticket
-                            is TicketRequestOutcome.AuthRejected -> {
-                                realtimeKeyManager.invalidateCachedKey()
-                                throw companionOutcome.toException()
-                            }
-                        }
-                    }
+                    return provisionAndMintWithCompanionKey(
+                        primaryRejection = primaryOutcome,
+                        replaceIfKey = replaceIfKey,
+                    )
                 }
                 throw primaryOutcome.toException()
             }
         }
     }
 
-    private suspend fun mintTicketWithCompanionKey(companionKey: String): SiloEventsSocketTicketDto {
+    private suspend fun mintTicketWithCachedCompanionKey(companionKey: String): SiloEventsSocketTicketDto {
         val firstAttempt = requestSocketTicket(companionKey)
         if (firstAttempt is TicketRequestOutcome.Success) {
+            realtimeKeyManager?.markCompanionAuthenticated(companionKey)
             return firstAttempt.ticket
         }
-        val authRejected = firstAttempt as TicketRequestOutcome.AuthRejected
-        val reminted = realtimeKeyManager?.ensureCompanionKey(forceRemint = true)
-            ?: throw authRejected.toException()
-        return when (val retryOutcome = requestSocketTicket(reminted)) {
-            is TicketRequestOutcome.Success -> retryOutcome.ticket
-            is TicketRequestOutcome.AuthRejected -> {
-                realtimeKeyManager.invalidateCachedKey()
-                throw retryOutcome.toException()
+        // Cached companion key was rejected (e.g., externally deleted or Silo upgraded to fix #7221).
+        // Revoke/clear it and try the primary key first before minting a replacement.
+        realtimeKeyManager?.revokeIfMatches(companionKey)
+        return mintTicketStartingWithPrimary(replaceIfKey = companionKey)
+    }
+
+    private suspend fun provisionAndMintWithCompanionKey(
+        primaryRejection: TicketRequestOutcome.AuthRejected,
+        replaceIfKey: String?,
+    ): SiloEventsSocketTicketDto {
+        val manager = realtimeKeyManager ?: throw primaryRejection.toException()
+        return when (val provisioned = manager.ensureCompanionKey(replaceIfKey = replaceIfKey)) {
+            is SiloCompanionKeyResult.Provisioned -> {
+                when (val companionOutcome = requestSocketTicket(provisioned.key)) {
+                    is TicketRequestOutcome.Success -> {
+                        manager.markCompanionAuthenticated(provisioned.key)
+                        companionOutcome.ticket
+                    }
+
+                    is TicketRequestOutcome.AuthRejected -> {
+                        manager.revokeIfMatches(provisioned.key)
+                        throw companionOutcome.toException()
+                    }
+                }
+            }
+
+            is SiloCompanionKeyResult.NotPermitted -> throw primaryRejection.toException()
+
+            is SiloCompanionKeyResult.TransientFailure -> {
+                provisioned.retryAfterSeconds?.let { seconds ->
+                    delay(seconds.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS).seconds)
+                }
+                throw IllegalStateException(provisioned.reason)
             }
         }
     }
@@ -281,11 +316,32 @@ class KtorSiloNotificationConnector(
                 message = "Silo rejected WebSocket ticket request (HTTP ${response.status.value})$suffix",
             )
         }
+        if (response.status == HttpStatusCode.TooManyRequests) {
+            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
+            val retryAfter = parseRetryAfterSeconds(response.headers[HttpHeaders.RetryAfter])
+            if (retryAfter != null) {
+                delay(retryAfter.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS).seconds)
+            }
+            throw IllegalStateException("Silo rate-limited WebSocket ticket request (HTTP 429)")
+        }
         if (!response.status.isSuccess()) {
+            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
             throw IllegalStateException("Silo returned HTTP ${response.status.value} while minting WebSocket ticket")
         }
         val body = response.bodyAsText()
-        return TicketRequestOutcome.Success(MiruJson.decodeFromString<SiloEventsSocketTicketDto>(body))
+        // Never expose JsonDecodingException.message because it embeds the raw JSON ticket payload.
+        val ticket =
+            Either
+                .catch { MiruJson.decodeFromString<SiloEventsSocketTicketDto>(body) }
+                .fold(
+                    ifLeft = { err ->
+                        throw IllegalStateException(
+                            "Failed to decode Silo WebSocket ticket response (${err::class.simpleName})",
+                        )
+                    },
+                    ifRight = { it },
+                )
+        return TicketRequestOutcome.Success(ticket)
     }
 }
 
@@ -318,44 +374,77 @@ class SiloNotificationListener(
         logger = LoggerFactory.getLogger(SiloNotificationListener::class.java),
         authRejectedReason = "auth rejected by Silo (check server API key and admin:monitor:read scope)",
     ) {
+    private val stableSessionResetAfter: Duration = backoff.resetAfter
+    private var consecutiveRapidCompanionInvalidations: Int = 0
+
     override val usesManagedCompanionCredential: Boolean
         get() = realtimeKeyManager?.isUsingManagedCompanionKey == true
 
     override suspend fun stop() {
-        super.stop()
-        realtimeKeyManager?.revokeActiveKey()
+        try {
+            super.stop()
+        } finally {
+            realtimeKeyManager?.revokeActiveKey()
+        }
     }
 
     override suspend fun runSession(session: NotificationSessionHandle): NotificationSessionDisconnect {
         var accessChangedFrame = false
+        var connectedMark: TimeSource.Monotonic.ValueTimeMark? = null
         val closeOutcome =
-            connector.connect(
-                onConnected = { _ -> session.markConnected() },
-                onFrame = { text, sendText ->
-                    session.markFrameReceived()
-                    if (handleFrame(text, sendText, session)) {
-                        accessChangedFrame = true
-                    }
-                },
-            )
+            Either
+                .catch {
+                    connector.connect(
+                        onConnected = { _ ->
+                            connectedMark = TimeSource.Monotonic.markNow()
+                            session.markConnected()
+                        },
+                        onFrame = { text, sendText ->
+                            session.markFrameReceived()
+                            if (handleFrame(text, sendText, session)) {
+                                accessChangedFrame = true
+                            }
+                        },
+                    )
+                }.fold(
+                    ifLeft = { err ->
+                        if (err is CancellationException) throw err
+                        val handshakeCompanionFailure =
+                            err !is SiloWsAuthRejectedException &&
+                                isDefaultAuthFailure(err) &&
+                                realtimeKeyManager?.hasCachedCompanionKey == true
+                        if (handshakeCompanionFailure) {
+                            realtimeKeyManager.revokeActiveKey()
+                            return buildCompanionInvalidationDisconnect()
+                        }
+                        throw err
+                    },
+                    ifRight = { it },
+                )
+
         val closeCode = closeOutcome.code
+        val stayedStable = connectedMark?.let { it.elapsedNow() >= stableSessionResetAfter } == true
+        if (stayedStable || closeCode != CLOSE_CODE_CREDENTIAL_INVALID) {
+            consecutiveRapidCompanionInvalidations = 0
+        }
+
         val companionInvalidated =
-            closeCode == CLOSE_CODE_CREDENTIAL_INVALID && realtimeKeyManager?.isUsingManagedCompanionKey == true
+            closeCode == CLOSE_CODE_CREDENTIAL_INVALID && realtimeKeyManager?.hasCachedCompanionKey == true
         if (companionInvalidated) {
             realtimeKeyManager.invalidateCachedKey()
+            return buildCompanionInvalidationDisconnect()
         }
-        val authFailure = closeCode == CLOSE_CODE_CREDENTIAL_INVALID && !companionInvalidated
+
+        val authFailure = closeCode == CLOSE_CODE_CREDENTIAL_INVALID
         val immediateRotate =
             !authFailure &&
                 (
-                    companionInvalidated ||
-                        accessChangedFrame ||
+                    accessChangedFrame ||
                         closeCode == CLOSE_CODE_ACCESS_CHANGED ||
                         closeCode == CLOSE_CODE_LIFETIME_ENDED
                 )
         val reason =
             when {
-                companionInvalidated -> "Silo realtime companion key invalidated; provisioning replacement"
                 authFailure -> "auth rejected by Silo (check server API key and admin:monitor:read scope)"
                 closeCode == CLOSE_CODE_LIFETIME_ENDED -> "Silo socket lifetime ended; rotating ticket"
                 accessChangedFrame || closeCode == CLOSE_CODE_ACCESS_CHANGED -> "Silo access changed; rotating ticket"
@@ -369,14 +458,38 @@ class SiloNotificationListener(
         )
     }
 
-    override fun sanitizeReason(raw: String?): String {
-        val primaryRedacted = redactSiloSecrets(raw, secretToRedact)
-        val companionSecret = realtimeKeyManager?.currentSecretToRedact()
-        return if (!companionSecret.isNullOrEmpty()) {
-            redactSiloSecrets(primaryRedacted, companionSecret)
-        } else {
-            primaryRedacted
+    private fun buildCompanionInvalidationDisconnect(): NotificationSessionDisconnect {
+        consecutiveRapidCompanionInvalidations += 1
+        return when {
+            consecutiveRapidCompanionInvalidations <= MAX_IMMEDIATE_COMPANION_RETRIES ->
+                NotificationSessionDisconnect(
+                    authFailure = false,
+                    immediateReconnectDelay = IMMEDIATE_RECONNECT_DELAY,
+                    reason = "Silo realtime companion key invalidated; provisioning replacement",
+                )
+
+            consecutiveRapidCompanionInvalidations <= MAX_CONSECUTIVE_COMPANION_INVALIDATIONS ->
+                NotificationSessionDisconnect(
+                    authFailure = false,
+                    immediateReconnectDelay = null,
+                    reason = "Silo realtime companion key repeatedly invalidated; retrying with backoff",
+                )
+
+            else ->
+                NotificationSessionDisconnect(
+                    authFailure = true,
+                    immediateReconnectDelay = null,
+                    reason = "Silo realtime companion key rejected repeatedly; backing off",
+                )
         }
+    }
+
+    override fun sanitizeReason(raw: String?): String {
+        var text = redactSiloSecrets(raw, secretToRedact)
+        for (secret in realtimeKeyManager?.secretsToRedact().orEmpty()) {
+            text = redactSiloSecrets(text, secret)
+        }
+        return text
     }
 
     override fun isAuthFailure(error: Throwable): Boolean =
@@ -387,7 +500,7 @@ class SiloNotificationListener(
         if (error is SiloWsAuthRejectedException) {
             NotificationSessionDisconnect(
                 authFailure = true,
-                reason = redactSiloSecrets(error.message, secretToRedact),
+                reason = sanitizeReason(error.message),
             )
         } else {
             super.classifyFailure(error)
@@ -402,7 +515,7 @@ class SiloNotificationListener(
         var accessChanged = false
         SiloNotificationParser.parse(text).fold(
             ifLeft = { error ->
-                logger.debug("Dropping unparseable Silo notification: {}", redactSiloSecrets(error.message, secretToRedact))
+                logger.debug("Dropping unparseable Silo notification: {}", sanitizeReason(error.message))
             },
             ifRight = { result ->
                 when (result) {
@@ -424,7 +537,7 @@ class SiloNotificationListener(
                         logger.warn(
                             "Silo WebSocket server error {} {}",
                             kv("code", result.code ?: "unknown"),
-                            kv("reason", redactSiloSecrets(result.message ?: "unknown error", secretToRedact)),
+                            kv("reason", sanitizeReason(result.message ?: "unknown error")),
                         )
                     }
 

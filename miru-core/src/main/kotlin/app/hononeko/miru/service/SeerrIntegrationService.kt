@@ -94,33 +94,50 @@ class SeerrIntegrationService(
                     ),
                 )
             val normalizedApiKey = apiKey?.trim()?.takeIf { it.isNotEmpty() }
-            val saved =
-                externalIntegrationService
-                    .upsert(
-                        type = IntegrationType.SEERR,
-                        input =
-                            ExternalIntegrationUpsertInput(
-                                baseUrl = baseUrl,
-                                secret = normalizedApiKey,
-                                enabled = enabled,
-                                configJson = serializedConfigJson,
-                            ),
-                        requireSecret = true,
-                    ).bind()
-            val savedSettings = SeerrConfigJson.parse(saved.configJson)
-            mediaRequestRepository
-                ?.upsertSourceSettings(
-                    MediaRequestSourceSettingsRecord(
-                        sourceType = IntegrationType.SEERR.wireValue,
-                        sourceInstanceId = saved.id,
-                        serverId = null,
-                        syncEnabled = saved.enabled,
-                        allowTriage = savedSettings.allowTriage,
-                        showExternalUrlToViewers = savedSettings.showExternalUrlToViewers,
-                        updatedAtMs = saved.updatedAtMs,
-                    ),
-                )?.map {}
-                ?.bind()
+            val (saved, savedSettings) =
+                transactionRunner
+                    .withTransaction("seerr_save_config") {
+                        val upserted =
+                            externalIntegrationService
+                                .upsert(
+                                    type = IntegrationType.SEERR,
+                                    input =
+                                        ExternalIntegrationUpsertInput(
+                                            baseUrl = baseUrl,
+                                            secret = normalizedApiKey,
+                                            enabled = enabled,
+                                            configJson = serializedConfigJson,
+                                        ),
+                                    requireSecret = true,
+                                ).bind()
+                        val parsedSettings = SeerrConfigJson.parse(upserted.configJson)
+                        mediaRequestRepository
+                            ?.upsertSourceSettings(
+                                MediaRequestSourceSettingsRecord(
+                                    sourceType = IntegrationType.SEERR.wireValue,
+                                    sourceInstanceId = upserted.id,
+                                    serverId = null,
+                                    syncEnabled = upserted.enabled,
+                                    allowTriage = parsedSettings.allowTriage,
+                                    showExternalUrlToViewers = parsedSettings.showExternalUrlToViewers,
+                                    updatedAtMs = upserted.updatedAtMs,
+                                ),
+                            )?.map {}
+                            ?.bind()
+                        if (upserted.enabled) {
+                            val existingStatus =
+                                mediaRequestRepository
+                                    ?.findSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
+                                    ?.bind()
+                            if (existingStatus != null && !existingStatus.requestsEnabled) {
+                                mediaRequestRepository
+                                    .deleteSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
+                                    .map {}
+                                    .bind()
+                            }
+                        }
+                        upserted to parsedSettings
+                    }.bind()
             val cachedCount = countSeerrRequests().bind()
             onConfigChanged()
             SeerrConfigStatus(

@@ -464,4 +464,85 @@ describe('IntegrationsPanel', () => {
 		expect(await screen.findByTestId('media-server-requests-notice')).toBeTruthy();
 		expect(screen.getByText('Read-only')).toBeTruthy();
 	});
+
+	it('rolls back MediaRequestsConfigCard switch on PUT failure and renders error banner when sync fails', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/requests/config') {
+				return {
+					data: {
+						sources: [
+							{
+								sourceType: 'silo',
+								sourceInstanceId: 'srv-silo-1',
+								displayName: 'Home Silo',
+								serverId: 'srv-silo-1',
+								syncEnabled: true,
+								allowTriage: true,
+								showExternalUrlToViewers: false,
+								hasExternalUrl: true,
+								externalUrl: 'https://silo.example.com/admin/requests',
+								requestsEnabled: true,
+								accessMode: 'FULL',
+								effectiveDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								supportedDecisions: ['approve', 'cancel', 'decline', 'retry'],
+								cachedRequestCount: 5,
+								lastSyncedAtMs: 1_750_000_000_000,
+								lastError: null,
+								updatedAtMs: null,
+								usesManagedRealtimeKey: false
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: makeConfig(), response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: undefined,
+			error: { title: 'Service Unavailable', status: 503, detail: 'Leader only' },
+			response: new Response(null, { status: 503 })
+		} as never);
+
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: {
+				syncedCount: 0,
+				matchedMediaCount: 0,
+				matchedUserCount: 0,
+				prunedCount: 0,
+				pagesFetched: 0,
+				sourcesAttempted: 1,
+				sourcesSucceeded: 0,
+				sourcesFailed: 1,
+				skippedReason: null,
+				summary: 'Silo sync failed',
+				sources: []
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: false,
+				showMediaServerRequests: true
+			}
+		});
+
+		expect(await screen.findByText('Home Silo')).toBeTruthy();
+		const syncSwitch = screen.getByRole('switch', { name: /Sync requests/i });
+		expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(syncSwitch);
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Leader only');
+			expect(syncSwitch.getAttribute('aria-checked')).toBe('true');
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Sync now' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo sync failed');
+			expect(screen.queryByTestId('media-server-requests-notice')).toBeNull();
+		});
+	});
 });

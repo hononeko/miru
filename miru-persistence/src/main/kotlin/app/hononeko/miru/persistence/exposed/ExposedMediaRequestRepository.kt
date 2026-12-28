@@ -41,6 +41,7 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.jdbc.upsert
 import java.util.Locale
 
 private const val MEDIA_REQUEST_DELETE_CHUNK_SIZE = 500
@@ -299,27 +300,17 @@ class ExposedMediaRequestRepository(
     ): Either<MiruError.PersistenceError, MediaRequestSourceSettingsRecord> =
         database.exposedQuery("media_request_source_settings_upsert") {
             val normType = settings.sourceType.trim().lowercase(Locale.ROOT)
-            val updated =
-                MediaRequestSourceSettingsTable.update({
-                    (MediaRequestSourceSettingsTable.sourceType eq normType) and
-                        (MediaRequestSourceSettingsTable.sourceInstanceId eq settings.sourceInstanceId)
-                }) {
-                    it[serverId] = settings.serverId
-                    it[syncEnabled] = settings.syncEnabled
-                    it[allowTriage] = settings.allowTriage
-                    it[showExternalUrlToViewers] = settings.showExternalUrlToViewers
-                    it[updatedAtMs] = settings.updatedAtMs
-                }
-            if (updated == 0) {
-                MediaRequestSourceSettingsTable.insert {
-                    it[sourceType] = normType
-                    it[sourceInstanceId] = settings.sourceInstanceId
-                    it[serverId] = settings.serverId
-                    it[syncEnabled] = settings.syncEnabled
-                    it[allowTriage] = settings.allowTriage
-                    it[showExternalUrlToViewers] = settings.showExternalUrlToViewers
-                    it[updatedAtMs] = settings.updatedAtMs
-                }
+            MediaRequestSourceSettingsTable.upsert(
+                MediaRequestSourceSettingsTable.sourceType,
+                MediaRequestSourceSettingsTable.sourceInstanceId,
+            ) {
+                it[sourceType] = normType
+                it[sourceInstanceId] = settings.sourceInstanceId
+                it[serverId] = settings.serverId
+                it[syncEnabled] = settings.syncEnabled
+                it[allowTriage] = settings.allowTriage
+                it[showExternalUrlToViewers] = settings.showExternalUrlToViewers
+                it[updatedAtMs] = settings.updatedAtMs
             }
             settings.copy(sourceType = normType)
         }
@@ -334,6 +325,20 @@ class ExposedMediaRequestRepository(
                 (MediaRequestSourceSettingsTable.sourceType eq normType) and
                     (MediaRequestSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
             } > 0
+        }
+
+    override suspend fun clearViewerExternalUrlByServerId(
+        serverId: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("media_request_source_settings_clear_viewer_url") {
+            MediaRequestSourceSettingsTable.update({
+                (MediaRequestSourceSettingsTable.serverId eq serverId) and
+                    (MediaRequestSourceSettingsTable.showExternalUrlToViewers eq true)
+            }) {
+                it[showExternalUrlToViewers] = false
+                it[MediaRequestSourceSettingsTable.updatedAtMs] = updatedAtMs
+            }
         }
 
     override suspend fun resolveMediaMetadataForEntities(

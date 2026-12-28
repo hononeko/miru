@@ -94,6 +94,22 @@
 		const nextShowToViewers =
 			src.hasExternalUrl && (patch.showExternalUrlToViewers ?? src.showExternalUrlToViewers);
 
+		const previousData = configQuery.data;
+		if (previousData) {
+			configQuery.setData({
+				sources: previousData.sources.map((item) =>
+					sourceKey(item) === key
+						? {
+								...item,
+								syncEnabled: nextSyncEnabled,
+								allowTriage: nextAllowTriage,
+								showExternalUrlToViewers: nextShowToViewers
+							}
+						: item
+				)
+			});
+		}
+
 		try {
 			const updated = await api
 				.PUT('/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}', {
@@ -124,6 +140,9 @@
 			);
 			notice = `Updated request settings for ${updated.displayName}.`;
 		} catch (err) {
+			if (previousData) {
+				configQuery.setData(previousData);
+			}
 			actionError =
 				err instanceof MiruApiError
 					? err.detail
@@ -142,7 +161,11 @@
 		notice = null;
 		try {
 			const res = await api.POST('/api/v1/admin/requests/sync').then(unwrap);
-			notice = res.summary || 'Media requests synced.';
+			if (res.sourcesFailed > 0) {
+				actionError = res.summary || 'One or more media request sources failed to sync.';
+			} else {
+				notice = res.summary || 'Media requests synced.';
+			}
 			void invalidateMiruQueries(
 				'admin:requests:',
 				'libraries:zombie-requests:',
@@ -233,6 +256,23 @@
 			</Button>
 		</div>
 	</div>
+
+	{#if loadError && configQuery.data}
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="alert"
+			data-testid="media-server-requests-refresh-error"
+			class="flex items-start justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+		>
+			<div class="flex min-w-0 items-start gap-2">
+				<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0" />
+				<p class="min-w-0 leading-relaxed break-words">{loadError}</p>
+			</div>
+			<Button type="button" variant="outline" size="sm" onclick={() => void configQuery.refetch()}>
+				Retry
+			</Button>
+		</div>
+	{/if}
 
 	{#if actionError}
 		<div
@@ -398,12 +438,18 @@
 								<label
 									for={`req-triage-${key}`}
 									id={`req-triage-label-${key}`}
-									class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+									class={cn(
+										'block font-heading text-xs font-semibold',
+										src.syncEnabled ? 'cursor-pointer text-fg-primary' : 'text-fg-secondary'
+									)}
 								>
 									Allow inline triage actions
 								</label>
 								<p id={`req-triage-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
 									Allow admins to approve, decline, retry, or cancel {src.displayName} requests directly from Miru. Turn off to keep Miru view-only.
+									{#if !src.syncEnabled}
+										<span>Enable syncing above to change triage settings.</span>
+									{/if}
 								</p>
 							</div>
 							<Switch

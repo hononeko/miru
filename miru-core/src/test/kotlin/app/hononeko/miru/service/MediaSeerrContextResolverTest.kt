@@ -569,9 +569,11 @@ class MediaSeerrContextResolverTest :
                             serverId = "srv-silo",
                             externalBaseUrl = "https://silo.example.com",
                         )
-                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L, true) } returns
                         "https://silo.example.com/requests/uuid-1"
-                    every { buildDeepLinkUrl("uuid-2", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("uuid-1", CanonicalRequestMediaType.MOVIE, 693134L, false) } returns
+                        "https://silo.example.com/requests/uuid-1"
+                    every { buildDeepLinkUrl("uuid-2", CanonicalRequestMediaType.MOVIE, 693134L, any()) } returns
                         "https://silo.example.com/requests/uuid-2"
                 }
             val seerrProvider =
@@ -583,7 +585,7 @@ class MediaSeerrContextResolverTest :
                             displayName = "Seerr",
                             externalBaseUrl = "https://seerr.example.com",
                         )
-                    every { buildDeepLinkUrl("55", CanonicalRequestMediaType.MOVIE, 693134L) } returns
+                    every { buildDeepLinkUrl("55", CanonicalRequestMediaType.MOVIE, 693134L, any()) } returns
                         "https://seerr.example.com/movie/693134"
                 }
 

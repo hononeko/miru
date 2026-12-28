@@ -351,6 +351,7 @@
 			}
 			const refreshed = await seerrQuery.refetch();
 			void invalidateMiruQueries(
+				'admin:requests:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -635,12 +636,18 @@
 					<label
 						for="seerr-allow-triage-switch"
 						id="seerr-allow-triage-label"
-						class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+						class={cn(
+							'block font-heading text-xs font-semibold',
+							enabled ? 'cursor-pointer text-fg-primary' : 'text-fg-secondary'
+						)}
 					>
 						Allow inline triage actions
 					</label>
 					<p id="seerr-allow-triage-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
 						Allow admins to approve, decline, retry, or cancel Seerr requests directly from Miru. Turn off to keep Seerr view-only.
+						{#if !enabled}
+							<span>Enable Seerr above to change triage settings.</span>
+						{/if}
 					</p>
 				</div>
 				<Switch

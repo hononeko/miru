@@ -18875,6 +18875,7 @@ components:
         - supportsDeclineReason
         - supportsCancelReason
         - supportsEvents
+        - triageDisabledByAdmin
       properties:
         sourceType:
           type: string
@@ -19002,16 +19003,17 @@ components:
 
     UpdateMediaRequestSourceConfigRequest:
       type: object
+      required:
+        - syncEnabled
+        - allowTriage
+        - showExternalUrlToViewers
       properties:
         syncEnabled:
           type: boolean
-          default: true
         allowTriage:
           type: boolean
-          default: true
         showExternalUrlToViewers:
           type: boolean
-          default: false
 
     UnconfiguredRequestSourceDto:
       type: object

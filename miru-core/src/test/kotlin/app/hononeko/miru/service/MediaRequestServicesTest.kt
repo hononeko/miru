@@ -231,6 +231,8 @@ private class FakeCanonicalRequestProvider(
             effectiveDecisions = capabilities.supportedDecisions,
         ).right(),
     var statusCalls: Int = 0,
+    override var isEnabled: Boolean = true,
+    override var isTriageAllowed: Boolean = true,
     var pages: Map<String?, Either<MiruError, CanonicalPage<CanonicalMediaRequest>>> = emptyMap(),
     var eventsResult: Either<MiruError, List<CanonicalRequestEvent>> = emptyList<CanonicalRequestEvent>().right(),
     var titleLookupHandler: (CanonicalRequestMediaType, Long) -> Either<MiruError, CanonicalMediaTitleInfo?> = { _, _ -> null.right() },
@@ -1198,5 +1200,47 @@ class MediaRequestServicesTest :
             unpausedRo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
             unpausedRo.effectiveDecisions shouldBe emptySet()
             repo.findSourceStatus("silo", "srv-silo-cfg").shouldBeRight()?.needsApprovalCount shouldBe 1
+
+            // Pre-V81 upgraded disabled Seerr (no settings row, stale FULL status) renders DISABLED and blocks triage
+            seerrProvider.isEnabled = false
+            repo
+                .upsertBatch(
+                    listOf(
+                        MediaRequestCacheRecord(
+                            id = "seerr-legacy-1",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-seerr-1",
+                            serverId = null,
+                            externalRequestId = "900",
+                            requestStatus = CanonicalRequestStatus.PENDING,
+                            mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                            mediaType = CanonicalRequestMediaType.MOVIE,
+                            title = "Legacy Disabled Seerr Movie",
+                            requestedAtMs = 10_000L,
+                            syncedAtMs = 10_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            repo
+                .upsertSourceStatus(
+                    MediaRequestSourceStatusRecord(
+                        sourceType = "seerr",
+                        sourceInstanceId = "int-seerr-1",
+                        serverId = null,
+                        requestsEnabled = true,
+                        accessMode = CanonicalAccessMode.FULL,
+                        effectiveDecisions = CanonicalRequestDecisionKind.entries.toSet(),
+                        lastSyncedAtMs = 10_000L,
+                    ),
+                ).shouldBeRight()
+            val upgradedList = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            val upgradedSeerrSource = upgradedList.sources.first { it.sourceType == "seerr" }
+            upgradedSeerrSource.accessMode shouldBe CanonicalAccessMode.DISABLED
+            upgradedSeerrSource.requestsEnabled shouldBe false
+            upgradedList.items.first { it.id == "seerr-legacy-1" }.availableDecisions shouldBe emptySet()
+            triageService
+                .applyDecision(admin, "seerr-legacy-1", CanonicalRequestDecisionKind.APPROVE)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

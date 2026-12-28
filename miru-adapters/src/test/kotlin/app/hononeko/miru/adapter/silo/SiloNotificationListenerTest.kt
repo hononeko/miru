@@ -1051,4 +1051,43 @@ class SiloNotificationListenerTest :
                 scope.cancel()
             }
         }
+
+        test("SiloNotificationListener honors HTTP 429 Retry-After in Backoff state without stalling in Connecting") {
+            val baseUrl = "http://silo.ratelimit.local:8096"
+            val secret = TestCredentials.siloApiKey("silo-rate-limit")
+            val mock429 =
+                MockEngine {
+                    respond(
+                        content = "",
+                        status = HttpStatusCode.TooManyRequests,
+                        headers = headersOf(HttpHeaders.RetryAfter, "25"),
+                    )
+                }
+            val client = createSiloHttpClient(engine = mock429, allowedOrigins = siloAllowedRestOrigins(baseUrl))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val connector =
+                    KtorSiloNotificationConnector(
+                        httpClient = client,
+                        config = SiloConfig(baseUrl = baseUrl, apiKey = secret),
+                    )
+                val listener =
+                    SiloNotificationListener(
+                        connector = connector,
+                        scope = scope,
+                        backoff = BackoffPolicy(initial = 100.milliseconds, max = 60.seconds),
+                        secretToRedact = secret,
+                    )
+                listener.start()
+                val backoffState =
+                    withTimeout(2.seconds) {
+                        listener.connectionState.first { it is ConnectionState.Backoff }
+                    }.shouldBeInstanceOf<ConnectionState.Backoff>()
+                backoffState.delay shouldBe 25.seconds
+                listener.stop()
+            } finally {
+                client.close()
+                scope.cancel()
+            }
+        }
     })

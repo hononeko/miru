@@ -127,7 +127,7 @@
 			item &&
 				(pendingApproval ||
 					item.availableDecisions.length > 0 ||
-					(item.sourceAccessMode === 'READ_ONLY' &&
+					((item.sourceAccessMode === 'READ_ONLY' || item.sourceAccessMode === 'DISABLED') &&
 						(item.queueView === 'needs_approval' ||
 							item.queueView === 'in_progress' ||
 							item.queueView === 'failed')))
@@ -312,6 +312,7 @@
 							{item}
 							{sourceSupportsDecisions}
 							{triageDisabledByAdmin}
+							sourceKnown={sourceInfo !== null}
 							{busyAction}
 							{pendingApproval}
 							popoverAlign="start"

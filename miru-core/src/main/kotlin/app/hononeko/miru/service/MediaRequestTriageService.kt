@@ -83,12 +83,12 @@ class MediaRequestTriageService(
                 mediaRequestRepository
                     .findSourceSettings(existing.sourceType, existing.sourceInstanceId)
                     .bind()
-            ensure(sourceSettings?.syncEnabled != false) {
+            ensure(sourceSettings?.syncEnabled != false && provider.isEnabled) {
                 MiruError.Conflict(
                     "Media request sync is paused for '${provider.source.displayName}' in Admin -> Integrations",
                 )
             }
-            ensure(sourceSettings?.allowTriage != false) {
+            ensure(sourceSettings?.allowTriage != false && provider.isTriageAllowed) {
                 MiruError.Conflict(
                     "Inline triage actions are disabled for '${provider.source.displayName}' in Admin -> Integrations",
                 )

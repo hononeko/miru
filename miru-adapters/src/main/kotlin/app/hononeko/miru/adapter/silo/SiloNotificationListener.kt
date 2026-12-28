@@ -27,7 +27,6 @@ import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -38,6 +37,7 @@ import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 private const val EVENTS_WS_PATH = "/api/v2/events/ws"
@@ -132,6 +132,12 @@ data class SiloWsSessionClose(
 /** Exception indicating the upstream rejected authentication during ticket minting or WS upgrade. */
 internal class SiloWsAuthRejectedException(
     val statusCode: Int,
+    message: String,
+) : RuntimeException(message)
+
+/** Exception indicating Silo rate-limited ticket or companion-key provisioning with optional Retry-After. */
+internal class SiloWsRateLimitedException(
+    val retryAfter: Duration?,
     message: String,
 ) : RuntimeException(message)
 
@@ -272,8 +278,10 @@ class KtorSiloNotificationConnector(
             is SiloCompanionKeyResult.NotPermitted -> throw primaryRejection.toException()
 
             is SiloCompanionKeyResult.TransientFailure -> {
-                provisioned.retryAfterSeconds?.let { seconds ->
-                    delay(seconds.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS).seconds)
+                val retryAfter =
+                    provisioned.retryAfterSeconds?.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS)?.seconds
+                if (retryAfter != null) {
+                    throw SiloWsRateLimitedException(retryAfter = retryAfter, message = provisioned.reason)
                 }
                 throw IllegalStateException(provisioned.reason)
             }
@@ -318,11 +326,14 @@ class KtorSiloNotificationConnector(
         }
         if (response.status == HttpStatusCode.TooManyRequests) {
             Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
-            val retryAfter = parseRetryAfterSeconds(response.headers[HttpHeaders.RetryAfter])
-            if (retryAfter != null) {
-                delay(retryAfter.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS).seconds)
-            }
-            throw IllegalStateException("Silo rate-limited WebSocket ticket request (HTTP 429)")
+            val retryAfter =
+                parseRetryAfterSeconds(response.headers[HttpHeaders.RetryAfter])
+                    ?.coerceAtMost(MAX_RATE_LIMIT_DELAY_SECONDS)
+                    ?.seconds
+            throw SiloWsRateLimitedException(
+                retryAfter = retryAfter,
+                message = "Silo rate-limited WebSocket ticket request (HTTP 429)",
+            )
         }
         if (!response.status.isSuccess()) {
             Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
@@ -390,13 +401,13 @@ class SiloNotificationListener(
 
     override suspend fun runSession(session: NotificationSessionHandle): NotificationSessionDisconnect {
         var accessChangedFrame = false
-        var connectedMark: TimeSource.Monotonic.ValueTimeMark? = null
+        var connectedMark: TimeMark? = null
         val closeOutcome =
             Either
                 .catch {
                     connector.connect(
                         onConnected = { _ ->
-                            connectedMark = TimeSource.Monotonic.markNow()
+                            connectedMark = timeSource.markNow()
                             session.markConnected()
                         },
                         onFrame = { text, sendText ->
@@ -409,6 +420,9 @@ class SiloNotificationListener(
                 }.fold(
                     ifLeft = { err ->
                         if (err is CancellationException) throw err
+                        if (connectedMark?.let { it.elapsedNow() >= stableSessionResetAfter } == true) {
+                            consecutiveRapidCompanionInvalidations = 0
+                        }
                         val handshakeCompanionFailure =
                             err !is SiloWsAuthRejectedException &&
                                 isDefaultAuthFailure(err) &&
@@ -497,13 +511,21 @@ class SiloNotificationListener(
             super.isAuthFailure(error)
 
     override fun classifyFailure(error: Throwable): NotificationSessionDisconnect =
-        if (error is SiloWsAuthRejectedException) {
-            NotificationSessionDisconnect(
-                authFailure = true,
-                reason = sanitizeReason(error.message),
-            )
-        } else {
-            super.classifyFailure(error)
+        when (error) {
+            is SiloWsAuthRejectedException ->
+                NotificationSessionDisconnect(
+                    authFailure = true,
+                    reason = sanitizeReason(error.message),
+                )
+
+            is SiloWsRateLimitedException ->
+                NotificationSessionDisconnect(
+                    authFailure = false,
+                    minimumReconnectDelay = error.retryAfter,
+                    reason = sanitizeReason(error.message),
+                )
+
+            else -> super.classifyFailure(error)
         }
 
     /** Returns true when Silo sent `access_changed` and the connection is rotating immediately. */

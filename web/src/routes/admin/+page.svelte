@@ -260,7 +260,7 @@
 		} else if (activeSection === 'integrations') {
 			if (hasIntegrationsTab) {
 				integrationsMounted = true;
-			} else if (capabilitiesStore.loaded && (serversStore.loaded || adminServersQuery.hasLoaded)) {
+			} else if (!capabilitiesStore.loading && (adminServersQuery.hasLoaded || adminServersQuery.error != null)) {
 				activeSection = 'servers';
 				serversMounted = true;
 				if (typeof window !== 'undefined') {
@@ -601,6 +601,19 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
+		</div>
+	{/if}
+
+	{#if activeSection === 'integrations' && !hasIntegrationsTab}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+		>
+			<span class="sr-only">Loading Integrations…</span>
+			<Skeleton class="h-4 w-40" />
+			<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+			<Skeleton class="h-20 w-full rounded-lg" />
 		</div>
 	{/if}
 

@@ -19,6 +19,10 @@ import arrow.core.right
 interface CanonicalRequestProvider {
     val source: CanonicalSourceRef
     val capabilities: CanonicalRequestCapabilities
+    val isEnabled: Boolean
+        get() = true
+    val isTriageAllowed: Boolean
+        get() = true
 
     suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus>
 

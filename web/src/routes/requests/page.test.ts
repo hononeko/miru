@@ -706,4 +706,55 @@ describe('/requests route', () => {
 			expect(link.getAttribute('href')).toBe('/admin#integrations');
 		});
 	});
+
+	it('renders a paused-source explanation inside detail sheet when sourceAccessMode is DISABLED', async () => {
+		const pausedItem = makeItem({
+			id: 'silo-paused-1',
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-silo-1',
+			sourceDisplayName: 'Home Silo',
+			title: 'Ex Machina',
+			availableDecisions: [],
+			sourceAccessMode: 'DISABLED',
+			mirroredSources: [],
+			download: undefined
+		});
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: { item: pausedItem, eventsSupported: true, eventsError: null, events: [] },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: [pausedItem],
+					totalCount: 1,
+					counts: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 },
+					sources: [
+						{
+							...makeListResponse().sources[0],
+							requestsEnabled: false,
+							accessMode: 'DISABLED',
+							effectiveDecisions: []
+						}
+					]
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+		await waitFor(() => expect(screen.getByText('Ex Machina')).toBeTruthy());
+		await fireEvent.click(screen.getByText('Ex Machina'));
+
+		await waitFor(() => {
+			const notice = screen.getByTestId('request-disabled-notice');
+			expect(notice.textContent).toContain('paused or disabled');
+			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
+			expect(link.getAttribute('href')).toBe('/admin#integrations');
+		});
+	});
 });

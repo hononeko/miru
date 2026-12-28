@@ -502,8 +502,8 @@ class MediaRequestQueryService(
         statusRecord: MediaRequestSourceStatusRecord?,
         sourceSettings: MediaRequestSourceSettingsRecord?,
     ): Pair<CanonicalAccessMode, Set<CanonicalRequestDecisionKind>> {
-        val syncEnabled = sourceSettings?.syncEnabled ?: true
-        val allowTriage = sourceSettings?.allowTriage ?: true
+        val syncEnabled = (sourceSettings?.syncEnabled ?: true) && (provider?.isEnabled ?: true)
+        val allowTriage = (sourceSettings?.allowTriage ?: true) && (provider?.isTriageAllowed ?: true)
         val baseMode =
             when {
                 provider == null -> CanonicalAccessMode.UNAVAILABLE
@@ -565,8 +565,8 @@ class MediaRequestQueryService(
             val key = src.providerType.lowercase(Locale.ROOT) to src.instanceId
             val status = statusByKey[key]
             val sourceSettings = settingsByKey[key]
-            val syncEnabled = sourceSettings?.syncEnabled ?: true
-            val allowTriage = sourceSettings?.allowTriage ?: true
+            val syncEnabled = (sourceSettings?.syncEnabled ?: true) && provider.isEnabled
+            val allowTriage = (sourceSettings?.allowTriage ?: true) && provider.isTriageAllowed
             val baseAccessMode =
                 status?.accessMode ?: if (provider.capabilities.supportedDecisions.isEmpty()) {
                     CanonicalAccessMode.READ_ONLY

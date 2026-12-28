@@ -83,6 +83,10 @@ class SeerrCanonicalRequestProvider(
     private val allowTriage: Boolean = true,
 ) : CanonicalRequestProvider {
     override val capabilities: CanonicalRequestCapabilities = CAPABILITIES
+    override val isEnabled: Boolean
+        get() = enabled
+    override val isTriageAllowed: Boolean
+        get() = allowTriage
 
     override suspend fun fetchStatus(): Either<MiruError, CanonicalRequestSourceStatus> =
         either {

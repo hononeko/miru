@@ -545,4 +545,85 @@ describe('IntegrationsPanel', () => {
 			expect(screen.queryByTestId('media-server-requests-notice')).toBeNull();
 		});
 	});
+
+	it('preserves source A saved change when concurrent source B PUT fails and rolls back', async () => {
+		const sourceA = {
+			sourceType: 'silo',
+			sourceInstanceId: 'srv-a',
+			displayName: 'Silo A',
+			serverId: 'srv-a',
+			syncEnabled: true,
+			allowTriage: true,
+			showExternalUrlToViewers: false,
+			hasExternalUrl: false,
+			externalUrl: null,
+			requestsEnabled: true,
+			accessMode: 'FULL' as const,
+			effectiveDecisions: ['approve', 'decline', 'retry', 'cancel'] as const,
+			supportedDecisions: ['approve', 'decline', 'retry', 'cancel'] as const,
+			cachedRequestCount: 2,
+			lastSyncedAtMs: 1_750_000_000_000,
+			lastError: null,
+			updatedAtMs: null,
+			usesManagedRealtimeKey: false
+		};
+		const sourceB = {
+			...sourceA,
+			sourceInstanceId: 'srv-b',
+			displayName: 'Silo B',
+			serverId: 'srv-b'
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/requests/config') {
+				return {
+					data: { sources: [sourceA, sourceB] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: makeConfig(), response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		let rejectB!: (value: unknown) => void;
+		vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, opts?: { params?: { path?: { sourceInstanceId?: string } } }) => {
+			const id = opts?.params?.path?.sourceInstanceId;
+			if (id === 'srv-a') {
+				return {
+					data: { ...sourceA, syncEnabled: false, accessMode: 'DISABLED', effectiveDecisions: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return new Promise((resolve) => {
+				rejectB = resolve;
+			});
+		}) as never);
+
+		render(IntegrationsPanel, {
+			props: { seerrIntegrationEnabled: false, showMediaServerRequests: true }
+		});
+
+		expect(await screen.findByText('Silo A')).toBeTruthy();
+		const syncSwitches = screen.getAllByRole('switch', { name: /Sync requests/i });
+		expect(syncSwitches).toHaveLength(2);
+
+		// Start B first, then A succeeds before B fails
+		await fireEvent.click(syncSwitches[1]);
+		await fireEvent.click(syncSwitches[0]);
+		await waitFor(() => {
+			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
+		});
+
+		rejectB({
+			data: undefined,
+			error: { title: 'Error', status: 500, detail: 'Silo B failed' },
+			response: new Response(null, { status: 500 })
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId('media-server-requests-error').textContent).toContain('Silo B failed');
+			// Source B rolled back to true while Source A stayed false!
+			expect(syncSwitches[1].getAttribute('aria-checked')).toBe('true');
+			expect(syncSwitches[0].getAttribute('aria-checked')).toBe('false');
+		});
+	});
 });

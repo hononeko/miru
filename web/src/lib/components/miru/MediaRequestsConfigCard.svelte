@@ -50,16 +50,21 @@
 	const totalCached = $derived(
 		sources.reduce((sum, src) => sum + (src.cachedRequestCount ?? 0), 0)
 	);
+	const anySaving = $derived(Object.keys(savingKeys).length > 0);
 
 	function sourceKey(src: Pick<MediaRequestSourceConfigDto, 'sourceType' | 'sourceInstanceId'>): string {
 		return `${src.sourceType}:${src.sourceInstanceId}`;
 	}
 
-	function sourceStatusBadge(src: MediaRequestSourceConfigDto): {
+	function sourceStatusBadge(
+		src: MediaRequestSourceConfigDto,
+		busy = false
+	): {
 		tone: 'success' | 'warning' | 'danger' | 'neutral';
 		label: string;
 	} {
 		if (!src.syncEnabled) return { tone: 'warning', label: 'Paused' };
+		if (busy && src.accessMode === 'DISABLED') return { tone: 'neutral', label: 'Updating…' };
 		switch (src.accessMode) {
 			case 'FULL':
 				return { tone: 'success', label: 'Full access' };
@@ -94,21 +99,23 @@
 		const nextShowToViewers =
 			src.hasExternalUrl && (patch.showExternalUrlToViewers ?? src.showExternalUrlToViewers);
 
-		const previousData = configQuery.data;
-		if (previousData) {
-			configQuery.setData({
-				sources: previousData.sources.map((item) =>
-					sourceKey(item) === key
-						? {
-								...item,
-								syncEnabled: nextSyncEnabled,
-								allowTriage: nextAllowTriage,
-								showExternalUrlToViewers: nextShowToViewers
-							}
-						: item
-				)
-			});
-		}
+		const previousItem = src;
+		configQuery.setData((prev) =>
+			prev
+				? {
+						sources: prev.sources.map((item) =>
+							sourceKey(item) === key
+								? {
+										...item,
+										syncEnabled: nextSyncEnabled,
+										allowTriage: nextAllowTriage,
+										showExternalUrlToViewers: nextShowToViewers
+									}
+								: item
+						)
+					}
+				: prev
+		);
 
 		try {
 			const updated = await api
@@ -127,10 +134,13 @@
 				})
 				.then(unwrap);
 
-			const current = configQuery.data?.sources ?? [];
-			configQuery.setData({
-				sources: current.map((item) => (sourceKey(item) === key ? updated : item))
-			});
+			configQuery.setData((prev) =>
+				prev
+					? {
+							sources: prev.sources.map((item) => (sourceKey(item) === key ? updated : item))
+						}
+					: prev
+			);
 			void invalidateMiruQueries(
 				'admin:requests:',
 				'libraries:zombie-requests:',
@@ -140,9 +150,13 @@
 			);
 			notice = `Updated request settings for ${updated.displayName}.`;
 		} catch (err) {
-			if (previousData) {
-				configQuery.setData(previousData);
-			}
+			configQuery.setData((prev) =>
+				prev
+					? {
+							sources: prev.sources.map((item) => (sourceKey(item) === key ? previousItem : item))
+						}
+					: prev
+			);
 			actionError =
 				err instanceof MiruApiError
 					? err.detail
@@ -168,6 +182,7 @@
 			}
 			void invalidateMiruQueries(
 				'admin:requests:',
+				queryKeys.adminSeerrIntegration(),
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -231,7 +246,7 @@
 				type="button"
 				variant="outline"
 				size="sm"
-				disabled={loading || syncing || sources.length === 0}
+				disabled={loading || syncing || anySaving || sources.length === 0}
 				onclick={() => void triggerSync()}
 			>
 				<RefreshCw
@@ -244,7 +259,7 @@
 				type="button"
 				variant="outline"
 				size="sm"
-				disabled={loading || refreshing || syncing}
+				disabled={loading || refreshing || syncing || anySaving}
 				aria-label="Refresh media server request settings"
 				onclick={() => void configQuery.refetch()}
 			>
@@ -347,9 +362,10 @@
 		<div class="divide-y divide-border">
 			{#each sources as src (sourceKey(src))}
 				{@const key = sourceKey(src)}
-				{@const badge = sourceStatusBadge(src)}
 				{@const busy = Boolean(savingKeys[key])}
+				{@const badge = sourceStatusBadge(src, busy)}
 				{@const readOnlyKeyScope =
+					!busy &&
 					src.syncEnabled &&
 					src.allowTriage &&
 					src.accessMode === 'READ_ONLY' &&
@@ -486,7 +502,7 @@
 												<button
 													type="button"
 													onclick={onOpenServers}
-													class="cursor-pointer font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85"
+													class="cursor-pointer font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 												>
 													Servers
 												</button>

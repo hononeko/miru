@@ -946,7 +946,15 @@ private fun createMediaServerManagementService(
             authRuntime.authService.invalidateAll()
         },
         onExternalUrlCleared = { serverId ->
-            mediaRequestRepository.clearViewerExternalUrlByServerId(serverId, System.currentTimeMillis())
+            mediaRequestRepository
+                .clearViewerExternalUrlByServerId(serverId, System.currentTimeMillis())
+                .onLeft { err ->
+                    coreRuntimeLogger.warn(
+                        "Failed to reset viewer external URL opt-in for server {}: {}",
+                        serverId,
+                        err.message,
+                    )
+                }
         },
     )
 

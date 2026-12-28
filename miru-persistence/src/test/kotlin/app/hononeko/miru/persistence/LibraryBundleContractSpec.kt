@@ -1051,4 +1051,212 @@ internal fun libraryBundleContractSpec(handleProvider: () -> DatabaseHandle): Te
 
             listOf(srvA, srvB).forEach { servers.delete(it).shouldBeRight() }
         }
+
+        test("summarizeBundledCatalog and summarizeBundledStaleMedia batch multiple bundles including empty sections") {
+            val db = handleProvider()
+            val servers = ExposedMediaServerRepository(db)
+            val library = ExposedLibraryRepository(db)
+            val users = ExposedUserRepository(db)
+            val history = ExposedPlaybackHistoryRepository(db)
+
+            val srvA = "srv-bun-batch-a"
+            val srvB = "srv-bun-batch-b"
+            listOf(srvA to "PLEX", srvB to "JELLYFIN").forEach { (id, type) ->
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = id,
+                            slug = id,
+                            name = id,
+                            serverType = type,
+                            machineId = "mach-$id",
+                            baseUrl = "http://$id.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+            users
+                .upsert(
+                    UserRecord(
+                        id = "u-bun-batch",
+                        serverId = srvA,
+                        externalUserId = "1",
+                        username = "alice",
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                ).shouldBeRight()
+            listOf(
+                Triple(srvA, "mov", "movie"),
+                Triple(srvB, "mov", "movie"),
+                Triple(srvA, "tv", "show"),
+                Triple(srvA, "empty", "movie"),
+            ).forEach { (sid, sec, type) ->
+                library
+                    .upsertSection(LibrarySectionRecord(sid, sec, sec, type, 0, 0, 0, 0L, 0L, 1_000L, 1_000L))
+                    .shouldBeRight()
+            }
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-m1",
+                            sectionKey = "mov",
+                            mediaType = "movie",
+                            title = "Alien",
+                            year = 1979,
+                            durationMs = 7_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 10_000L),
+                            providerGuid = "tmdb://348",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-m2",
+                            sectionKey = "mov",
+                            mediaType = "movie",
+                            title = "Aliens",
+                            year = 1986,
+                            durationMs = 8_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20_000L),
+                            providerGuid = "tmdb://679",
+                            addedAtMs = 1_500L,
+                            updatedAtMs = 2_500L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvB,
+                            ratingKey = "b-m1",
+                            sectionKey = "mov",
+                            mediaType = "movie",
+                            title = "Alien",
+                            year = 1979,
+                            durationMs = 7_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 15_000L),
+                            providerGuid = "tmdb://348",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 3_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-ep1",
+                            sectionKey = "tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Andor",
+                            grandparentRatingKey = "a-show1",
+                            parentIndex = 1,
+                            mediaIndex = 1,
+                            durationMs = 2_400_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 5_000L),
+                            grandparentProviderGuid = "tvdb://393189",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 4_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "h-bun-alien",
+                        serverId = srvA,
+                        userId = "u-bun-batch",
+                        media = MediaMetadataRecord(ratingKey = "a-m1", mediaType = "movie", title = "Alien", durationMs = 7_000_000L),
+                        viewOffsetMs = 7_000_000L,
+                        watchedDurationSec = 7_000,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 5_000L,
+                        stoppedAtMs = 12_000L,
+                    ),
+                ).shouldBeRight()
+
+            val movMembers = setOf(srvA to "mov", srvB to "mov")
+            val tvMembers = setOf(srvA to "tv")
+            val emptySecMembers = setOf(srvA to "empty")
+            val catalog =
+                library
+                    .summarizeBundledCatalog(
+                        listOf(
+                            Triple("b-mov", "movie", movMembers),
+                            Triple("b-tv", "show", tvMembers),
+                            Triple("b-empty-sec", "movie", emptySecMembers),
+                            Triple("b-no-members", "movie", emptySet()),
+                        ),
+                    ).shouldBeRight()
+            catalog.keys shouldBe setOf("b-mov", "b-tv", "b-empty-sec")
+            catalog.getValue("b-mov").let {
+                it.itemCount shouldBe 2
+                it.leafCount shouldBe 2
+                it.totalSizeBytes shouldBe 35_000L
+                it.lastSyncedAtMs shouldBe 3_000L
+            }
+            catalog.getValue("b-tv").let {
+                it.itemCount shouldBe 1
+                it.childCount shouldBe 1
+                it.leafCount shouldBe 1
+                it.totalSizeBytes shouldBe 5_000L
+            }
+            catalog.getValue("b-empty-sec").let {
+                it.itemCount shouldBe 0
+                it.leafCount shouldBe 0
+                it.lastSyncedAtMs shouldBe null
+            }
+
+            val staleNever =
+                library
+                    .summarizeBundledStaleMedia(
+                        bundleMembers =
+                            mapOf(
+                                "b-mov" to movMembers,
+                                "b-tv" to tvMembers,
+                                "b-empty-sec" to emptySecMembers,
+                                "b-no-members" to emptySet(),
+                            ),
+                        unwatchedCutoffMs = null,
+                        neverPlayedOnly = true,
+                    ).shouldBeRight()
+            staleNever.keys shouldBe setOf("b-mov", "b-tv", "b-empty-sec")
+            staleNever.getValue("b-mov").let {
+                it.staleCount shouldBe 1
+                it.reclaimableBytes shouldBe 20_000L
+                it.neverPlayedCount shouldBe 1
+            }
+            staleNever.getValue("b-tv").let {
+                it.staleCount shouldBe 1
+                it.reclaimableBytes shouldBe 5_000L
+                it.neverPlayedCount shouldBe 1
+            }
+            staleNever.getValue("b-empty-sec").staleCount shouldBe 0
+
+            val staleCutoff =
+                library
+                    .summarizeBundledStaleMedia(
+                        bundleMembers = mapOf("b-mov" to movMembers, "b-tv" to tvMembers),
+                        unwatchedCutoffMs = 15_000L,
+                        neverPlayedOnly = false,
+                    ).shouldBeRight()
+            staleCutoff.getValue("b-mov").let {
+                it.staleCount shouldBe 2
+                it.reclaimableBytes shouldBe 35_000L
+                it.neverPlayedCount shouldBe 1
+            }
+
+            listOf(srvA, srvB).forEach { servers.delete(it).shouldBeRight() }
+        }
     }

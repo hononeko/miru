@@ -1304,4 +1304,97 @@ class TautulliImporterTest :
                 stored.isWatched shouldBe true
             }
         }
+
+        test("skips GROUP BY validation on PK and unique-indexed tables while preserving duplicate detection on unindexed tables") {
+            createImporterHarness().use { harness ->
+                // Single-column UNIQUE index on id without PK still passes
+                val uniqueIdxDb = harness.tempDir.resolve("tautulli-unique-idx.db")
+                DriverManager.getConnection("jdbc:sqlite:${uniqueIdxDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("CREATE TABLE users (user_id INTEGER, username TEXT)")
+                        stmt.executeUpdate(
+                            "CREATE TABLE session_history (id INTEGER, reference_id INTEGER, started INTEGER, stopped INTEGER, " +
+                                "rating_key TEXT, user_id INTEGER, user TEXT, media_type TEXT)",
+                        )
+                        stmt.executeUpdate("CREATE UNIQUE INDEX idx_sh_unique_id ON session_history (id)")
+                        stmt.executeUpdate("CREATE TABLE session_history_metadata (id INTEGER PRIMARY KEY, title TEXT)")
+                        stmt.executeUpdate("CREATE TABLE session_history_media_info (id INTEGER PRIMARY KEY, video_decision TEXT)")
+                        stmt.executeUpdate("INSERT INTO users VALUES (1, 'alice')")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (1, 1, 1700000000, 1700000900, 'rk-1', 1, 'alice', 'movie')",
+                        )
+                        stmt.executeUpdate("INSERT INTO session_history_metadata VALUES (1, 'Unique Index Movie')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info VALUES (1, 'direct play')")
+                    }
+                }
+                harness.service.import(uniqueIdxDb).shouldBeRight().historyImported shouldBe 1
+
+                // Composite PK and partial unique index are NOT trusted; duplicates in session_history_metadata fail cleanly
+                val dupPartialDb = harness.tempDir.resolve("tautulli-partial-dup.db")
+                DriverManager.getConnection("jdbc:sqlite:${dupPartialDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("CREATE TABLE users (user_id INTEGER, username TEXT)")
+                        stmt.executeUpdate(
+                            "CREATE TABLE session_history (id INTEGER, extra INTEGER, reference_id INTEGER, started INTEGER, " +
+                                "stopped INTEGER, rating_key TEXT, user_id INTEGER, user TEXT, media_type TEXT, PRIMARY KEY (id, extra))",
+                        )
+                        stmt.executeUpdate("CREATE TABLE session_history_metadata (id INTEGER, title TEXT)")
+                        stmt.executeUpdate("CREATE UNIQUE INDEX idx_shm_partial ON session_history_metadata (id) WHERE id > 100")
+                        stmt.executeUpdate("CREATE TABLE session_history_media_info (id INTEGER, video_decision TEXT)")
+                        stmt.executeUpdate("INSERT INTO session_history_metadata VALUES (5, 'First'), (5, 'Dup')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info VALUES (7, 'a'), (7, 'b')")
+                    }
+                }
+                val err = TautulliSqliteReader.open(dupPartialDb).shouldBeLeft()
+                err.message shouldContain "session_history_metadata"
+            }
+        }
+
+        test("groups interleaved cross-row reference_ids contiguously in ascending group and id order via narrow CTE") {
+            createImporterHarness().use { harness ->
+                val groupedDb = harness.tempDir.resolve("tautulli-interleaved-refs.db")
+                DriverManager.getConnection("jdbc:sqlite:${groupedDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        val rows =
+                            listOf(
+                                Triple(1, 10, 1700000100),
+                                Triple(2, 2, 1700001000),
+                                Triple(3, 10, 1700000200),
+                                Triple(4, null, 1700002000),
+                                Triple(5, 2, 1700001100),
+                                Triple(10, 10, 1700000300),
+                            )
+                        for ((id, refId, started) in rows) {
+                            val refSql = refId?.toString() ?: "NULL"
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history VALUES ($id, $refSql, $started, ${started + 300}, 'rk-$id', 101, " +
+                                    "'alice', '10.0.0.1', 0, 'Web', 'Plex Web', 'Web', 'w-1', 'lan', 'movie', 600000, '1')",
+                            )
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_metadata VALUES ($id, 'rk-$id', 'Title $id', 'Title $id', " +
+                                    "NULL, NULL, NULL, NULL, 2024, NULL, 600000)",
+                            )
+                            stmt.executeUpdate(
+                                "INSERT INTO session_history_media_info (id, transcode_decision) VALUES ($id, 'direct play')",
+                            )
+                        }
+                    }
+                }
+                val streamedIds = mutableListOf<Long>()
+                TautulliSqliteReader.open(groupedDb).shouldBeRight().use { session ->
+                    session
+                        .streamHistoryGrouped(
+                            warnings = mutableListOf(),
+                            onRowProgress = { _, _ -> },
+                        ) { row ->
+                            streamedIds += row.id
+                            arrow.core.Either.Right(Unit)
+                        }.shouldBeRight()
+                }
+                // Effective group keys: id=2->2, id=5->2, id=4->4, id=1->10, id=3->10, id=10->10
+                streamedIds shouldBe listOf(2L, 5L, 4L, 1L, 3L, 10L)
+            }
+        }
     })

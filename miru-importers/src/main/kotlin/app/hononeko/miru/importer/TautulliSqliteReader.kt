@@ -24,6 +24,8 @@ internal const val TAUTULLI_QUERY_TIMEOUT_SECONDS = 120
 internal const val MAX_TAUTULLI_USERS = 10_000
 internal const val MAX_TAUTULLI_FIELD_LENGTH = 4_096
 private val VIRTUAL_TABLE_SQL_REGEX = Regex("""^\s*create\s+virtual\s+table\b""", RegexOption.IGNORE_CASE)
+private val WITHOUT_ROWID_REGEX = Regex("""\bwithout\s+rowid\b""", RegexOption.IGNORE_CASE)
+private val PRIMARY_KEY_DESC_REGEX = Regex("""\bprimary\s+key\s+desc\b""", RegexOption.IGNORE_CASE)
 private val REQUIRED_TABLES =
     listOf(
         "users",
@@ -31,6 +33,12 @@ private val REQUIRED_TABLES =
         "session_history_metadata",
         "session_history_media_info",
     )
+
+internal data class TableSchemaMeta(
+    val columns: Set<String>,
+    val idGuaranteedUnique: Boolean,
+    val idIsIntegerPrimaryKey: Boolean,
+)
 
 private enum class HistoryJoinTable(
     val tableName: String,
@@ -169,6 +177,7 @@ private data class HistoryColumnIndices(
 internal class TautulliSqliteSession(
     private val conn: Connection,
     private val tableColumns: Map<String, Set<String>>,
+    private val tableSchemas: Map<String, TableSchemaMeta> = emptyMap(),
     private val queryTimeoutSeconds: Int = TAUTULLI_QUERY_TIMEOUT_SECONDS,
 ) : TautulliDataSession {
     override suspend fun readUsers(
@@ -405,22 +414,7 @@ internal class TautulliSqliteSession(
                 } else {
                     "LEFT JOIN session_history_media_info shmi ON 1 = 0"
                 }
-            val orderClause =
-                when {
-                    "id" in shCols && "reference_id" in shCols ->
-                        "ORDER BY CASE WHEN CAST(sh.reference_id AS INTEGER) > 0 " +
-                            "THEN CAST(sh.reference_id AS INTEGER) ELSE CAST(sh.id AS INTEGER) END ASC, sh.id ASC"
-                    "id" in shCols -> "ORDER BY sh.id ASC"
-                    else -> ""
-                }
-            val sql =
-                """
-                SELECT $selectList
-                FROM session_history sh
-                $joinMetadata
-                $joinMediaInfo
-                $orderClause
-                """.trimIndent()
+            val sql = buildStreamHistoryGroupedSql(shCols, selectList, joinMetadata, joinMediaInfo)
 
             var totalRead = 0
             var malformed = 0
@@ -460,6 +454,71 @@ internal class TautulliSqliteSession(
             }
 
             HistoryStreamSummary(historyRowsRead = totalRead, malformedRows = malformed)
+        }
+
+    private fun buildStreamHistoryGroupedSql(
+        shCols: Set<String>,
+        selectList: String,
+        joinMetadata: String,
+        joinMediaInfo: String,
+    ): String {
+        val shSchema = tableSchemas["session_history"]
+        val hasId = "id" in shCols
+        val hasReferenceId = "reference_id" in shCols
+        if (hasId && hasReferenceId && shSchema?.idIsIntegerPrimaryKey == true) {
+            if (!hasCrossRowReferenceId()) {
+                return """
+                    SELECT $selectList
+                    FROM session_history sh
+                    $joinMetadata
+                    $joinMediaInfo
+                    ORDER BY sh.id ASC
+                """.trimIndent()
+            }
+            // Sort only narrow (group_key, id) keys inside a materialized CTE instead of sorting
+            // all 54 joined text columns across session_history, metadata, and media_info.
+            return """
+                WITH ordered_ids AS MATERIALIZED (
+                    SELECT sh.id AS sort_id
+                    FROM session_history sh
+                    ORDER BY CASE WHEN CAST(sh.reference_id AS INTEGER) > 0
+                        THEN CAST(sh.reference_id AS INTEGER) ELSE sh.id END ASC, sh.id ASC
+                )
+                SELECT $selectList
+                FROM ordered_ids o
+                CROSS JOIN session_history sh ON sh.id = o.sort_id
+                $joinMetadata
+                $joinMediaInfo
+            """.trimIndent()
+        }
+        val orderClause =
+            when {
+                hasId && hasReferenceId ->
+                    "ORDER BY CASE WHEN CAST(sh.reference_id AS INTEGER) > 0 " +
+                        "THEN CAST(sh.reference_id AS INTEGER) ELSE CAST(sh.id AS INTEGER) END ASC, sh.id ASC"
+                hasId -> "ORDER BY sh.id ASC"
+                else -> ""
+            }
+        return """
+            SELECT $selectList
+            FROM session_history sh
+            $joinMetadata
+            $joinMediaInfo
+            $orderClause
+        """.trimIndent()
+    }
+
+    private fun hasCrossRowReferenceId(): Boolean =
+        conn.createStatement().use { stmt ->
+            stmt.queryTimeout = queryTimeoutSeconds
+            stmt
+                .executeQuery(
+                    "SELECT 1 FROM session_history " +
+                        "WHERE reference_id IS NOT NULL " +
+                        "AND CAST(reference_id AS INTEGER) > 0 " +
+                        "AND CAST(reference_id AS INTEGER) != id " +
+                        "LIMIT 1",
+                ).use { rs -> rs.next() }
         }
 
     override fun close() {
@@ -515,9 +574,10 @@ object TautulliSqliteReader : TautulliDataSource {
                         stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
                     }
                 }.fold(ifLeft = {}, ifRight = {})
-                val tableColumns = inspectRequiredTables(conn).bind()
-                validateUniqueHistoryJoinIds(conn, tableColumns).bind()
-                TautulliSqliteSession(conn = conn, tableColumns = tableColumns)
+                val tableSchemas = inspectRequiredTables(conn).bind()
+                val tableColumns = tableSchemas.mapValues { (_, schema) -> schema.columns }
+                validateUniqueHistoryJoinIds(conn, tableSchemas).bind()
+                TautulliSqliteSession(conn = conn, tableColumns = tableColumns, tableSchemas = tableSchemas)
             } catch (ex: SQLException) {
                 Either.catch { conn?.close() }.fold(ifLeft = {}, ifRight = {})
                 raise(
@@ -576,9 +636,9 @@ object TautulliSqliteReader : TautulliDataSource {
         }
     }
 
-    private fun inspectRequiredTables(conn: Connection): Either<MiruError.ValidationError, Map<String, Set<String>>> =
+    private fun inspectRequiredTables(conn: Connection): Either<MiruError.ValidationError, Map<String, TableSchemaMeta>> =
         either {
-            val presentTables = linkedSetOf<String>()
+            val presentTableDdls = linkedMapOf<String, String>()
             val virtualTables = mutableListOf<String>()
             conn.createStatement().use { stmt ->
                 stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
@@ -589,7 +649,7 @@ object TautulliSqliteReader : TautulliDataSource {
                         if (VIRTUAL_TABLE_SQL_REGEX.containsMatchIn(ddl)) {
                             virtualTables += name
                         }
-                        presentTables.add(name)
+                        presentTableDdls[name] = ddl
                     }
                 }
             }
@@ -600,7 +660,7 @@ object TautulliSqliteReader : TautulliDataSource {
                             virtualTables.sorted().joinToString(", "),
                 )
             }
-            val missingTables = REQUIRED_TABLES.filterNot { it in presentTables }
+            val missingTables = REQUIRED_TABLES.filterNot { it in presentTableDdls }
             ensure(missingTables.isEmpty()) {
                 MiruError.ValidationError(
                     message = "Missing required Tautulli table(s): ${missingTables.joinToString(", ")}",
@@ -608,50 +668,134 @@ object TautulliSqliteReader : TautulliDataSource {
             }
 
             REQUIRED_TABLES.associateWith { tableName ->
-                readTableColumns(conn, tableName)
+                readTableSchemaMeta(conn, tableName, presentTableDdls[tableName].orEmpty())
             }
         }
 
     private fun validateUniqueHistoryJoinIds(
         conn: Connection,
-        tableColumns: Map<String, Set<String>>,
+        tableSchemas: Map<String, TableSchemaMeta>,
     ): Either<MiruError.ValidationError, Unit> =
         either {
-            for (table in HistoryJoinTable.entries) {
-                val cols = tableColumns[table.tableName].orEmpty()
-                if ("id" !in cols) continue
-                val hasDuplicateId =
-                    conn.createStatement().use { stmt ->
-                        stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
-                        stmt
-                            .executeQuery(
-                                "SELECT 1 FROM ${table.tableName} WHERE id IS NOT NULL GROUP BY id HAVING COUNT(*) > 1 LIMIT 1",
-                            ).use { rs -> rs.next() }
-                    }
-                ensure(!hasDuplicateId) {
-                    MiruError.ValidationError(
-                        message =
-                            "Tautulli SQLite table '${table.tableName}' contains duplicate 'id' values; " +
-                                "cannot safely join history tables",
-                    )
+            val tablesToValidate =
+                HistoryJoinTable.entries.filter { table ->
+                    val schema = tableSchemas[table.tableName] ?: return@filter false
+                    "id" in schema.columns && !schema.idGuaranteedUnique
                 }
+            if (tablesToValidate.isEmpty()) return@either
+
+            val unionSql =
+                tablesToValidate.joinToString("\nUNION ALL\n") { table ->
+                    "SELECT '${table.tableName}' AS table_name " +
+                        "WHERE EXISTS (SELECT 1 FROM ${table.tableName} WHERE id IS NOT NULL GROUP BY id HAVING COUNT(*) > 1)"
+                } + "\nLIMIT 1"
+            val duplicateTableName =
+                conn.createStatement().use { stmt ->
+                    stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+                    stmt.executeQuery(unionSql).use { rs ->
+                        if (rs.next()) rs.getString(1) else null
+                    }
+                }
+            ensure(duplicateTableName == null) {
+                MiruError.ValidationError(
+                    message =
+                        "Tautulli SQLite table '$duplicateTableName' contains duplicate 'id' values; " +
+                            "cannot safely join history tables",
+                )
             }
         }
 
-    private fun readTableColumns(
+    private fun readTableSchemaMeta(
         conn: Connection,
         tableName: String,
-    ): Set<String> {
+        ddl: String,
+    ): TableSchemaMeta {
         val columns = linkedSetOf<String>()
+        var pkColumnCount = 0
+        var idPkIndex = 0
+        var idColumnType = ""
         conn.createStatement().use { stmt ->
             stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
             stmt.executeQuery("PRAGMA table_info($tableName)").use { rs ->
                 while (rs.next()) {
-                    rs.getString("name")?.lowercase()?.let { columns.add(it) }
+                    val name = rs.getString("name")?.lowercase() ?: continue
+                    columns.add(name)
+                    val pk = rs.getInt("pk")
+                    if (pk <= 0) continue
+                    pkColumnCount++
+                    if (name == "id") {
+                        idPkIndex = pk
+                        idColumnType = rs.getString("type").orEmpty().trim()
+                    }
                 }
             }
         }
-        return columns
+        val idIsSinglePk = pkColumnCount == 1 && idPkIndex == 1
+        val idIsIntegerPrimaryKey =
+            idIsSinglePk &&
+                idColumnType.equals("INTEGER", ignoreCase = true) &&
+                !WITHOUT_ROWID_REGEX.containsMatchIn(ddl) &&
+                !PRIMARY_KEY_DESC_REGEX.containsMatchIn(ddl)
+        val idGuaranteedUnique = idIsSinglePk || hasSingleColumnUniqueIdIndex(conn, tableName)
+        return TableSchemaMeta(
+            columns = columns,
+            idGuaranteedUnique = idGuaranteedUnique,
+            idIsIntegerPrimaryKey = idIsIntegerPrimaryKey,
+        )
+    }
+
+    private fun hasSingleColumnUniqueIdIndex(
+        conn: Connection,
+        tableName: String,
+    ): Boolean = readUniqueNonPartialIndexes(conn, tableName).any { isSingleColumnIdIndex(conn, it) }
+
+    private fun readUniqueNonPartialIndexes(
+        conn: Connection,
+        tableName: String,
+    ): List<String> =
+        conn.querySqlite("PRAGMA index_list($tableName)") { rs ->
+            buildList {
+                while (rs.next()) {
+                    if (rs.getInt("unique") == 1 && rs.getInt("partial") != 1) {
+                        rs.getString("name")?.let(::add)
+                    }
+                }
+            }
+        }
+
+    private fun <T> Connection.querySqlite(
+        sql: String,
+        block: (ResultSet) -> T,
+    ): T =
+        createStatement().use { stmt ->
+            stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+            stmt.executeQuery(sql).use(block)
+        }
+
+    private fun isSingleColumnIdIndex(
+        conn: Connection,
+        indexName: String,
+    ): Boolean {
+        val escaped = indexName.replace("'", "''")
+        var colCount = 0
+        var singleColName: String? = null
+        var hasExpression = false
+        conn.createStatement().use { stmt ->
+            stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+            stmt.executeQuery("PRAGMA index_info('$escaped')").use { rs ->
+                while (rs.next()) {
+                    colCount++
+                    val cid = rs.getInt("cid")
+                    val colName = rs.getString("name")?.lowercase()
+                    if (cid < 0 || colName == null) {
+                        hasExpression = true
+                    } else {
+                        singleColName = colName
+                    }
+                }
+            }
+        }
+        return !hasExpression && colCount == 1 && singleColName == "id"
     }
 }
 

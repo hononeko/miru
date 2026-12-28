@@ -317,6 +317,8 @@ private fun FunSpecRootScope.registerHistoryGraphAndAnalyticsContractTests(ctx: 
     historyLegacyColumnsWipedParityTests(ctx)
     cqrsPlaybackWriteReadParityTests(ctx)
     semanticDedupPersistenceTests(ctx)
+    listRecentByUsersBatchingTests(ctx)
+    dimMetadataResolverBatchingTests(ctx)
     sparseUpgradeAndDuplicateReconcileContractTests { ctx().handle }
     enrichedMetadataPersistenceTests(ctx)
     mediaGraphWriteOptimizationTests(ctx)
@@ -13347,6 +13349,188 @@ private fun FunSpecRootScope.semanticDedupPersistenceTests(ctxProvider: () -> Co
             val siloHydration = libRepo.findHistoryHydrationByServer("srv-silo").shouldBeRight()
             siloHydration.keys shouldBe setOf("s-ep-101")
             siloHydration["s-ep-101"].shouldNotBeNull().grandparentProviderGuid shouldBe "tvdb://393189"
+
+            libRepo.findHistoryHydrationByRatingKeys("   ", listOf("p-mov-inception")).shouldBeRight() shouldBe emptyMap()
+            libRepo.findHistoryHydrationByRatingKeys("srv-plex", emptyList()).shouldBeRight() shouldBe emptyMap()
+            libRepo.findHistoryHydrationByRatingKeys("srv-plex", listOf("   ")).shouldBeRight() shouldBe emptyMap()
+            val targeted =
+                libRepo
+                    .findHistoryHydrationByRatingKeys("srv-plex", listOf("p-mov-inception", "s-ep-101", "missing"))
+                    .shouldBeRight()
+            targeted.keys shouldBe setOf("p-mov-inception")
+            targeted["p-mov-inception"] shouldBe inception
+        }
+    }
+}
+
+private fun FunSpecRootScope.listRecentByUsersBatchingTests(ctxProvider: () -> ContractContext) {
+    context("HistoryReadRepository listRecentByUsers UNION ALL batching") {
+        test("listRecentByUsers handles >100 profiles via chunked UNION ALL and preserves deterministic order") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-many")).shouldBeRight()
+            val allUserIds = LinkedHashSet<String>()
+            for (i in 1..115) {
+                val uid = "u-many-${i.toString().padStart(3, '0')}"
+                allUserIds += uid
+                ctx.users.upsert(sampleUser(id = uid, serverId = "srv-many", externalUserId = "ext-$i", username = uid)).shouldBeRight()
+                ctx.history
+                    .insert(
+                        sampleHistory(
+                            id = "h-many-${i.toString().padStart(3, '0')}",
+                            serverId = "srv-many",
+                            userId = uid,
+                            ratingKey = "rk-$i",
+                            startedAtMs = i * 1_000L,
+                            stoppedAtMs = (i / 2) * 1_000L + 500L,
+                        ),
+                    ).shouldBeRight()
+            }
+            val topFive = ctx.history.listRecentByUsers(allUserIds, serverId = "srv-many", limit = 5).shouldBeRight()
+            topFive.map { it.id } shouldContainExactly
+                listOf("h-many-114", "h-many-115", "h-many-112", "h-many-113", "h-many-110")
+
+            val firstThreeUsers = setOf("u-many-001", "u-many-002", "u-many-003")
+            ctx.history
+                .listRecentByUsers(firstThreeUsers, serverId = "srv-many", limit = 2)
+                .shouldBeRight()
+                .map { it.id } shouldContainExactly listOf("h-many-002", "h-many-003")
+        }
+    }
+}
+
+private suspend fun seedDimMetadataFixture(ctx: ContractContext) {
+    ctx.servers.upsert(sampleServer(id = "srv-dim-a")).shouldBeRight()
+    ctx.servers.upsert(sampleServer(id = "srv-dim-b")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-dim-1", serverId = "srv-dim-a", externalUserId = "1", username = "alice")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-dim-2", serverId = "srv-dim-b", externalUserId = "2", username = "bob")).shouldBeRight()
+
+    fun dimHistory(
+        id: String,
+        serverId: String,
+        userId: String,
+        ratingKey: String,
+        mediaType: String,
+        title: String,
+        grandparentTitle: String? = null,
+        year: Int? = null,
+        thumbPath: String? = null,
+        startedAtMs: Long,
+        stoppedAtMs: Long,
+    ): PlaybackHistoryRecord {
+        val base =
+            sampleHistory(
+                id = id,
+                serverId = serverId,
+                userId = userId,
+                ratingKey = ratingKey,
+                mediaType = mediaType,
+                title = title,
+                grandparentTitle = grandparentTitle,
+                startedAtMs = startedAtMs,
+                stoppedAtMs = stoppedAtMs,
+            )
+        return base.copy(media = base.media.copy(year = year, thumbPath = thumbPath))
+    }
+
+    val records =
+        listOf(
+            dimHistory(
+                "d-tv-bbc-old", "srv-dim-a", "u-dim-1", "ch-bbc", "live_tv",
+                "Evening News", "BBC One", null, "/thumb/bbc", 1_000L, 2_000L,
+            ),
+            dimHistory(
+                "d-tv-bbc-new", "srv-dim-a", "u-dim-1", "ch-bbc", "live_tv",
+                "Late News", "BBC One", null, null, 3_000L, 4_000L,
+            ),
+            dimHistory(
+                "d-tv-espn", "srv-dim-a", "u-dim-1", "ch-espn", "live_tv",
+                "SportsCenter", "ESPN", null, "/thumb/espn", 5_000L, 6_000L,
+            ),
+            dimHistory(
+                "d-tv-tele", "srv-dim-a", "u-dim-1", "ch-tele", "live_tv",
+                "Journal", "Télé France", null, "/thumb/tele", 7_000L, 8_000L,
+            ),
+            dimHistory(
+                "d-tv-ignored", "srv-dim-a", "u-dim-1", "ch-other", "live_tv",
+                "Ignored", "OtherNet", null, "/thumb/other", 9_000L, 10_000L,
+            ),
+            dimHistory(
+                "d-ep-a-old", "srv-dim-a", "u-dim-1", "rk-show-a", "episode",
+                "Pilot", "Show Alpha", null, "/thumb/alpha", 11_000L, 12_000L,
+            ),
+            dimHistory(
+                "d-ep-a-new", "srv-dim-a", "u-dim-1", "rk-show-a", "episode",
+                "Episode 2", "Show Alpha", null, null, 13_000L, 14_000L,
+            ),
+            dimHistory(
+                "d-ep-b-old", "srv-dim-b", "u-dim-2", "rk-show-b", "episode",
+                "First", "Show Beta", null, "/thumb/beta", 15_000L, 16_000L,
+            ),
+            dimHistory(
+                "d-ep-b-new", "srv-dim-b", "u-dim-2", "rk-show-b", "episode",
+                "Second", "Show Beta", null, null, 17_000L, 18_000L,
+            ),
+            dimHistory("d-mov-a-old", "srv-dim-a", "u-dim-1", "rk-mov-a", "movie", "Heat", null, 1995, "/thumb/heat", 19_000L, 20_000L),
+            dimHistory("d-mov-a-new", "srv-dim-a", "u-dim-1", "rk-mov-a", "movie", "Heat", null, 1995, null, 21_000L, 22_000L),
+        )
+    records.forEach { ctx.history.insert(it).shouldBeRight() }
+}
+
+private fun FunSpecRootScope.dimMetadataResolverBatchingTests(ctxProvider: () -> ContractContext) {
+    context("DimMetadataResolver batched dual-DB parity") {
+        test("batches channel, scoped ratingKey, thumb fallback, and unresolved dim-bucket lookups") {
+            val ctx = ctxProvider()
+            seedDimMetadataFixture(ctx)
+            ctx.handle.dataSource.connection.use { conn ->
+                val scope = StatsQueryScope(serverId = null, userIds = null, fromMs = null, toMs = null)
+
+                val asciiChannels =
+                    app.hononeko.miru.persistence.rollup
+                        .lookupLatestChannelMetadataFromDims(conn, scope, listOf("bbc one", "espn"))
+                asciiChannels.keys shouldBe setOf("bbc one", "espn")
+                asciiChannels.getValue("bbc one").thumbPath shouldBe "/thumb/bbc"
+                asciiChannels.getValue("espn").thumbPath shouldBe "/thumb/espn"
+
+                val unicodeChannels =
+                    app.hononeko.miru.persistence.rollup
+                        .lookupLatestChannelMetadataFromDims(conn, scope, listOf("télé france"))
+                unicodeChannels.keys shouldBe setOf("télé france")
+                unicodeChannels.getValue("télé france").thumbPath shouldBe "/thumb/tele"
+
+                val kA =
+                    app.hononeko.miru.persistence.rollup
+                        .encodeServerRatingKey("srv-dim-a", "rk-show-a")
+                val kB =
+                    app.hononeko.miru.persistence.rollup
+                        .encodeServerRatingKey("srv-dim-b", "rk-show-b")
+                val scoped =
+                    app.hononeko.miru.persistence.rollup
+                        .lookupLatestScopedRatingKeyMetadata(conn, scope, listOf(kA, kB), mediaTypeLower = "episode")
+                scoped.keys shouldBe setOf(kA, kB)
+                scoped.getValue(kA).title shouldBe "Episode 2"
+                scoped.getValue(kA).thumbPath shouldBe "/thumb/alpha"
+                scoped.getValue(kB).title shouldBe "Second"
+                scoped.getValue(kB).thumbPath shouldBe "/thumb/beta"
+
+                val shows =
+                    lookupLatestShowMetadataFromDims(
+                        conn,
+                        scope,
+                        listOf(normalizeShowKey("Show Alpha", "Episode 2"), normalizeShowKey("Show Beta", "Second")),
+                        recentScanLimit = 0,
+                    )
+                shows.getValue(normalizeShowKey("Show Alpha", "Episode 2")).thumbPath shouldBe "/thumb/alpha"
+                shows.getValue(normalizeShowKey("Show Beta", "Second")).thumbPath shouldBe "/thumb/beta"
+
+                val movies =
+                    lookupLatestMovieMetadataFromDims(
+                        conn,
+                        scope,
+                        listOf(normalizeMovieKey("Heat", 1995)),
+                        recentScanLimit = 0,
+                    )
+                movies.getValue(normalizeMovieKey("Heat", 1995)).thumbPath shouldBe "/thumb/heat"
+            }
         }
     }
 }

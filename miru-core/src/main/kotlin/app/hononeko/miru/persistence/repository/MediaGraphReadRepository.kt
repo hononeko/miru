@@ -161,4 +161,20 @@ interface MediaGraphReadRepository {
         serverId: String,
         chunkSize: Int = DEFAULT_HYDRATION_CHUNK_SIZE,
     ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>>
+
+    /**
+     * Batch-loads lightweight hydration metadata from `media_items_cache` for only the specified
+     * [ratingKeys] on [serverId], avoiding full-table retention during streaming history imports.
+     */
+    suspend fun findHistoryHydrationByRatingKeys(
+        serverId: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, MediaItemHistoryHydrationRecord>> {
+        val normalizedServerId = serverId.trim()
+        val uniqueKeys = ratingKeys.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+        if (normalizedServerId.isEmpty() || uniqueKeys.isEmpty()) return Either.Right(emptyMap())
+        return findHistoryHydrationByServer(normalizedServerId).map { all ->
+            all.filterKeys { it in uniqueKeys }
+        }
+    }
 }

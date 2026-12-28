@@ -22,11 +22,14 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import java.util.Locale
+import kotlin.random.Random
 
 private const val BASE_TS = 1_750_000_000_000L
 private const val ONE_SEC = 1_000L
@@ -184,10 +187,15 @@ class SemanticDeduplicatorTest :
                 // Different numbered episode with same title does NOT collide with S01E01
                 index.hasMatch("account:alice", s02e01SameTitle, window) shouldBe false
 
-                // Reverse: unindexed existing matches indexed incoming
+                // Reverse: unindexed existing matches indexed incoming via checkAndRecord
                 val reverseIndex = SemanticDedupIndex()
-                reverseIndex.add("account:bob", unindexed, window)
-                reverseIndex.hasMatch("account:bob", s01e01, stopPoint) shouldBe true
+                reverseIndex.checkAndRecord("account:bob", unindexed, window) shouldBe false
+                reverseIndex.checkAndRecord("account:bob", s01e01, stopPoint) shouldBe true
+                reverseIndex.checkAndRecord("account:bob", unindexed, stopPoint) shouldBe true
+                // Indexed existing matches unindexed incoming via checkAndRecord
+                val fwdIndex = SemanticDedupIndex()
+                fwdIndex.checkAndRecord("account:carol", s01e01, window) shouldBe false
+                fwdIndex.checkAndRecord("account:carol", unindexed, stopPoint) shouldBe true
             }
 
             test("handles blank-title unindexed episode and isolates viewers") {
@@ -237,6 +245,132 @@ class SemanticDeduplicatorTest :
                 val target15 = BASE_TS + (15 * 10L) * 60 * ONE_MIN
                 val point15 = SemanticPlayWindow(target15 + 15 * ONE_MIN, target15 + 15 * ONE_MIN)
                 index.hasMatch("account:alice", movieKeys, point15) shouldBe true
+            }
+
+            test("matches brute-force oracle on ascending, descending, mixed/out-of-order, track, and boundary streams") {
+                val rng = Random(349_2026L)
+                val movieKeys = SemanticDeduplicator.buildMediaKeys(600L, "movie", null, null, "Parity")
+                val trackKeys = SemanticDeduplicator.buildMediaKeys(601L, "track", null, null, "Track Parity")
+
+                fun verifyStream(
+                    label: String,
+                    keys: SemanticPlayMediaKeys,
+                    windows: List<SemanticPlayWindow>,
+                    tolMs: Long = DEFAULT_SEMANTIC_DEDUP_TOLERANCE_MS,
+                ) {
+                    val idx = SemanticDedupIndex(toleranceMs = tolMs)
+                    val oracle = ArrayList<SemanticPlayWindow>(windows.size)
+                    val effTol = SemanticDeduplicator.effectiveToleranceFor(tolMs, keys.primary.isTrack)
+                    for ((i, w) in windows.withIndex()) {
+                        val expected =
+                            oracle.any { existing ->
+                                SemanticDeduplicator.isMatchRaw(
+                                    aStart = w.effectiveStartMs,
+                                    aStop = w.effectiveStopMs,
+                                    bStart = existing.effectiveStartMs,
+                                    bStop = existing.effectiveStopMs,
+                                    toleranceMs = effTol,
+                                    minIntervalSpanMs = DEFAULT_MIN_INTERVAL_SPAN_MS,
+                                )
+                            }
+                        val actual = idx.checkAndRecord("v1", keys, w)
+                        if (actual != expected) {
+                            throw AssertionError("[$label] mismatch at step $i for $w: actual=$actual expected=$expected")
+                        }
+                        if (!expected) {
+                            oracle += w
+                        }
+                    }
+                    idx.entryCount shouldBe oracle.size
+                }
+
+                // Pure ascending with overlaps, point plays, and occasional long intervals
+                val ascWindows =
+                    List(400) { i ->
+                        val start = BASE_TS + i * 20L * ONE_MIN
+                        val span =
+                            when {
+                                i % 17 == 0 -> 0L
+                                i % 13 == 0 -> 180L * ONE_MIN
+                                else -> 10L * ONE_MIN + rng.nextLong(0L, 12L * ONE_MIN)
+                            }
+                        SemanticPlayWindow(start, start + span)
+                    }
+                verifyStream("ascending", movieKeys, ascWindows)
+
+                // Pure descending with overlaps, duplicates, and point plays
+                val descWindows = ascWindows.asReversed()
+                verifyStream("descending", movieKeys, descWindows)
+
+                // Arbitrary out-of-order stream > 1,200 entries forcing Bentley-Saxe promotions across multiple levels
+                val mixedWindows =
+                    List(1_200) { i ->
+                        val baseOffset = rng.nextLong(0L, 600L) * 15L * ONE_MIN
+                        val start = BASE_TS + baseOffset
+                        val span =
+                            when {
+                                i % 19 == 0 -> 0L
+                                i % 29 == 0 -> 240L * ONE_MIN
+                                i % 11 == 0 -> 30L * ONE_SEC
+                                else -> rng.nextLong(2L * ONE_MIN, 45L * ONE_MIN)
+                            }
+                        SemanticPlayWindow(start, start + span)
+                    }
+                verifyStream("mixed-movie", movieKeys, mixedWindows)
+                verifyStream("mixed-track", trackKeys, mixedWindows)
+
+                // Alternating asc/desc/jitter with equal timestamps and Long.MAX_VALUE / 0L overflow boundaries
+                val boundaryWindows =
+                    listOf(
+                        SemanticPlayWindow(0L, 0L),
+                        SemanticPlayWindow(0L, 100L),
+                        SemanticPlayWindow(50L, 50L),
+                        SemanticPlayWindow(Long.MAX_VALUE - 10L, Long.MAX_VALUE),
+                        SemanticPlayWindow(Long.MAX_VALUE, Long.MAX_VALUE),
+                        SemanticPlayWindow(Long.MAX_VALUE - 1_000_000L, Long.MAX_VALUE - 500_000L),
+                    )
+                verifyStream("boundaries", movieKeys, boundaryWindows)
+            }
+
+            test("checkAndRecord processes 50k interleaved reverse-chronological records rapidly without O(B^2) shifts") {
+                val count = 50_000
+                val keys = SemanticDeduplicator.buildMediaKeys(700L, "movie", null, null, "Bench")
+                val strideMs = 2L * 60L * ONE_MIN
+                val spanMs = 30L * ONE_MIN
+                val windows =
+                    Array(count) { i ->
+                        val start = BASE_TS + (count - 1 - i).toLong() * strideMs
+                        SemanticPlayWindow(start, start + spanMs)
+                    }
+
+                // Warm up JIT on smaller reverse-chronological run
+                val warmup = SemanticDedupIndex()
+                for (i in 0 until 5_000) {
+                    warmup.checkAndRecord("v", keys, windows[i]) shouldBe false
+                }
+
+                val benchIndex = SemanticDedupIndex()
+                val startNs = System.nanoTime()
+                for (i in 0 until count) {
+                    if (benchIndex.checkAndRecord("v", keys, windows[i])) {
+                        throw AssertionError("Unexpected duplicate at $i")
+                    }
+                }
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+                println(
+                    String.format(
+                        Locale.ROOT,
+                        "SemanticDedupIndex.checkAndRecord 50k interleaved reverse-chronological: %.2f ms",
+                        elapsedMs,
+                    ),
+                )
+                benchIndex.entryCount shouldBe count
+                // Verify all 50k match on a second reverse pass
+                for (i in 0 until count) {
+                    benchIndex.hasMatch("v", keys, windows[i]) shouldBe true
+                }
+                (elapsedMs < 100.0) shouldBe true
+                (elapsedMs.toLong()) shouldBeLessThan 100L
             }
         }
 

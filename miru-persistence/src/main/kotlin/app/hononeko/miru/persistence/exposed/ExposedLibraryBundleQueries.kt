@@ -39,87 +39,123 @@ internal class ExposedLibraryBundleQueries(
         bundleSpecs: List<Triple<String, String, Set<Pair<String, String>>>>,
     ): Either<MiruError.PersistenceError, Map<String, BundledLibrarySummaryRecord>> =
         readDatabase.exposedReadQuery("library_bundle_summarize_catalog") {
-            if (bundleSpecs.isEmpty()) return@exposedReadQuery emptyMap()
-            val results = LinkedHashMap<String, BundledLibrarySummaryRecord>(bundleSpecs.size)
-            for ((bundleId, sectionType, members) in bundleSpecs) {
-                if (members.isEmpty()) continue
-                results[bundleId] = summarizeSingleBundleCatalog(bundleId, sectionType, members)
+            val nonEmpty = bundleSpecs.filter { it.third.isNotEmpty() }
+            if (nonEmpty.isEmpty()) return@exposedReadQuery emptyMap()
+            val results = LinkedHashMap<String, BundledLibrarySummaryRecord>(nonEmpty.size)
+            nonEmpty.forEach { (bundleId, _, _) -> results[bundleId] = emptyCatalogSummary(bundleId) }
+            val (batchedChunks, oversized) = packWholeBundles(nonEmpty) { it.third.size }
+            for (chunk in batchedChunks) {
+                results.putAll(
+                    if (chunk.size == 1) {
+                        val (id, type, members) = chunk.single()
+                        executeCatalogSummaryQuery(id, type, members, batchSpecs = null)
+                    } else {
+                        executeCatalogSummaryQuery("", "", emptySet(), batchSpecs = chunk)
+                    },
+                )
+            }
+            for ((id, type, members) in oversized) {
+                results.putAll(executeCatalogSummaryQuery(id, type, members, batchSpecs = null))
             }
             results
         }
 
-    private fun JdbcTransaction.summarizeSingleBundleCatalog(
-        bundleId: String,
-        sectionType: String,
-        members: Set<Pair<String, String>>,
-    ): BundledLibrarySummaryRecord {
-        val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", members)
-        val isHierarchical = sectionType.lowercase() == "show" || sectionType.lowercase() == "artist"
-        val itemCountExpr =
-            if (isHierarchical) {
-                "COUNT(DISTINCT COALESCE('e:' || CAST(parent_entity_id AS TEXT), " +
-                    "'t:' || LOWER(COALESCE(fallback_parent_title, item_key))))"
-            } else {
-                "COUNT(*)"
+    private fun JdbcTransaction.executeCatalogSummaryQuery(
+        singleBundleId: String,
+        singleSectionType: String,
+        singleMembers: Set<Pair<String, String>>,
+        batchSpecs: List<Triple<String, String, Set<Pair<String, String>>>>?,
+    ): Map<String, BundledLibrarySummaryRecord> {
+        val args = ArrayList<Pair<IColumnType<*>, Any?>>()
+        val cteSql: String
+        val sourceSql: String
+        val groupBySql: String
+        val whereSql: String
+        val bundleIdSelect: String
+        val isHierExpr: String
+        if (batchSpecs != null) {
+            val memberRows = ArrayList<String>()
+            for ((bundleId, sectionType, members) in batchSpecs) {
+                val hier = if (isHierarchicalType(sectionType)) 1 else 0
+                for ((serverId, sectionKey) in members) {
+                    args +=
+                        listOf(
+                            TextColumnType() to bundleId,
+                            TextColumnType() to serverId,
+                            TextColumnType() to sectionKey,
+                            IntegerColumnType() to hier,
+                        )
+                    memberRows +=
+                        "SELECT CAST(? AS TEXT) AS bundle_id, CAST(? AS TEXT) AS server_id, " +
+                        "CAST(? AS TEXT) AS section_key, CAST(? AS INTEGER) AS is_hierarchical"
+                }
             }
-        val childCountExpr =
-            if (isHierarchical) {
-                "COUNT(DISTINCT COALESCE('e:' || CAST(parent_entity_id AS TEXT), " +
-                    "'t:' || LOWER(COALESCE(fallback_parent_title, ''))) || '|' || " +
-                    "LOWER(COALESCE(child_title, '')))"
-            } else {
-                "0"
-            }
-
+            cteSql = "bundle_members AS (${memberRows.joinToString(" UNION ALL ")}),\n"
+            sourceSql = "bundle_members bm JOIN media_items_cache m ON m.server_id = bm.server_id AND m.section_key = bm.section_key"
+            whereSql = ""
+            groupBySql = "bm.bundle_id, $ITEM_KEY_EXPR"
+            bundleIdSelect = "bm.bundle_id"
+            isHierExpr = "MAX(bm.is_hierarchical)"
+        } else {
+            val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", singleMembers)
+            args += TextColumnType() to singleBundleId
+            args += memberArgs
+            cteSql = ""
+            sourceSql = "media_items_cache m"
+            whereSql = "WHERE $memberPredicate"
+            groupBySql = ITEM_KEY_EXPR
+            bundleIdSelect = "CAST(? AS TEXT) AS bundle_id"
+            isHierExpr = if (isHierarchicalType(singleSectionType)) "1" else "0"
+        }
         val sql =
             """
-            WITH deduped AS (
+            WITH ${cteSql}deduped AS (
                 SELECT
-                    $ITEM_KEY_EXPR AS item_key,
+                    $bundleIdSelect, $isHierExpr AS is_hierarchical, $ITEM_KEY_EXPR AS item_key,
                     MAX(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS size_bytes,
                     MAX(CASE WHEN m.duration_ms > 0 THEN m.duration_ms ELSE 0 END) AS duration_ms,
                     MIN(CASE WHEN mek.entity_id IS NULL THEN 1 ELSE 0 END) AS is_unmatched,
                     MAX(me.parent_entity_id) AS parent_entity_id,
                     MAX(COALESCE(NULLIF(TRIM(m.grandparent_title), ''), NULLIF(TRIM(m.parent_title), ''))) AS fallback_parent_title,
-                    MAX(NULLIF(TRIM(m.parent_title), '')) AS child_title,
-                    MAX(m.updated_at_ms) AS max_updated_at_ms
-                FROM media_items_cache m
-                LEFT JOIN media_entity_keys mek
-                    ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
-                LEFT JOIN media_entities me
-                    ON me.id = mek.entity_id
-                WHERE $memberPredicate
-                GROUP BY $ITEM_KEY_EXPR
+                    MAX(NULLIF(TRIM(m.parent_title), '')) AS child_title, MAX(m.updated_at_ms) AS max_updated_at_ms
+                FROM $sourceSql
+                LEFT JOIN media_entity_keys mek ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
+                LEFT JOIN media_entities me ON me.id = mek.entity_id
+                $whereSql
+                GROUP BY $groupBySql
             )
             SELECT
-                $itemCountExpr AS item_count,
-                $childCountExpr AS child_count,
-                COUNT(*) AS leaf_count,
-                COALESCE(SUM(size_bytes), 0) AS total_size_bytes,
+                bundle_id,
+                CASE WHEN MAX(is_hierarchical) = 1 THEN COUNT(DISTINCT COALESCE('e:' || CAST(parent_entity_id AS TEXT),
+                    't:' || LOWER(COALESCE(fallback_parent_title, item_key)))) ELSE COUNT(*) END AS item_count,
+                CASE WHEN MAX(is_hierarchical) = 1 THEN COUNT(DISTINCT COALESCE('e:' || CAST(parent_entity_id AS TEXT),
+                    't:' || LOWER(COALESCE(fallback_parent_title, ''))) || '|' || LOWER(COALESCE(child_title, '')))
+                    ELSE 0 END AS child_count,
+                COUNT(*) AS leaf_count, COALESCE(SUM(size_bytes), 0) AS total_size_bytes,
                 COALESCE(SUM(duration_ms), 0) AS total_duration_ms,
-                COALESCE(SUM(is_unmatched), 0) AS unmatched_item_count,
-                MAX(max_updated_at_ms) AS last_synced_at_ms
-            FROM deduped
+                COALESCE(SUM(is_unmatched), 0) AS unmatched_item_count, MAX(max_updated_at_ms) AS last_synced_at_ms
+            FROM deduped GROUP BY bundle_id
             """.trimIndent()
-
-        return exec(sql, args = memberArgs, explicitStatementType = StatementType.SELECT) { rs ->
-            if (rs.next()) {
-                val rawLastSynced = rs.getLong("last_synced_at_ms")
-                BundledLibrarySummaryRecord(
-                    bundleId = bundleId,
-                    itemCount = rs.getInt("item_count"),
-                    childCount = rs.getInt("child_count"),
-                    leafCount = rs.getInt("leaf_count"),
-                    totalSizeBytes = rs.getLong("total_size_bytes"),
-                    totalDurationMs = rs.getLong("total_duration_ms"),
-                    unmatchedItemCount = rs.getInt("unmatched_item_count"),
-                    lastSyncedAtMs = if (rs.wasNull()) null else rawLastSynced,
-                )
-            } else {
-                emptyCatalogSummary(bundleId)
+        val out = LinkedHashMap<String, BundledLibrarySummaryRecord>()
+        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val id = rs.getString("bundle_id")
+                val rawSynced = rs.getLong("last_synced_at_ms")
+                out[id] =
+                    BundledLibrarySummaryRecord(
+                        bundleId = id, itemCount = rs.getInt("item_count"), childCount = rs.getInt("child_count"),
+                        leafCount = rs.getInt("leaf_count"), totalSizeBytes = rs.getLong("total_size_bytes"),
+                        totalDurationMs = rs.getLong("total_duration_ms"),
+                        unmatchedItemCount = rs.getInt("unmatched_item_count"),
+                        lastSyncedAtMs = if (rs.wasNull()) null else rawSynced,
+                    )
             }
-        } ?: emptyCatalogSummary(bundleId)
+        }
+        return out
     }
+
+    private fun isHierarchicalType(sectionType: String): Boolean =
+        sectionType.equals("show", ignoreCase = true) || sectionType.equals("artist", ignoreCase = true)
 
     suspend fun summarizeBundleStorageRoi(
         members: Set<Pair<String, String>>,
@@ -317,23 +353,60 @@ internal class ExposedLibraryBundleQueries(
         neverPlayedOnly: Boolean,
     ): Either<MiruError.PersistenceError, Map<String, BundleHygieneSummaryRecord>> =
         readDatabase.exposedReadQuery("library_bundle_summarize_stale_media") {
-            if (bundleMembers.isEmpty()) return@exposedReadQuery emptyMap()
-            val results = LinkedHashMap<String, BundleHygieneSummaryRecord>(bundleMembers.size)
-            for ((bundleId, members) in bundleMembers) {
-                if (members.isEmpty()) continue
-                results[bundleId] = summarizeSingleBundleStale(bundleId, members, unwatchedCutoffMs, neverPlayedOnly)
+            val nonEmpty = bundleMembers.entries.filter { it.value.isNotEmpty() }.map { it.key to it.value }
+            if (nonEmpty.isEmpty()) return@exposedReadQuery emptyMap()
+            val results = LinkedHashMap<String, BundleHygieneSummaryRecord>(nonEmpty.size)
+            nonEmpty.forEach { (bundleId, _) -> results[bundleId] = BundleHygieneSummaryRecord(bundleId, 0, 0L, 0) }
+            val (batchedChunks, oversized) = packWholeBundles(nonEmpty) { it.second.size }
+            for (chunk in batchedChunks) {
+                results.putAll(
+                    if (chunk.size == 1) {
+                        val (id, members) = chunk.single()
+                        executeStaleSummaryQuery(id, members, null, unwatchedCutoffMs, neverPlayedOnly)
+                    } else {
+                        executeStaleSummaryQuery("", emptySet(), chunk, unwatchedCutoffMs, neverPlayedOnly)
+                    },
+                )
+            }
+            for ((id, members) in oversized) {
+                results.putAll(executeStaleSummaryQuery(id, members, null, unwatchedCutoffMs, neverPlayedOnly))
             }
             results
         }
 
-    private fun JdbcTransaction.summarizeSingleBundleStale(
-        bundleId: String,
-        members: Set<Pair<String, String>>,
+    private fun JdbcTransaction.executeStaleSummaryQuery(
+        singleBundleId: String,
+        singleMembers: Set<Pair<String, String>>,
+        batchEntries: List<Pair<String, Set<Pair<String, String>>>>?,
         unwatchedCutoffMs: Long?,
         neverPlayedOnly: Boolean,
-    ): BundleHygieneSummaryRecord {
-        val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", members)
-        val args = memberArgs.toMutableList()
+    ): Map<String, BundleHygieneSummaryRecord> {
+        val args = ArrayList<Pair<IColumnType<*>, Any?>>()
+        val cteSql: String
+        val sourceSql: String
+        val whereSql: String
+        val bundleIdSelect: String
+        if (batchEntries != null) {
+            val memberRows = ArrayList<String>()
+            for ((bundleId, members) in batchEntries) {
+                for ((serverId, sectionKey) in members) {
+                    args += listOf(TextColumnType() to bundleId, TextColumnType() to serverId, TextColumnType() to sectionKey)
+                    memberRows += "SELECT CAST(? AS TEXT) AS bundle_id, CAST(? AS TEXT) AS server_id, CAST(? AS TEXT) AS section_key"
+                }
+            }
+            cteSql = "bundle_members AS (${memberRows.joinToString(" UNION ALL ")}),\n"
+            sourceSql = "bundle_members bm JOIN media_items_cache m ON m.server_id = bm.server_id AND m.section_key = bm.section_key"
+            whereSql = ""
+            bundleIdSelect = "bm.bundle_id"
+        } else {
+            val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", singleMembers)
+            args += TextColumnType() to singleBundleId
+            args += memberArgs
+            cteSql = ""
+            sourceSql = "media_items_cache m"
+            whereSql = "WHERE $memberPredicate"
+            bundleIdSelect = "CAST(? AS TEXT) AS bundle_id"
+        }
         val stalePredicate =
             when {
                 neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
@@ -343,61 +416,67 @@ internal class ExposedLibraryBundleQueries(
                 }
                 else -> "(p.last_played_at_ms IS NULL)"
             }
-
         val sql =
             """
-            WITH bundle_items AS (
-                SELECT
-                    m.server_id,
-                    m.rating_key,
-                    m.file_size_bytes,
-                    $ITEM_KEY_EXPR AS item_key
-                FROM media_items_cache m
-                LEFT JOIN media_entity_keys mek
-                    ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
-                WHERE $memberPredicate
+            WITH ${cteSql}bundle_items AS (
+                SELECT $bundleIdSelect, m.server_id, m.rating_key, m.file_size_bytes, $ITEM_KEY_EXPR AS item_key
+                FROM $sourceSql
+                LEFT JOIN media_entity_keys mek ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
+                $whereSql
             ),
             item_plays AS (
-                SELECT
-                    bi.item_key,
-                    COUNT(*) AS play_count,
-                    MAX(ph.stopped_at_ms) AS last_played_at_ms
-                FROM bundle_items bi
-                JOIN playback_history ph
-                    ON ph.server_id = bi.server_id AND ph.rating_key = bi.rating_key
-                GROUP BY bi.item_key
+                SELECT bi.bundle_id, bi.item_key, COUNT(*) AS play_count, MAX(ph.stopped_at_ms) AS last_played_at_ms
+                FROM bundle_items bi JOIN playback_history ph ON ph.server_id = bi.server_id AND ph.rating_key = bi.rating_key
+                GROUP BY bi.bundle_id, bi.item_key
             ),
             dedup_items AS (
-                SELECT
-                    item_key,
-                    MAX(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END) AS size_bytes
-                FROM bundle_items
-                GROUP BY item_key
+                SELECT bundle_id, item_key, MAX(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END) AS size_bytes
+                FROM bundle_items GROUP BY bundle_id, item_key
             )
             SELECT
-                COUNT(*) AS stale_count,
-                COALESCE(SUM(d.size_bytes), 0) AS reclaimable_bytes,
-                COALESCE(
-                    SUM(CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END),
-                    0
-                ) AS never_played_count
-            FROM dedup_items d
-            LEFT JOIN item_plays p ON p.item_key = d.item_key
-            WHERE $stalePredicate
+                d.bundle_id, COUNT(*) AS stale_count, COALESCE(SUM(d.size_bytes), 0) AS reclaimable_bytes,
+                COALESCE(SUM(CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END), 0)
+                    AS never_played_count
+            FROM dedup_items d LEFT JOIN item_plays p ON p.bundle_id = d.bundle_id AND p.item_key = d.item_key
+            WHERE $stalePredicate GROUP BY d.bundle_id
             """.trimIndent()
-
-        return exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            if (rs.next()) {
-                BundleHygieneSummaryRecord(
-                    bundleId = bundleId,
-                    staleCount = rs.getInt("stale_count"),
-                    reclaimableBytes = rs.getLong("reclaimable_bytes"),
-                    neverPlayedCount = rs.getInt("never_played_count"),
-                )
-            } else {
-                BundleHygieneSummaryRecord(bundleId, 0, 0L, 0)
+        val out = LinkedHashMap<String, BundleHygieneSummaryRecord>()
+        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val id = rs.getString("bundle_id")
+                out[id] =
+                    BundleHygieneSummaryRecord(
+                        id, rs.getInt("stale_count"), rs.getLong("reclaimable_bytes"), rs.getInt("never_played_count"),
+                    )
             }
-        } ?: BundleHygieneSummaryRecord(bundleId, 0, 0L, 0)
+        }
+        return out
+    }
+
+    private fun <T> packWholeBundles(
+        items: List<T>,
+        memberCount: (T) -> Int,
+    ): Pair<List<List<T>>, List<T>> {
+        val chunks = ArrayList<List<T>>()
+        val oversized = ArrayList<T>()
+        val current = ArrayList<T>()
+        var currentMembers = 0
+        for (item in items) {
+            val count = memberCount(item)
+            if (count > MAX_BATCHED_MEMBER_PAIRS) {
+                oversized += item
+                continue
+            }
+            if (current.isNotEmpty() && currentMembers + count > MAX_BATCHED_MEMBER_PAIRS) {
+                chunks += current.toList()
+                current.clear()
+                currentMembers = 0
+            }
+            current += item
+            currentMembers += count
+        }
+        if (current.isNotEmpty()) chunks += current.toList()
+        return chunks to oversized
     }
 
     suspend fun findBundledStaleMedia(
@@ -1047,40 +1126,17 @@ internal class ExposedLibraryBundleQueries(
     }
 
     private fun resolutionRankSql(column: String): String =
-        """
-        CASE LOWER(TRIM(COALESCE($column, '')))
-            WHEN '8k' THEN 4320
-            WHEN '4320' THEN 4320
-            WHEN '4320p' THEN 4320
-            WHEN '4k' THEN 2160
-            WHEN 'uhd' THEN 2160
-            WHEN '2160' THEN 2160
-            WHEN '2160p' THEN 2160
-            WHEN '1440' THEN 1440
-            WHEN '1440p' THEN 1440
-            WHEN '2k' THEN 1440
-            WHEN '1080' THEN 1080
-            WHEN '1080p' THEN 1080
-            WHEN '1080i' THEN 1080
-            WHEN '720' THEN 720
-            WHEN '720p' THEN 720
-            WHEN '720i' THEN 720
-            WHEN '576' THEN 576
-            WHEN '576p' THEN 576
-            WHEN '576i' THEN 576
-            WHEN '540' THEN 540
-            WHEN '540p' THEN 540
-            WHEN '480' THEN 480
-            WHEN '480p' THEN 480
-            WHEN '480i' THEN 480
-            WHEN 'sd' THEN 480
-            WHEN '360' THEN 360
-            WHEN '360p' THEN 360
-            WHEN '240' THEN 240
-            WHEN '240p' THEN 240
-            ELSE NULL
-        END
-        """.trimIndent()
+        "CASE LOWER(TRIM(COALESCE($column, ''))) " +
+            "WHEN '8k' THEN 4320 WHEN '4320' THEN 4320 WHEN '4320p' THEN 4320 " +
+            "WHEN '4k' THEN 2160 WHEN 'uhd' THEN 2160 WHEN '2160' THEN 2160 WHEN '2160p' THEN 2160 " +
+            "WHEN '1440' THEN 1440 WHEN '1440p' THEN 1440 WHEN '2k' THEN 1440 " +
+            "WHEN '1080' THEN 1080 WHEN '1080p' THEN 1080 WHEN '1080i' THEN 1080 " +
+            "WHEN '720' THEN 720 WHEN '720p' THEN 720 WHEN '720i' THEN 720 " +
+            "WHEN '576' THEN 576 WHEN '576p' THEN 576 WHEN '576i' THEN 576 " +
+            "WHEN '540' THEN 540 WHEN '540p' THEN 540 " +
+            "WHEN '480' THEN 480 WHEN '480p' THEN 480 WHEN '480i' THEN 480 WHEN 'sd' THEN 480 " +
+            "WHEN '360' THEN 360 WHEN '360p' THEN 360 WHEN '240' THEN 240 WHEN '240p' THEN 240 " +
+            "ELSE NULL END"
 
     private fun rankToResolutionLabel(rank: Int?): String? =
         when {
@@ -1093,16 +1149,7 @@ internal class ExposedLibraryBundleQueries(
         }
 
     private fun emptyCatalogSummary(bundleId: String): BundledLibrarySummaryRecord =
-        BundledLibrarySummaryRecord(
-            bundleId = bundleId,
-            itemCount = 0,
-            childCount = 0,
-            leafCount = 0,
-            totalSizeBytes = 0L,
-            totalDurationMs = 0L,
-            unmatchedItemCount = 0,
-            lastSyncedAtMs = null,
-        )
+        BundledLibrarySummaryRecord(bundleId, 0, 0, 0, 0L, 0L, 0, null)
 
     private data class RecentCandidateRow(
         val record: MediaItemCacheRecord,
@@ -1126,54 +1173,23 @@ internal class ExposedLibraryBundleQueries(
     }
 
     private companion object {
-        const val ITEM_KEY_EXPR =
-            "COALESCE('e:' || CAST(mek.entity_id AS TEXT), 'k:' || m.server_id || ':' || m.rating_key)"
+        const val ITEM_KEY_EXPR = "COALESCE('e:' || CAST(mek.entity_id AS TEXT), 'k:' || m.server_id || ':' || m.rating_key)"
         const val RECENT_UNION_CHUNK_SIZE = 50
+        const val MAX_BATCHED_MEMBER_PAIRS = 200
         const val MAX_RECENT_REFILL_BATCH = 1_000
         const val ENTITY_LOOKUP_BATCH_SIZE = 500
-        val RECENT_CACHE_SELECT_COLUMNS =
-            """
-            m.server_id,
-            m.rating_key,
-            m.section_key,
-            m.media_type,
-            m.title,
-            m.parent_title,
-            m.grandparent_title,
-            m.year,
-            m.thumb_path,
-            m.duration_ms,
-            m.file_size_bytes,
-            m.video_resolution,
-            m.video_codec,
-            m.audio_codec,
-            m.added_at_ms,
-            m.updated_at_ms
-            """.trimIndent()
-        val RECENT_CANDIDATE_SELECT_COLUMNS =
-            """
-            c.server_id,
-            c.rating_key,
-            c.section_key,
-            c.media_type,
-            c.title,
-            c.parent_title,
-            c.grandparent_title,
-            c.year,
-            c.thumb_path,
-            c.duration_ms,
-            c.file_size_bytes,
-            c.video_resolution,
-            c.video_codec,
-            c.audio_codec,
-            c.added_at_ms,
-            c.updated_at_ms
-            """.trimIndent()
+        val RECENT_COLUMNS =
+            listOf(
+                "server_id", "rating_key", "section_key", "media_type", "title", "parent_title",
+                "grandparent_title", "year", "thumb_path", "duration_ms", "file_size_bytes",
+                "video_resolution", "video_codec", "audio_codec", "added_at_ms", "updated_at_ms",
+            )
+        val RECENT_CACHE_SELECT_COLUMNS = RECENT_COLUMNS.joinToString(", ") { "m.$it" }
+        val RECENT_CANDIDATE_SELECT_COLUMNS = RECENT_COLUMNS.joinToString(", ") { "c.$it" }
         val RECENT_RECORD_COMPARATOR: Comparator<MediaItemCacheRecord> =
             compareByDescending<MediaItemCacheRecord> { it.addedAtMs }
                 .thenBy { it.serverId }
                 .thenBy { it.ratingKey }
-        val RECENT_WINNER_COMPARATOR: Comparator<RecentWinner> =
-            compareBy(RECENT_RECORD_COMPARATOR) { it.record }
+        val RECENT_WINNER_COMPARATOR: Comparator<RecentWinner> = compareBy(RECENT_RECORD_COMPARATOR) { it.record }
     }
 }

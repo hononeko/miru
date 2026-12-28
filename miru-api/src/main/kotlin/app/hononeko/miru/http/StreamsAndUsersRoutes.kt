@@ -23,25 +23,28 @@ import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.right
+import io.ktor.http.HttpMethod
+import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.application.isHandled
 import io.ktor.server.request.receive
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.application
 import io.ktor.server.routing.get
+import io.ktor.server.routing.method
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.sse.ServerSSESession
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
+import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.onSubscription
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -55,6 +58,34 @@ import kotlin.time.Duration.Companion.seconds
 
 private val logger = LoggerFactory.getLogger("app.hononeko.miru.http.StreamsAndUsersRoutes")
 private val DEFAULT_SSE_KEEPALIVE_INTERVAL = 15.seconds
+private val ResolvedSseServerIdKey = AttributeKey<String>("ResolvedSseServerId")
+
+private class SseServerIdValidationPluginConfig {
+    var streamsAndUsersService: StreamsAndUsersService? = null
+}
+
+private val SseServerIdValidationPlugin =
+    createRouteScopedPlugin(
+        name = "MiruSseServerIdValidationPlugin",
+        createConfiguration = ::SseServerIdValidationPluginConfig,
+    ) {
+        val service = requireNotNull(pluginConfig.streamsAndUsersService) { "streamsAndUsersService must be configured" }
+        onCall { call ->
+            if (call.isHandled) {
+                return@onCall
+            }
+            val rawServerId = call.request.queryParameters["serverId"] ?: return@onCall
+            service.resolveRequiredServerId(rawServerId).fold(
+                ifLeft = { error ->
+                    call.respondError(error)
+                    return@onCall
+                },
+                ifRight = { canonicalId ->
+                    call.attributes.put(ResolvedSseServerIdKey, canonicalId)
+                },
+            )
+        }
+    }
 
 fun Route.streamsAndUsersRoutes(
     streamsAndUsersService: StreamsAndUsersService,
@@ -66,6 +97,7 @@ fun Route.streamsAndUsersRoutes(
     userNotificationBus: UserNotificationBus? = null,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
+    val heartbeatFrames = HeartbeatFrames(keepaliveInterval, application)
     val serverStatusFrames =
         if (mediaServerRegistry != null && mediaServerStatusService != null) {
             ServerStatusFrames(mediaServerRegistry, mediaServerStatusService, application)
@@ -78,9 +110,9 @@ fun Route.streamsAndUsersRoutes(
         registerStreamsRoutes(
             streamsAndUsersService = streamsAndUsersService,
             sessionEventFrames = sessionEventFrames,
+            heartbeatFrames = heartbeatFrames,
             serverStatusFrames = serverStatusFrames,
             userNotificationFrames = userNotificationFrames,
-            keepaliveInterval = keepaliveInterval,
             leadershipState = leadershipState,
         )
 
@@ -189,16 +221,15 @@ private suspend fun ServerSSESession.streamEventsSse(
     principal: MiruPrincipal,
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
+    heartbeatFrames: HeartbeatFrames,
     serverStatusFrames: ServerStatusFrames? = null,
     userNotificationFrames: UserNotificationFrames? = null,
     afterNotificationId: String? = null,
-    keepaliveInterval: Duration,
     shutdownJob: Job,
     serverId: String? = null,
     authContext: MiruAuthContext? = null,
     credentialIdentity: RequestCredentialIdentity? = null,
     revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? = null,
-    clock: () -> Long = System::currentTimeMillis,
 ) {
     if (shutdownJob.isCompleted) {
         return
@@ -263,16 +294,14 @@ private suspend fun ServerSSESession.streamEventsSse(
 
             pingJob =
                 launch {
-                    while (isActive) {
-                        delay(keepaliveInterval)
+                    heartbeatFrames.frames.collect { heartbeatEvent ->
                         if (revalidatePrincipal != null && !isPrincipalStillAuthorized(principal, revalidatePrincipal)) {
                             cancelStream()
-                            break
+                            return@collect
                         }
-                        val heartbeat = HeartbeatEventDto(serverTimeMs = clock())
-                        if (!trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(heartbeat), event = "heartbeat"))) {
+                        if (!trySendEvent(heartbeatEvent)) {
                             cancelStream()
-                            break
+                            return@collect
                         }
                     }
                 }
@@ -282,19 +311,41 @@ private suspend fun ServerSSESession.streamEventsSse(
                 serverStatusJob =
                     launch {
                         var lastSentServers: List<MediaServerSummaryDto>? = null
+                        var scopeResolved = false
+                        var resolvedAllowedServerIds: Set<String>? = null
                         serverStatusFrames.snapshots
                             .onSubscription {
-                                val initial = serverStatusFrames.currentFor(principal, serverId)
-                                if (initial != null) {
-                                    lastSentServers = initial
-                                    if (!trySendEvent(serverStatusFrames.encodeEvent(initial))) {
-                                        cancelStream()
-                                    }
-                                }
+                                serverStatusFrames.allowedServerIdsFor(principal, serverId).fold(
+                                    ifLeft = { error ->
+                                        logger.warn("Failed to resolve SSE server scope: {}", error.message)
+                                    },
+                                    ifRight = { allowed ->
+                                        resolvedAllowedServerIds = allowed
+                                        scopeResolved = true
+                                        val initial = serverStatusFrames.currentForScope(allowed)
+                                        lastSentServers = initial
+                                        if (!trySendEvent(serverStatusFrames.encodeEvent(initial))) {
+                                            cancelStream()
+                                        }
+                                    },
+                                )
                             }.collect { statusSnap ->
                                 val (scoped, event) =
-                                    serverStatusFrames.resolveVisibleServers(statusSnap, principal, serverId)
-                                        ?: return@collect
+                                    if (scopeResolved) {
+                                        serverStatusFrames.resolveVisibleServersForScope(statusSnap, resolvedAllowedServerIds)
+                                    } else {
+                                        val allowed =
+                                            serverStatusFrames.allowedServerIdsFor(principal, serverId).fold(
+                                                ifLeft = { error ->
+                                                    logger.warn("Failed to resolve SSE server scope: {}", error.message)
+                                                    return@collect
+                                                },
+                                                ifRight = { it },
+                                            )
+                                        resolvedAllowedServerIds = allowed
+                                        scopeResolved = true
+                                        serverStatusFrames.resolveVisibleServersForScope(statusSnap, allowed)
+                                    }
                                 if (scoped != lastSentServers) {
                                     lastSentServers = scoped
                                     if (!trySendEvent(event)) {
@@ -411,9 +462,9 @@ private suspend fun ServerSSESession.trySendEvent(event: ServerSentEvent): Boole
 private fun Route.registerStreamsRoutes(
     streamsAndUsersService: StreamsAndUsersService,
     sessionEventFrames: SessionEventFrames?,
+    heartbeatFrames: HeartbeatFrames,
     serverStatusFrames: ServerStatusFrames?,
     userNotificationFrames: UserNotificationFrames?,
-    keepaliveInterval: Duration,
     leadershipState: LeadershipState,
 ) {
     route("/api/v1/streams") {
@@ -442,49 +493,48 @@ private fun Route.registerStreamsRoutes(
             detail = "Live stream events are temporarily unavailable while this instance is standing by " +
                 "during a rolling update; please retry shortly.",
         ) {
-            sse("/events") {
-                val sseShutdownJob = application.ensureSseShutdownJob()
-                if (sseShutdownJob.isCompleted) {
-                    return@sse
+            route("/events") {
+                install(SseServerIdValidationPlugin) {
+                    this.streamsAndUsersService = streamsAndUsersService
                 }
-                val rawServerId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                val serverId =
-                    streamsAndUsersService.resolveServerId(rawServerId).fold(
-                        ifLeft = { error ->
-                            logger.warn("Failed to resolve serverId for SSE connection: {}", error.message)
-                            return@sse
-                        },
-                        ifRight = { it },
+                method(HttpMethod.Get) {
+                    sse {
+                    val sseShutdownJob = application.ensureSseShutdownJob()
+                    if (sseShutdownJob.isCompleted) {
+                        return@sse
+                    }
+                    val serverId = call.attributes.getOrNull(ResolvedSseServerIdKey)
+                    val principal =
+                        call.requireMiruPrincipal().fold(
+                            ifLeft = { error ->
+                                logger.debug("Unauthorized SSE connection attempt: {}", error.message)
+                                return@sse
+                            },
+                            ifRight = { it },
+                        )
+                    val afterNotificationId =
+                        call.request.headers["Last-Event-ID"]?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: call.request.queryParameters["afterNotificationId"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val authContext = application.miruAuthContextOrNull()
+                    val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
+                    val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
+                        authContext?.let { ctx -> { revalidateCallPrincipal(call, ctx) } }
+                    streamEventsSse(
+                        principal = principal,
+                        streamsAndUsersService = streamsAndUsersService,
+                        sessionEventFrames = sessionEventFrames,
+                        heartbeatFrames = heartbeatFrames,
+                        serverStatusFrames = serverStatusFrames,
+                        userNotificationFrames = userNotificationFrames,
+                        afterNotificationId = afterNotificationId,
+                        shutdownJob = sseShutdownJob,
+                        serverId = serverId,
+                        authContext = authContext,
+                        credentialIdentity = credentialIdentity,
+                        revalidatePrincipal = revalidatePrincipal,
                     )
-                val principal =
-                    call.requireMiruPrincipal().fold(
-                        ifLeft = { error ->
-                            logger.debug("Unauthorized SSE connection attempt: {}", error.message)
-                            return@sse
-                        },
-                        ifRight = { it },
-                    )
-                val afterNotificationId =
-                    call.request.headers["Last-Event-ID"]?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: call.request.queryParameters["afterNotificationId"]?.trim()?.takeIf { it.isNotEmpty() }
-                val authContext = application.miruAuthContextOrNull()
-                val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
-                val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
-                    authContext?.let { ctx -> { revalidateCallPrincipal(call, ctx) } }
-                streamEventsSse(
-                    principal = principal,
-                    streamsAndUsersService = streamsAndUsersService,
-                    sessionEventFrames = sessionEventFrames,
-                    serverStatusFrames = serverStatusFrames,
-                    userNotificationFrames = userNotificationFrames,
-                    afterNotificationId = afterNotificationId,
-                    keepaliveInterval = keepaliveInterval,
-                    shutdownJob = sseShutdownJob,
-                    serverId = serverId,
-                    authContext = authContext,
-                    credentialIdentity = credentialIdentity,
-                    revalidatePrincipal = revalidatePrincipal,
-                )
+                    }
+                }
             }
         }
     }

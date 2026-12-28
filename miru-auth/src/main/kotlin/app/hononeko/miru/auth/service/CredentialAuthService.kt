@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruPrincipal
@@ -116,6 +117,32 @@ class CredentialAuthService(
     fun invalidateAll() {
         principalCache.invalidateAll()
         invalidationBus.emit(AuthInvalidationEvent.AllInvalidated)
+    }
+
+    /** Clears all cached principals without emitting [AuthInvalidationEvent.AllInvalidated] to SSE subscribers. */
+    fun invalidateAllCacheOnly() {
+        principalCache.invalidateAll()
+    }
+
+    /**
+     * Applies a cross-replica invalidation message locally (clearing cached principals and firing
+     * local SSE invalidation listeners) without re-publishing upstream.
+     */
+    fun applyRemoteInvalidation(message: AuthCacheInvalidationMessage) {
+        when (message) {
+            is AuthCacheInvalidationMessage.CredentialRevoked -> {
+                val kind = CachedCredentialKind.entries.firstOrNull { it.name.equals(message.kind, ignoreCase = true) }
+                if (kind == null) {
+                    invalidateAll()
+                } else {
+                    invalidateCredential(kind, message.credentialHash)
+                }
+            }
+            is AuthCacheInvalidationMessage.AccountSessionsRevoked -> invalidateAccountSessions(message.accountId)
+            is AuthCacheInvalidationMessage.AccountChanged -> invalidateAccount(message.accountId)
+            is AuthCacheInvalidationMessage.AccountLinksChanged -> invalidateAccount(message.accountId)
+            AuthCacheInvalidationMessage.AllInvalidated -> invalidateAll()
+        }
     }
 
     fun principalCacheSize(): Int = principalCache.size()

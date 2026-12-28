@@ -22,10 +22,13 @@ import app.hononeko.miru.createServerRuntime
 import app.hononeko.miru.http.AccountResponse
 import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.CreateAccountRequest
+import app.hononeko.miru.http.CreateApiKeyRequest
+import app.hononeko.miru.http.CreateApiKeyResponse
 import app.hononeko.miru.http.CreateWebhookTargetRequest
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.http.MediaServersResponse
+import app.hononeko.miru.http.PrincipalResponse
 import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.UpdateAccountRequest
@@ -55,7 +58,9 @@ import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.cookie
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
@@ -669,6 +674,146 @@ class PostgresLeaderElectionIntegrationTest :
                 runCatching { handle2.close() }.fold(onSuccess = {}, onFailure = {})
                 http.close()
                 webhookReceiver.close()
+                plexServer.close()
+                tempDir1.toFile().deleteRecursively()
+                tempDir2.toFile().deleteRecursively()
+            }
+        }
+
+        test("two HA Miru instances share auth caches safely and invalidate cross-replica via PostgreSQL LISTEN/NOTIFY") {
+            val pgConfig = SharedPostgresContainer.createDatabaseConfig("miru_ha_listen_notify_it", maxPoolSize = 4)
+            val plexServer = EmbeddedPlexTestServer()
+            val http = HttpClient(OkHttp)
+            val tempDir1 = Files.createTempDirectory("miru-ln-pod1-")
+            val tempDir2 = Files.createTempDirectory("miru-ln-pod2-")
+            val lockKey = 0x4D495255_00000003L
+            val handle1: DatabaseHandle = DatabaseFactory.createAndMigrate(pgConfig).shouldBeRight()
+            val handle2: DatabaseHandle = DatabaseFactory.createAndMigrate(pgConfig).shouldBeRight()
+            val rt1Ref = AtomicReference<ServerRuntime?>(null)
+            val rt2Ref = AtomicReference<ServerRuntime?>(null)
+
+            try {
+                ExposedMediaServerRepository(handle1)
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-ln-1",
+                            name = "LN Plex",
+                            serverType = "plex",
+                            machineId = "ln-mid-1",
+                            baseUrl = plexServer.baseUrl,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                ExposedUserRepository(handle1)
+                    .upsert(
+                        app.hononeko.miru.persistence.model.UserRecord(
+                            id = "mu-ln-1",
+                            serverId = "srv-ln-1",
+                            externalUserId = "ext-ln-1",
+                            username = "lnuser1",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val rt1 =
+                    createServerRuntime(
+                        appConfig = buildItAppConfig(pgConfig, plexServer, lockKey, tempDir1.toString()),
+                        appVersion = "1.0.0-ln-it",
+                        databaseHandle = handle1,
+                    ).shouldBeRight()
+                rt1Ref.set(rt1)
+                rt1.server.start(wait = false)
+                val url1 = "http://127.0.0.1:${rt1.server.engine.resolvedConnectors().first().port}"
+                pollUntilIt { rt1.leaderElectionCoordinator!!.isLeader }
+
+                val rt2 =
+                    createServerRuntime(
+                        appConfig = buildItAppConfig(pgConfig, plexServer, lockKey, tempDir2.toString()),
+                        appVersion = "1.0.0-ln-it",
+                        databaseHandle = handle2,
+                    ).shouldBeRight()
+                rt2Ref.set(rt2)
+                rt2.server.start(wait = false)
+                val url2 = "http://127.0.0.1:${rt2.server.engine.resolvedConnectors().first().port}"
+
+                // Wait until both PG LISTEN/NOTIFY buses are healthy and caching is active on both replicas.
+                val adminCookie = loginCookie(http, url1, "admin", IT_ADMIN_PASSWORD)
+                pollUntilIt {
+                    http.get("$url1/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status == HttpStatusCode.OK &&
+                        http.get("$url2/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status == HttpStatusCode.OK &&
+                        rt1.authRuntime.authService.principalCacheSize() > 0 &&
+                        rt2.authRuntime.authService.principalCacheSize() > 0
+                }
+
+                // 1. Create viewer + API key on leader, log in on follower, warm caches on both replicas.
+                val viewerResp =
+                    http.post("$url1/api/v1/admin/accounts") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            MiruJson.encodeToString(
+                                CreateAccountRequest(
+                                    username = "lnviewer",
+                                    password = IT_ADMIN_PASSWORD,
+                                    role = MiruRole.USER,
+                                    linkedMediaUserIds = setOf("mu-ln-1"),
+                                ),
+                            ),
+                        )
+                    }
+                viewerResp.status shouldBe HttpStatusCode.Created
+                val viewer = MiruJson.decodeFromString<AccountResponse>(viewerResp.bodyAsText())
+                val viewerCookie = loginCookie(http, url2, "lnviewer", IT_ADMIN_PASSWORD)
+                val keyResp =
+                    http.post("$url1/api/v1/admin/api-keys") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        contentType(ContentType.Application.Json)
+                        setBody(MiruJson.encodeToString(CreateApiKeyRequest(name = "ln-key", role = MiruRole.ADMIN)))
+                    }
+                keyResp.status shouldBe HttpStatusCode.Created
+                val createdKey = MiruJson.decodeFromString<CreateApiKeyResponse>(keyResp.bodyAsText())
+
+                http.get("$url1/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, viewerCookie) }.status shouldBe HttpStatusCode.OK
+                http.get("$url2/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, viewerCookie) }.status shouldBe HttpStatusCode.OK
+                http.get("$url2/api/v1/auth/me") { header("X-Api-Key", createdKey.rawKey) }.status shouldBe HttpStatusCode.OK
+
+                // 2. Link mutation on leader invalidates both principal cache and account-links cache on follower immediately.
+                http.put("$url1/api/v1/admin/accounts/${viewer.id}/media-users") {
+                    cookie(SESSION_COOKIE_NAME, adminCookie)
+                    contentType(ContentType.Application.Json)
+                    setBody(MiruJson.encodeToString(SetLinkedMediaUsersRequest(emptySet())))
+                }.status shouldBe HttpStatusCode.OK
+                pollUntilIt(timeoutMs = 2_000L) {
+                    val body =
+                        http.get("$url2/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, viewerCookie) }.bodyAsText()
+                    MiruJson.decodeFromString<PrincipalResponse>(body).linkedMediaUserIds.isEmpty()
+                }
+
+                // 3. Logout on FOLLOWER invalidates session cached on LEADER well before 5s TTL.
+                http.post("$url2/api/v1/auth/logout") {
+                    cookie(SESSION_COOKIE_NAME, viewerCookie)
+                }.status shouldBe HttpStatusCode.NoContent
+                pollUntilIt(timeoutMs = 2_000L) {
+                    http.get("$url1/api/v1/auth/me") { cookie(SESSION_COOKIE_NAME, viewerCookie) }.status ==
+                        HttpStatusCode.Unauthorized
+                }
+
+                // 4. API key revoke on LEADER invalidates key cached on FOLLOWER well before 5s TTL.
+                http.delete("$url1/api/v1/admin/api-keys/${createdKey.apiKey.id}") {
+                    cookie(SESSION_COOKIE_NAME, adminCookie)
+                }.status shouldBe HttpStatusCode.NoContent
+                pollUntilIt(timeoutMs = 2_000L) {
+                    http.get("$url2/api/v1/auth/me") { header("X-Api-Key", createdKey.rawKey) }.status ==
+                        HttpStatusCode.Unauthorized
+                }
+            } finally {
+                rt1Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }
+                rt2Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }
+                runCatching { handle1.close() }.fold(onSuccess = {}, onFailure = {})
+                runCatching { handle2.close() }.fold(onSuccess = {}, onFailure = {})
+                http.close()
                 plexServer.close()
                 tempDir1.toFile().deleteRecursively()
                 tempDir2.toFile().deleteRecursively()

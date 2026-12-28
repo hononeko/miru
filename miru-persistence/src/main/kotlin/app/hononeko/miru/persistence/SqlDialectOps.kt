@@ -1,5 +1,7 @@
 package app.hononeko.miru.persistence
 
+import app.hononeko.miru.auth.AuthCacheInvalidationCodec
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.persistence.port.DatabaseDialect
 import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
@@ -221,6 +223,30 @@ internal class SqlDialectOps private constructor(
         if (!isPostgres) return
         conn.prepareStatement("SELECT pg_advisory_xact_lock_shared(?)").use { stmt ->
             stmt.setLong(1, key)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    // Drain result to keep JDBC statement/result lifecycle clean.
+                }
+            }
+        }
+    }
+
+    /**
+     * Emits a transactional PostgreSQL `pg_notify` for [message] on [channel] so subscribers
+     * receive the invalidation strictly after this transaction commits (and never on rollback).
+     * No-op on SQLite or when [channel] is `null`.
+     */
+    fun notifyAuthInvalidation(
+        tx: JdbcTransaction,
+        channel: String?,
+        message: AuthCacheInvalidationMessage,
+    ) {
+        if (!isPostgres || channel.isNullOrEmpty()) return
+        val payload = AuthCacheInvalidationCodec.encode(message)
+        val jdbc = tx.connection.connection as Connection
+        jdbc.prepareStatement("SELECT pg_notify(?, ?)").use { stmt ->
+            stmt.setString(1, channel)
+            stmt.setString(2, payload)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     // Drain result to keep JDBC statement/result lifecycle clean.

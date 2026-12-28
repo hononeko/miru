@@ -82,6 +82,8 @@ class CachingUserPreferencesRepository(
 class CachingAuthAccountLinksRepository(
     private val delegate: AuthAccountRepository,
     private val isCacheActive: () -> Boolean = { true },
+    ttlMs: Long? = null,
+    clock: () -> Long = System::currentTimeMillis,
 ) : AuthAccountRepository,
     AuthAccountReadRepository by delegate {
     private data class LinksSnapshot(
@@ -90,7 +92,7 @@ class CachingAuthAccountLinksRepository(
     )
 
     private val snapshot =
-        ReferenceTableSnapshot(isCacheActive) {
+        ReferenceTableSnapshot(isCacheActive = isCacheActive, ttlMs = ttlMs, clock = clock) {
             delegate.findAllMediaUserLinks().map { links ->
                 val byAccount = HashMap<String, LinkedHashSet<String>>()
                 for ((mediaUserId, accountId) in links) {

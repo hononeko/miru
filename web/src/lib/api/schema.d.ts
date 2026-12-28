@@ -14773,8 +14773,26 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            /** @description Invalid `serverId` query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Unknown `serverId` media server */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

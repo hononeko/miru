@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.auth.AuthCacheInvalidationMessage
 import app.hononeko.miru.persistence.rollup.acquireRollupRebuildExclusiveLock
 import app.hononeko.miru.persistence.rollup.applyRollupStateAfterServerDelete
 import app.hononeko.miru.persistence.rollup.snapshotServerRollupTotalsBeforeDelete
@@ -41,10 +42,15 @@ import app.hononeko.miru.persistence.repository.ServerDataCounts
 class ExposedMediaServerRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val authInvalidationChannel: String? = null,
 ) : MediaServerRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        authInvalidationChannel: String? = null,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        authInvalidationChannel = authInvalidationChannel,
     )
 
     override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> {
@@ -419,6 +425,11 @@ class ExposedMediaServerRepository(
                 applyRollupStateAfterServerDelete(deletedTotals)
                 if (affectedEntityIds.isNotEmpty()) {
                     MediaGraphStore.refreshEntitiesLiveState(jdbc, SqlDialectOps.forConnection(jdbc), affectedEntityIds)
+                }
+                if (authInvalidationChannel != null) {
+                    SqlDialectOps
+                        .forConnection(jdbc)
+                        .notifyAuthInvalidation(this, authInvalidationChannel, AuthCacheInvalidationMessage.AllInvalidated)
                 }
             }
             deleted

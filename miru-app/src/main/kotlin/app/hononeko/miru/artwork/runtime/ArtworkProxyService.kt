@@ -61,8 +61,8 @@ class ArtworkProxyService(
     sectionAccessChecker: MediaSectionAccessChecker =
         MediaSectionAccessChecker(libraryRepository = libraryRepository, adapterResolver = adapterResolver),
     dnsResolver: DnsResolver = SystemDnsResolver,
-    externalAvatarFetcher: ExternalAvatarFetcher =
-        externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
+    private val externalAvatarFetcher: ExternalAvatarFetcher =
+        externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: OkHttpHttpsAvatarFetcher(),
     authAccountRepository: AuthAccountRepository? = null,
     private val imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
     tieredCache: TieredArtworkCache = TieredArtworkCache(l1 = cache),
@@ -167,6 +167,7 @@ class ArtworkProxyService(
         avatarUrlPolicy.validateAvatarTarget(rawUrl = rawUrl, serverType = serverType)
 
     override fun close() {
+        (externalAvatarFetcher as? AutoCloseable)?.close()
         singleflight.close()
         mediaArtworkProxy.clearOriginals()
     }

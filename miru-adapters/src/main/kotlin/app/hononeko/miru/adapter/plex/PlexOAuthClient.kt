@@ -5,31 +5,25 @@ import app.hononeko.miru.adapter.DiscoveredPlexServer
 import app.hononeko.miru.adapter.PlexOAuthClientPort
 import app.hononeko.miru.adapter.PlexPinPollResult
 import app.hononeko.miru.adapter.PlexPinStart
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
+import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.getOrElse
-import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import arrow.core.right
 import io.ktor.client.HttpClient
-import io.ktor.client.plugins.ResponseException
 import io.ktor.client.request.HttpRequestBuilder
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.post
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.isSuccess
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -119,6 +113,17 @@ class PlexOAuthClient(
     private val httpClient: HttpClient
         get() = httpClientProvider()
     private val baseUrl: String = plexTvBaseUrl.trim().trimEnd('/')
+    private val allowedPlexTvOrigins: Set<ServerOrigin> = setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
+
+    private fun plexTvHttp(secretToRedact: String? = null): MediaServerHttpClient =
+        MediaServerHttpClient(
+            provider = PLEX_TV_PROVIDER,
+            displayName = "Plex.tv",
+            httpClient = httpClient,
+            allowedOrigins = allowedPlexTvOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = { raw -> sanitizeMessage(raw, secretToRedact) },
+        )
 
     override suspend fun createPin(clientIdentifier: String): Either<MiruError, PlexPinStart> =
         either {
@@ -130,15 +135,16 @@ class PlexOAuthClient(
             }
 
             val dto =
-                executeJson<PlexPinDto>(
-                    operation = "create Plex OAuth PIN",
-                    secretToRedact = null,
-                ) {
-                    httpClient.post("$baseUrl/api/v2/pins") {
+                plexTvHttp()
+                    .executeJson<PlexPinDto>(
+                        url = "$baseUrl/api/v2/pins",
+                        method = HttpMethod.Post,
+                        operation = "create Plex OAuth PIN",
+                        notFoundResource = "Plex.tv resource",
+                    ) {
                         applyPlexHeaders(clientIdentifier)
                         parameter("strong", true)
-                    }
-                }.bind()
+                    }.bind()
 
             val expiresAtMs = resolveExpiresAtMs(dto.expiresAt, dto.expiresIn)
             PlexPinStart(
@@ -155,23 +161,28 @@ class PlexOAuthClient(
         clientIdentifier: String,
     ): Either<MiruError, PlexPinPollResult> =
         either {
+            val client = plexTvHttp(secretToRedact = code)
             val response =
-                executeRaw(
-                    operation = "poll Plex OAuth PIN",
-                    secretToRedact = code,
-                    allowNotFound = true,
-                ) {
-                    httpClient.get("$baseUrl/api/v2/pins/$pinId") {
+                client
+                    .executeRaw(
+                        url = "$baseUrl/api/v2/pins/$pinId",
+                        method = HttpMethod.Get,
+                        operation = "poll Plex OAuth PIN",
+                        notFoundResource = "Plex.tv resource",
+                    ) {
                         applyPlexHeaders(clientIdentifier)
                         parameter("code", code)
-                    }
-                }.bind()
+                    }.bind()
 
             if (response.status == HttpStatusCode.NotFound) {
                 return@either PlexPinPollResult.Expired
             }
+            if (response.status.value !in 200..299) {
+                raise(client.mapStatusError(response.status, "poll Plex OAuth PIN", "Plex.tv resource"))
+            }
 
-            val dto = parseJson<PlexPinDto>(response, "poll Plex OAuth PIN", secretToRedact = code).bind()
+            val bodyText = client.readBodyText(response, "poll Plex OAuth PIN").bind()
+            val dto = client.decodeJson<PlexPinDto>(bodyText, "poll Plex OAuth PIN").bind()
             val token = dto.authToken?.trim()?.takeIf { it.isNotEmpty() }
             if (token != null) {
                 return@either PlexPinPollResult.Authorized(token)
@@ -195,17 +206,18 @@ class PlexOAuthClient(
             }
 
             val resources =
-                executeJson<List<PlexResourceDto>>(
-                    operation = "fetch Plex server resources",
-                    secretToRedact = authToken,
-                ) {
-                    httpClient.get("$baseUrl/api/v2/resources") {
+                plexTvHttp(secretToRedact = authToken)
+                    .executeJson<List<PlexResourceDto>>(
+                        url = "$baseUrl/api/v2/resources",
+                        method = HttpMethod.Get,
+                        operation = "fetch Plex server resources",
+                        notFoundResource = "Plex.tv resource",
+                    ) {
                         applyPlexHeaders(clientIdentifier)
                         header(PLEX_TOKEN_HEADER, authToken)
                         parameter("includeHttps", 1)
                         parameter("includeRelay", 1)
-                    }
-                }.bind()
+                    }.bind()
 
             resources
                 .filter(::providesServer)
@@ -231,118 +243,6 @@ class PlexOAuthClient(
         header("X-Plex-Device", "Miru Server")
         header("X-Plex-Platform", "Web")
     }
-
-    private suspend inline fun <reified T> executeJson(
-        operation: String,
-        secretToRedact: String?,
-        crossinline request: suspend () -> HttpResponse,
-    ): Either<MiruError, T> =
-        either {
-            val response =
-                executeRaw(
-                    operation = operation,
-                    secretToRedact = secretToRedact,
-                    allowNotFound = false,
-                    request = request,
-                ).bind()
-            parseJson<T>(response, operation, secretToRedact).bind()
-        }
-
-    private suspend inline fun executeRaw(
-        operation: String,
-        secretToRedact: String?,
-        allowNotFound: Boolean,
-        crossinline request: suspend () -> HttpResponse,
-    ): Either<MiruError, HttpResponse> {
-        val response =
-            try {
-                request()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ResponseException) {
-                if (allowNotFound && e.response.status == HttpStatusCode.NotFound) {
-                    return e.response.right()
-                }
-                return mapErrorStatus(e.response.status, operation).left()
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PLEX_TV_PROVIDER,
-                        message = "Plex.tv request failed during $operation: ${sanitizeMessage(e.message, secretToRedact)}",
-                        cause = e,
-                    ).left()
-            }
-
-        return if (response.status.isSuccess() || (allowNotFound && response.status == HttpStatusCode.NotFound)) {
-            response.right()
-        } else {
-            mapErrorStatus(response.status, operation).left()
-        }
-    }
-
-    private suspend inline fun <reified T> parseJson(
-        response: HttpResponse,
-        operation: String,
-        secretToRedact: String?,
-    ): Either<MiruError, T> {
-        val bodyText =
-            try {
-                response.bodyAsText()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = PLEX_TV_PROVIDER,
-                        message = "Failed to read Plex.tv response during $operation: ${sanitizeMessage(e.message, secretToRedact)}",
-                        cause = e,
-                    ).left()
-            }
-
-        return try {
-            MiruJson.decodeFromString<T>(bodyText).right()
-        } catch (e: SerializationException) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PLEX_TV_PROVIDER,
-                    message = "Invalid JSON payload from Plex.tv during $operation",
-                    cause = e,
-                ).left()
-        } catch (e: IllegalArgumentException) {
-            MiruError
-                .UpstreamUnavailable(
-                    provider = PLEX_TV_PROVIDER,
-                    message = "Malformed payload from Plex.tv during $operation",
-                    cause = e,
-                ).left()
-        }
-    }
-
-    private fun mapErrorStatus(
-        status: HttpStatusCode,
-        operation: String,
-    ): MiruError =
-        when (status) {
-            HttpStatusCode.Unauthorized,
-            HttpStatusCode.Forbidden,
-            ->
-                MiruError.UpstreamAuthError(
-                    provider = PLEX_TV_PROVIDER,
-                    message = "Plex.tv rejected authentication during $operation (HTTP ${status.value})",
-                )
-
-            HttpStatusCode.NotFound ->
-                MiruError.NotFound(
-                    resource = "Plex.tv resource",
-                    message = "Plex.tv resource not found during $operation",
-                )
-
-            else ->
-                MiruError.UpstreamUnavailable(
-                    provider = PLEX_TV_PROVIDER,
-                    message = "Plex.tv returned HTTP ${status.value} during $operation",
-                )
-        }
 
     private fun resolveExpiresAtMs(
         expiresAt: String?,
@@ -414,27 +314,36 @@ class PlexOAuthClient(
             val body =
                 try {
                     val activeClient = dedicatedClient ?: httpClient
+                    val identityHttp =
+                        MediaServerHttpClient(
+                            provider = "plex",
+                            displayName = "Plex",
+                            httpClient = activeClient,
+                            allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(normalizedBaseUrl)),
+                            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+                            sanitizeMessage = { raw -> sanitizeMessage(raw, null) },
+                        )
                     val response =
-                        try {
-                            activeClient.get(targetUrl) {
+                        identityHttp
+                            .executeRaw(
+                                url = targetUrl,
+                                method = HttpMethod.Get,
+                                operation = "verify Plex server identity",
+                                notFoundResource = "Plex server identity",
+                            ) {
                                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            raise(
+                            }.mapLeft { err ->
                                 MiruError.ValidationError(
                                     message = "Unable to verify Plex server identity at custom connection URI",
                                     fieldErrors =
                                         mapOf(
                                             "connectionUri" to
-                                                "could not reach Plex /identity endpoint: ${sanitizeMessage(e.message, null)}",
+                                                "could not reach Plex /identity endpoint: ${sanitizeMessage(err.message, null)}",
                                         ),
-                                ),
-                            )
-                        }
+                                )
+                            }.bind()
 
-                    ensure(response.status.isSuccess()) {
+                    ensure(response.status.value in 200..299) {
                         MiruError.ValidationError(
                             message =
                                 "Custom Plex connection URI did not return a valid Plex server identity (HTTP ${response.status.value})",
@@ -442,21 +351,31 @@ class PlexOAuthClient(
                                 mapOf("connectionUri" to "failed Plex /identity verification (HTTP ${response.status.value})"),
                         )
                     }
-                    response.bodyAsText()
+                    identityHttp
+                        .readBodyText(response, "verify Plex server identity")
+                        .mapLeft { err ->
+                            MiruError.ValidationError(
+                                message = "Unable to verify Plex server identity at custom connection URI",
+                                fieldErrors =
+                                    mapOf(
+                                        "connectionUri" to
+                                            "could not read Plex /identity response: ${sanitizeMessage(err.message, null)}",
+                                    ),
+                            )
+                        }.bind()
                 } finally {
                     dedicatedClient?.close()
                 }
             val machineId =
-                try {
-                    MiruJson
-                        .decodeFromString<PlexIdentityEnvelopeDto>(body)
-                        .mediaContainer
-                        ?.machineIdentifier
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                } catch (_: SerializationException) {
-                    null
-                }
+                Either
+                    .catch {
+                        MiruJson
+                            .decodeFromString<PlexIdentityEnvelopeDto>(body)
+                            .mediaContainer
+                            ?.machineIdentifier
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    }.getOrNull()
             ensure(machineId != null) {
                 MiruError.ValidationError(
                     message = "Custom Plex connection URI did not return a Plex machineIdentifier",

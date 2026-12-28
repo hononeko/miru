@@ -440,7 +440,7 @@ class ReleaseCheckServiceTest :
             }
         }
 
-        test("createReleaseCheckHttpClient constructs a working Java-backed client") {
+        test("createReleaseCheckHttpClient constructs a working OkHttp-backed client") {
             val defaultClient = createReleaseCheckHttpClient()
             defaultClient.close()
         }

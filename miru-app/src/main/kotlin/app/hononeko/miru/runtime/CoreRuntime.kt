@@ -24,6 +24,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.createDatabaseBackupService
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.createPlexOAuthService
+import app.hononeko.miru.createS3BackupClient
 import app.hononeko.miru.createStreamsAndUsersService
 import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.createTautulliCompatService
@@ -32,7 +33,7 @@ import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.WebPushDispatcher
 import app.hononeko.miru.notification.WebPushPoster
-import app.hononeko.miru.notification.delivery.PinnedWebPushHttpPoster
+import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -78,7 +79,7 @@ import app.hononeko.miru.webhook.ServerHealthWebhookSource
 import app.hononeko.miru.webhook.SessionWebhookSource
 import app.hononeko.miru.webhook.WebhookRail
 import app.hononeko.miru.webhook.WebhookSourceRunner
-import app.hononeko.miru.webhook.delivery.PinnedWebhookHttpPoster
+import app.hononeko.miru.webhook.delivery.OkHttpWebhookHttpPoster
 import app.hononeko.miru.webhook.delivery.WebhookDispatcher
 import app.hononeko.miru.webhook.toWebhookServerPayload
 import arrow.core.Either
@@ -105,6 +106,7 @@ internal data class WebhookServicesBundle(
     val rail: WebhookRail,
     val sourceRunner: WebhookSourceRunner,
     val service: WebhookService,
+    val httpPosterCloseable: AutoCloseable? = null,
 )
 
 /**
@@ -145,18 +147,21 @@ internal class CoreRuntime(
     val libraryExclusionService: LibraryExclusionService,
     val libraryBundleService: LibraryBundleService,
     val webhookBundle: WebhookServicesBundle,
+    val webhookHttpPoster: AutoCloseable? = null,
     val mediaDetailsService: MediaDetailsService,
     val tautulliCompatService: TautulliCompatService,
     val releaseCheckHttpClient: LazyCloseableHttpClient,
     val releaseCheckService: ReleaseCheckService,
     val telemetryHttpClient: LazyCloseableHttpClient,
     val versionTelemetryService: VersionTelemetryService,
+    val s3BackupClient: AutoCloseable? = null,
     val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
     val userNotificationBus: UserNotificationBus = UserNotificationBus(),
     val webPushService: WebPushService? = null,
     val webPushDispatcher: WebPushDispatcher? = null,
+    private val webPushPosterCloseable: AutoCloseable? = null,
     private val webPushScope: CoroutineScope? = null,
     val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
@@ -271,6 +276,9 @@ internal class CoreRuntime(
             add(mediaInfrastructure.mediaServerHttpEngine)
             add(releaseCheckHttpClient)
             add(telemetryHttpClient)
+            s3BackupClient?.let(::add)
+            webhookHttpPoster?.let(::add)
+            webPushPosterCloseable?.let(::add)
             add(artworkProxyService)
             add(artworkCache)
             metricsRuntime?.service?.let { service ->
@@ -300,6 +308,7 @@ private data class CoreOperationsBundle(
     val releaseCheckService: ReleaseCheckService,
     val telemetryHttpClient: LazyCloseableHttpClient,
     val versionTelemetryService: VersionTelemetryService,
+    val s3BackupClient: AutoCloseable?,
     val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
@@ -512,18 +521,21 @@ internal fun createCoreRuntime(
         libraryExclusionService = catalog.libraryExclusionService,
         libraryBundleService = catalog.libraryBundleService,
         webhookBundle = webhookBundle,
+        webhookHttpPoster = webhookBundle.httpPosterCloseable,
         mediaDetailsService = catalog.mediaDetailsService,
         tautulliCompatService = catalog.tautulliCompatService,
         releaseCheckHttpClient = operations.releaseCheckHttpClient,
         releaseCheckService = operations.releaseCheckService,
         telemetryHttpClient = operations.telemetryHttpClient,
         versionTelemetryService = operations.versionTelemetryService,
+        s3BackupClient = operations.s3BackupClient,
         databaseBackupService = operations.databaseBackupService,
         syncServices = operations.syncServices,
         metricsRuntime = operations.metricsRuntime,
         userNotificationBus = webPush.bus,
         webPushService = webPush.service,
         webPushDispatcher = webPush.dispatcher,
+        webPushPosterCloseable = webPush.posterCloseable,
         webPushScope = webPush.scope,
         canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
         canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
@@ -540,6 +552,7 @@ private data class CoreWebPushComponents(
     val bus: UserNotificationBus,
     val service: WebPushService,
     val dispatcher: WebPushDispatcher?,
+    val posterCloseable: AutoCloseable?,
     val scope: CoroutineScope?,
 )
 
@@ -561,16 +574,20 @@ private fun createCoreWebPushComponents(
         } else {
             null
         }
+    val ownedPoster = if (scope != null && overrides.webPushPoster == null) OkHttpWebPushHttpPoster() else null
+    val effectivePoster = overrides.webPushPoster ?: ownedPoster
     val dispatcher =
-        scope?.let {
+        if (scope != null && effectivePoster != null) {
             WebPushDispatcher(
                 notificationBus = bus,
                 webPushService = service,
-                poster = overrides.webPushPoster ?: PinnedWebPushHttpPoster(),
-                scope = it,
+                poster = effectivePoster,
+                scope = scope,
             )
+        } else {
+            null
         }
-    return CoreWebPushComponents(bus = bus, service = service, dispatcher = dispatcher, scope = scope)
+    return CoreWebPushComponents(bus = bus, service = service, dispatcher = dispatcher, posterCloseable = ownedPoster, scope = scope)
 }
 
 @Suppress("LongParameterList")
@@ -593,6 +610,7 @@ private fun createCoreOperationsBundle(
         createReleaseCheckServices(appConfig, appVersion, persistenceRuntime.releaseCheckStateRepository)
     val (telemetryHttpClient, versionTelemetryService) =
         createVersionTelemetryServices(appConfig, appVersion, persistenceRuntime.telemetryStateRepository)
+    val s3BackupClient = createS3BackupClient()
     val databaseBackupService =
         createDatabaseBackupService(
             appConfig = appConfig,
@@ -600,6 +618,7 @@ private fun createCoreOperationsBundle(
             databaseHandle = persistenceRuntime.databaseHandle,
             settingsRepository = persistenceRuntime.backupSettingsRepository,
             s3ConfigRepository = persistenceRuntime.backupS3ConfigRepository,
+            s3Client = s3BackupClient,
             webhookEmitter = webhookBundle.rail,
             metricsListener = overrides.metricsTelemetry?.backupMetricsListener() ?: BackupMetricsListener.Noop,
         )
@@ -636,6 +655,7 @@ private fun createCoreOperationsBundle(
         releaseCheckService = releaseCheckService,
         telemetryHttpClient = telemetryHttpClient,
         versionTelemetryService = versionTelemetryService,
+        s3BackupClient = s3BackupClient,
         databaseBackupService = databaseBackupService,
         syncServices = syncServices,
         metricsRuntime = metricsRuntime,
@@ -974,13 +994,14 @@ internal fun createWebhookServices(
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ): WebhookServicesBundle {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("outbound-webhooks"))
+    val httpPoster = OkHttpWebhookHttpPoster()
     val dispatcher =
         WebhookDispatcher(
             deliveryRepository = deliveryRepository,
             encryptionKey = appConfig.security.encryptionKey,
             appVersion = appVersion,
             scope = scope,
-            httpPoster = PinnedWebhookHttpPoster(),
+            httpPoster = httpPoster,
         )
     val defaultServerSummary: suspend () -> ServerSummary? = {
         mediaServerRegistry.runtimes.firstNotNullOfOrNull { it.currentServerSummary() }
@@ -1055,6 +1076,7 @@ internal fun createWebhookServices(
         rail = rail,
         sourceRunner = sourceRunner,
         service = service,
+        httpPosterCloseable = httpPoster,
     )
 }
 

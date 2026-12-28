@@ -41,7 +41,7 @@ import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpStatusCode
@@ -383,7 +383,7 @@ class ApplicationShutdownTest :
             val dir = Files.createTempDirectory("miru-netty-shutdown-")
             val dbPath = dir.resolve("netty.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
-            val httpClient = HttpClient(Java)
+            val httpClient = HttpClient(OkHttp)
             try {
                 val appVersion = "test-netty"
                 val authConfig = AuthConfig(mode = AuthMode.NONE)

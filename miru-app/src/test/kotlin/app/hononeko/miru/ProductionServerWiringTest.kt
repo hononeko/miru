@@ -17,7 +17,7 @@ import io.kotest.matchers.collections.shouldBeIn
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -40,7 +40,7 @@ class ProductionServerWiringTest :
             val dir = Files.createTempDirectory("miru-prod-wiring-test-")
             val dbPath = dir.resolve("wiring.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
-            val httpClient = HttpClient(Java)
+            val httpClient = HttpClient(OkHttp)
             var serverStarted = false
             var runtime: ServerRuntime? = null
             try {
@@ -142,7 +142,7 @@ class ProductionServerWiringTest :
             val dir = Files.createTempDirectory("miru-netty-max-header-test-")
             val dbPath = dir.resolve("headers.db").toString()
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
-            val httpClient = HttpClient(Java)
+            val httpClient = HttpClient(OkHttp)
             var serverStarted = false
             var runtime: ServerRuntime? = null
             try {

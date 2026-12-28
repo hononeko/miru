@@ -1,22 +1,20 @@
 package app.hononeko.miru.adapter.silo
 
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
-import app.hononeko.miru.adapter.http.requireAllowedHttpOrigin
 import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.canonical.CanonicalInputValidation
 import app.hononeko.miru.domain.MiruJson
 import arrow.core.Either
 import io.ktor.client.HttpClient
-import io.ktor.client.request.delete
-import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -126,9 +124,9 @@ internal fun parseRetryAfterSeconds(headerValue: String?): Long? {
  *   `DELETE /api/v2/admin/api-keys/{id}` with `If-Match: *`.
  */
 class SiloRealtimeKeyManager(
-    private val httpClient: HttpClient,
+    httpClient: HttpClient,
     private val config: SiloConfig,
-    private val allowedHttpOrigins: Set<ServerOrigin> = siloAllowedRestOrigins(config.baseUrl),
+    allowedHttpOrigins: Set<ServerOrigin> = siloAllowedRestOrigins(config.baseUrl),
 ) {
     private data class ManagedCompanionKey(
         val id: String,
@@ -154,6 +152,16 @@ class SiloRealtimeKeyManager(
     private val logger = LoggerFactory.getLogger(SiloRealtimeKeyManager::class.java)
     private val baseUrl = config.baseUrl.trimEnd('/')
     private val apiKeysUrl = "$baseUrl$ADMIN_API_KEYS_PATH"
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = "silo",
+            displayName = "Silo",
+            httpClient = httpClient,
+            allowedOrigins = allowedHttpOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = { raw -> redactSiloSecrets(raw, config.apiKey) },
+            applyDefaultHeaders = { header(HttpHeaders.Authorization, "Bearer ${config.apiKey}") },
+        )
     private val mutex = Mutex()
 
     internal val companionLabel: String = buildSiloRealtimeCompanionLabel(config.clientIdentifier, baseUrl)
@@ -329,34 +337,28 @@ class SiloRealtimeKeyManager(
      * [companionLabel], and deletes them after pagination finishes so cursors stay stable.
      */
     private suspend fun pruneStaleCompanionKeys(): PruneOutcome {
-        val validatedUrl =
-            requireAllowedHttpOrigin(apiKeysUrl, allowedHttpOrigins).fold(
-                ifLeft = { err -> return PruneOutcome.TransientFailure(err.message ?: "Origin not allowed") },
-                ifRight = { url -> url },
-            )
         var cursor: String? = null
         val seenCursors = HashSet<String>()
         val idsToDelete = LinkedHashSet<String>()
 
         repeat(MAX_API_KEYS_PRUNE_PAGES) { _ ->
             val response =
-                Either
-                    .catch {
-                        httpClient.get(validatedUrl) {
-                            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                            header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
-                            parameter("limit", API_KEYS_PAGE_LIMIT)
-                            if (cursor != null) {
-                                parameter("cursor", cursor)
-                            }
+                sharedHttp
+                    .executeRaw(
+                        url = apiKeysUrl,
+                        method = HttpMethod.Get,
+                        operation = "list admin API keys",
+                        notFoundResource = "Silo admin API keys",
+                    ) {
+                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                        parameter("limit", API_KEYS_PAGE_LIMIT)
+                        if (cursor != null) {
+                            parameter("cursor", cursor)
                         }
                     }.fold(
                         ifLeft = { err ->
-                            val redacted = redactSiloSecrets(err.message, config.apiKey)
-                            logger.warn("Failed to list Silo admin API keys for orphan pruning: {}", redacted)
-                            return PruneOutcome.TransientFailure(
-                                "Failed to list Silo admin API keys: $redacted",
-                            )
+                            logger.warn("Failed to list Silo admin API keys for orphan pruning: {}", err.message)
+                            return PruneOutcome.TransientFailure("Failed to list Silo admin API keys: ${err.message}")
                         },
                         ifRight = { it },
                     )
@@ -365,16 +367,12 @@ class SiloRealtimeKeyManager(
             if (failure != null) return failure
 
             val body =
-                Either
-                    .catch { response.bodyAsText() }
-                    .fold(
-                        ifLeft = { err ->
-                            return PruneOutcome.TransientFailure(
-                                "Failed reading Silo admin API keys response: ${err::class.simpleName}",
-                            )
-                        },
-                        ifRight = { it },
-                    )
+                sharedHttp.readBodyText(response, "list admin API keys").fold(
+                    ifLeft = { err ->
+                        return PruneOutcome.TransientFailure(err.message)
+                    },
+                    ifRight = { it },
+                )
             val collection =
                 Either
                     .catch { MiruJson.decodeFromString<SiloAdminApiKeyCollectionDto>(body) }
@@ -418,7 +416,7 @@ class SiloRealtimeKeyManager(
 
     private suspend fun classifyListFailure(response: HttpResponse): PruneOutcome? {
         if (response.status.isSuccess()) return null
-        val bodyText = Either.catch { response.bodyAsText() }.getOrNull()
+        val bodyText = sharedHttp.readBodyText(response, "list admin API keys").getOrNull()
         val detail = bodyText?.let { extractRedactedProblemDetail(it, config.apiKey) }
         return when (response.status) {
             HttpStatusCode.Unauthorized,
@@ -451,14 +449,6 @@ class SiloRealtimeKeyManager(
     }
 
     private suspend fun mintCompanionKey(): MintOutcome {
-        val validatedUrl =
-            requireAllowedHttpOrigin(apiKeysUrl, allowedHttpOrigins).fold(
-                ifLeft = { err ->
-                    logger.warn("Refusing Silo companion key request outside allowed origins: {}", err.message)
-                    return MintOutcome.TransientFailure(err.message ?: "Origin not allowed")
-                },
-                ifRight = { it },
-            )
         val payload =
             MiruJson.encodeToString(
                 SiloAdminApiKeyCreateRequestDto(
@@ -467,27 +457,28 @@ class SiloRealtimeKeyManager(
                 ),
             )
         val response =
-            Either
-                .catch {
-                    httpClient.post(validatedUrl) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                        header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
-                        contentType(ContentType.Application.Json)
-                        setBody(payload)
-                    }
+            sharedHttp
+                .executeRaw(
+                    url = apiKeysUrl,
+                    method = HttpMethod.Post,
+                    operation = "create companion key",
+                    notFoundResource = "Silo admin API keys",
+                ) {
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    contentType(ContentType.Application.Json)
+                    setBody(payload)
                 }.fold(
                     ifLeft = { err ->
-                        val redacted = redactSiloSecrets(err.message, config.apiKey)
-                        logger.warn("Failed to mint Silo realtime companion key: {}", redacted)
-                        return MintOutcome.TransientFailure("Failed to mint Silo realtime companion key: $redacted")
+                        logger.warn("Failed to mint Silo realtime companion key: {}", err.message)
+                        return MintOutcome.TransientFailure("Failed to mint Silo realtime companion key: ${err.message}")
                     },
                     ifRight = { it },
                 )
 
         if (!response.status.isSuccess()) {
             val detail =
-                Either
-                    .catch { response.bodyAsText() }
+                sharedHttp
+                    .readBodyText(response, "create companion key")
                     .getOrNull()
                     ?.let { extractRedactedProblemDetail(it, config.apiKey) }
             val suffix = detail?.let { ": $it" }.orEmpty()
@@ -521,7 +512,7 @@ class SiloRealtimeKeyManager(
         val decoded =
             withContext(NonCancellable) {
                 val body =
-                    Either.catch { response.bodyAsText() }.getOrNull()
+                    sharedHttp.readBodyText(response, "create companion key").getOrNull()
                         ?: return@withContext null
                 Either
                     .catch { MiruJson.decodeFromString<SiloAdminApiKeyCreatedDto>(body) }
@@ -571,32 +562,33 @@ class SiloRealtimeKeyManager(
             )
         val encodedId = CanonicalExternalUrl.encodeComponent(validId)
         val deleteUrl = "$apiKeysUrl/$encodedId"
-        val validatedUrl =
-            requireAllowedHttpOrigin(deleteUrl, allowedHttpOrigins).fold(
-                ifLeft = { return },
-                ifRight = { it },
-            )
-        Either
-            .catch {
-                val response =
-                    httpClient.delete(validatedUrl) {
-                        header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
-                        header(HttpHeaders.IfMatch, "*")
-                    }
-                Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
-                if (!response.status.isSuccess() && response.status != HttpStatusCode.NotFound) {
+        sharedHttp
+            .executeRaw(
+                url = deleteUrl,
+                method = HttpMethod.Delete,
+                operation = "delete companion key",
+                notFoundResource = "Silo admin API key",
+                notFoundId = validId,
+            ) {
+                header(HttpHeaders.IfMatch, "*")
+            }.fold(
+                ifLeft = { err ->
                     logger.debug(
-                        "Best-effort Silo companion key delete returned HTTP {} for keyId={}",
-                        response.status.value,
+                        "Best-effort Silo companion key delete failed for keyId={}: {}",
                         validId,
+                        err.message,
                     )
-                }
-            }.onLeft { err ->
-                logger.debug(
-                    "Best-effort Silo companion key delete failed for keyId={}: {}",
-                    validId,
-                    redactSiloSecrets(err.message, config.apiKey),
-                )
-            }
+                },
+                ifRight = { response ->
+                    sharedHttp.readBodyText(response, "delete companion key")
+                    if (!response.status.isSuccess() && response.status != HttpStatusCode.NotFound) {
+                        logger.debug(
+                            "Best-effort Silo companion key delete returned HTTP {} for keyId={}",
+                            response.status.value,
+                            validId,
+                        )
+                    }
+                },
+            )
     }
 }

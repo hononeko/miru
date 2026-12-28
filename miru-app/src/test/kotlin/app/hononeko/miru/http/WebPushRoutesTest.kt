@@ -19,7 +19,7 @@ import app.hononeko.miru.miruModule
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.WebPushCrypto
 import app.hononeko.miru.notification.WebPushHttpRequest
-import app.hononeko.miru.notification.delivery.PinnedWebPushHttpPoster
+import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
@@ -249,27 +249,38 @@ class WebPushRoutesTest :
             }
         }
 
-        test("PinnedWebPushHttpPoster rejects non-HTTPS URLs and empty pinned address lists") {
-            val poster = PinnedWebPushHttpPoster()
-            shouldThrow<IOException> {
-                poster.post(
-                    WebPushHttpRequest(
-                        endpointUrl = "http://push.example/send",
-                        encryptedBody = byteArrayOf(1, 2, 3),
-                        authorizationHeader = "vapid t=a.b.c, k=d",
-                    ),
-                    pinnedAddresses = emptyList(),
-                )
-            }
-            shouldThrow<IOException> {
-                poster.post(
-                    WebPushHttpRequest(
-                        endpointUrl = "https://push.example/send",
-                        encryptedBody = byteArrayOf(1, 2, 3),
-                        authorizationHeader = "vapid t=a.b.c, k=d",
-                    ),
-                    pinnedAddresses = emptyList(),
-                )
+        test("OkHttpWebPushHttpPoster rejects non-HTTPS URLs, empty pinned lists, and loopback under PUBLIC_ONLY") {
+            OkHttpWebPushHttpPoster().use { poster ->
+                shouldThrow<IOException> {
+                    poster.post(
+                        WebPushHttpRequest(
+                            endpointUrl = "http://push.example/send",
+                            encryptedBody = byteArrayOf(1, 2, 3),
+                            authorizationHeader = "vapid t=a.b.c, k=d",
+                        ),
+                        pinnedAddresses = emptyList(),
+                    )
+                }
+                shouldThrow<IOException> {
+                    poster.post(
+                        WebPushHttpRequest(
+                            endpointUrl = "https://push.example/send",
+                            encryptedBody = byteArrayOf(1, 2, 3),
+                            authorizationHeader = "vapid t=a.b.c, k=d",
+                        ),
+                        pinnedAddresses = emptyList(),
+                    )
+                }
+                shouldThrow<IOException> {
+                    poster.post(
+                        WebPushHttpRequest(
+                            endpointUrl = "https://push.example/send",
+                            encryptedBody = byteArrayOf(1, 2, 3),
+                            authorizationHeader = "vapid t=a.b.c, k=d",
+                        ),
+                        pinnedAddresses = listOf(java.net.InetAddress.getLoopbackAddress()),
+                    )
+                }
             }
         }
     })

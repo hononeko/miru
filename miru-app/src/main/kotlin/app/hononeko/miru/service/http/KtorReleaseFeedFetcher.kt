@@ -1,6 +1,10 @@
 package app.hononeko.miru.service.http
 
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.adapter.http.readBoundedBodyText
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.ReleaseCheckStateRepository
 import app.hononeko.miru.service.ReleaseCheckService
@@ -8,7 +12,6 @@ import app.hononeko.miru.service.ReleaseFeedFetcher
 import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
@@ -16,7 +19,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import org.slf4j.LoggerFactory
-import java.time.Duration as JavaDuration
 import kotlin.time.Duration
 
 private val ktorReleaseFetcherLogger = LoggerFactory.getLogger("app.hononeko.miru.service.KtorReleaseFeedFetcher")
@@ -31,32 +33,26 @@ internal const val DEFAULT_MAX_RELEASE_RESPONSE_BYTES = 512 * 1024
 
 fun createReleaseCheckHttpClient(
     engine: HttpClientEngine? = null,
+    dnsResolver: DnsResolver = SystemDnsResolver,
+    policy: OutboundIpPolicy = OutboundIpPolicy.PUBLIC_ONLY,
 ): HttpClient =
-    if (engine != null) {
-        HttpClient(engine) {
-            expectSuccess = false
-            followRedirects = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = CONNECT_TIMEOUT_MS
-                requestTimeoutMillis = REQUEST_TIMEOUT_MS
-                socketTimeoutMillis = SOCKET_TIMEOUT_MS
-            }
-        }
-    } else {
-        HttpClient(Java) {
-            engine {
-                config {
-                    connectTimeout(JavaDuration.ofMillis(CONNECT_TIMEOUT_MS))
-                    followRedirects(java.net.http.HttpClient.Redirect.NEVER)
-                }
-            }
-            expectSuccess = false
-            followRedirects = false
-            install(HttpTimeout) {
-                connectTimeoutMillis = CONNECT_TIMEOUT_MS
-                requestTimeoutMillis = REQUEST_TIMEOUT_MS
-                socketTimeoutMillis = SOCKET_TIMEOUT_MS
-            }
+    HardenedHttpClientFactory.createKtorClient(
+        engine = engine,
+        policy = policy,
+        dnsResolver = dnsResolver,
+        targetLabel = "GitHub release feed",
+        fieldName = "releaseApiUrl",
+        provider = "github",
+        connectTimeoutMs = CONNECT_TIMEOUT_MS,
+        readTimeoutMs = SOCKET_TIMEOUT_MS,
+        writeTimeoutMs = SOCKET_TIMEOUT_MS,
+    ) {
+        expectSuccess = false
+        followRedirects = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = CONNECT_TIMEOUT_MS
+            requestTimeoutMillis = REQUEST_TIMEOUT_MS
+            socketTimeoutMillis = SOCKET_TIMEOUT_MS
         }
     }
 

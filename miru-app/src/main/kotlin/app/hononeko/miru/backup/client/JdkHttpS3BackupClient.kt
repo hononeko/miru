@@ -2,6 +2,16 @@ package app.hononeko.miru.backup.client
 
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.backup.S3BackupClient
+import app.hononeko.miru.backup.S3BackupObject
+import app.hononeko.miru.backup.S3ConnectionTestResult
+import app.hononeko.miru.backup.S3DownloadStream
+import app.hononeko.miru.backup.S3EndpointUrlSafety
+import app.hononeko.miru.backup.S3SigV4Signer
+import app.hononeko.miru.backup.S3TargetSettings
+import app.hononeko.miru.domain.BlockedOutboundHostException
+import app.hononeko.miru.domain.OutboundIpPolicy
+import app.hononeko.miru.domain.OutboundUrlSafety
 import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
@@ -12,20 +22,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.CookieJar
+import okhttp3.Dns
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.internal.tls.OkHostnameVerifier
+import okio.BufferedSink
+import okio.source
 import org.slf4j.LoggerFactory
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -34,20 +61,19 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
-import app.hononeko.miru.backup.S3BackupClient
-import app.hononeko.miru.backup.S3BackupObject
-import app.hononeko.miru.backup.S3ConnectionTestResult
-import app.hononeko.miru.backup.S3DownloadStream
-import app.hononeko.miru.backup.S3EndpointUrlSafety
-import app.hononeko.miru.backup.S3SigV4Signer
-import app.hononeko.miru.backup.S3TargetSettings
+import kotlin.coroutines.resumeWithException
 
 private const val DEFAULT_CONNECT_TIMEOUT_SECONDS = 15L
 private const val DEFAULT_METADATA_TIMEOUT_SECONDS = 30L
 private const val DEFAULT_TRANSFER_TIMEOUT_MINUTES = 10L
+private const val DEFAULT_POOL_MAX_IDLE_CONNECTIONS = 8
+private const val DEFAULT_POOL_KEEP_ALIVE_MINUTES = 5L
 private const val DEFAULT_MULTIPART_THRESHOLD_BYTES = 64L * 1024L * 1024L
 private const val DEFAULT_MULTIPART_PART_SIZE_BYTES = 16 * 1024 * 1024
 private const val MAX_LIST_PAGES = 50
@@ -68,13 +94,31 @@ private const val SHA256_HEX_LENGTH = 64
 private val MIRU_S3_ARCHIVE_FILENAME_REGEX =
     Regex("""^miru-backup-[a-zA-Z0-9._-]+\.db\.gz(?:\.enc)?$""")
 
+private val EMPTY_BYTES = ByteArray(0)
+
+private class ResponseClosingInputStream(
+    private val response: Response,
+) : FilterInputStream(response.body.byteStream()) {
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            Either.catch { response.close() }.fold(ifLeft = {}, ifRight = {})
+        }
+    }
+}
+
 /**
- * Zero-dependency S3-compatible client built on JDK's [HttpClient] + [S3SigV4Signer].
+ * S3-compatible client built on DNS-pinned [OkHttpClient] + [S3SigV4Signer].
  *
- * Enforces [HttpClient.Redirect.NEVER], disables proxies, validates endpoints via
- * [S3EndpointUrlSafety], uses XXE-hardened XML parsing, streams downloads, and switches to
+ * Enforces disabled redirects, `Proxy.NO_PROXY`, `CookieJar.NO_COOKIES`, RFC 6125 hostname
+ * verification, `Accept-Encoding: identity` (preventing auto-gzip injection or transparent
+ * decompression of `.db.gz`/`.db.gz.enc` archives), DNS-validated TCP connects via
+ * [OutboundUrlSafety] (closing DNS-rebinding TOCTOU), XXE-hardened XML parsing, streaming
+ * downloads/uploads (`Path` `RequestBody` without buffering multi-GB archives in heap), and
  * S3 Multipart Upload (with automatic `AbortMultipartUpload` on failure) for large archives.
  */
+@Suppress("LongParameterList")
 class JdkHttpS3BackupClient(
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val allowLoopbackForTests: Boolean = false,
@@ -84,16 +128,96 @@ class JdkHttpS3BackupClient(
     private val nanoClock: () -> Long = System::nanoTime,
     private val metadataTimeout: Duration = Duration.ofSeconds(DEFAULT_METADATA_TIMEOUT_SECONDS),
     private val transferTimeout: Duration = Duration.ofMinutes(DEFAULT_TRANSFER_TIMEOUT_MINUTES),
-) : S3BackupClient {
+    okHttpClient: OkHttpClient? = null,
+    private val ownsHttpClient: Boolean = okHttpClient == null,
+    sslSocketFactory: SSLSocketFactory? = null,
+    trustManager: X509TrustManager? = null,
+) : S3BackupClient,
+    AutoCloseable {
     private val logger = LoggerFactory.getLogger(JdkHttpS3BackupClient::class.java)
+    private val ipPolicy: OutboundIpPolicy =
+        if (allowLoopbackForTests) {
+            OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK
+        } else {
+            OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK
+        }
 
-    private val httpClient: HttpClient =
-        HttpClient
-            .newBuilder()
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .proxy(HttpClient.Builder.NO_PROXY)
-            .connectTimeout(Duration.ofSeconds(DEFAULT_CONNECT_TIMEOUT_SECONDS))
-            .build()
+    private val httpClient: OkHttpClient =
+        okHttpClient ?: buildDefaultS3OkHttpClient(sslSocketFactory, trustManager)
+
+    private fun buildDefaultS3OkHttpClient(
+        sslSocketFactory: SSLSocketFactory?,
+        trustManager: X509TrustManager?,
+    ): OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .proxy(Proxy.NO_PROXY)
+            .cookieJar(CookieJar.NO_COOKIES)
+            .cache(null)
+            .hostnameVerifier(OkHostnameVerifier)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(DEFAULT_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .connectionPool(
+                ConnectionPool(
+                    DEFAULT_POOL_MAX_IDLE_CONNECTIONS,
+                    DEFAULT_POOL_KEEP_ALIVE_MINUTES,
+                    TimeUnit.MINUTES,
+                ),
+            ).addInterceptor { chain ->
+                // OkHttp skips Dns.lookup for IP literal hosts, so enforce ipPolicy explicitly here too.
+                val host = chain.request().url.host
+                val literalIp = OutboundUrlSafety.parseLiteralIpAddress(host)
+                if (OutboundUrlSafety.isBlockedHostname(host, ipPolicy) ||
+                    (literalIp != null && !OutboundUrlSafety.isAllowedAddress(literalIp, ipPolicy))
+                ) {
+                    throw BlockedOutboundHostException(
+                        MiruError.ValidationError(
+                            message = "S3 endpoint host '$host' is blocked for SSRF protection",
+                            fieldErrors = mapOf("endpoint" to "host '$host' is blocked for SSRF protection"),
+                        ),
+                    )
+                }
+                chain.proceed(chain.request())
+            }.dns(
+                Dns { hostname ->
+                    OutboundUrlSafety
+                        .resolveAndValidateHost(
+                            host = hostname,
+                            policy = ipPolicy,
+                            targetLabel = "S3 endpoint",
+                            fieldName = "endpoint",
+                            provider = "s3",
+                            resolveAll = dnsResolver::resolveAll,
+                        ).fold(
+                            ifLeft = { err ->
+                                val dnsCause = (err as? MiruError.UpstreamUnavailable)?.cause as? UnknownHostException
+                                if (dnsCause != null) {
+                                    throw dnsCause
+                                }
+                                throw BlockedOutboundHostException(err)
+                            },
+                            ifRight = { addresses ->
+                                val (ipv4, other) = addresses.partition { it is Inet4Address }
+                                ipv4 + other
+                            },
+                        )
+                },
+            ).apply {
+                if (sslSocketFactory != null && trustManager != null) {
+                    sslSocketFactory(sslSocketFactory, trustManager)
+                }
+            }.build()
+
+    override fun close() {
+        if (ownsHttpClient) {
+            Either.catch { httpClient.dispatcher.cancelAll() }.fold(ifLeft = {}, ifRight = {})
+            Either.catch { httpClient.connectionPool.evictAll() }.fold(ifLeft = {}, ifRight = {})
+            Either.catch { httpClient.dispatcher.executorService.shutdown() }.fold(ifLeft = {}, ifRight = {})
+        }
+    }
 
     override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
         either {
@@ -323,37 +447,34 @@ class JdkHttpS3BackupClient(
                     objectKey = key,
                     queryParams = emptyList(),
                     payloadSha256 = S3SigV4Signer.EMPTY_PAYLOAD_SHA256,
-                    bodyPublisher = HttpRequest.BodyPublishers.noBody(),
+                    requestBody = null,
                     contentType = null,
-                    timeout = transferTimeout,
                 ).bind()
 
             val response =
-                withContext(Dispatchers.IO) {
-                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream()) }
-                }.mapLeft { ex -> mapTransportError("GetObject", ex) }.bind()
+                executeCall(req, transferTimeout)
+                    .mapLeft { ex -> mapTransportError("GetObject", ex) }
+                    .bind()
 
-            val status = response.statusCode()
+            val status = response.code
             if (status == HTTP_NOT_FOUND) {
-                Either.catch { response.body().close() }.fold(ifLeft = {}, ifRight = {})
+                Either.catch { response.close() }.fold(ifLeft = {}, ifRight = {})
                 raise(MiruError.NotFound(resource = "S3Backup", id = key))
             }
             if (status !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
-                val errBody = readBoundedErrorBody(response.body())
+                val errBody = response.use { readBoundedErrorBody(it.body.byteStream()) }
                 raise(mapS3HttpError("GetObject", key, status, errBody))
             }
-            val sizeBytes = response.headers().firstValueAsLong("content-length").takeIf { it.isPresent }?.asLong
+            val sizeBytes = response.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
             val contentType =
-                response
-                    .headers()
-                    .firstValue("content-type")
-                    .orElse(if (key.endsWith(".enc")) "application/octet-stream" else "application/gzip")
-            val etag = response.headers().firstValue("etag").orElse(null)?.trim('"')
+                response.header("Content-Type")
+                    ?: if (key.endsWith(".enc")) "application/octet-stream" else "application/gzip"
+            val etag = response.header("ETag")?.trim('"')
             S3DownloadStream(
                 sizeBytes = sizeBytes,
                 contentType = contentType,
                 etag = etag,
-                stream = response.body(),
+                stream = ResponseClosingInputStream(response),
             )
         }
 
@@ -402,7 +523,13 @@ class JdkHttpS3BackupClient(
         sha256Hex: String,
     ): Either<MiruError, Unit> =
         either {
+            val fileSize =
+                Either
+                    .catch { Files.size(filePath) }
+                    .mapLeft { ex -> MiruError.InternalError("Failed to stat backup file before S3 upload: ${ex.message}", cause = ex) }
+                    .bind()
             val payloadHash = sha256Hex.takeIf { it.length == SHA256_HEX_LENGTH } ?: S3SigV4Signer.UNSIGNED_PAYLOAD
+            val streamingBody = streamingFileRequestBody(filePath, fileSize, contentType)
             val req =
                 buildSignedRequest(
                     target = target,
@@ -410,22 +537,43 @@ class JdkHttpS3BackupClient(
                     objectKey = key,
                     queryParams = emptyList(),
                     payloadSha256 = payloadHash,
-                    bodyPublisher = HttpRequest.BodyPublishers.ofFile(filePath),
+                    requestBody = streamingBody,
                     contentType = contentType,
-                    timeout = transferTimeout,
                 ).bind()
 
-            val response =
-                withContext(Dispatchers.IO) {
-                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray()) }
-                }.mapLeft { ex -> mapTransportError("PutObject", ex) }.bind()
+            val rawResponse =
+                executeCall(req, transferTimeout)
+                    .mapLeft { ex -> mapTransportError("PutObject", ex) }
+                    .bind()
+                    .use { response ->
+                        RawHttpResponse(
+                            statusCode = response.code,
+                            body = response.body.bytes(),
+                            headers = response.headers.toMultimap(),
+                        )
+                    }
 
-            ensureSuccessStatus(
-                RawHttpResponse(response.statusCode(), response.body(), response.headers().map()),
-                "PutObject",
-                key,
-            ).bind()
+            ensureSuccessStatus(rawResponse, "PutObject", key).bind()
         }
+
+    private fun streamingFileRequestBody(
+        filePath: Path,
+        fileSize: Long,
+        contentType: String,
+    ): RequestBody {
+        val mediaType = contentType.toMediaTypeOrNull()
+        return object : RequestBody() {
+            override fun contentType(): MediaType? = mediaType
+
+            override fun contentLength(): Long = fileSize
+
+            override fun writeTo(sink: BufferedSink) {
+                Files.newInputStream(filePath, StandardOpenOption.READ).source().use { source ->
+                    sink.writeAll(source)
+                }
+            }
+        }
+    }
 
     private suspend fun uploadFileMultipart(
         target: S3TargetSettings,
@@ -548,6 +696,51 @@ class JdkHttpS3BackupClient(
         }
     }
 
+    private suspend fun executeCall(
+        request: Request,
+        timeout: Duration,
+    ): Either<Throwable, Response> =
+        Either.catch {
+            val callClient =
+                httpClient
+                    .newBuilder()
+                    .callTimeout(timeout.toMillis().coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                    .readTimeout(timeout.toMillis().coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                    .writeTimeout(timeout.toMillis().coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                    .build()
+            val call = callClient.newCall(request)
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation {
+                    Either.catch { call.cancel() }.fold(ifLeft = {}, ifRight = {})
+                }
+                call.enqueue(
+                    object : Callback {
+                        override fun onFailure(
+                            call: Call,
+                            e: IOException,
+                        ) {
+                            if (continuation.isActive) {
+                                continuation.resumeWithException(e)
+                            }
+                        }
+
+                        override fun onResponse(
+                            call: Call,
+                            response: Response,
+                        ) {
+                            if (!continuation.isActive) {
+                                Either.catch { response.close() }.fold(ifLeft = {}, ifRight = {})
+                                return
+                            }
+                            continuation.resume(response) { _, value, _ ->
+                                Either.catch { value.close() }.fold(ifLeft = {}, ifRight = {})
+                            }
+                        }
+                    },
+                )
+            }
+        }
+
     private suspend fun sendBytesRequest(
         target: S3TargetSettings,
         method: String,
@@ -558,40 +751,42 @@ class JdkHttpS3BackupClient(
         timeout: Duration,
     ): Either<MiruError, RawHttpResponse> =
         either {
+            val upperMethod = method.uppercase()
             val payloadSha256 =
                 if (body == null || body.isEmpty()) {
                     S3SigV4Signer.EMPTY_PAYLOAD_SHA256
                 } else {
                     S3SigV4Signer.sha256Hex(body)
                 }
-            val publisher =
-                if (body == null || body.isEmpty()) {
-                    HttpRequest.BodyPublishers.noBody()
-                } else {
-                    HttpRequest.BodyPublishers.ofByteArray(body)
+            val needsRequestBody = upperMethod == "PUT" || upperMethod == "POST"
+            val mediaType = contentType?.takeIf { it.isNotBlank() }?.toMediaTypeOrNull()
+            val requestBody =
+                when {
+                    body != null && body.isNotEmpty() -> body.toRequestBody(mediaType)
+                    needsRequestBody -> EMPTY_BYTES.toRequestBody(mediaType)
+                    else -> null
                 }
             val req =
                 buildSignedRequest(
                     target = target,
-                    method = method,
+                    method = upperMethod,
                     objectKey = objectKey,
                     queryParams = queryParams,
                     payloadSha256 = payloadSha256,
-                    bodyPublisher = publisher,
+                    requestBody = requestBody,
                     contentType = contentType,
-                    timeout = timeout,
                 ).bind()
 
-            val response =
-                withContext(Dispatchers.IO) {
-                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray()) }
-                }.mapLeft { ex -> mapTransportError(method, ex) }.bind()
-
-            RawHttpResponse(
-                statusCode = response.statusCode(),
-                body = response.body(),
-                headers = response.headers().map(),
-            )
+            executeCall(req, timeout)
+                .mapLeft { ex -> mapTransportError(method, ex) }
+                .bind()
+                .use { response ->
+                    RawHttpResponse(
+                        statusCode = response.code,
+                        body = response.body.bytes(),
+                        headers = response.headers.toMultimap(),
+                    )
+                }
         }
 
     private fun buildSignedRequest(
@@ -600,10 +795,9 @@ class JdkHttpS3BackupClient(
         objectKey: String?,
         queryParams: List<Pair<String, String>>,
         payloadSha256: String,
-        bodyPublisher: HttpRequest.BodyPublisher,
+        requestBody: RequestBody?,
         contentType: String?,
-        timeout: Duration,
-    ): Either<MiruError, HttpRequest> =
+    ): Either<MiruError, Request> =
         either {
             val endpointUri =
                 Either
@@ -681,16 +875,19 @@ class JdkHttpS3BackupClient(
             Either
                 .catch {
                     val builder =
-                        HttpRequest
-                            .newBuilder(requestUri)
-                            .timeout(timeout)
+                        Request
+                            .Builder()
+                            .url(fullUriStr)
+                            // Prevent OkHttp BridgeInterceptor from injecting Accept-Encoding: gzip or
+                            // transparently decompressing .db.gz / .db.gz.enc archives.
+                            .header("Accept-Encoding", "identity")
                             .header("Authorization", signed.authorization)
                             .header("x-amz-date", signed.amzDate)
                             .header("x-amz-content-sha256", signed.contentSha256)
                     if (!contentType.isNullOrBlank()) {
                         builder.header("Content-Type", contentType)
                     }
-                    builder.method(method.uppercase(), bodyPublisher).build()
+                    builder.method(method.uppercase(), requestBody).build()
                 }.mapLeft { ex -> MiruError.ValidationError("Failed to build S3 HTTP request: ${ex.message}") }
                 .bind()
         }
@@ -823,20 +1020,24 @@ class JdkHttpS3BackupClient(
     private fun mapTransportError(
         operation: String,
         ex: Throwable,
-    ): MiruError =
-        MiruError.UpstreamUnavailable(
+    ): MiruError {
+        if (ex is BlockedOutboundHostException) {
+            return ex.error
+        }
+        return MiruError.UpstreamUnavailable(
             provider = "s3",
             message =
                 "S3 $operation request failed: " +
                     UrlRedactor.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName, fallback = "Unknown S3 error"),
             cause = ex,
             reason =
-                if (ex is HttpTimeoutException || ex is SocketTimeoutException) {
+                if (ex is SocketTimeoutException || ex is java.io.InterruptedIOException) {
                     UpstreamFailureReason.TIMEOUT
                 } else {
                     UpstreamFailureReason.NETWORK_ERROR
                 },
         )
+    }
 
     private fun failureTestResult(
         startNanos: Long,

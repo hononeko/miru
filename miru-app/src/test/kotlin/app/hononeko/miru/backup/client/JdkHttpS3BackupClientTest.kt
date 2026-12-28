@@ -23,6 +23,7 @@ import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import app.hononeko.miru.backup.S3SigV4Signer
 import app.hononeko.miru.backup.S3TargetSettings
 
@@ -634,7 +635,192 @@ class JdkHttpS3BackupClientTest :
                         .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                 err500.httpStatusCode shouldBe 500
                 err500.reason shouldBe UpstreamFailureReason.SERVER_ERROR
+                client.close()
             } finally {
+                server.stop(0)
+            }
+        }
+
+        test("OkHttp S3 client closes DNS-rebinding TOCTOU before opening a TCP socket") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val hits = AtomicInteger(0)
+            server.createContext("/") { ex ->
+                hits.incrementAndGet()
+                sendResponse(ex, 200, "should-never-reach")
+            }
+            server.start()
+            try {
+                val calls = AtomicInteger(0)
+                val rebindingDns =
+                    DnsResolver {
+                        if (calls.incrementAndGet() == 1) {
+                            listOf(InetAddress.getByName("93.184.216.34"))
+                        } else {
+                            listOf(InetAddress.getByName("127.0.0.1"))
+                        }
+                    }
+                JdkHttpS3BackupClient(dnsResolver = rebindingDns, allowLoopbackForTests = false).use { client ->
+                    val target =
+                        S3TargetSettings(
+                            enabled = true,
+                            envManaged = false,
+                            endpoint = "http://rebind-s3.example.test:${server.address.port}",
+                            region = "us-east-1",
+                            bucket = "backups",
+                            prefix = "miru/",
+                            accessKeyId = TestCredentials.s3AccessKeyId("s3-rebind"),
+                            secretAccessKey = TestCredentials.s3SecretKey("s3-rebind"),
+                            forcePathStyle = true,
+                        )
+                    val err =
+                        client
+                            .listBackups(target)
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.ValidationError>()
+                    err.message shouldContain "blocked"
+                    hits.get() shouldBe 0
+                    calls.get() shouldBe 2
+                }
+            } finally {
+                server.stop(0)
+            }
+        }
+
+        test("HardenedHttpClientFactory-backed S3 client maps connect-time DNS rebinding to ValidationError and SSRF hint") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val hits = AtomicInteger(0)
+            server.createContext("/") { ex ->
+                hits.incrementAndGet()
+                sendResponse(ex, 200, "should-never-reach")
+            }
+            server.start()
+            try {
+                val calls = AtomicInteger(0)
+                val rebindingDns =
+                    DnsResolver {
+                        if (calls.incrementAndGet() % 2 == 1) {
+                            listOf(InetAddress.getByName("93.184.216.34"))
+                        } else {
+                            listOf(InetAddress.getByName("127.0.0.1"))
+                        }
+                    }
+                val factoryOkHttpClient =
+                    app.hononeko.miru.adapter.http.HardenedHttpClientFactory.createOkHttpClient(
+                        policy = app.hononeko.miru.domain.OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                        dnsResolver = rebindingDns,
+                        targetLabel = "S3 endpoint",
+                        fieldName = "endpoint",
+                        provider = "s3",
+                        connectTimeoutMs = 15_000L,
+                    )
+                JdkHttpS3BackupClient(
+                    dnsResolver = rebindingDns,
+                    allowLoopbackForTests = false,
+                    okHttpClient = factoryOkHttpClient,
+                    ownsHttpClient = true,
+                ).use { client ->
+                    val target =
+                        S3TargetSettings(
+                            enabled = true,
+                            envManaged = false,
+                            endpoint = "http://rebind-s3-factory.example.test:${server.address.port}",
+                            region = "us-east-1",
+                            bucket = "backups",
+                            prefix = "miru/",
+                            accessKeyId = TestCredentials.s3AccessKeyId("s3-rebind-factory"),
+                            secretAccessKey = TestCredentials.s3SecretKey("s3-rebind-factory"),
+                            forcePathStyle = true,
+                        )
+                    val listErr =
+                        client
+                            .listBackups(target)
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.ValidationError>()
+                    listErr.message shouldContain "blocked"
+
+                    val testRes = client.testConnection(target).shouldBeRight()
+                    testRes.ok shouldBe false
+                    testRes.message shouldContain "blocked"
+                    testRes.hint.orEmpty() shouldContain "Force Path-Style"
+                    testRes.hint.orEmpty() shouldNotContain "DNS lookup failed"
+
+                    hits.get() shouldBe 0
+                    calls.get() shouldBe 4
+                }
+            } finally {
+                server.stop(0)
+            }
+        }
+
+        test("OkHttp S3 client sends Accept-Encoding identity and preserves raw gzipped archive bytes without decompression") {
+            val rawGzipBytes =
+                java.io.ByteArrayOutputStream().use { out ->
+                    java.util.zip.GZIPOutputStream(out).use { it.write("miru-sqlite-archive-bytes".toByteArray(StandardCharsets.UTF_8)) }
+                    out.toByteArray()
+                }
+            val seenAcceptEncodings = mutableListOf<String?>()
+            val seenPutContentLength = AtomicReference<String?>(null)
+            val seenPutContentType = AtomicReference<String?>(null)
+            val seenPutHost = AtomicReference<String?>(null)
+            val uploadedBytes = AtomicReference<ByteArray?>(null)
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/") { ex ->
+                seenAcceptEncodings += ex.requestHeaders.getFirst("Accept-Encoding")
+                when (ex.requestMethod) {
+                    "PUT" -> {
+                        seenPutContentLength.set(ex.requestHeaders.getFirst("Content-Length"))
+                        seenPutContentType.set(ex.requestHeaders.getFirst("Content-Type"))
+                        seenPutHost.set(ex.requestHeaders.getFirst("Host"))
+                        uploadedBytes.set(ex.requestBody.readAllBytes())
+                        sendResponse(ex, 200, "")
+                    }
+                    "GET" -> {
+                        // Intentionally return Content-Encoding: gzip on a .db.gz archive to verify
+                        // OkHttp does NOT transparently decompress or alter Content-Length/SHA-256.
+                        ex.responseHeaders.add("Content-Type", "application/gzip")
+                        ex.responseHeaders.add("Content-Encoding", "gzip")
+                        ex.sendResponseHeaders(200, rawGzipBytes.size.toLong())
+                        ex.responseBody.use { it.write(rawGzipBytes) }
+                    }
+                    else -> sendResponse(ex, 405, "")
+                }
+            }
+            server.start()
+            val tempFile = Files.createTempFile("miru-s3-gzip-test-", ".db.gz")
+            try {
+                Files.write(tempFile, rawGzipBytes)
+                val expectedSha = app.hononeko.miru.backup.S3SigV4Signer.sha256Hex(rawGzipBytes)
+                JdkHttpS3BackupClient(allowLoopbackForTests = true).use { client ->
+                    val target =
+                        S3TargetSettings(
+                            enabled = true,
+                            envManaged = false,
+                            endpoint = "http://127.0.0.1:${server.address.port}",
+                            region = "us-east-1",
+                            bucket = "backups",
+                            prefix = "miru/",
+                            accessKeyId = TestCredentials.s3AccessKeyId("s3-gzip"),
+                            secretAccessKey = TestCredentials.s3SecretKey("s3-gzip"),
+                            forcePathStyle = true,
+                        )
+                    client
+                        .uploadFile(target, "miru/miru-backup-gzip.db.gz", tempFile, "application/gzip", expectedSha)
+                        .shouldBeRight()
+                    uploadedBytes.get() shouldBe rawGzipBytes
+                    seenPutContentLength.get() shouldBe rawGzipBytes.size.toString()
+                    seenPutContentType.get() shouldBe "application/gzip"
+                    seenPutHost.get() shouldBe "127.0.0.1:${server.address.port}"
+
+                    client.openDownloadStream(target, "miru/miru-backup-gzip.db.gz").shouldBeRight().use { stream ->
+                        stream.sizeBytes shouldBe rawGzipBytes.size.toLong()
+                        stream.stream.readAllBytes() shouldBe rawGzipBytes
+                    }
+
+                    seenAcceptEncodings.all { it == "identity" } shouldBe true
+                    seenAcceptEncodings.none { it?.contains("gzip", ignoreCase = true) == true } shouldBe true
+                }
+            } finally {
+                Files.deleteIfExists(tempFile)
                 server.stop(0)
             }
         }

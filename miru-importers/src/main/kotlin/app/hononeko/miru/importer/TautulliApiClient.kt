@@ -1,9 +1,11 @@
 package app.hononeko.miru.importer
 
+import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
+import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.ServerOriginGuard
-import app.hononeko.miru.adapter.http.ServerOriginViolationException
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.parseRetryAfterDelayMs
 import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
@@ -20,10 +22,9 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
-import io.ktor.client.request.prepareGet
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -40,8 +41,6 @@ import kotlinx.serialization.json.longOrNull
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import kotlin.math.min
 
 private const val TAUTULLI_PROVIDER = "tautulli"
@@ -106,6 +105,24 @@ class TautulliApiClient internal constructor(
     private val clock: () -> Long = System::currentTimeMillis,
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
 ) : TautulliApiDataSource {
+    private val allowedOrigins: Set<ServerOrigin> = setOfNotNull(ServerOrigin.fromHttpUrl(normalizedBaseUrl))
+    private val sharedHttp =
+        MediaServerHttpClient(
+            provider = TAUTULLI_PROVIDER,
+            displayName = "Tautulli",
+            httpClient = httpClient,
+            allowedOrigins = allowedOrigins,
+            forbiddenPolicy = ForbiddenErrorPolicy.UPSTREAM_AUTH,
+            sanitizeMessage = { raw -> sanitizeSecret(raw.orEmpty()) },
+            maxRateLimitRetries = MAX_RATE_LIMIT_RETRIES,
+            rateLimitBaseDelayMs = DEFAULT_RETRY_AFTER_MS,
+            rateLimitMaxDelayMs = MAX_RETRY_AFTER_MS,
+            rateLimitMinDelayMs = MIN_RETRY_AFTER_MS,
+            enableGlobalRateLimitCooldown = false,
+            clockMs = clock,
+            sleepMs = delayFn,
+        )
+
     override suspend fun fetchUsers(): Either<MiruError, List<TautulliUserRow>> =
         either {
             val data = callCommand(cmd = "get_users").bind()
@@ -203,10 +220,6 @@ class TautulliApiClient internal constructor(
             val body: String,
         ) : FetchOutcome
 
-        data class RateLimited(
-            val retryAfterHeader: String?,
-        ) : FetchOutcome
-
         data object TransientRetry : FetchOutcome
 
         data class Failure(
@@ -219,7 +232,6 @@ class TautulliApiClient internal constructor(
         params: Map<String, String>,
     ): Either<MiruError, String> =
         either {
-            var rateLimitAttempts = 0
             var transientAttempts = 0
             val endpointUrl = "$normalizedBaseUrl$TAUTULLI_API_V2_PATH"
 
@@ -231,18 +243,6 @@ class TautulliApiClient internal constructor(
                 val outcome = executeGetBounded(endpointUrl = endpointUrl, cmd = cmd, params = params)
                 when (outcome) {
                     is FetchOutcome.Success -> return@either outcome.body
-                    is FetchOutcome.RateLimited -> {
-                        if (rateLimitAttempts >= MAX_RATE_LIMIT_RETRIES) {
-                            raise(
-                                MiruError.UpstreamUnavailable(
-                                    provider = TAUTULLI_PROVIDER,
-                                    message = "Tautulli API rate limit (HTTP 429) exceeded after $MAX_RATE_LIMIT_RETRIES retries",
-                                ),
-                            )
-                        }
-                        rateLimitAttempts++
-                        delayFn(parseRetryAfterMs(outcome.retryAfterHeader, clock()))
-                    }
 
                     is FetchOutcome.TransientRetry -> {
                         if (transientAttempts < MAX_TRANSIENT_RETRIES) {
@@ -284,107 +284,121 @@ class TautulliApiClient internal constructor(
         cmd: String,
         params: Map<String, String>,
     ): FetchOutcome =
-        try {
-            httpClient
-                .prepareGet(endpointUrl) {
-                    header(HttpHeaders.Accept, "application/json")
-                    parameter("apikey", apiKey)
-                    parameter("cmd", cmd)
-                    for ((key, value) in params) {
-                        parameter(key, value)
-                    }
-                }.execute { response ->
+        sharedHttp
+            .executeStreamingRaw(
+                url = endpointUrl,
+                method = HttpMethod.Get,
+                operation = cmd,
+                notFoundResource = "Tautulli API endpoint",
+                onResponse = { response ->
                     val status = response.status.value
-                    when {
-                        status in 200..299 ->
-                            readBoundedBodyText(
-                                response = response,
-                                provider = TAUTULLI_PROVIDER,
-                                maxBytes = maxResponseBytes,
-                                payloadLabel = "Tautulli API ($cmd) response",
-                                sanitizeMessage = { sanitizeSecret(it ?: "I/O error") },
-                            ).fold(
-                                ifLeft = { err ->
-                                    val mapped =
-                                        if (err is MiruError.UpstreamUnavailable &&
-                                            err.reason == UpstreamFailureReason.PAYLOAD_TOO_LARGE
-                                        ) {
-                                            err.copy(
-                                                message =
-                                                    "Tautulli API ($cmd) response exceeded maximum supported size " +
-                                                        "($maxResponseBytes bytes)",
-                                            )
-                                        } else {
-                                            err
-                                        }
-                                    FetchOutcome.Failure(mapped)
-                                },
-                                ifRight = { FetchOutcome.Success(it) },
-                            )
-
-                        status == HttpStatusCode.Unauthorized.value || status == HttpStatusCode.Forbidden.value ->
-                            FetchOutcome.Failure(
-                                MiruError.UpstreamAuthError(
+                    Either.Right(
+                        when {
+                            status in 200..299 ->
+                                readBoundedBodyText(
+                                    response = response,
                                     provider = TAUTULLI_PROVIDER,
-                                    message = "Tautulli rejected the API key (HTTP $status)",
-                                    detail =
-                                        "Tautulli rejected the API key. Check the key under " +
-                                            "Settings → Web Interface → API Key in Tautulli.",
-                                ),
-                            )
+                                    maxBytes = maxResponseBytes,
+                                    payloadLabel = "Tautulli API ($cmd) response",
+                                    sanitizeMessage = { sanitizeSecret(it ?: "I/O error") },
+                                ).fold(
+                                    ifLeft = { err ->
+                                        val mapped =
+                                            if (err is MiruError.UpstreamUnavailable &&
+                                                err.reason == UpstreamFailureReason.PAYLOAD_TOO_LARGE
+                                            ) {
+                                                err.copy(
+                                                    message =
+                                                        "Tautulli API ($cmd) response exceeded maximum supported size " +
+                                                            "($maxResponseBytes bytes)",
+                                                )
+                                            } else {
+                                                err
+                                            }
+                                        FetchOutcome.Failure(mapped)
+                                    },
+                                    ifRight = { FetchOutcome.Success(it) },
+                                )
 
-                        status == HttpStatusCode.NotFound.value ->
-                            FetchOutcome.Failure(
-                                MiruError.ValidationError(
-                                    message =
-                                        "Tautulli API endpoint ($TAUTULLI_API_V2_PATH) was not found. " +
-                                            "Verify the base URL (including any reverse-proxy subpath).",
-                                    fieldErrors = mapOf("baseUrl" to "Tautulli API v2 endpoint not found"),
-                                ),
-                            )
+                            status == HttpStatusCode.Unauthorized.value || status == HttpStatusCode.Forbidden.value ->
+                                FetchOutcome.Failure(
+                                    MiruError.UpstreamAuthError(
+                                        provider = TAUTULLI_PROVIDER,
+                                        message = "Tautulli rejected the API key (HTTP $status)",
+                                        detail =
+                                            "Tautulli rejected the API key. Check the key under " +
+                                                "Settings → Web Interface → API Key in Tautulli.",
+                                    ),
+                                )
 
-                        status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
-                            FetchOutcome.Failure(
-                                MiruError.UpstreamUnavailable(
-                                    provider = TAUTULLI_PROVIDER,
-                                    message =
-                                        "Tautulli returned an unexpected redirect (HTTP $status). " +
-                                            "Check whether the base URL should use https:// or include a subpath.",
-                                ),
-                            )
+                            status == HttpStatusCode.NotFound.value ->
+                                FetchOutcome.Failure(
+                                    MiruError.ValidationError(
+                                        message =
+                                            "Tautulli API endpoint ($TAUTULLI_API_V2_PATH) was not found. " +
+                                                "Verify the base URL (including any reverse-proxy subpath).",
+                                        fieldErrors = mapOf("baseUrl" to "Tautulli API v2 endpoint not found"),
+                                    ),
+                                )
 
-                        status == HTTP_TOO_MANY_REQUESTS ->
-                            FetchOutcome.RateLimited(response.headers[HttpHeaders.RetryAfter])
+                            status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
+                                FetchOutcome.Failure(
+                                    MiruError.UpstreamUnavailable(
+                                        provider = TAUTULLI_PROVIDER,
+                                        message =
+                                            "Tautulli returned an unexpected redirect (HTTP $status). " +
+                                                "Check whether the base URL should use https:// or include a subpath.",
+                                    ),
+                                )
 
-                        status in setOf(HTTP_BAD_GATEWAY, HTTP_SERVICE_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT) ->
-                            FetchOutcome.TransientRetry
+                            status == HTTP_TOO_MANY_REQUESTS ->
+                                FetchOutcome.Failure(
+                                    MiruError.UpstreamUnavailable(
+                                        provider = TAUTULLI_PROVIDER,
+                                        message = "Tautulli API rate limit (HTTP 429) exceeded after $MAX_RATE_LIMIT_RETRIES retries",
+                                    ),
+                                )
 
-                        else ->
-                            FetchOutcome.Failure(
-                                MiruError.UpstreamUnavailable(
-                                    provider = TAUTULLI_PROVIDER,
-                                    message = "Tautulli API request ($cmd) failed with HTTP $status",
-                                ),
-                            )
-                    }
+                            status in setOf(HTTP_BAD_GATEWAY, HTTP_SERVICE_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT) ->
+                                FetchOutcome.TransientRetry
+
+                            else ->
+                                FetchOutcome.Failure(
+                                    MiruError.UpstreamUnavailable(
+                                        provider = TAUTULLI_PROVIDER,
+                                        message = "Tautulli API request ($cmd) failed with HTTP $status",
+                                    ),
+                                )
+                        },
+                    )
+                },
+            ) {
+                header(HttpHeaders.Accept, "application/json")
+                parameter("apikey", apiKey)
+                parameter("cmd", cmd)
+                for ((key, value) in params) {
+                    parameter(key, value)
                 }
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: ServerOriginViolationException) {
-            FetchOutcome.Failure(
-                MiruError.ValidationError(
-                    message = sanitizeSecret(ex.message ?: "Blocked outbound Tautulli request to unexpected origin"),
-                    fieldErrors = mapOf("baseUrl" to "origin mismatch"),
-                ),
+            }.fold(
+                ifLeft = { err ->
+                    val detail = sanitizeSecret(err.message)
+                    val mapped =
+                        if (detail.contains("unexpected origin", ignoreCase = true)) {
+                            MiruError.ValidationError(
+                                message = detail,
+                                fieldErrors = mapOf("baseUrl" to "origin mismatch"),
+                            )
+                        } else {
+                            MiruError.UpstreamUnavailable(
+                                provider = TAUTULLI_PROVIDER,
+                                message = "Failed to reach Tautulli: $detail",
+                                cause = null,
+                            )
+                        }
+                    FetchOutcome.Failure(mapped)
+                },
+                ifRight = { it },
             )
-        } catch (ex: Exception) {
-            FetchOutcome.Failure(
-                MiruError.UpstreamUnavailable(
-                    provider = TAUTULLI_PROVIDER,
-                    message = "Failed to reach Tautulli: ${sanitizeSecret(ex.message ?: ex::class.simpleName.orEmpty())}",
-                ),
-            )
-        }
 
     private fun decodeEnvelopeData(
         rawBody: String,
@@ -661,7 +675,15 @@ class TautulliApiClient internal constructor(
                         )
 
                 val client =
-                    createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+                    HardenedHttpClientFactory.createKtorClient(
+                        engine = engine,
+                        policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK,
+                        dnsResolver = if (validateSsrfDns) dnsResolver else SystemDnsResolver,
+                        targetLabel = "Tautulli",
+                        fieldName = "baseUrl",
+                        provider = TAUTULLI_PROVIDER,
+                        connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+                    ) {
                         followRedirects = false
                         install(HttpTimeout) {
                             connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
@@ -696,16 +718,14 @@ class TautulliApiClient internal constructor(
                 val boundedSeconds = seconds.coerceIn(0L, MAX_RETRY_AFTER_MS / MILLIS_PER_SECOND)
                 return (boundedSeconds * MILLIS_PER_SECOND).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
             }
-            val parsedDateMs =
-                Either
-                    .catch {
-                        ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
-                    }.getOrNull()
-            return if (parsedDateMs != null) {
-                (parsedDateMs - nowMs).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
-            } else {
-                DEFAULT_RETRY_AFTER_MS
-            }
+            return parseRetryAfterDelayMs(
+                retryAfterHeader = trimmed,
+                attempt = 0,
+                nowMs = nowMs,
+                baseDelayMs = DEFAULT_RETRY_AFTER_MS,
+                maxDelayMs = MAX_RETRY_AFTER_MS,
+                minDelayMs = MIN_RETRY_AFTER_MS,
+            )
         }
     }
 }

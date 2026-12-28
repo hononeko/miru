@@ -53,7 +53,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.java.Java
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
@@ -571,7 +571,7 @@ class PostgresLeaderElectionIntegrationTest :
             val pgConfig = SharedPostgresContainer.createDatabaseConfig("miru_ha_rollout_it", maxPoolSize = 4)
             val plexServer = EmbeddedPlexTestServer()
             val webhookReceiver = EmbeddedWebhookReceiver()
-            val http = HttpClient(Java)
+            val http = HttpClient(OkHttp)
             val tempDir1 = Files.createTempDirectory("miru-it-pod1-")
             val tempDir2 = Files.createTempDirectory("miru-it-pod2-")
 

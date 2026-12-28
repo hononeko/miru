@@ -1,10 +1,11 @@
 package app.hononeko.miru.oidc.client
 
-import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.adapter.http.readBoundedBodyText
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.domain.BlockedOutboundHostException
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.OutboundUrlSafety
@@ -51,11 +52,19 @@ class OidcClient(
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val validateSsrfDns: Boolean = engine == null,
     private val maxResponseBodyBytes: Int = DEFAULT_MAX_RESPONSE_BODY_BYTES,
+    private val ipPolicy: OutboundIpPolicy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
 ) : OidcClientPort {
     private val httpClient =
-        createHardenedMediaServerHttpClient(
+        HardenedHttpClientFactory.createKtorClient(
             engine = engine,
+            policy = ipPolicy,
+            dnsResolver = if (validateSsrfDns) dnsResolver else SystemDnsResolver,
+            targetLabel = "OIDC endpoint",
+            fieldName = "issuerUrl",
+            provider = PROVIDER_NAME,
             connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+            writeTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
         ) {
             expectSuccess = false
             followRedirects = false
@@ -166,12 +175,14 @@ class OidcClient(
                         }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: BlockedOutboundHostException) {
+                    raise(mapBlockedHostError(e, "token_endpoint"))
                 } catch (e: Exception) {
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = PROVIDER_NAME,
                             message = redactSecrets("Failed to reach OIDC token endpoint: ${e.message ?: "network error"}"),
-                            cause = e,
+                            cause = null,
                         ),
                     )
                 }.bind()
@@ -238,6 +249,8 @@ class OidcClient(
                         }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: BlockedOutboundHostException) {
+                    raise(mapBlockedHostError(e, "userinfo_endpoint"))
                 } catch (e: Exception) {
                     raise(
                         MiruError.UpstreamUnavailable(
@@ -247,7 +260,7 @@ class OidcClient(
                                     "Failed to reach OIDC userinfo endpoint: ${e.message ?: "network error"}",
                                     accessToken,
                                 ),
-                            cause = e,
+                            cause = null,
                         ),
                     )
                 }.bind()
@@ -299,12 +312,14 @@ class OidcClient(
                         }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: BlockedOutboundHostException) {
+                    raise(mapBlockedHostError(e, "discovery"))
                 } catch (e: Exception) {
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = PROVIDER_NAME,
                             message = redactSecrets("Failed to fetch OIDC discovery metadata: ${e.message ?: "network error"}"),
-                            cause = e,
+                            cause = null,
                         ),
                     )
                 }.bind()
@@ -369,7 +384,7 @@ class OidcClient(
                 OutboundUrlSafety
                     .validateUrlSyntax(
                         rawUrl = rawUrl,
-                        policy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+                        policy = ipPolicy,
                         urlLabel = "OIDC '$fieldLabel' URL",
                         fieldName = fieldLabel,
                         allowQueryAndFragment = true,
@@ -387,7 +402,7 @@ class OidcClient(
                 OutboundUrlSafety
                     .resolveAndValidateHost(
                         host = host,
-                        policy = OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK,
+                        policy = ipPolicy,
                         targetLabel = "OIDC $fieldLabel",
                         fieldName = fieldLabel,
                         provider = PROVIDER_NAME,
@@ -460,12 +475,14 @@ class OidcClient(
                         }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: BlockedOutboundHostException) {
+                    raise(mapBlockedHostError(e, "jwks_uri"))
                 } catch (e: Exception) {
                     raise(
                         MiruError.UpstreamUnavailable(
                             provider = PROVIDER_NAME,
                             message = redactSecrets("Failed to fetch OIDC JWKS: ${e.message ?: "network error"}"),
-                            cause = e,
+                            cause = null,
                         ),
                     )
                 }.bind()
@@ -501,6 +518,22 @@ class OidcClient(
             payloadLabel = "OIDC $endpointLabel response",
             sanitizeMessage = { msg -> redactSecrets(msg ?: "network error", extraSecret) },
         )
+
+    private fun mapBlockedHostError(
+        exception: BlockedOutboundHostException,
+        fieldLabel: String,
+    ): MiruError =
+        when (val err = exception.error) {
+            is MiruError.ValidationError ->
+                MiruError.UpstreamAuthError(
+                    provider = PROVIDER_NAME,
+                    message =
+                        "OIDC '$fieldLabel' host is blocked for SSRF protection: " +
+                            (err.fieldErrors[fieldLabel] ?: err.message),
+                )
+
+            else -> err
+        }
 
     private fun redactSecrets(
         message: String,

@@ -7,7 +7,7 @@
 	import History from '@lucide/svelte/icons/history';
 	import Tv from '@lucide/svelte/icons/tv';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import DialogShell from '$components/ui/DialogShell.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import MediaDetailsEmptyStates from './MediaDetailsEmptyStates.svelte';
 	import MediaDetailsHero from './MediaDetailsHero.svelte';
 	import MediaDetailsRecentPlays from './MediaDetailsRecentPlays.svelte';
@@ -227,7 +227,8 @@
 	);
 </script>
 
-<DialogShell
+<Sheet
+	bare
 	open={mediaDetailsModal.isOpen}
 	onOpenChange={handleDialogOpenChange}
 	draggable
@@ -545,7 +546,7 @@
 			</footer>
 		{/if}
 	</div>
-</DialogShell>
+</Sheet>
 
 <style>
 	.media-details-body {

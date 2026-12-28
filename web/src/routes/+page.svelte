@@ -725,7 +725,11 @@
 			}
 		};
 	});
-	const visibleBandwidth = $derived.by(() => computeStreamBandwidthTotals(visibleStreams));
+	const visibleBandwidth = $derived.by(() =>
+		selectedServerId === null
+			? streamsStore.visibleBandwidthTotals
+			: computeStreamBandwidthTotals(visibleStreams)
+	);
 	const visibleTotalBandwidthKbps = $derived(visibleBandwidth.total);
 	const visibleLanBandwidthKbps = $derived(visibleBandwidth.lan);
 	const visibleWanBandwidthKbps = $derived(visibleBandwidth.wan);

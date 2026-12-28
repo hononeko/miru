@@ -1,4 +1,9 @@
 <script lang="ts" module>
+	const loadServersPanel = () => import('$components/miru/admin/AdminServersPanel.svelte');
+	const loadApiKeysPanel = () => import('$components/miru/admin/AdminApiKeysPanel.svelte');
+	const loadGuardrailsPanel = () => import('$components/miru/admin/AdminGuardrailsPanel.svelte');
+	const loadImportRouterPanel = () =>
+		import('$components/miru/admin/AdminImportRouterPanel.svelte');
 	const loadWebhooksPanel = () => import('$components/miru/WebhooksPanel.svelte');
 	const loadScheduledTasksPanel = () => import('$components/miru/ScheduledTasksPanel.svelte');
 	const loadBackupsPanel = () => import('$components/miru/BackupsPanel.svelte');
@@ -18,21 +23,18 @@
 		ReadinessResponse,
 		SystemUpdateStatusResponse
 	} from '$api/types';
-	import AdminApiKeysPanel from '$components/miru/admin/AdminApiKeysPanel.svelte';
-	import AdminGuardrailsPanel from '$components/miru/admin/AdminGuardrailsPanel.svelte';
-	import AdminImportRouterPanel, {
-		buildAdminImportUrl,
-		parseAdminImportSource,
-		readAdminImportServerFromUrl,
-		readAdminImportSourceFromUrl,
-		type AdminImportSource
-	} from '$components/miru/admin/AdminImportRouterPanel.svelte';
-	import AdminServersPanel from '$components/miru/admin/AdminServersPanel.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import {
+		buildAdminImportUrl,
+		parseAdminImportSource,
+		readAdminImportServerFromUrl,
+		readAdminImportSourceFromUrl,
+		type AdminImportSource
+	} from '$lib/admin/importSource';
 	import {
 		getVisibleAdminSections,
 		parseAdminSection,
@@ -101,6 +103,10 @@
 	let importServerRef = $state<string | null>(readAdminImportServerFromUrl());
 	let anyImportActivity = $state(false);
 
+	const serversPanel = createLazyComponent(loadServersPanel);
+	const apiKeysPanel = createLazyComponent(loadApiKeysPanel);
+	const guardrailsPanel = createLazyComponent(loadGuardrailsPanel);
+	const importRouterPanel = createLazyComponent(loadImportRouterPanel);
 	const webhooksPanel = createLazyComponent(loadWebhooksPanel);
 	const integrationsPanel = createLazyComponent(loadIntegrationsPanel);
 	const scheduledTasksPanel = createLazyComponent(loadScheduledTasksPanel);
@@ -280,6 +286,22 @@
 		if (!hasIntegrationsTab && integrationsMounted) {
 			integrationsMounted = false;
 		}
+	});
+
+	$effect(() => {
+		if (serversMounted) void serversPanel.load();
+	});
+
+	$effect(() => {
+		if (apiKeysMounted) void apiKeysPanel.load();
+	});
+
+	$effect(() => {
+		if (guardrailsMounted) void guardrailsPanel.load();
+	});
+
+	$effect(() => {
+		if (importMounted) void importRouterPanel.load();
 	});
 
 	$effect(() => {
@@ -497,17 +519,34 @@
 					: 'flex flex-col gap-5'
 				: 'hidden'}
 		>
-			<AdminServersPanel
-				serversResponse={adminServersResponse}
-				serversLoading={adminServersQuery.loading}
-				serversFetching={adminServersQuery.fetching}
-				serversError={adminServersQuery.error}
-				onRefetchServers={() => adminServersQuery.refetch()}
-				health={adminConsoleQuery.data?.health ?? null}
-				readiness={adminConsoleQuery.data?.readiness ?? null}
-				systemUpdate={systemUpdateQuery.data ?? null}
-				onOpenHistoryImport={openServerHistoryImport}
-			/>
+			{#if serversPanel.Component}
+				{@const AdminServersPanel = serversPanel.Component}
+				<AdminServersPanel
+					serversResponse={adminServersResponse}
+					serversLoading={adminServersQuery.loading}
+					serversFetching={adminServersQuery.fetching}
+					serversError={adminServersQuery.error}
+					onRefetchServers={() => adminServersQuery.refetch()}
+					health={adminConsoleQuery.data?.health ?? null}
+					readiness={adminConsoleQuery.data?.readiness ?? null}
+					systemUpdate={systemUpdateQuery.data ?? null}
+					onOpenHistoryImport={openServerHistoryImport}
+				/>
+			{:else if serversPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Servers"
+					error={serversPanel.error}
+					onretry={() => void serversPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Servers…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -523,12 +562,29 @@
 					: 'flex flex-col gap-5'
 				: 'hidden'}
 		>
-			<AdminApiKeysPanel
-				apiKeys={adminConsoleQuery.data?.apiKeys ?? []}
-				loading={adminConsoleQuery.loading}
-				hasLoaded={adminConsoleQuery.hasLoaded}
-				onRefreshKeys={() => adminConsoleQuery.refetch()}
-			/>
+			{#if apiKeysPanel.Component}
+				{@const AdminApiKeysPanel = apiKeysPanel.Component}
+				<AdminApiKeysPanel
+					apiKeys={adminConsoleQuery.data?.apiKeys ?? []}
+					loading={adminConsoleQuery.loading}
+					hasLoaded={adminConsoleQuery.hasLoaded}
+					onRefreshKeys={() => adminConsoleQuery.refetch()}
+				/>
+			{:else if apiKeysPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="API Keys"
+					error={apiKeysPanel.error}
+					onretry={() => void apiKeysPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading API Keys…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -544,31 +600,81 @@
 					: 'flex flex-col gap-5'
 				: 'hidden'}
 		>
-			<AdminGuardrailsPanel
-				guardrails={adminConsoleQuery.data?.guardrails ?? []}
-				trackingIgnoredUserCount={adminConsoleQuery.data?.trackingIgnoredUserCount ?? 0}
-				guardrailsError={adminConsoleQuery.data?.guardrailError ?? null}
-				loading={adminConsoleQuery.loading}
-				enabled={!legacyAccountsRedirect && guardrailsMounted}
-				onRuleUpdated={handleGuardrailRuleUpdated}
-			/>
+			{#if guardrailsPanel.Component}
+				{@const AdminGuardrailsPanel = guardrailsPanel.Component}
+				<AdminGuardrailsPanel
+					guardrails={adminConsoleQuery.data?.guardrails ?? []}
+					trackingIgnoredUserCount={adminConsoleQuery.data?.trackingIgnoredUserCount ?? 0}
+					guardrailsError={adminConsoleQuery.data?.guardrailError ?? null}
+					loading={adminConsoleQuery.loading}
+					enabled={!legacyAccountsRedirect && guardrailsMounted}
+					onRuleUpdated={handleGuardrailRuleUpdated}
+				/>
+			{:else if guardrailsPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Guardrails"
+					error={guardrailsPanel.error}
+					onretry={() => void guardrailsPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Guardrails…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
 		</div>
 	{/if}
 
 	{#if importMounted}
-		<AdminImportRouterPanel
-			active={activeSection === 'import'}
-			{animateTabPanel}
-			mobilePicker={isMobile.current}
-			servers={adminServers}
-			{importDefaultResolved}
-			bind:importSource
-			bind:importSourceExplicit
-			bind:importServerRef
-			onActivityChange={(active) => (anyImportActivity = active)}
-			onNavigateToBackups={() => selectSection('backups')}
-			onImportCompleted={invalidatePostImportQueries}
-		/>
+		{#if importRouterPanel.Component}
+			{@const AdminImportRouterPanel = importRouterPanel.Component}
+			<AdminImportRouterPanel
+				active={activeSection === 'import'}
+				{animateTabPanel}
+				mobilePicker={isMobile.current}
+				servers={adminServers}
+				{importDefaultResolved}
+				bind:importSource
+				bind:importSourceExplicit
+				bind:importServerRef
+				onActivityChange={(active) => (anyImportActivity = active)}
+				onNavigateToBackups={() => selectSection('backups')}
+				onImportCompleted={invalidatePostImportQueries}
+			/>
+		{:else if importRouterPanel.error}
+			<div
+				role={isMobile.current ? undefined : 'tabpanel'}
+				id="admin-panel-import"
+				aria-labelledby={isMobile.current ? undefined : 'admin-tab-import'}
+				hidden={activeSection !== 'import'}
+				class={activeSection === 'import' ? '' : 'hidden'}
+			>
+				<LazyLoadFallback
+					variant="panel"
+					label="Import & Cleanup"
+					error={importRouterPanel.error}
+					onretry={() => void importRouterPanel.retry()}
+				/>
+			</div>
+		{:else}
+			<div
+				role={isMobile.current ? undefined : 'tabpanel'}
+				id="admin-panel-import"
+				aria-labelledby={isMobile.current ? undefined : 'admin-tab-import'}
+				hidden={activeSection !== 'import'}
+				class={activeSection === 'import' ? '' : 'hidden'}
+			>
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Import &amp; Cleanup…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			</div>
+		{/if}
 	{/if}
 
 	{#if webhooksMounted}

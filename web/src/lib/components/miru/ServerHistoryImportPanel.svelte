@@ -2,9 +2,6 @@
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Check from '@lucide/svelte/icons/check';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import Copy from '@lucide/svelte/icons/copy';
 	import Download from '@lucide/svelte/icons/download';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import History from '@lucide/svelte/icons/history';
@@ -17,6 +14,10 @@
 		ServerHistoryImportReport,
 		ServerHistoryPreflightResponse
 	} from '$api/types';
+	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
+	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
+	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
@@ -27,7 +28,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { copyToClipboard } from '$lib/clipboard';
+	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery } from '$lib/query/createMiruQuery.svelte';
 	import {
@@ -164,30 +165,22 @@
 		selectedUserIds = next;
 	}
 
-	let submitting = $state(false);
-	let activeJobId = $state<string | null>(null);
-	let activeJobDryRun = $state(false);
+	const jobController = new AsyncImportController();
 	let jobProgress = $state.raw<ServerHistoryImportProgress | null>(null);
-	let importError = $state<string | null>(null);
-	let cancelledNotice = $state<string | null>(null);
 	let importReport = $state.raw<ServerHistoryImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
 	let cliTipsOpen = $state(false);
-	let cliCmdCopied = $state(false);
 
-	let activeAbortController: AbortController | null = null;
 	let deepSyncAbortController: AbortController | null = null;
-	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
 	onDestroy(() => {
-		activeAbortController?.abort();
 		deepSyncAbortController?.abort();
-		if (cliCopyTimer) {
-			clearTimeout(cliCopyTimer);
-			cliCopyTimer = null;
-		}
 	});
+
+	const submitting = $derived(jobController.submitting);
+	const importError = $derived(jobController.error);
+	const cancelledNotice = $derived(jobController.cancelledNotice);
 
 	const defaultMinPlayDurationSeconds = $derived(preflight?.defaultMinPlayDurationSeconds ?? 120);
 	const supportsMinDurationFilter = $derived(
@@ -285,8 +278,8 @@
 		deepSyncing = false;
 		importReport = null;
 		reportOptionsSignature = null;
-		importError = null;
-		cancelledNotice = null;
+		jobController.error = null;
+		jobController.cancelledNotice = null;
 		deepSyncError = null;
 		showAllUnlinked = false;
 		skipShortPlays = true;
@@ -366,13 +359,7 @@
 
 		const ref = selectedServerRef;
 		const signature = currentOptionsSignature;
-		const controller = new AbortController();
-		activeAbortController = controller;
-		submitting = true;
-		activeJobId = null;
-		activeJobDryRun = dryRun;
-		importError = null;
-		cancelledNotice = null;
+		const controller = jobController.beginRun(dryRun);
 		warningsOpen = false;
 		jobProgress = {
 			phase: 'PREFLIGHT',
@@ -409,7 +396,7 @@
 				abortErr.name = 'AbortError';
 				throw abortErr;
 			}
-			activeJobId = started.jobId;
+			jobController.activeJobId = started.jobId;
 			jobProgress = started.progress;
 
 			const completed = await pollServerHistoryImportJob({
@@ -428,45 +415,33 @@
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
 				const committed = jobProgress?.playsImported ?? 0;
-				cancelledNotice = activeJobDryRun
+				const wasDryRun = jobController.activeRunDryRun === true;
+				jobController.cancelledNotice = wasDryRun
 					? 'Dry-run preview cancelled. No rows were written.'
 					: committed > 0
 						? `Import cancelled after committing ${committed.toLocaleString()} play${committed === 1 ? '' : 's'}. Safe to re-run — committed plays will be skipped automatically.`
 						: 'Import cancelled before any plays were committed. Safe to re-run anytime.';
-				if (!activeJobDryRun && committed > 0) {
+				if (!wasDryRun && committed > 0) {
 					await onImportCompleted?.();
 				}
 			} else {
-				importError = formatServerHistoryError(err, currentPreflight.serverName, {
+				jobController.error = formatServerHistoryError(err, currentPreflight.serverName, {
 					serverType: currentPreflight.serverType
 				});
 			}
 		} finally {
-			activeAbortController = null;
-			activeJobId = null;
-			submitting = false;
+			jobController.finishRun(controller);
 			jobProgress = null;
 		}
 	}
 
 	async function handleCancelImport() {
-		const jobId = activeJobId;
+		const jobId = jobController.activeJobId;
 		const ref = selectedServerRef;
 		if (jobId && ref) {
 			await cancelServerHistoryImportJob(ref, jobId);
 		}
-		activeAbortController?.abort();
-	}
-
-	async function handleCopyCliCommand() {
-		if (await copyToClipboard(cliCommand)) {
-			cliCmdCopied = true;
-			if (cliCopyTimer) clearTimeout(cliCopyTimer);
-			cliCopyTimer = setTimeout(() => {
-				cliCmdCopied = false;
-				cliCopyTimer = null;
-			}, 2000);
-		}
+		jobController.abort();
 	}
 
 	function userSkippedTotal(user: ServerHistoryImportReport['users'][number]): number {
@@ -728,31 +703,12 @@
 			</div>
 
 			<!-- Collapsible import options -->
-			<div class="px-4 py-3">
-				<button
-					type="button"
-					aria-expanded={optionsOpen}
-					aria-controls="server-history-import-options"
-					onclick={() => (optionsOpen = !optionsOpen)}
-					class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-				>
-					<span>Import options{activeOptionsSummary}</span>
-					<ChevronDown
-						aria-hidden="true"
-						class={optionsOpen
-							? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-							: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-					/>
-				</button>
-				<div
-					id="server-history-import-options"
-					class="miru-collapse"
-					data-open={optionsOpen ? 'true' : 'false'}
-					aria-hidden={!optionsOpen}
-					inert={!optionsOpen}
-				>
-					<div class="miru-collapse-inner">
-						<div class="flex flex-col gap-4 pt-3">
+			<ImportCollapsibleSection
+				id="server-history-import-options"
+				label={`Import options${activeOptionsSummary}`}
+				bind:open={optionsOpen}
+			>
+				<div class="flex flex-col gap-4 pt-3">
 							<!-- Date filter -->
 							<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
 								<div class="min-w-0">
@@ -884,10 +840,8 @@
 									{/if}
 								</div>
 							{/if}
-						</div>
-					</div>
 				</div>
-			</div>
+			</ImportCollapsibleSection>
 
 			<!-- Action bar -->
 			<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -932,52 +886,32 @@
 
 		<!-- Honest live progress bar -->
 		{#if submitting && jobProgress}
-			<div
-				aria-live="polite"
-				class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3"
+			<ImportProgressBar
+				ariaLabel="Media server history import progress"
+				min={0}
+				max={determinatePercent !== null && jobProgress.totalEstimated != null ? jobProgress.totalEstimated : 100}
+				value={determinatePercent !== null && jobProgress.totalEstimated != null
+					? Math.min(jobProgress.playsRead, jobProgress.totalEstimated)
+					: null}
+				ratio={determinatePercent !== null ? determinatePercent / 100 : null}
 			>
-				<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-					<span class="font-medium text-fg-primary">
-						{progressPhaseLabel(jobProgress)}
-						{#if jobProgress.phase === 'IMPORTING_HISTORY'}
-							{@const dupes = jobProgress.playsSkippedExactDuplicate + jobProgress.playsSkippedSemanticDuplicate}
-							· <span class="font-mono tabular-nums">{jobProgress.playsRead.toLocaleString()}</span>{#if jobProgress.totalEstimated && jobProgress.totalEstimated > 0} of <span class="font-mono tabular-nums">{jobProgress.totalEstimated.toLocaleString()}</span>{/if} read ·
-							<span class="font-mono tabular-nums">{jobProgress.playsImported.toLocaleString()}</span> imported ·
-							<span class="font-mono tabular-nums">{dupes.toLocaleString()}</span> duplicates
-						{/if}
-					</span>
-					{#if jobProgress.rateLimitWaitMs > 0}
+				{#snippet status()}
+					{progressPhaseLabel(jobProgress!)}
+					{#if jobProgress!.phase === 'IMPORTING_HISTORY'}
+						{@const dupes = jobProgress!.playsSkippedExactDuplicate + jobProgress!.playsSkippedSemanticDuplicate}
+						· <span class="font-mono tabular-nums">{jobProgress!.playsRead.toLocaleString()}</span>{#if jobProgress!.totalEstimated && jobProgress!.totalEstimated > 0} of <span class="font-mono tabular-nums">{jobProgress!.totalEstimated.toLocaleString()}</span>{/if} read ·
+						<span class="font-mono tabular-nums">{jobProgress!.playsImported.toLocaleString()}</span> imported ·
+						<span class="font-mono tabular-nums">{dupes.toLocaleString()}</span> duplicates
+					{/if}
+				{/snippet}
+				{#snippet aside()}
+					{#if jobProgress!.rateLimitWaitMs > 0}
 						<span class="text-xs text-fg-muted">
-							Paced <span class="font-mono tabular-nums">{Math.round(jobProgress.rateLimitWaitMs / 1000)}s</span> for server rate limit
+							Paced <span class="font-mono tabular-nums">{Math.round(jobProgress!.rateLimitWaitMs / 1000)}s</span> for server rate limit
 						</span>
 					{/if}
-				</div>
-				{#if determinatePercent !== null && jobProgress.totalEstimated != null}
-					<div
-						role="progressbar"
-						aria-label="Media server history import progress"
-						aria-valuemin={0}
-						aria-valuemax={jobProgress.totalEstimated}
-						aria-valuenow={Math.min(jobProgress.playsRead, jobProgress.totalEstimated)}
-						class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-					>
-						<div
-							class="h-full rounded-full bg-accent transition-[width] duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-							style:width={`${determinatePercent}%`}
-						></div>
-					</div>
-				{:else}
-					<div
-						role="progressbar"
-						aria-label="Media server history import progress"
-						aria-valuemin={0}
-						aria-valuemax={100}
-						class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-					>
-						<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
-					</div>
-				{/if}
-			</div>
+				{/snippet}
+			</ImportProgressBar>
 		{/if}
 
 		{#if cancelledNotice}
@@ -1236,91 +1170,28 @@
 					</div>
 				{/if}
 
-				{#if importReport.warnings.length > 0}
-					<div class="border-t border-border pt-2.5">
-						<button
-							type="button"
-							aria-expanded={warningsOpen}
-							aria-controls="server-history-warnings-list"
-							onclick={() => (warningsOpen = !warningsOpen)}
-							class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
-						>
-							<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
-							<ChevronDown
-								aria-hidden="true"
-								class={warningsOpen
-									? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-									: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-							/>
-						</button>
-						<div
-							id="server-history-warnings-list"
-							class="miru-collapse"
-							data-open={warningsOpen ? 'true' : 'false'}
-							aria-hidden={!warningsOpen}
-							inert={!warningsOpen}
-						>
-							<div class="miru-collapse-inner">
-								{#if warningsOpen}
-									<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
-										{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-											<li class="text-pretty">• {warning}</li>
-										{/each}
-									</ul>
-								{/if}
-							</div>
-						</div>
-					</div>
-				{/if}
+				<ImportWarningsSection
+					id="server-history-warnings-list"
+					warnings={importReport.warnings}
+					bind:open={warningsOpen}
+				/>
 			</div>
 		{/if}
 
 		<!-- Collapsible CLI import command -->
-		<div class="border-t border-border px-4 py-3">
-			<button
-				type="button"
-				aria-expanded={cliTipsOpen}
-				aria-controls="server-history-cli-tips"
-				onclick={() => (cliTipsOpen = !cliTipsOpen)}
-				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-			>
-				<span>CLI import for large histories</span>
-				<ChevronDown
-					aria-hidden="true"
-					class={cliTipsOpen
-						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-				/>
-			</button>
-			<div
-				id="server-history-cli-tips"
-				class="miru-collapse"
-				data-open={cliTipsOpen ? 'true' : 'false'}
-				aria-hidden={!cliTipsOpen}
-				inert={!cliTipsOpen}
-			>
-				<div class="miru-collapse-inner">
-					<div class="flex min-w-0 flex-col gap-1.5 pt-3 text-xs text-fg-muted">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="min-w-0 text-fg-secondary text-pretty">
-								For unattended runs or large histories, run the CLI directly on the Miru host:
-							</p>
-							<Button variant="outline" size="sm" class="shrink-0" onclick={handleCopyCliCommand}>
-								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
-									<span class="miru-icon-swap-layer" data-active={cliCmdCopied ? 'true' : 'false'}>
-										<Check class="h-3.5 w-3.5 text-success" />
-									</span>
-									<span class="miru-icon-swap-layer" data-active={!cliCmdCopied ? 'true' : 'false'}>
-										<Copy class="h-3.5 w-3.5" />
-									</span>
-								</span>
-								<span>{cliCmdCopied ? 'Copied' : 'Copy CLI command'}</span>
-							</Button>
-						</div>
-						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{cliCommand}</code></pre>
-					</div>
-				</div>
+		<ImportCollapsibleSection
+			id="server-history-cli-tips"
+			label="CLI import for large histories"
+			bordered
+			bind:open={cliTipsOpen}
+		>
+			<div class="pt-3 text-xs text-fg-muted">
+				<ImportCliCommandTip command={cliCommand} useIconSwap>
+					{#snippet description()}
+						For unattended runs or large histories, run the CLI directly on the Miru host:
+					{/snippet}
+				</ImportCliCommandTip>
 			</div>
-		</div>
+		</ImportCollapsibleSection>
 	{/if}
 </section>

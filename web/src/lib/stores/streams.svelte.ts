@@ -145,7 +145,9 @@ export class StreamsStore {
 	);
 
 	private readonly visibleBandwidth = $derived.by(() =>
-		computeStreamBandwidthTotals(this.capabilityVisibleStreams)
+		this.capabilityVisibleStreams === this.streams
+			? this.bandwidthTotals
+			: computeStreamBandwidthTotals(this.capabilityVisibleStreams)
 	);
 
 	/** Streams filtered against currently enabled capability flags (music, live TV). */
@@ -283,10 +285,32 @@ export class StreamsStore {
 	}
 
 	applySnapshot(payload: ActiveStreamsResponse): void {
-		this.streams = [...payload.streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
+		const isInitialSnapshot = this.lastUpdatedAtMs === null;
+		const sorted = [...payload.streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
+		const sameOrderAndKeys =
+			sorted.length === this.streams.length &&
+			sorted.every((stream, idx) => streamKey(stream) === streamKey(this.streams[idx]));
+
+		if (sameOrderAndKeys) {
+			for (let i = 0; i < sorted.length; i += 1) {
+				patchStreamInPlace(this.streams[i], sorted[i]);
+			}
+		} else {
+			const existingByKey = new Map(this.streams.map((s) => [streamKey(s), s]));
+			this.streams = sorted.map((incoming) => {
+				const existing = existingByKey.get(streamKey(incoming));
+				if (existing) {
+					patchStreamInPlace(existing, incoming);
+					return existing;
+				}
+				return incoming;
+			});
+		}
 		this.serverName = payload.serverName?.trim() || null;
 		this.lastUpdatedAtMs = Date.now();
-		this.onStreamsChange?.(this.streams);
+		if (!sameOrderAndKeys || isInitialSnapshot) {
+			this.onStreamsChange?.(this.streams);
+		}
 	}
 
 	applyStarted(payload: SessionStartedEventDto): void {

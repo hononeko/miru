@@ -2,6 +2,7 @@
 	const loadMediaDetailsModal = () => import('$components/miru/MediaDetailsModal.svelte');
 	const loadMediaUnavailablePopover = () =>
 		import('$components/miru/MediaUnavailablePopover.svelte');
+	const loadMobileManageSheet = () => import('./MobileManageSheet.svelte');
 </script>
 
 <script lang="ts">
@@ -23,7 +24,6 @@
 	import Toaster from '$components/ui/Toaster.svelte';
 	import { accountLabel } from '$lib/accounts';
 	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
-	import { filterStreamsByCapabilities } from '$lib/format/streams';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { describeLiveConnection } from '$lib/liveConnection';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -42,7 +42,6 @@
 	import { streamsStore } from '$stores/streams.svelte';
 	import DesktopSidebar from './DesktopSidebar.svelte';
 	import KeyboardShortcutsModal from './KeyboardShortcutsModal.svelte';
-	import MobileManageSheet from './MobileManageSheet.svelte';
 	import MobileNavBar from './MobileNavBar.svelte';
 	import {
 		isNavRouteActive,
@@ -91,10 +90,18 @@
 	let signOutOpen = $state(false);
 	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
+	let manageSheetMounted = $state(false);
 	let shortcutsOpen = $state(false);
 	const mediaDetailsModalLoader = createLazyComponent(loadMediaDetailsModal);
 	const mediaUnavailablePopoverLoader = createLazyComponent(loadMediaUnavailablePopover);
+	const mobileManageSheetLoader = createLazyComponent(loadMobileManageSheet);
 	let desktopCollapsed = $state(readDesktopCollapsed());
+
+	$effect(() => {
+		if (authStore.isAdmin && (manageSheetMounted || manageSheetOpen)) {
+			void mobileManageSheetLoader.load();
+		}
+	});
 
 	$effect(() => {
 		if (mediaDetailsModal.isOpen || mediaDetailsModal.loading) {
@@ -281,10 +288,7 @@
 	const connection = $derived(describeLiveConnection(streamsStore.status));
 
 	const navItems = $derived.by((): AppShellNavItem[] => {
-		const visibleStreamCount = filterStreamsByCapabilities(streamsStore.streams, {
-			musicEnabled: capabilitiesStore.musicEnabled,
-			liveTvEnabled: capabilitiesStore.liveTvEnabled
-		}).length;
+		const visibleStreamCount = streamsStore.visibleCount;
 		const liveBadge = connection.live && visibleStreamCount > 0 ? String(visibleStreamCount) : null;
 		const items: AppShellNavItem[] = [
 			{ href: '/', label: 'Live', icon: Radio, badge: liveBadge },
@@ -604,7 +608,10 @@
 		{profileRouteActive}
 		{mobileProfileActive}
 		{principalLabel}
-		onOpenManageSheet={() => (manageSheetOpen = true)}
+		onOpenManageSheet={() => {
+			manageSheetMounted = true;
+			manageSheetOpen = true;
+		}}
 	>
 		<main
 			id="main-content"
@@ -617,20 +624,34 @@
 	</MobileNavBar>
 </div>
 
-{#if authStore.isAdmin}
-	<MobileManageSheet
-		open={manageSheetOpen}
-		url={page.url}
-		{serverVersion}
-		{updateAvailable}
-		{availableUpdateVersion}
-		{updateTitle}
-		showRequestsLink={hasRequestSources}
-		{pendingRequestsBadge}
-		showWrappedLink={wrappedSeason}
-		{wrappedSeasonYear}
-		onOpenChange={(next) => (manageSheetOpen = next)}
-	/>
+{#if authStore.isAdmin && (manageSheetMounted || manageSheetOpen)}
+	{#if mobileManageSheetLoader.Component}
+		{@const MobileManageSheet = mobileManageSheetLoader.Component}
+		<MobileManageSheet
+			open={manageSheetOpen}
+			url={page.url}
+			{serverVersion}
+			{updateAvailable}
+			{availableUpdateVersion}
+			{updateTitle}
+			showRequestsLink={hasRequestSources}
+			{pendingRequestsBadge}
+			showWrappedLink={wrappedSeason}
+			{wrappedSeasonYear}
+			onOpenChange={(next) => (manageSheetOpen = next)}
+		/>
+	{:else if manageSheetOpen && mobileManageSheetLoader.error}
+		<LazyLoadFallback
+			variant="floating"
+			label="manage menu"
+			error={mobileManageSheetLoader.error}
+			onretry={() => void mobileManageSheetLoader.retry()}
+			ondismiss={() => {
+				manageSheetOpen = false;
+				mobileManageSheetLoader.reset();
+			}}
+		/>
+	{/if}
 {/if}
 
 {#if mediaDetailsModalLoader.Component}

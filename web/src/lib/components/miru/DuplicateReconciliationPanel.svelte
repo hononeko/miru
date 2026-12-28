@@ -20,6 +20,8 @@
 		ReconcilePreviewProgressDto,
 		ReconcilePreviewResponse
 	} from '$api/types';
+	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
@@ -30,6 +32,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import {
 		cancelOrDeleteReconcileApplyJob,
 		cancelOrDeleteReconcilePreview,
@@ -89,9 +92,8 @@
 	let ambiguousOpen = $state(false);
 
 	let confirmOpen = $state(false);
-	let applying = $state(false);
 	let cancellingApply = $state(false);
-	let activeApplyJobId = $state<string | null>(null);
+	const applyController = new AsyncImportController();
 	let applyProgress = $state.raw<ReconcileApplyProgressDto | null>(null);
 	let applyReport = $state.raw<ReconcileApplyReportDto | null>(null);
 	let cancelledNotice = $state<string | null>(null);
@@ -99,8 +101,9 @@
 
 	let scanAbortController: AbortController | null = null;
 	let pairsAbortController: AbortController | null = null;
-	let applyAbortController: AbortController | null = null;
-	let destroying = false;
+
+	const applying = $derived(applyController.submitting);
+	const destroying = $derived(applyController.destroyed);
 
 	const currentOptionsSignature = $derived(
 		`${preferredServerId}|${includeSameServer}|${sinceDate.trim()}|${untilDate.trim()}|${String(toleranceSeconds)}`
@@ -468,9 +471,7 @@
 				clearDeadPreview(detail);
 			}
 		} finally {
-			applyAbortController = null;
-			activeApplyJobId = null;
-			applying = false;
+			applyController.finishRun(controller);
 			applyProgress = null;
 		}
 	}
@@ -487,10 +488,7 @@
 			return null;
 		}
 		const previewId = preview.previewId;
-		const controller = new AbortController();
-		applyAbortController = controller;
-		applying = true;
-		activeApplyJobId = null;
+		const controller = applyController.beginRun(false);
 		cancelledNotice = null;
 		errorMessage = null;
 		applyProgress = {
@@ -510,20 +508,17 @@
 			);
 			if (controller.signal.aborted) {
 				void cancelOrDeleteReconcileApplyJob(started.jobId);
-				applyAbortController = null;
-				applying = false;
+				applyController.finishRun(controller);
 				applyProgress = null;
 				return null;
 			}
-			activeApplyJobId = started.jobId;
+			applyController.activeJobId = started.jobId;
 			applyProgress = started.progress;
 			// Hand off polling to the background so ConfirmDialog closes and exposes inline progress + Cancel
 			void pollActiveApplyJob(started.jobId, controller);
 			return null;
 		} catch (err) {
-			applyAbortController = null;
-			activeApplyJobId = null;
-			applying = false;
+			applyController.finishRun(controller);
 			applyProgress = null;
 			if (err instanceof Error && err.name === 'AbortError') {
 				return null;
@@ -547,23 +542,21 @@
 
 	async function cancelApplyJob() {
 		if (cancellingApply) return;
-		const jobId = activeApplyJobId;
+		const jobId = applyController.activeJobId;
 		cancellingApply = true;
 		try {
 			if (jobId) {
 				await cancelOrDeleteReconcileApplyJob(jobId);
 			}
-			applyAbortController?.abort();
+			applyController.abort();
 		} finally {
 			cancellingApply = false;
 		}
 	}
 
 	onDestroy(() => {
-		destroying = true;
 		scanAbortController?.abort();
 		pairsAbortController?.abort();
-		applyAbortController?.abort();
 		const previewIdToClean = activePreviewId ?? preview?.previewId ?? null;
 		if (previewIdToClean) {
 			void cancelOrDeleteReconcilePreview(previewIdToClean);
@@ -628,33 +621,12 @@
 		</div>
 
 		<!-- Collapsible Scope & Filters -->
-		<div class="px-4 py-3">
-			<button
-				type="button"
-				aria-expanded={filtersOpen}
-				aria-controls="reconcile-scope-filters"
-				onclick={() => (filtersOpen = !filtersOpen)}
-				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-			>
-				<span>
-					Date range &amp; tolerance{sinceDate || untilDate || toleranceSeconds !== 300 ? ' (customized)' : ''}
-				</span>
-				<ChevronDown
-					aria-hidden="true"
-					class={filtersOpen
-						? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-						: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-				/>
-			</button>
-			<div
-				id="reconcile-scope-filters"
-				class="miru-collapse"
-				data-open={filtersOpen ? 'true' : 'false'}
-				aria-hidden={!filtersOpen}
-				inert={!filtersOpen}
-			>
-				<div class="miru-collapse-inner">
-					<div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
+		<ImportCollapsibleSection
+			id="reconcile-scope-filters"
+			label={`Date range & tolerance${sinceDate || untilDate || toleranceSeconds !== 300 ? ' (customized)' : ''}`}
+			bind:open={filtersOpen}
+		>
+			<div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
 						<div class="flex flex-col gap-1.5">
 							<div class="flex items-center justify-between gap-2">
 								<label for="reconcile-since-date" class="font-heading text-xs font-semibold text-fg-primary">
@@ -731,9 +703,7 @@
 							{/if}
 						</div>
 					</div>
-				</div>
-			</div>
-		</div>
+		</ImportCollapsibleSection>
 
 		<!-- Scan Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -762,41 +732,31 @@
 
 	<!-- Async Scan Progress -->
 	{#if scanning && previewProgress}
-		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
-			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-				<span class="font-medium text-fg-primary">
-					Scanning viewers (<span class="font-mono tabular-nums">{previewProgress.viewersScanned}</span> / <span class="font-mono tabular-nums">{previewProgress.viewersTotal || '…'}</span>) ·
-					<span class="font-mono tabular-nums">{previewProgress.playsScanned.toLocaleString()}</span> plays ·
-					<span class="font-mono tabular-nums">{previewProgress.clustersFound.toLocaleString()}</span> duplicate cluster{previewProgress.clustersFound === 1 ? '' : 's'}
-				</span>
-			</div>
-			<div
-				role="progressbar"
-				aria-label="Duplicate scan progress"
-				aria-valuemin={0}
-				aria-valuemax={100}
-				aria-valuenow={previewProgress.viewersTotal > 0 ? Math.round((previewProgress.viewersScanned / previewProgress.viewersTotal) * 100) : undefined}
-				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-			>
-				{#if previewProgress.viewersTotal > 0}
-					<div
-						class="h-full w-full origin-left rounded-full bg-accent transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-						style:transform={`scaleX(${Math.min(1, previewProgress.viewersScanned / previewProgress.viewersTotal).toFixed(4)})`}
-					></div>
-				{:else}
-					<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
-				{/if}
-			</div>
-		</div>
+		<ImportProgressBar
+			ariaLabel="Duplicate scan progress"
+			value={previewProgress.viewersTotal > 0 ? Math.round((previewProgress.viewersScanned / previewProgress.viewersTotal) * 100) : null}
+			ratio={previewProgress.viewersTotal > 0 ? previewProgress.viewersScanned / previewProgress.viewersTotal : null}
+		>
+			{#snippet status()}
+				Scanning viewers (<span class="font-mono tabular-nums">{previewProgress!.viewersScanned}</span> / <span class="font-mono tabular-nums">{previewProgress!.viewersTotal || '…'}</span>) ·
+				<span class="font-mono tabular-nums">{previewProgress!.playsScanned.toLocaleString()}</span> plays ·
+				<span class="font-mono tabular-nums">{previewProgress!.clustersFound.toLocaleString()}</span> duplicate cluster{previewProgress!.clustersFound === 1 ? '' : 's'}
+			{/snippet}
+		</ImportProgressBar>
 	{/if}
 
 	<!-- Async Apply Progress -->
 	{#if applying && applyProgress}
-		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
-			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-				<span class="font-medium text-fg-primary">
-					Removing duplicates… <span class="font-mono tabular-nums">{applyProgress.clustersProcessed.toLocaleString()}</span> / <span class="font-mono tabular-nums">{applyProgress.clustersTotal.toLocaleString()}</span> clusters · <span class="font-mono tabular-nums">{applyProgress.playsRemoved.toLocaleString()}</span> removed
-				</span>
+		<ImportProgressBar
+			ariaLabel="Duplicate removal progress"
+			tone="danger"
+			value={applyProgressPercent}
+			ratio={applyProgressPercent !== null ? applyProgressPercent / 100 : null}
+		>
+			{#snippet status()}
+				Removing duplicates… <span class="font-mono tabular-nums">{applyProgress!.clustersProcessed.toLocaleString()}</span> / <span class="font-mono tabular-nums">{applyProgress!.clustersTotal.toLocaleString()}</span> clusters · <span class="font-mono tabular-nums">{applyProgress!.playsRemoved.toLocaleString()}</span> removed
+			{/snippet}
+			{#snippet aside()}
 				<div class="flex items-center gap-2">
 					{#if applyProgressPercent !== null}
 						<span class="font-mono text-xs text-fg-muted tabular-nums">
@@ -808,25 +768,8 @@
 						Cancel
 					</Button>
 				</div>
-			</div>
-			<div
-				role="progressbar"
-				aria-label="Duplicate removal progress"
-				aria-valuemin={0}
-				aria-valuemax={100}
-				aria-valuenow={applyProgressPercent ?? undefined}
-				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-			>
-				{#if applyProgressPercent !== null}
-					<div
-						class="h-full w-full origin-left rounded-full bg-danger transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-						style:transform={`scaleX(${Math.min(1, Math.max(0, applyProgressPercent / 100)).toFixed(4)})`}
-					></div>
-				{:else}
-					<div class="h-full w-2/5 rounded-full bg-danger animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
-				{/if}
-			</div>
-		</div>
+			{/snippet}
+		</ImportProgressBar>
 	{/if}
 
 	{#if cancelledNotice}

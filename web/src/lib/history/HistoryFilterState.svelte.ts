@@ -858,6 +858,40 @@ export class HistoryFilterState {
 		this.jumpError = null;
 	}
 
+	private commitDrilldown(
+		label: string,
+		applyFields: () => void
+	) {
+		this.recordDrilldownUndo(label);
+		this.resetBeforeDrilldown();
+		this.decisions = [];
+		this.transcodeCauses = [];
+		this.playerFilters = [];
+		this.platformFilters = [];
+		applyFields();
+		this.activeTab = 'log';
+		this.reconciliationNotice = null;
+		this.pageNum = 1;
+		this.syncUrl();
+		this.options.onDrilldownApplied?.();
+	}
+
+	private clearDrilldown() {
+		this.decisions = [];
+		this.transcodeCauses = [];
+		this.playerFilters = [];
+		this.platformFilters = [];
+		this.rangePreset = 'all';
+		this.fromIso = null;
+		this.toIso = null;
+		this.drilldownUndo = null;
+		this.reconciliationNotice = null;
+		this.jumpStatus = null;
+		this.clearJumpHighlight();
+		this.pageNum = 1;
+		this.syncUrl();
+	}
+
 	applyTranscodeCauseDrilldown(target: TranscodeCauseDrilldown) {
 		const nextPlayer = target.player?.trim() || null;
 		const rawPlatform = target.platform?.trim() || null;
@@ -877,157 +911,85 @@ export class HistoryFilterState {
 				: active.decision !== 'direct_play');
 
 		if (isAlreadyActive) {
-			this.transcodeCauses = [];
-			this.decisions = [];
-			this.playerFilters = [];
-			this.platformFilters = [];
-			this.rangePreset = 'all';
-			this.fromIso = null;
-			this.toIso = null;
-			this.drilldownUndo = null;
-			this.jumpStatus = null;
-			this.clearJumpHighlight();
-			this.pageNum = 1;
-			this.syncUrl();
+			this.clearDrilldown();
 			return;
 		}
 
 		const labelParts = [formatTranscodeCauseLabel(target.transcodeCause)];
 		if (nextPlayer) labelParts.push(nextPlayer);
-		this.recordDrilldownUndo(labelParts.join(' · '));
-
-		this.resetBeforeDrilldown();
-		this.decisions = target.scope === 'video_transcode' ? ['transcode'] : [];
-		this.transcodeCauses = [target.transcodeCause];
-		this.playerFilters = nextPlayer ? [nextPlayer] : [];
-		this.platformFilters = nextPlatform ? [nextPlatform] : [];
-		this.applyDrilldownRange(target.range, target.fromMs);
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
+		this.commitDrilldown(labelParts.join(' · '), () => {
+			this.decisions = target.scope === 'video_transcode' ? ['transcode'] : [];
+			this.transcodeCauses = [target.transcodeCause];
+			this.playerFilters = nextPlayer ? [nextPlayer] : [];
+			this.platformFilters = nextPlatform ? [nextPlatform] : [];
+			this.applyDrilldownRange(target.range, target.fromMs);
+		});
 	}
 
 	applyTranscodeDecisionDrilldown(target: TranscodeDecisionDrilldown) {
 		if (this.activeDecisionFilter === target.decision) {
-			this.decisions = [];
-			this.rangePreset = 'all';
-			this.fromIso = null;
-			this.toIso = null;
-			this.drilldownUndo = null;
-			this.reconciliationNotice = null;
-			this.jumpStatus = null;
-			this.clearJumpHighlight();
-			this.pageNum = 1;
-			this.syncUrl();
+			this.clearDrilldown();
 			return;
 		}
 
-		this.recordDrilldownUndo(
-			target.decision === 'hw_transcode' ? 'HW Transcode' : 'SW Transcode'
+		this.commitDrilldown(
+			target.decision === 'hw_transcode' ? 'HW Transcode' : 'SW Transcode',
+			() => {
+				this.decisions = [target.decision];
+				this.applyDrilldownRange(target.range, target.fromMs);
+			}
 		);
-
-		this.resetBeforeDrilldown();
-		this.decisions = [target.decision];
-		this.transcodeCauses = [];
-		this.playerFilters = [];
-		this.platformFilters = [];
-		this.applyDrilldownRange(target.range, target.fromMs);
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
 	}
 
 	applyPlayerDrilldown(target: ClientBreakdownDrilldown) {
 		const name = target.name.trim();
 		if (!name) return;
-		this.recordDrilldownUndo(`Player: ${name}`);
-
-		this.resetBeforeDrilldown();
-		this.decisions = [];
-		this.transcodeCauses = [];
-		this.playerFilters = [name];
-		this.platformFilters = [];
-		this.applyDrilldownRange(target.range, target.fromMs);
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
+		this.commitDrilldown(`Player: ${name}`, () => {
+			this.playerFilters = [name];
+			this.applyDrilldownRange(target.range, target.fromMs);
+		});
 	}
 
 	applyPlatformDrilldown(target: ClientBreakdownDrilldown) {
 		const name = target.name.trim();
 		if (!name) return;
-		this.recordDrilldownUndo(`Platform: ${name}`);
-
-		this.resetBeforeDrilldown();
-		this.decisions = [];
-		this.transcodeCauses = [];
-		this.playerFilters = [];
-		this.platformFilters = [name];
-		this.applyDrilldownRange(target.range, target.fromMs);
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
+		this.commitDrilldown(`Platform: ${name}`, () => {
+			this.platformFilters = [name];
+			this.applyDrilldownRange(target.range, target.fromMs);
+		});
 	}
 
 	applyWindowDrilldown(window: { from: string; to: string }, fallbackLabel: string) {
 		const label =
 			formatHistoryTimeWindow(window.from, window.to, this.options.getDateTimePrefs()) ||
 			fallbackLabel;
-		this.recordDrilldownUndo(label);
-
-		this.resetBeforeDrilldown();
-		this.decisions = [];
-		this.transcodeCauses = [];
-		this.playerFilters = [];
-		this.platformFilters = [];
-		this.rangePreset = 'custom';
-		this.fromIso = window.from;
-		this.toIso = window.to;
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
+		this.commitDrilldown(label, () => {
+			this.rangePreset = 'custom';
+			this.fromIso = window.from;
+			this.toIso = window.to;
+		});
 	}
 
 	applyChannelDrilldown(channel: TopMediaStatDto, range: StatsRange) {
 		const channelTitle = channel.title.trim();
 		if (!channelTitle) return;
-		this.recordDrilldownUndo(`Channel: ${channelTitle}`);
-
-		this.resetBeforeDrilldown();
-		this.searchInput = channelTitle;
-		this.q = channelTitle;
-		this.mediaTypes = ['live_tv'];
-		this.decisions = [];
-		this.transcodeCauses = [];
-		this.playerFilters = [];
-		this.platformFilters = [];
-		if (range !== 'all' && range in HISTORY_RANGE_PRESET_DAYS) {
-			const preset = range as Exclude<PlaybackLogRangePreset, 'all' | 'custom'>;
-			this.rangePreset = preset;
-			this.fromIso = new Date(
-				this.nowMs() - HISTORY_RANGE_PRESET_DAYS[preset] * 86_400_000
-			).toISOString();
-			this.toIso = null;
-		} else {
-			this.rangePreset = 'all';
-			this.fromIso = null;
-			this.toIso = null;
-		}
-		this.activeTab = 'log';
-		this.reconciliationNotice = null;
-		this.pageNum = 1;
-		this.syncUrl();
-		this.options.onDrilldownApplied?.();
+		this.commitDrilldown(`Channel: ${channelTitle}`, () => {
+			this.searchInput = channelTitle;
+			this.q = channelTitle;
+			this.mediaTypes = ['live_tv'];
+			if (range !== 'all' && range in HISTORY_RANGE_PRESET_DAYS) {
+				const preset = range as Exclude<PlaybackLogRangePreset, 'all' | 'custom'>;
+				this.rangePreset = preset;
+				this.fromIso = new Date(
+					this.nowMs() - HISTORY_RANGE_PRESET_DAYS[preset] * 86_400_000
+				).toISOString();
+				this.toIso = null;
+			} else {
+				this.rangePreset = 'all';
+				this.fromIso = null;
+				this.toIso = null;
+			}
+		});
 	}
 
 	applyDateJumpResult(result: {

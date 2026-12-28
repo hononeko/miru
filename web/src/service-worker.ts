@@ -7,7 +7,11 @@ import { version } from '$app/env';
 import { assets, immutable } from '$app/manifest';
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
-const CACHE = `miru-shell-${version}`;
+const SHELL_CACHE_PREFIX = 'miru-shell-';
+const IMMUTABLE_CACHE_PREFIX = 'miru-immutable-';
+const SHELL_CACHE = `${SHELL_CACHE_PREFIX}${version}`;
+const IMMUTABLE_CACHE = `${IMMUTABLE_CACHE_PREFIX}${version}`;
+const MAX_RETAINED_PREV_IMMUTABLE_CACHES = 2;
 
 function normalizePath(path: string): string {
 	return path.startsWith('/') ? path : `/${path}`;
@@ -22,6 +26,7 @@ const CORE_BOOT_IMMUTABLE_PATTERNS = [
 	/^\/_app\/immutable\/entry\//,
 	/^\/_app\/immutable\/nodes\/[01]\./,
 	/^\/_app\/immutable\/assets\/(?:0|app-core|bits-ui)\./,
+	/^\/_app\/immutable\/assets\/.*\.woff2$/,
 	/^\/_app\/immutable\/chunks\/app-core[.-]/
 ];
 
@@ -51,34 +56,65 @@ function isHtmlCompatibleWithManifest(html: string): boolean {
 }
 
 const CORE_BOOT_IMMUTABLE_PATHS = Array.from(IMMUTABLE_PATHS).filter(isCoreBootImmutablePath);
-const PRECACHE_URLS = Array.from(
-	new Set(['/index.html', ...STATIC_ASSET_PATHS, ...CORE_BOOT_IMMUTABLE_PATHS])
-);
-const PRECACHE_URL_SET = new Set(PRECACHE_URLS);
+const SHELL_PRECACHE_URLS = Array.from(new Set(['/index.html', ...STATIC_ASSET_PATHS]));
+const IMMUTABLE_PRECACHE_SET = new Set(CORE_BOOT_IMMUTABLE_PATHS);
 
 async function precacheAppShell(): Promise<void> {
-	const cache = await caches.open(CACHE);
-	await cache.addAll(PRECACHE_URLS);
+	const [shellCache, immutableCache] = await Promise.all([
+		caches.open(SHELL_CACHE),
+		caches.open(IMMUTABLE_CACHE)
+	]);
+	await Promise.all([
+		shellCache.addAll(SHELL_PRECACHE_URLS),
+		CORE_BOOT_IMMUTABLE_PATHS.length > 0
+			? immutableCache.addAll(CORE_BOOT_IMMUTABLE_PATHS)
+			: Promise.resolve()
+	]);
 
-	const indexRes = await cache.match('/index.html');
+	const indexRes = await shellCache.match('/index.html');
 	if (!indexRes) return;
 
 	const html = await indexRes.text();
 	const extraBootUrls = extractHtmlImmutablePaths(html).filter(
-		(path) => IMMUTABLE_PATHS.has(path) && !PRECACHE_URL_SET.has(path)
+		(path) => IMMUTABLE_PATHS.has(path) && !IMMUTABLE_PRECACHE_SET.has(path)
 	);
 	if (extraBootUrls.length > 0) {
-		await cache.addAll(extraBootUrls);
+		await immutableCache.addAll(extraBootUrls);
 	}
 }
 
-function cacheFirst(event: FetchEvent, req: Request): Promise<Response> {
-	return caches.open(CACHE).then(async (cache) => {
+function cacheFirstShell(event: FetchEvent, req: Request): Promise<Response> {
+	return caches.open(SHELL_CACHE).then(async (cache) => {
 		const cached = await cache.match(req);
 		if (cached) return cached;
 		const res = await fetch(req);
 		if (res.ok) {
 			event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
+		}
+		return res;
+	});
+}
+
+function cacheFirstImmutable(event: FetchEvent, req: Request): Promise<Response> {
+	return caches.open(IMMUTABLE_CACHE).then(async (currentCache) => {
+		const cached = await currentCache.match(req);
+		if (cached) return cached;
+
+		// Check retained prior deploy immutable caches so open older tabs never 404 on lazy chunks.
+		const keys = await caches.keys();
+		const priorImmutableKeys = keys
+			.filter((k) => k.startsWith(IMMUTABLE_CACHE_PREFIX) && k !== IMMUTABLE_CACHE)
+			.reverse();
+		for (const key of priorImmutableKeys) {
+			const priorCache = await caches.open(key);
+			const priorHit = await priorCache.match(req);
+			if (priorHit) return priorHit;
+		}
+
+		const res = await fetch(req);
+		const contentType = res.headers.get('content-type') ?? '';
+		if (res.ok && !contentType.includes('text/html')) {
+			event.waitUntil(currentCache.put(req, res.clone()).catch(() => {}));
 		}
 		return res;
 	});
@@ -92,7 +128,17 @@ sw.addEventListener('activate', (event) => {
 	event.waitUntil(
 		caches
 			.keys()
-			.then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+			.then((keys) => {
+				const prevImmutableKeys = keys.filter(
+					(k) => k.startsWith(IMMUTABLE_CACHE_PREFIX) && k !== IMMUTABLE_CACHE
+				);
+				const keepKeys = new Set<string>([
+					SHELL_CACHE,
+					IMMUTABLE_CACHE,
+					...prevImmutableKeys.slice(-MAX_RETAINED_PREV_IMMUTABLE_CACHES)
+				]);
+				return Promise.all(keys.filter((k) => !keepKeys.has(k)).map((k) => caches.delete(k)));
+			})
 			.then(() => sw.clients.claim())
 	);
 });
@@ -114,13 +160,16 @@ sw.addEventListener('fetch', (event) => {
 		return;
 	}
 
-	// Cache-first with runtime populate for immutable hashed chunks (preserves lazy route code-splitting)
-	// and precached static shell assets (icons, manifest)
-	if (
-		isImmutablePath(url.pathname) ||
-		(STATIC_ASSET_PATHS.has(url.pathname) && req.mode !== 'navigate')
-	) {
-		event.respondWith(cacheFirst(event, req));
+	// Cache-first with runtime populate for immutable hashed chunks (preserves lazy route code-splitting
+	// and falls back to retained prior deploy immutable caches for already-open tabs)
+	if (isImmutablePath(url.pathname)) {
+		event.respondWith(cacheFirstImmutable(event, req));
+		return;
+	}
+
+	// Cache-first for precached static shell assets (icons, manifest)
+	if (STATIC_ASSET_PATHS.has(url.pathname) && req.mode !== 'navigate') {
+		event.respondWith(cacheFirstShell(event, req));
 		return;
 	}
 
@@ -138,7 +187,7 @@ sw.addEventListener('fetch', (event) => {
 								.text()
 								.then(async (html) => {
 									if (!isHtmlCompatibleWithManifest(html)) return;
-									const cache = await caches.open(CACHE);
+									const cache = await caches.open(SHELL_CACHE);
 									await cache.put('/index.html', cloneForCache);
 								})
 								.catch(() => {})
@@ -147,8 +196,8 @@ sw.addEventListener('fetch', (event) => {
 					return res;
 				})
 				.catch(async () => {
-					const cache = await caches.open(CACHE);
-					const fallback = (await cache.match('/index.html')) ?? (await caches.match('/index.html'));
+					const cache = await caches.open(SHELL_CACHE);
+					const fallback = await cache.match('/index.html');
 					return fallback ?? new Response('Offline', { status: 503 });
 				})
 		);

@@ -343,3 +343,79 @@ export function formatWrappedRecapSummary(
 
 	return lines.join('\n');
 }
+
+export function isMusicOnlyWrappedYear(
+	wrapped: WrappedStatsResponse | null | undefined,
+	musicEnabled: boolean
+): boolean {
+	return Boolean(
+		musicEnabled &&
+			wrapped &&
+			wrapped.totalPlays > 0 &&
+			(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
+			wrapped.uniqueMoviesCount === 0 &&
+			wrapped.uniqueShowsCount === 0
+	);
+}
+
+export function hasMixedMusicAndVideoWrapped(
+	wrapped: WrappedStatsResponse | null | undefined,
+	musicEnabled: boolean
+): boolean {
+	return Boolean(
+		musicEnabled &&
+			wrapped &&
+			(wrapped.totalMusicPlays ?? 0) > 0 &&
+			((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
+				wrapped.uniqueMoviesCount > 0 ||
+				wrapped.uniqueShowsCount > 0)
+	);
+}
+
+export function formatPeakActivityLabel(
+	wrapped: Pick<WrappedStatsResponse, 'peakMonth' | 'peakDayOfWeek'> | null | undefined,
+	fallback: string
+): string {
+	if (!wrapped) return fallback;
+	const parts = [wrapped.peakMonth, wrapped.peakDayOfWeek].filter(
+		(part): part is string => Boolean(part && part.trim())
+	);
+	return parts.length > 0 ? parts.join(' · ') : fallback;
+}
+
+export function formatWrappedMonthTick(
+	value: number,
+	metric: AnalyticsMetricPreference,
+	maxValue?: number
+): string {
+	if (metric === 'duration') {
+		if (value <= 0) return '0m';
+		if (value >= 3600) {
+			const hours = value / 3600;
+			return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
+				? `${Math.round(hours)}h`
+				: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
+		}
+		return `${Math.max(1, Math.round(value / 60))}m`;
+	}
+	const rounded = Math.round(value);
+	if (maxValue !== undefined && rounded > 0 && rounded === Math.round(maxValue)) {
+		return formatCount(rounded, 'play', 'plays');
+	}
+	return String(rounded);
+}
+
+export function buildWrappedMonthBars(
+	wrapped: Pick<WrappedStatsResponse, 'playsByMonth' | 'year'> | null | undefined,
+	fallbackYear: number,
+	metric: AnalyticsMetricPreference
+): Array<{ id: string; label: string; value: number; tooltip: string; ariaLabel: string }> {
+	const year = wrapped?.year ?? fallbackYear;
+	return (wrapped?.playsByMonth ?? []).map((m) => ({
+		id: String(m.month),
+		label: m.monthName,
+		value: metric === 'duration' ? m.watchDurationSec : m.playCount,
+		tooltip: `${m.monthName} ${year}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`,
+		ariaLabel: `${m.monthName} ${year}: ${formatCount(m.playCount, 'play', 'plays')}, ${formatDurationSec(m.watchDurationSec)}`
+	}));
+}

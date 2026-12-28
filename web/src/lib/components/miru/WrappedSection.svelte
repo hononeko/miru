@@ -24,14 +24,19 @@
 	import { cn } from '$lib/utils';
 	import {
 		buildDuplicateTitleSet,
+		buildWrappedMonthBars,
 		formatMediaTitleWithYear,
 		formatMusicRecapSummary,
+		formatPeakActivityLabel,
 		formatRewatchedMeta,
 		formatTopMovieMeta,
 		formatTopShowMeta,
 		formatTopTrackBadge,
 		formatTopTrackMeta,
 		formatTopTrackTitle,
+		formatWrappedMonthTick,
+		hasMixedMusicAndVideoWrapped,
+		isMusicOnlyWrappedYear,
 		resolveTopMoviesRankingMode,
 		rewatchBadgeCount,
 		showsHaveViewerReach,
@@ -88,26 +93,10 @@
 	const yearOptions = $derived<SegmentOption<number>[]>(years.map((y) => ({ value: y, label: String(y) })));
 
 	function formatMonthTick(value: number): string {
-		if (analyticsMetric === 'duration') {
-			if (value <= 0) return '0m';
-			if (value >= 3600) {
-				const hours = value / 3600;
-				return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
-					? `${Math.round(hours)}h`
-					: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
-			}
-			return `${Math.max(1, Math.round(value / 60))}m`;
-		}
-		return String(Math.round(value));
+		return formatWrappedMonthTick(value, analyticsMetric);
 	}
 
-	const peakActivityLabel = $derived.by(() => {
-		if (!wrapped) return 'No plays';
-		const parts = [wrapped.peakMonth, wrapped.peakDayOfWeek].filter(
-			(part): part is string => Boolean(part && part.trim())
-		);
-		return parts.length > 0 ? parts.join(' · ') : 'No plays';
-	});
+	const peakActivityLabel = $derived(formatPeakActivityLabel(wrapped, 'No plays'));
 
 	const topMoviesMode = $derived(resolveTopMoviesRankingMode(wrapped));
 	const standoutPick = $derived(wrapped?.highlights?.standoutPick ?? null);
@@ -123,26 +112,8 @@
 	const sheetTopShows = $derived((wrapped?.topShows ?? []).slice(0, 3));
 	const sheetTopTracks = $derived(musicEnabled ? (wrapped?.topTracks ?? []).slice(0, 3) : []);
 	const musicSummaryCaption = $derived(musicEnabled && wrapped ? formatMusicRecapSummary(wrapped) : null);
-	const isMusicOnlyYear = $derived(
-		Boolean(
-			musicEnabled &&
-				wrapped &&
-				wrapped.totalPlays > 0 &&
-				(wrapped.totalMusicPlays ?? 0) === wrapped.totalPlays &&
-				wrapped.uniqueMoviesCount === 0 &&
-				wrapped.uniqueShowsCount === 0
-		)
-	);
-	const hasMixedMusicAndVideo = $derived(
-		Boolean(
-			musicEnabled &&
-				wrapped &&
-				(wrapped.totalMusicPlays ?? 0) > 0 &&
-				((wrapped.totalMusicPlays ?? 0) < wrapped.totalPlays ||
-					wrapped.uniqueMoviesCount > 0 ||
-					wrapped.uniqueShowsCount > 0)
-		)
-	);
+	const isMusicOnlyYear = $derived(isMusicOnlyWrappedYear(wrapped, musicEnabled));
+	const hasMixedMusicAndVideo = $derived(hasMixedMusicAndVideoWrapped(wrapped, musicEnabled));
 	const sheetMovieDuplicates = $derived(buildDuplicateTitleSet(sheetTopMovies));
 	const sheetShowDuplicates = $derived(buildDuplicateTitleSet(sheetTopShows));
 	const sheetShowsHasViewers = $derived(showsHaveViewerReach(sheetTopShows));
@@ -209,14 +180,8 @@
 		};
 	});
 
-	const wrappedMonthBars = $derived.by<BarPoint[]>(() =>
-		(wrapped?.playsByMonth ?? []).map((m) => ({
-			id: String(m.month),
-			label: m.monthName,
-			value: analyticsMetric === 'duration' ? m.watchDurationSec : m.playCount,
-			tooltip: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`,
-			ariaLabel: `${m.monthName} ${wrapped?.year ?? year}: ${formatCount(m.playCount, 'play', 'plays')}, ${formatDurationSec(m.watchDurationSec)}`
-		}))
+	const wrappedMonthBars = $derived<BarPoint[]>(
+		buildWrappedMonthBars(wrapped, year, analyticsMetric)
 	);
 
 	function openMediaInline(

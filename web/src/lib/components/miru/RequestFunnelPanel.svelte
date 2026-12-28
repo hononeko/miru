@@ -1,15 +1,10 @@
 <script lang="ts">
-	import ArrowDown from '@lucide/svelte/icons/arrow-down';
-	import ArrowUp from '@lucide/svelte/icons/arrow-up';
-	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Clock from '@lucide/svelte/icons/clock';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import Inbox from '@lucide/svelte/icons/inbox';
-	import Link2 from '@lucide/svelte/icons/link-2';
-	import PauseCircle from '@lucide/svelte/icons/pause-circle';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import { api, unwrap } from '$api/client';
 	import type {
@@ -20,6 +15,9 @@
 		RequestFunnelResponse,
 		ZombieRequestMediaType
 	} from '$api/types';
+	import SeerrLoadMoreFooter from '$components/miru/seerr/SeerrLoadMoreFooter.svelte';
+	import SeerrSortableHeader from '$components/miru/seerr/SeerrSortableHeader.svelte';
+	import SeerrStateGuard from '$components/miru/seerr/SeerrStateGuard.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -32,6 +30,8 @@
 		formatFunnelDuration,
 		formatFunnelPercent,
 		formatFunnelRangeLabel,
+		requesterProfileHref,
+		splitFormattedUnit,
 		type FunnelAudienceScope
 	} from '$lib/requestFunnel';
 	import { formatBytes, statBarScale } from '$lib/format/numbers';
@@ -237,20 +237,6 @@
 		mediaTypeFilter = 'all';
 	}
 
-	function splitFormattedUnit(formatted: string): { value: string; unit: string } {
-		const idx = formatted.indexOf(' ');
-		if (idx === -1) return { value: formatted, unit: '' };
-		return { value: formatted.slice(0, idx), unit: formatted.slice(idx + 1) };
-	}
-
-	function requesterProfileHref(
-		item: Pick<RequestFunnelRequesterDto, 'miruAccountId' | 'miruUserId' | 'requesterMatched'>
-	): string | null {
-		if (!item.requesterMatched) return null;
-		const target = item.miruAccountId ?? item.miruUserId;
-		return target ? `/users/${encodeURIComponent(target)}` : null;
-	}
-
 	function toggleSort(column: SortColumn) {
 		switch (column) {
 			case 'requests':
@@ -335,47 +321,24 @@
 				{/each}
 			</div>
 		</div>
-	{:else if funnel && !funnel.seerrConfigured}
-		<EmptyState
-			icon={Link2}
-			title="Connect Seerr to track the request funnel"
-			description="Add your Seerr URL and API key in Admin to measure how quickly requested titles get watched and each requester's follow-through rate."
-			action={{ label: 'Configure Seerr', href: '/admin#integrations' }}
-		/>
-	{:else if funnel && !funnel.seerrEnabled && funnel.cachedRequestCount === 0}
-		<EmptyState
-			icon={PauseCircle}
-			title="Seerr request sync is paused"
-			description="Enable the Seerr integration in Admin so Miru can sync media requests and calculate watch conversion."
-			action={{ label: 'Open Integrations', href: '/admin#integrations' }}
-		/>
-	{:else if funnel && funnel.cachedRequestCount === 0}
-		<EmptyState
-			icon={CalendarClock}
-			title="No Seerr requests synced yet"
-			description="Run the Seerr request sync in Admin, or wait for the next scheduled run."
-			action={{ label: 'Open Scheduled Tasks', href: '/admin#tasks' }}
+	{:else if funnel && (!funnel.seerrConfigured || funnel.cachedRequestCount === 0)}
+		<SeerrStateGuard
+			seerrConfigured={funnel.seerrConfigured}
+			seerrEnabled={funnel.seerrEnabled}
+			cachedRequestCount={funnel.cachedRequestCount}
+			unconfiguredTitle="Connect Seerr to track the request funnel"
+			unconfiguredDescription="Add your Seerr URL and API key in Admin to measure how quickly requested titles get watched and each requester's follow-through rate."
+			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and calculate watch conversion."
 		/>
 	{:else if funnel}
-		{#if !funnel.seerrEnabled}
-			<div
-				role="status"
-				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft/50 px-4 py-2.5 text-xs"
-			>
-				<div class="flex min-w-0 items-center gap-2 text-fg-secondary">
-					<PauseCircle class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<span>
-						Seerr request sync is paused. Showing results from <span class="font-mono tabular-nums">{funnel.cachedRequestCount.toLocaleString()}</span> {funnel.cachedRequestCount === 1 ? 'cached request' : 'cached requests'}.
-					</span>
-				</div>
-				<a
-					href="/admin#integrations"
-					class="shrink-0 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
-					Manage in Admin
-				</a>
-			</div>
-		{/if}
+		<SeerrStateGuard
+			seerrConfigured={funnel.seerrConfigured}
+			seerrEnabled={funnel.seerrEnabled}
+			cachedRequestCount={funnel.cachedRequestCount}
+			unconfiguredTitle="Connect Seerr to track the request funnel"
+			unconfiguredDescription="Add your Seerr URL and API key in Admin to measure how quickly requested titles get watched and each requester's follow-through rate."
+			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and calculate watch conversion."
+		/>
 
 		<!-- Filter Toolbar -->
 		<div class="flex flex-wrap items-center justify-between gap-2">
@@ -739,122 +702,36 @@
 								<thead>
 									<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
 										<th scope="col" class="px-4 py-2.5">Requester</th>
-										<th
-											scope="col"
-											aria-sort={ariaSortFor('requests')}
-											class="p-0 text-right"
-										>
-											<button
-												type="button"
-												onclick={() => toggleSort('requests')}
-												class={cn(
-													'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-													sort.startsWith('requests_') && 'text-fg-primary'
-												)}
-											>
-												Requests
-												{#if !sort.startsWith('requests_')}
-													<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-												{:else if sort === 'requests_desc'}
-													<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{:else}
-													<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{/if}
-											</button>
-										</th>
-										<th
-											scope="col"
-											aria-sort={ariaSortFor('requester_watch_rate')}
-											class="hidden p-0 text-right md:table-cell"
-										>
-											<button
-												type="button"
-												onclick={() => toggleSort('requester_watch_rate')}
-												class={cn(
-													'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-													sort.startsWith('requester_watch_rate_') && 'text-fg-primary'
-												)}
-											>
-												Requester Watch
-												{#if !sort.startsWith('requester_watch_rate_')}
-													<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-												{:else if sort === 'requester_watch_rate_desc'}
-													<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{:else}
-													<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{/if}
-											</button>
-										</th>
-										<th
-											scope="col"
-											aria-sort={ariaSortFor('overall_watch_rate')}
-											class="hidden p-0 text-right md:table-cell"
-										>
-											<button
-												type="button"
-												onclick={() => toggleSort('overall_watch_rate')}
-												class={cn(
-													'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-													sort.startsWith('overall_watch_rate_') && 'text-fg-primary'
-												)}
-											>
-												Overall Watch
-												{#if !sort.startsWith('overall_watch_rate_')}
-													<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-												{:else if sort === 'overall_watch_rate_desc'}
-													<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{:else}
-													<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{/if}
-											</button>
-										</th>
-										<th
-											scope="col"
-											aria-sort={ariaSortFor('median_time')}
-											class="hidden p-0 text-right lg:table-cell"
-										>
-											<button
-												type="button"
-												onclick={() => toggleSort('median_time')}
-												title="Median elapsed time from availability to first play by any viewer"
-												class={cn(
-													'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-													sort.startsWith('median_time_') && 'text-fg-primary'
-												)}
-											>
-												Median Wait
-												{#if !sort.startsWith('median_time_')}
-													<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-												{:else if sort === 'median_time_desc'}
-													<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{:else}
-													<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{/if}
-											</button>
-										</th>
-										<th
-											scope="col"
-											aria-sort={ariaSortFor('size')}
-											class="hidden p-0 text-right sm:table-cell"
-										>
-											<button
-												type="button"
-												onclick={() => toggleSort('size')}
-												class={cn(
-													'group inline-flex w-full cursor-pointer items-center justify-end gap-1 px-4 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-													sort.startsWith('size_') && 'text-fg-primary'
-												)}
-											>
-												Storage
-												{#if !sort.startsWith('size_')}
-													<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-												{:else if sort === 'size_desc'}
-													<ArrowDown class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{:else}
-													<ArrowUp class="h-3 w-3 text-fg-primary" aria-hidden="true" />
-												{/if}
-											</button>
-										</th>
+										<SeerrSortableHeader
+											label="Requests"
+											direction={ariaSortFor('requests')}
+											onclick={() => toggleSort('requests')}
+										/>
+										<SeerrSortableHeader
+											label="Requester Watch"
+											direction={ariaSortFor('requester_watch_rate')}
+											class="hidden md:table-cell"
+											onclick={() => toggleSort('requester_watch_rate')}
+										/>
+										<SeerrSortableHeader
+											label="Overall Watch"
+											direction={ariaSortFor('overall_watch_rate')}
+											class="hidden md:table-cell"
+											onclick={() => toggleSort('overall_watch_rate')}
+										/>
+										<SeerrSortableHeader
+											label="Median Wait"
+											direction={ariaSortFor('median_time')}
+											title="Median elapsed time from availability to first play by any viewer"
+											class="hidden lg:table-cell"
+											onclick={() => toggleSort('median_time')}
+										/>
+										<SeerrSortableHeader
+											label="Storage"
+											direction={ariaSortFor('size')}
+											class="hidden sm:table-cell"
+											onclick={() => toggleSort('size')}
+										/>
 										{#if onInspectZombieRequester}
 											<th scope="col" class="hidden px-4 py-2.5 text-right lg:table-cell">
 												Unwatched
@@ -1017,37 +894,15 @@
 						</div>
 					</div>
 
-					{#if loadMoreError}
-						<div
-							role="alert"
-							class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/50 bg-danger-soft px-4 py-2.5 text-xs text-danger"
-						>
-							<span>{loadMoreError}</span>
-							<button
-								type="button"
-								onclick={() => void loadMoreRequesters()}
-								class="shrink-0 cursor-pointer rounded-sm font-heading text-xs font-semibold text-danger hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								Try again
-							</button>
-						</div>
-					{/if}
-
-					{#if requestersReport.requesters.length < requestersReport.totalRequesters}
-						<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-							<span class="text-xs text-fg-muted">
-								Showing <span class="font-mono tabular-nums">{requestersReport.requesters.length.toLocaleString()}</span> of <span class="font-mono tabular-nums">{requestersReport.totalRequesters.toLocaleString()}</span> {requestersReport.totalRequesters === 1 ? 'requester' : 'requesters'}
-							</span>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={loadingMore}
-								onclick={() => void loadMoreRequesters()}
-							>
-								{loadingMore ? 'Loading more…' : 'Load more'}
-							</Button>
-						</div>
-					{/if}
+					<SeerrLoadMoreFooter
+						shownCount={requestersReport.requesters.length}
+						totalCount={requestersReport.totalRequesters}
+						singular="requester"
+						plural="requesters"
+						{loadingMore}
+						{loadMoreError}
+						onloadmore={loadMoreRequesters}
+					/>
 				</div>
 			{/if}
 		</section>

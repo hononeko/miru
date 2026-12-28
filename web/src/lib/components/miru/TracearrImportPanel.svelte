@@ -2,9 +2,6 @@
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Check from '@lucide/svelte/icons/check';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import Copy from '@lucide/svelte/icons/copy';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -19,6 +16,10 @@
 		TracearrImportReport,
 		TracearrServerMappingRequest
 	} from '$api/types';
+	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
+	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
+	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
@@ -27,7 +28,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { copyToClipboard } from '$lib/clipboard';
+	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { providerSupportsTautulliCompat } from '$lib/providers/core';
 	import {
@@ -61,21 +62,19 @@
 	let deduplicateExistingPlays = $state(true);
 	let optionsOpen = $state(false);
 
-	let submitting = $state(false);
-	let activeRunDryRun = $state<boolean | null>(null);
-	let activeJobId = $state<string | null>(null);
+	const jobController = new AsyncImportController();
 	let jobProgress = $state.raw<TracearrImportProgress | null>(null);
-	let importError = $state<string | null>(null);
-	let cancelledNotice = $state<string | null>(null);
 	let importReport = $state.raw<TracearrImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
 	let cliTipsOpen = $state(false);
-	let cliCmdCopied = $state(false);
 
-	let activeAbortController: AbortController | null = null;
 	let inspectAbortController: AbortController | null = null;
-	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	const submitting = $derived(jobController.submitting);
+	const activeRunDryRun = $derived(jobController.activeRunDryRun);
+	const importError = $derived(jobController.error);
+	const cancelledNotice = $derived(jobController.cancelledNotice);
 
 	$effect(() => {
 		onActivityChange?.(inspecting || submitting || inspectResult !== null);
@@ -83,12 +82,7 @@
 
 	onDestroy(() => {
 		apiToken = '';
-		activeAbortController?.abort();
 		inspectAbortController?.abort();
-		if (cliCopyTimer) {
-			clearTimeout(cliCopyTimer);
-			cliCopyTimer = null;
-		}
 	});
 
 	const supportedServers = $derived(inspectResult?.servers.filter((server) => server.supported) ?? []);
@@ -256,7 +250,7 @@
 		inspectAbortController = controller;
 		inspecting = true;
 		inspectError = null;
-		importError = null;
+		jobController.error = null;
 		importReport = null;
 
 		try {
@@ -311,8 +305,8 @@
 		apiToken = '';
 		sinceDate = '';
 		inspectError = null;
-		importError = null;
-		cancelledNotice = null;
+		jobController.error = null;
+		jobController.cancelledNotice = null;
 		importReport = null;
 		reportOptionsSignature = null;
 		selectedByServerId = {};
@@ -322,13 +316,7 @@
 	async function runImport(dryRun: boolean) {
 		if (!canRunImport) return;
 		const optionsSig = currentOptionsSignature;
-		const controller = new AbortController();
-		activeAbortController = controller;
-		submitting = true;
-		activeRunDryRun = dryRun;
-		activeJobId = null;
-		importError = null;
-		cancelledNotice = null;
+		const controller = jobController.beginRun(dryRun);
 		warningsOpen = false;
 		jobProgress = {
 			phase: 'CONNECTING',
@@ -361,7 +349,7 @@
 				void cancelTracearrImportJob(started.jobId);
 				return;
 			}
-			activeJobId = started.jobId;
+			jobController.activeJobId = started.jobId;
 			jobProgress = started.progress;
 
 			const completed = await pollTracearrImportJob({
@@ -401,47 +389,33 @@
 			}
 		} catch (err) {
 			if (err instanceof Error && err.name === 'AbortError') {
-				importError = null;
+				jobController.error = null;
 			} else if (err instanceof MiruApiError) {
-				importError = err.detail;
+				jobController.error = err.detail;
 			} else {
-				importError = 'Tracearr import failed unexpectedly before Miru could finish.';
+				jobController.error = 'Tracearr import failed unexpectedly before Miru could finish.';
 			}
 		} finally {
-			activeAbortController = null;
-			activeJobId = null;
-			submitting = false;
-			activeRunDryRun = null;
+			jobController.finishRun(controller);
 			jobProgress = null;
 		}
 	}
 
 	async function cancelImport() {
-		const jobId = activeJobId;
-		const wasDryRun = activeRunDryRun === true;
+		const jobId = jobController.activeJobId;
+		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = jobProgress?.historyImported ?? 0;
 		if (jobId) {
 			await cancelTracearrImportJob(jobId);
 		}
-		activeAbortController?.abort();
-		cancelledNotice = wasDryRun
+		jobController.abort();
+		jobController.cancelledNotice = wasDryRun
 			? 'Dry-run preview cancelled.'
 			: importedSoFar > 0
 				? `Tracearr import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 				: 'Tracearr import cancelled. Re-running skips any plays already saved.';
 		if (!wasDryRun && importedSoFar > 0) {
 			await onImportCompleted?.();
-		}
-	}
-
-	async function copyCliCommand() {
-		if (await copyToClipboard(TRACEARR_CLI_COMMAND)) {
-			cliCmdCopied = true;
-			if (cliCopyTimer) clearTimeout(cliCopyTimer);
-			cliCopyTimer = setTimeout(() => {
-				cliCmdCopied = false;
-				cliCopyTimer = null;
-			}, 2000);
 		}
 	}
 </script>
@@ -627,31 +601,12 @@
 					{/if}
 				</div>
 
-				<div class="px-4 py-3">
-					<button
-						type="button"
-						aria-expanded={optionsOpen}
-						aria-controls="tracearr-import-options"
-						onclick={() => (optionsOpen = !optionsOpen)}
-						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-					>
-						<span>Import options{activeOptionsSummary}</span>
-						<ChevronDown
-							aria-hidden="true"
-							class={optionsOpen
-								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-						/>
-					</button>
-					<div
-						id="tracearr-import-options"
-						class="miru-collapse"
-						data-open={optionsOpen ? 'true' : 'false'}
-						aria-hidden={!optionsOpen}
-						inert={!optionsOpen}
-					>
-						<div class="miru-collapse-inner">
-							<div class="flex flex-col gap-3 pt-3">
+				<ImportCollapsibleSection
+					id="tracearr-import-options"
+					label={`Import options${activeOptionsSummary}`}
+					bind:open={optionsOpen}
+				>
+					<div class="flex flex-col gap-3 pt-3">
 								<div class="flex items-start justify-between gap-3">
 									<div class="min-w-0">
 										<label for="tracearr-upgrade-sparse" class="font-heading text-xs font-semibold text-fg-primary">
@@ -713,9 +668,7 @@
 									</div>
 								</div>
 							</div>
-						</div>
-					</div>
-				</div>
+				</ImportCollapsibleSection>
 
 				<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
 					{#if hasIncompleteSelection}
@@ -763,27 +716,18 @@
 	{/if}
 
 	{#if submitting && jobProgress}
-		<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
-			<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-				<span class="font-medium text-fg-primary">
-					{formatJobStatusText(jobProgress)}
-				</span>
-				{#if jobProgress.rateLimitWaitMs > 0}
+		<ImportProgressBar ariaLabel="Tracearr import progress">
+			{#snippet status()}
+				{formatJobStatusText(jobProgress!)}
+			{/snippet}
+			{#snippet aside()}
+				{#if jobProgress!.rateLimitWaitMs > 0}
 					<span class="text-xs text-fg-muted">
-						Paced <span class="font-mono tabular-nums">{Math.round(jobProgress.rateLimitWaitMs / 1000)}s</span> for Tracearr rate limit
+						Paced <span class="font-mono tabular-nums">{Math.round(jobProgress!.rateLimitWaitMs / 1000)}s</span> for Tracearr rate limit
 					</span>
 				{/if}
-			</div>
-			<div
-				role="progressbar"
-				aria-label="Tracearr import progress"
-				aria-valuemin={0}
-				aria-valuemax={100}
-				class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-			>
-				<div class="h-full w-2/5 rounded-full bg-accent animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65"></div>
-			</div>
-		</div>
+			{/snippet}
+		</ImportProgressBar>
 	{/if}
 
 	{#if cancelledNotice}
@@ -971,87 +915,26 @@
 				</div>
 			{/if}
 
-			{#if importReport.warnings.length > 0}
-				<div class="border-t border-border pt-2.5">
-					<button
-						type="button"
-						aria-expanded={warningsOpen}
-						aria-controls="tracearr-import-warnings-list"
-						onclick={() => (warningsOpen = !warningsOpen)}
-						class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
-					>
-						<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
-						<ChevronDown
-							aria-hidden="true"
-							class={warningsOpen
-								? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-								: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-						/>
-					</button>
-					<div
-						id="tracearr-import-warnings-list"
-						class="miru-collapse"
-						data-open={warningsOpen ? 'true' : 'false'}
-						aria-hidden={!warningsOpen}
-						inert={!warningsOpen}
-					>
-						<div class="miru-collapse-inner">
-							{#if warningsOpen}
-								<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
-									{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-										<li class="text-pretty">• {warning}</li>
-									{/each}
-								</ul>
-							{/if}
-						</div>
-					</div>
-				</div>
-			{/if}
+			<ImportWarningsSection
+				id="tracearr-import-warnings-list"
+				warnings={importReport.warnings}
+				bind:open={warningsOpen}
+			/>
 		</div>
 	{/if}
 
-	<div class="border-t border-border px-4 py-3">
-		<button
-			type="button"
-			aria-expanded={cliTipsOpen}
-			aria-controls="tracearr-cli-tips"
-			onclick={() => (cliTipsOpen = !cliTipsOpen)}
-			class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8 sm:py-0.5"
-		>
-			<span>CLI import for large histories</span>
-			<ChevronDown
-				aria-hidden="true"
-				class={cliTipsOpen
-					? 'h-4 w-4 shrink-0 rotate-180 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-					: 'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none'}
-			/>
-		</button>
-		<div
-			id="tracearr-cli-tips"
-			class="miru-collapse"
-			data-open={cliTipsOpen ? 'true' : 'false'}
-			aria-hidden={!cliTipsOpen}
-			inert={!cliTipsOpen}
-		>
-			<div class="miru-collapse-inner">
-				<div class="flex min-w-0 flex-col gap-1.5 pt-3 text-xs text-fg-muted">
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<p class="min-w-0 text-fg-secondary text-pretty">
-							For unattended runs or large histories, run the CLI directly on the Miru host:
-						</p>
-						<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliCommand}>
-							{#if cliCmdCopied}
-								<Check class="h-3.5 w-3.5 text-success" />
-								Copied
-							{:else}
-								<Copy class="h-3.5 w-3.5" />
-								Copy CLI command
-							{/if}
-						</Button>
-					</div>
-					<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TRACEARR_CLI_COMMAND}</code></pre>
-				</div>
-			</div>
+	<ImportCollapsibleSection
+		id="tracearr-cli-tips"
+		label="CLI import for large histories"
+		bordered
+		bind:open={cliTipsOpen}
+	>
+		<div class="pt-3 text-xs text-fg-muted">
+			<ImportCliCommandTip command={TRACEARR_CLI_COMMAND}>
+				{#snippet description()}
+					For unattended runs or large histories, run the CLI directly on the Miru host:
+				{/snippet}
+			</ImportCliCommandTip>
 		</div>
-	</div>
+	</ImportCollapsibleSection>
 </section>

@@ -424,4 +424,86 @@ describe('StreamsStore live connection watchdog', () => {
 		expect(FakeEventSource.instances).toHaveLength(3);
 		store.disconnect();
 	});
+
+	it('patches snapshot streams in place without replacing array or firing onStreamsChange when keys are unchanged', () => {
+		const onStreamsChange = vi.fn();
+		const store = new StreamsStore({ onStreamsChange });
+		const first = makeStream({ sessionKey: 's1', viewOffsetMs: 1000 });
+		first.technical.bandwidthKbps = 12_000;
+
+		store.applySnapshot({
+			totalCount: 1,
+			serverName: 'Main',
+			streams: [first],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 1, totalBandwidthKbps: 12_000, lanBandwidthKbps: 12_000 }
+		});
+		const arrayRef = store.streams;
+		const itemRef = store.streams[0];
+		expect(onStreamsChange).toHaveBeenCalledTimes(1);
+		expect(store.totalBandwidthKbps).toBe(12_000);
+
+		const updated = makeStream({ sessionKey: 's1', viewOffsetMs: 5000 });
+		updated.technical.bandwidthKbps = 18_500;
+		store.applySnapshot({
+			totalCount: 1,
+			serverName: 'Main',
+			streams: [updated],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 1, totalBandwidthKbps: 18_500, lanBandwidthKbps: 18_500 }
+		});
+
+		expect(store.streams).toBe(arrayRef);
+		expect(store.streams[0]).toBe(itemRef);
+		expect(store.streams[0].viewOffsetMs).toBe(5000);
+		expect(store.totalBandwidthKbps).toBe(18_500);
+		expect(onStreamsChange).toHaveBeenCalledTimes(1);
+		expect(store.visibleBandwidthTotals.total).toBe(18_500);
+
+		const second = makeStream({ sessionKey: 's2', viewOffsetMs: 2000 });
+		store.applySnapshot({
+			totalCount: 2,
+			serverName: 'Main',
+			streams: [updated, second],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 2 }
+		});
+		expect(store.streams).not.toBe(arrayRef);
+		expect(store.streams[0]).toBe(itemRef);
+		expect(onStreamsChange).toHaveBeenCalledTimes(2);
+	});
+
+	it('invokes onStreamsChange on initial empty snapshot after disconnect, then skips steady-state identical empty snapshots', () => {
+		const onStreamsChange = vi.fn();
+		const store = new StreamsStore({ onStreamsChange });
+
+		store.applySnapshot({
+			totalCount: 1,
+			serverName: 'Main',
+			streams: [makeStream({ sessionKey: 's1' })],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 1 }
+		});
+		expect(onStreamsChange).toHaveBeenCalledTimes(1);
+
+		store.disconnect();
+		expect(store.streams).toEqual([]);
+		expect(store.lastUpdatedAtMs).toBeNull();
+		expect(onStreamsChange).toHaveBeenCalledTimes(1);
+
+		// First snapshot after reconnect is empty (0 === 0), yet must still notify to sync pending terminations
+		store.applySnapshot({
+			totalCount: 0,
+			serverName: 'Main',
+			streams: [],
+			summary: EMPTY_SUMMARY
+		});
+		expect(onStreamsChange).toHaveBeenCalledTimes(2);
+		expect(onStreamsChange).toHaveBeenLastCalledWith([]);
+
+		// Subsequent steady-state empty snapshot with unchanged keys/order skips onStreamsChange
+		store.applySnapshot({
+			totalCount: 0,
+			serverName: 'Main',
+			streams: [],
+			summary: EMPTY_SUMMARY
+		});
+		expect(onStreamsChange).toHaveBeenCalledTimes(2);
+	});
 });

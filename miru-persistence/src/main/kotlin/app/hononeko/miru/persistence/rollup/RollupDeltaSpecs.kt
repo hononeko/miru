@@ -11,6 +11,7 @@ import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.domain.formatPlatformKey
 import app.hononeko.miru.domain.formatPlayerPlatformKey
 import app.hononeko.miru.domain.normalizeClientKey
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
@@ -22,20 +23,18 @@ import app.hononeko.miru.persistence.table.ServerHourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.YearlyMediaRollupsTable
 import org.jetbrains.exposed.v1.core.Column
-import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.Table
-import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.coalesce
-import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.statements.UpdateStatement
 import org.jetbrains.exposed.v1.core.statements.UpsertBuilder
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
-import org.jetbrains.exposed.v1.jdbc.deleteWhere
-import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.Types
 import java.time.LocalDate
 import java.util.Locale
 
@@ -506,8 +505,9 @@ internal class StatsRollupDeltaBatch {
 }
 
 /**
- * Declarative descriptor for applying batched positive upserts and non-positive decrements/cleanup
- * against a single stats rollup table in strict composite-PK order across both SQLite and PostgreSQL.
+ * Declarative descriptor for applying batched positive upserts and JDBC-batched non-positive
+ * decrements/cleanup against a single stats rollup table in strict composite-PK order across both
+ * SQLite and PostgreSQL.
  */
 @Suppress("LongParameterList")
 internal class RollupTableDeltaSpec<T : Table, K : Comparable<K>, V>(
@@ -518,8 +518,10 @@ internal class RollupTableDeltaSpec<T : Table, K : Comparable<K>, V>(
     val playCountDelta: (V) -> Long,
     val populate: UpdateBuilder<*>.(K, V) -> Unit,
     val onConflictUpdate: UpsertBuilder.(UpdateStatement) -> Unit,
-    val pkCondition: (K) -> Op<Boolean>,
-    val applyNonPositiveUpdate: UpdateStatement.(V) -> Unit,
+    val nonPositiveUpdateSql: String,
+    val bindNonPositiveUpdate: (PreparedStatement, SqlDialectOps, K, V) -> Unit,
+    val deleteZeroSql: String,
+    val bindPkParams: (PreparedStatement, SqlDialectOps, Int, K) -> Unit,
 )
 
 internal fun <T : Table, K : Comparable<K>, V> applyRollupDeltas(
@@ -545,13 +547,37 @@ internal fun <T : Table, K : Comparable<K>, V> applyRollupDeltas(
             }
         }
     }
-    for ((key, delta) in nonPositive) {
-        val pkCond = spec.pkCondition(key)
-        spec.table.update({ pkCond }) { stmt ->
-            spec.applyNonPositiveUpdate(stmt, delta)
+    applyNonPositiveBatches(spec, nonPositive)
+}
+
+private fun <T : Table, K : Comparable<K>, V> applyNonPositiveBatches(
+    spec: RollupTableDeltaSpec<T, K, V>,
+    nonPositive: List<Pair<K, V>>,
+) {
+    if (nonPositive.isEmpty()) return
+    val tx = TransactionManager.current()
+    val jdbc = tx.connection.connection as Connection
+    val dialect = SqlDialectOps.forDatabase(tx.db)
+
+    jdbc.prepareStatement(spec.nonPositiveUpdateSql).use { stmt ->
+        for (chunk in nonPositive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            for ((key, delta) in chunk) {
+                spec.bindNonPositiveUpdate(stmt, dialect, key, delta)
+                stmt.addBatch()
+            }
+            stmt.executeBatch()
         }
-        if (spec.playCountDelta(delta) < 0L) {
-            spec.table.deleteWhere { pkCond and (spec.playCountColumn lessEq 0L) }
+    }
+
+    val toDelete = nonPositive.filter { spec.playCountDelta(it.second) < 0L }
+    if (toDelete.isEmpty()) return
+    jdbc.prepareStatement(spec.deleteZeroSql).use { stmt ->
+        for (chunk in toDelete.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            for ((key, _) in chunk) {
+                spec.bindPkParams(stmt, dialect, 1, key)
+                stmt.addBatch()
+            }
+            stmt.executeBatch()
         }
     }
 }
@@ -572,15 +598,18 @@ private fun <K : Comparable<K>, V> partitionSortedDeltas(
     return positive to nonPositive
 }
 
+private fun pkWhereClause(keys: Array<Column<*>>): String = keys.joinToString(" AND ") { "${it.name} = ?" }
+
 private fun <T : Table, K : Comparable<K>> countDurationDeltaSpec(
     table: T,
     keys: Array<Column<*>>,
     playCountColumn: Column<Long>,
     watchDurationSecColumn: Column<Long>,
     populateKey: UpdateBuilder<*>.(K) -> Unit,
-    pkCondition: (K) -> Op<Boolean>,
-): RollupTableDeltaSpec<T, K, CountDurationDelta> =
-    RollupTableDeltaSpec(
+    bindPkParams: (PreparedStatement, SqlDialectOps, Int, K) -> Unit,
+): RollupTableDeltaSpec<T, K, CountDurationDelta> {
+    val wherePk = pkWhereClause(keys)
+    return RollupTableDeltaSpec(
         table = table,
         keys = keys,
         playCountColumn = playCountColumn,
@@ -595,12 +624,20 @@ private fun <T : Table, K : Comparable<K>> countDurationDeltaSpec(
             stmt[playCountColumn] = playCountColumn + insertValue(playCountColumn)
             stmt[watchDurationSecColumn] = watchDurationSecColumn + insertValue(watchDurationSecColumn)
         },
-        pkCondition = pkCondition,
-        applyNonPositiveUpdate = { delta ->
-            this[playCountColumn] = playCountColumn + delta.playCount
-            this[watchDurationSecColumn] = watchDurationSecColumn + delta.watchDurationSec
+        nonPositiveUpdateSql =
+            "UPDATE ${table.tableName} " +
+                "SET ${playCountColumn.name} = ${playCountColumn.name} + ?, " +
+                "${watchDurationSecColumn.name} = ${watchDurationSecColumn.name} + ? " +
+                "WHERE $wherePk",
+        bindNonPositiveUpdate = { stmt, dialect, key, delta ->
+            stmt.setLong(1, delta.playCount)
+            stmt.setLong(2, delta.watchDurationSec)
+            bindPkParams(stmt, dialect, 3, key)
         },
+        deleteZeroSql = "DELETE FROM ${table.tableName} WHERE $wherePk AND ${playCountColumn.name} <= 0",
+        bindPkParams = bindPkParams,
     )
+}
 
 @Suppress("LongParameterList")
 private fun <T : Table, K : Comparable<K>> mediaRollupDeltaSpec(
@@ -612,9 +649,10 @@ private fun <T : Table, K : Comparable<K>> mediaRollupDeltaSpec(
     watchRatioBpColumn: Column<Long>,
     mediaEntityIdColumn: Column<Long?>,
     populateKey: UpdateBuilder<*>.(K) -> Unit,
-    pkCondition: (K) -> Op<Boolean>,
-): RollupTableDeltaSpec<T, K, MediaRollupDelta> =
-    RollupTableDeltaSpec(
+    bindPkParams: (PreparedStatement, SqlDialectOps, Int, K) -> Unit,
+): RollupTableDeltaSpec<T, K, MediaRollupDelta> {
+    val wherePk = pkWhereClause(keys)
+    return RollupTableDeltaSpec(
         table = table,
         keys = keys,
         playCountColumn = playCountColumn,
@@ -635,17 +673,31 @@ private fun <T : Table, K : Comparable<K>> mediaRollupDeltaSpec(
             stmt[watchRatioBpColumn] = watchRatioBpColumn + insertValue(watchRatioBpColumn)
             stmt[mediaEntityIdColumn] = coalesce(insertValue(mediaEntityIdColumn), mediaEntityIdColumn)
         },
-        pkCondition = pkCondition,
-        applyNonPositiveUpdate = { delta ->
-            this[playCountColumn] = playCountColumn + delta.playCount
-            this[watchDurationSecColumn] = watchDurationSecColumn + delta.watchDurationSec
-            this[completedPlaysColumn] = completedPlaysColumn + delta.completedPlays
-            this[watchRatioBpColumn] = watchRatioBpColumn + delta.watchRatioBp
-            if (delta.mediaEntityId != null) {
-                this[mediaEntityIdColumn] = delta.mediaEntityId
+        nonPositiveUpdateSql =
+            "UPDATE ${table.tableName} " +
+                "SET ${playCountColumn.name} = ${playCountColumn.name} + ?, " +
+                "${watchDurationSecColumn.name} = ${watchDurationSecColumn.name} + ?, " +
+                "${completedPlaysColumn.name} = ${completedPlaysColumn.name} + ?, " +
+                "${watchRatioBpColumn.name} = ${watchRatioBpColumn.name} + ?, " +
+                "${mediaEntityIdColumn.name} = COALESCE(?, ${mediaEntityIdColumn.name}) " +
+                "WHERE $wherePk",
+        bindNonPositiveUpdate = { stmt, dialect, key, delta ->
+            stmt.setLong(1, delta.playCount)
+            stmt.setLong(2, delta.watchDurationSec)
+            stmt.setLong(3, delta.completedPlays)
+            stmt.setLong(4, delta.watchRatioBp)
+            val entityId = delta.mediaEntityId
+            if (entityId != null) {
+                stmt.setLong(5, entityId)
+            } else {
+                stmt.setNull(5, Types.BIGINT)
             }
+            bindPkParams(stmt, dialect, 6, key)
         },
+        deleteZeroSql = "DELETE FROM ${table.tableName} WHERE $wherePk AND ${playCountColumn.name} <= 0",
+        bindPkParams = bindPkParams,
     )
+}
 
 private val DAILY_PLAYBACK_DELTA_SPEC =
     countDurationDeltaSpec<DailyPlaybackRollupsTable, DailyPlaybackKey>(
@@ -658,10 +710,10 @@ private val DAILY_PLAYBACK_DELTA_SPEC =
             this[DailyPlaybackRollupsTable.serverId] = key.serverId
             this[DailyPlaybackRollupsTable.userId] = key.userId
         },
-        pkCondition = { key ->
-            (DailyPlaybackRollupsTable.utcDay eq key.utcDay) and
-                (DailyPlaybackRollupsTable.serverId eq key.serverId) and
-                (DailyPlaybackRollupsTable.userId eq key.userId)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setLong(startIdx, key.utcDay)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
         },
     )
 
@@ -676,10 +728,10 @@ private val HOURLY_PLAYBACK_DELTA_SPEC =
             this[HourlyPlaybackRollupsTable.serverId] = key.serverId
             this[HourlyPlaybackRollupsTable.userId] = key.userId
         },
-        pkCondition = { key ->
-            (HourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
-                (HourlyPlaybackRollupsTable.serverId eq key.serverId) and
-                (HourlyPlaybackRollupsTable.userId eq key.userId)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setLong(startIdx, key.utcHour)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
         },
     )
 
@@ -693,9 +745,9 @@ private val SERVER_HOURLY_PLAYBACK_DELTA_SPEC =
             this[ServerHourlyPlaybackRollupsTable.utcHour] = key.utcHour
             this[ServerHourlyPlaybackRollupsTable.serverId] = key.serverId
         },
-        pkCondition = { key ->
-            (ServerHourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
-                (ServerHourlyPlaybackRollupsTable.serverId eq key.serverId)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setLong(startIdx, key.utcHour)
+            stmt.setString(startIdx + 1, key.serverId)
         },
     )
 
@@ -719,26 +771,30 @@ private val MONTHLY_STREAM_TECH_DELTA_SPEC =
             this[MonthlyStreamTechRollupsTable.deviceDimId] = key.deviceDimId
             this[MonthlyStreamTechRollupsTable.streamProfileDimId] = key.streamProfileDimId
         },
-        pkCondition = { key ->
-            (MonthlyStreamTechRollupsTable.utcMonth eq key.utcMonth) and
-                (MonthlyStreamTechRollupsTable.serverId eq key.serverId) and
-                (MonthlyStreamTechRollupsTable.userId eq key.userId) and
-                (MonthlyStreamTechRollupsTable.deviceDimId eq key.deviceDimId) and
-                (MonthlyStreamTechRollupsTable.streamProfileDimId eq key.streamProfileDimId)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setInt(startIdx, key.utcMonth)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
+            stmt.setInt(startIdx + 3, key.deviceDimId)
+            stmt.setInt(startIdx + 4, key.streamProfileDimId)
         },
     )
+
+private val MONTHLY_DECISION_KEYS: Array<Column<*>> =
+    arrayOf(
+        MonthlyDecisionRollupsTable.utcMonth,
+        MonthlyDecisionRollupsTable.serverId,
+        MonthlyDecisionRollupsTable.userId,
+        MonthlyDecisionRollupsTable.streamDecision,
+        MonthlyDecisionRollupsTable.hwTranscode,
+    )
+
+private val MONTHLY_DECISION_PK_WHERE = pkWhereClause(MONTHLY_DECISION_KEYS)
 
 private val MONTHLY_DECISION_DELTA_SPEC =
     RollupTableDeltaSpec<MonthlyDecisionRollupsTable, MonthlyDecisionKey, DecisionDelta>(
         table = MonthlyDecisionRollupsTable,
-        keys =
-            arrayOf(
-                MonthlyDecisionRollupsTable.utcMonth,
-                MonthlyDecisionRollupsTable.serverId,
-                MonthlyDecisionRollupsTable.userId,
-                MonthlyDecisionRollupsTable.streamDecision,
-                MonthlyDecisionRollupsTable.hwTranscode,
-            ),
+        keys = MONTHLY_DECISION_KEYS,
         playCountColumn = MonthlyDecisionRollupsTable.playCount,
         isZero = DecisionDelta::isZero,
         playCountDelta = { it.playCount },
@@ -763,21 +819,33 @@ private val MONTHLY_DECISION_DELTA_SPEC =
             stmt[MonthlyDecisionRollupsTable.completionPercentBp] =
                 MonthlyDecisionRollupsTable.completionPercentBp + insertValue(MonthlyDecisionRollupsTable.completionPercentBp)
         },
-        pkCondition = { key ->
-            (MonthlyDecisionRollupsTable.utcMonth eq key.utcMonth) and
-                (MonthlyDecisionRollupsTable.serverId eq key.serverId) and
-                (MonthlyDecisionRollupsTable.userId eq key.userId) and
-                (MonthlyDecisionRollupsTable.streamDecision eq key.streamDecision) and
-                (MonthlyDecisionRollupsTable.hwTranscode eq key.hwTranscode)
+        nonPositiveUpdateSql =
+            "UPDATE ${MonthlyDecisionRollupsTable.tableName} " +
+                "SET play_count = play_count + ?, " +
+                "watch_duration_sec = watch_duration_sec + ?, " +
+                "completed_plays = completed_plays + ?, " +
+                "completion_percent_bp = completion_percent_bp + ? " +
+                "WHERE $MONTHLY_DECISION_PK_WHERE",
+        bindNonPositiveUpdate = { stmt, dialect, key, delta ->
+            stmt.setLong(1, delta.playCount)
+            stmt.setLong(2, delta.watchDurationSec)
+            stmt.setLong(3, delta.completedPlays)
+            stmt.setLong(4, delta.completionPercentBp)
+            stmt.setInt(5, key.utcMonth)
+            stmt.setString(6, key.serverId)
+            stmt.setString(7, key.userId)
+            stmt.setString(8, key.streamDecision)
+            dialect.bindBoolean(stmt, 9, key.hwTranscode)
         },
-        applyNonPositiveUpdate = { delta ->
-            this[MonthlyDecisionRollupsTable.playCount] = MonthlyDecisionRollupsTable.playCount + delta.playCount
-            this[MonthlyDecisionRollupsTable.watchDurationSec] =
-                MonthlyDecisionRollupsTable.watchDurationSec + delta.watchDurationSec
-            this[MonthlyDecisionRollupsTable.completedPlays] =
-                MonthlyDecisionRollupsTable.completedPlays + delta.completedPlays
-            this[MonthlyDecisionRollupsTable.completionPercentBp] =
-                MonthlyDecisionRollupsTable.completionPercentBp + delta.completionPercentBp
+        deleteZeroSql =
+            "DELETE FROM ${MonthlyDecisionRollupsTable.tableName} " +
+                "WHERE $MONTHLY_DECISION_PK_WHERE AND play_count <= 0",
+        bindPkParams = { stmt, dialect, startIdx, key ->
+            stmt.setInt(startIdx, key.utcMonth)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
+            stmt.setString(startIdx + 3, key.streamDecision)
+            dialect.bindBoolean(stmt, startIdx + 4, key.hwTranscode)
         },
     )
 
@@ -801,12 +869,12 @@ private val MONTHLY_DIMENSION_DELTA_SPEC =
             this[MonthlyDimensionRollupsTable.dimensionType] = key.dimensionType
             this[MonthlyDimensionRollupsTable.dimensionKey] = key.dimensionKey
         },
-        pkCondition = { key ->
-            (MonthlyDimensionRollupsTable.utcMonth eq key.utcMonth) and
-                (MonthlyDimensionRollupsTable.serverId eq key.serverId) and
-                (MonthlyDimensionRollupsTable.userId eq key.userId) and
-                (MonthlyDimensionRollupsTable.dimensionType eq key.dimensionType) and
-                (MonthlyDimensionRollupsTable.dimensionKey eq key.dimensionKey)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setInt(startIdx, key.utcMonth)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
+            stmt.setString(startIdx + 3, key.dimensionType)
+            stmt.setString(startIdx + 4, key.dimensionKey)
         },
     )
 
@@ -833,12 +901,12 @@ private val MONTHLY_MEDIA_DELTA_SPEC =
             this[MonthlyMediaRollupsTable.mediaType] = key.mediaType
             this[MonthlyMediaRollupsTable.mediaKey] = key.mediaKey
         },
-        pkCondition = { key ->
-            (MonthlyMediaRollupsTable.utcMonth eq key.utcMonth) and
-                (MonthlyMediaRollupsTable.serverId eq key.serverId) and
-                (MonthlyMediaRollupsTable.userId eq key.userId) and
-                (MonthlyMediaRollupsTable.mediaType eq key.mediaType) and
-                (MonthlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setInt(startIdx, key.utcMonth)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.userId)
+            stmt.setString(startIdx + 3, key.mediaType)
+            stmt.setString(startIdx + 4, key.mediaKey)
         },
     )
 
@@ -863,11 +931,11 @@ private val SERVER_MONTHLY_MEDIA_DELTA_SPEC =
             this[ServerMonthlyMediaRollupsTable.mediaType] = key.mediaType
             this[ServerMonthlyMediaRollupsTable.mediaKey] = key.mediaKey
         },
-        pkCondition = { key ->
-            (ServerMonthlyMediaRollupsTable.utcMonth eq key.utcMonth) and
-                (ServerMonthlyMediaRollupsTable.serverId eq key.serverId) and
-                (ServerMonthlyMediaRollupsTable.mediaType eq key.mediaType) and
-                (ServerMonthlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setInt(startIdx, key.utcMonth)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.mediaType)
+            stmt.setString(startIdx + 3, key.mediaKey)
         },
     )
 
@@ -892,10 +960,10 @@ private val YEARLY_MEDIA_DELTA_SPEC =
             this[YearlyMediaRollupsTable.mediaType] = key.mediaType
             this[YearlyMediaRollupsTable.mediaKey] = key.mediaKey
         },
-        pkCondition = { key ->
-            (YearlyMediaRollupsTable.utcYear eq key.utcYear) and
-                (YearlyMediaRollupsTable.serverId eq key.serverId) and
-                (YearlyMediaRollupsTable.mediaType eq key.mediaType) and
-                (YearlyMediaRollupsTable.mediaKey eq key.mediaKey)
+        bindPkParams = { stmt, _, startIdx, key ->
+            stmt.setInt(startIdx, key.utcYear)
+            stmt.setString(startIdx + 1, key.serverId)
+            stmt.setString(startIdx + 2, key.mediaType)
+            stmt.setString(startIdx + 3, key.mediaKey)
         },
     )

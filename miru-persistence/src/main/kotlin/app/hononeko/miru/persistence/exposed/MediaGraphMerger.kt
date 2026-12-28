@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.rollup.ROLLUP_REBUILD_LOCK_KEY
 import java.sql.Connection
 import java.sql.Types
 
@@ -193,10 +194,10 @@ internal fun mergeDuplicateEntities(
     val mergeMap = uf.toMergeMap()
     if (mergeMap.isEmpty()) return emptySet()
 
-    // Lock the singleton stats_rollup_state row FIRST on PostgreSQL so entity-merge updates to
-    // history_media_dim and media rollup tables follow the exact same lock hierarchy as playback
-    // writes and server deletes (re-locking the same row inside a playback write tx is a no-op).
-    dialect.lockRowForUpdate(conn, "SELECT id FROM stats_rollup_state WHERE id = 1")
+    // Acquire the shared rollup rebuild advisory lock FIRST on PostgreSQL so entity-merge updates
+    // stay mutually excluded from chunked rebuilds and server deletes without locking
+    // stats_rollup_state ahead of media rollup rows (which would invert the tail-of-TX lock order).
+    dialect.acquireAdvisoryXactLockShared(conn, ROLLUP_REBUILD_LOCK_KEY)
 
     val allIds = LinkedHashSet<Long>(mergeMap.size * 2)
     allIds.addAll(mergeMap.keys)

@@ -6,17 +6,28 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.rollup.RebuildStartAction
 import app.hononeko.miru.persistence.rollup.StatsRollupDeltaBatch
+import app.hononeko.miru.persistence.rollup.beginOrResumeRollupRebuildInTransaction
+import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
+import app.hononeko.miru.persistence.rollup.processRollupRebuildChunkInTransaction
+import app.hononeko.miru.persistence.table.StatsRollupStateTable
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.sql.Connection
 import java.time.LocalDate
@@ -177,6 +188,348 @@ class StatsRollupSupportDeltaSpecTest :
                     batch.applyToDatabase(insertOnly = false)
                 }
                 countDaily() shouldBe (1L to 6_500L)
+            } finally {
+                handle.close()
+            }
+        }
+
+        test("JDBC batched non-positive updates preserve mediaEntityId via COALESCE and handle hwTranscode & zero-play deltas") {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle.database, handle.readDatabase)
+                val userRepo = ExposedUserRepository(handle.database, handle.readDatabase)
+                val writeRepo = ExposedPlaybackWriteRepository(handle.database, handle.readDatabase)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-batch",
+                            slug = "srv-batch",
+                            name = "Batch Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://localhost:32400",
+                            machineId = "mach-batch",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-batch",
+                            serverId = "srv-batch",
+                            externalUserId = "ext-batch",
+                            username = "bob",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val baseStopped = 1_710_000_000_000L
+                val movieHw =
+                    PlaybackHistoryRecord(
+                        id = "p-hw",
+                        serverId = "srv-batch",
+                        userId = "u-batch",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-hw",
+                                mediaType = "movie",
+                                title = "Dune",
+                                year = 2021,
+                                durationMs = 9_000_000L,
+                                librarySectionKey = "1",
+                                providerGuid = "tmdb://438631",
+                            ),
+                        viewOffsetMs = 4_500_000L,
+                        watchedDurationSec = 4_500,
+                        completionPercent = 50.0,
+                        isWatched = false,
+                        streamTech =
+                            StreamTechRecord(
+                                streamDecision = "transcode",
+                                videoDecision = "transcode",
+                                hwTranscode = true,
+                                bandwidthKbps = 12_000,
+                            ),
+                        player = PlayerRecord(playerName = "Shield", playerPlatform = "Android", ipAddress = "10.0.0.2", location = "lan"),
+                        startedAtMs = baseStopped - 4_500_000L,
+                        stoppedAtMs = baseStopped,
+                    )
+                val movieSw =
+                    movieHw.copy(
+                        id = "p-sw",
+                        media =
+                            movieHw.media.copy(
+                                ratingKey = "rk-sw",
+                                title = "Arrival",
+                                year = 2016,
+                                providerGuid = "tmdb://329865",
+                            ),
+                        watchedDurationSec = 2_000,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                        startedAtMs = baseStopped - 86_400_000L - 2_000_000L,
+                        stoppedAtMs = baseStopped - 86_400_000L,
+                    )
+                val movieSw2 =
+                    movieSw.copy(
+                        id = "p-sw-2",
+                        watchedDurationSec = 3_000,
+                        startedAtMs = baseStopped - 86_400_000L - 3_000_000L,
+                        stoppedAtMs = baseStopped - 86_400_000L + 1_000L,
+                    )
+
+                writeRepo.insert(movieHw).shouldBeRight()
+                writeRepo.insert(movieSw).shouldBeRight()
+                writeRepo.insert(movieSw2).shouldBeRight()
+
+                // 0-play-count merge delta (same bucket, duration +1000s, mediaEntityId = null on merge delta)
+                // must preserve existing media_entity_id
+                val existingEntityId =
+                    transaction(handle.database) {
+                        val jdbc = connection.connection as Connection
+                        val sql = "SELECT media_entity_id FROM monthly_media_rollups WHERE media_key LIKE '%dune%'"
+                        jdbc.prepareStatement(sql).use { ps ->
+                            ps.executeQuery().use { rs ->
+                                rs.next() shouldBe true
+                                rs.getLong(1)
+                            }
+                        }
+                    }
+
+                // Merge p-hw with increased duration (non-positive playCount delta = 0 in same bucket) + verify state & mediaEntityId
+                val mergedHw = movieHw.copy(watchedDurationSec = 5_500, completionPercent = 61.1, stoppedAtMs = baseStopped + 5_000L)
+                writeRepo.updateMergedSession(mergedHw).shouldBeRight() shouldBe true
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val jdbc = connection.connection as Connection
+                    val sql = "SELECT media_entity_id, watch_duration_sec FROM monthly_media_rollups WHERE media_key LIKE '%dune%'"
+                    jdbc.prepareStatement(sql).use { ps ->
+                        ps.executeQuery().use { rs ->
+                            rs.next() shouldBe true
+                            rs.getLong(1) shouldBe existingEntityId
+                            rs.getLong(2) shouldBe 5_500L
+                        }
+                    }
+                }
+
+                // Lowering non-max merged timestamp keeps currentMax;
+                // lowering max merged timestamp recomputes via queryGlobalMaxStoppedAtMs
+                val loweredNonMax = movieSw.copy(watchedDurationSec = 1_500, stoppedAtMs = movieSw.stoppedAtMs - 10_000L)
+                writeRepo.updateMergedSession(loweredNonMax).shouldBeRight() shouldBe true
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val state = StatsRollupStateTable.selectAll().where { StatsRollupStateTable.id eq 1 }.single()
+                    state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe mergedHw.stoppedAtMs
+                }
+
+                val loweredMax = mergedHw.copy(stoppedAtMs = movieSw2.stoppedAtMs - 500L)
+                writeRepo.updateMergedSession(loweredMax).shouldBeRight() shouldBe true
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val state = StatsRollupStateTable.selectAll().where { StatsRollupStateTable.id eq 1 }.single()
+                    state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe movieSw2.stoppedAtMs
+                }
+
+                // Delete batch including max timestamp AND unsorted PKs (one partial decrement, one zero-pruned hwTranscode row)
+                writeRepo
+                    .deleteDuplicatesBatch(
+                        listOf(
+                            DuplicateRemovalSpec(loserId = "p-sw-2", keeperId = "p-sw"),
+                            DuplicateRemovalSpec(loserId = "p-hw", keeperId = "p-sw"),
+                        ),
+                    ).shouldBeRight() shouldBe 2
+
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val state = StatsRollupStateTable.selectAll().where { StatsRollupStateTable.id eq 1 }.single()
+                    state[StatsRollupStateTable.historyRowCount] shouldBe 1L
+                    state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe loweredNonMax.stoppedAtMs
+                    val jdbc = connection.connection as Connection
+                    jdbc.prepareStatement("SELECT COUNT(*) FROM monthly_decision_rollups WHERE hw_transcode = 1").use { ps ->
+                        ps.executeQuery().use { rs ->
+                            rs.next() shouldBe true
+                            rs.getLong(1) shouldBe 0L
+                        }
+                    }
+                }
+
+                // Delete last remaining play -> historyMaxStoppedAtMs resets to null cleanly
+                writeRepo.insert(movieSw2).shouldBeRight()
+                writeRepo
+                    .deleteDuplicatesBatch(listOf(DuplicateRemovalSpec(loserId = "p-sw", keeperId = "p-sw-2")))
+                    .shouldBeRight() shouldBe 1
+                transaction(handle.database) { isStatsRollupStateInSync().shouldBeTrue() }
+            } finally {
+                handle.close()
+            }
+        }
+
+        test(
+            "JDBC batched executeSparseUpgradeWrites handles mixed null/non-null import keys, " +
+                "tail-of-TX max recompute, and active rebuild",
+        ) {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle.database, handle.readDatabase)
+                val userRepo = ExposedUserRepository(handle.database, handle.readDatabase)
+                val writeRepo = ExposedPlaybackWriteRepository(handle.database, handle.readDatabase)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-sp",
+                            slug = "srv-sp",
+                            name = "Sparse Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://localhost:32400",
+                            machineId = "mach-sp",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-sp",
+                            serverId = "srv-sp",
+                            externalUserId = "ext-sp",
+                            username = "carol",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val t1 = 1_720_000_000_000L
+                val t2 = t1 + 100_000L
+                val t3 = t1 + 200_000L
+
+                val sparseImportPlay =
+                    PlaybackHistoryRecord(
+                        id = "z-sparse-1",
+                        serverId = "srv-sp",
+                        userId = "u-sp",
+                        externalImportKey = "plex-native:srv-sp:1",
+                        media = MediaMetadataRecord(ratingKey = "plex-deleted:1", mediaType = "movie", title = "Matrix", durationMs = 0L),
+                        viewOffsetMs = 0L,
+                        watchedDurationSec = 600,
+                        completionPercent = 10.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", bandwidthKbps = null),
+                        player = PlayerRecord(playerName = "Web", ipAddress = null, location = null),
+                        startedAtMs = t1 - 600_000L,
+                        stoppedAtMs = t1,
+                    )
+                val sparseLivePlay =
+                    PlaybackHistoryRecord(
+                        id = "a-sparse-2",
+                        serverId = "srv-sp",
+                        userId = "u-sp",
+                        externalImportKey = "jellyfin-native:srv-sp:2",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-2",
+                                mediaType = "movie",
+                                title = "Interstellar",
+                                durationMs = 10_000_000L,
+                            ),
+                        viewOffsetMs = 1_000_000L,
+                        watchedDurationSec = 1_000,
+                        completionPercent = 10.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", bandwidthKbps = 8_000),
+                        player = PlayerRecord(playerName = "TV", ipAddress = "10.0.0.5", location = "lan"),
+                        startedAtMs = t3 - 1_000_000L,
+                        stoppedAtMs = t3,
+                    )
+                val anchorPlay =
+                    sparseLivePlay.copy(
+                        id = "m-anchor",
+                        externalImportKey = "tautulli:srv-sp:anchor",
+                        media = sparseLivePlay.media.copy(ratingKey = "rk-3", title = "Tenet"),
+                        startedAtMs = t2 - 1_000_000L,
+                        stoppedAtMs = t2,
+                    )
+
+                writeRepo.insertBatchIfAbsentByImportKey(listOf(sparseImportPlay, sparseLivePlay, anchorPlay)).shouldBeRight() shouldBe 3
+                transaction(handle.database) { isStatsRollupStateInSync().shouldBeTrue() }
+
+                // Upgrade in reverse PK order (z-sparse-1 then a-sparse-2) with mixed null/non-null existing externalImportKey,
+                // lowering the current max (t3 -> t1 + 50_000) so tail-of-TX batch merge triggers queryGlobalMaxStoppedAtMs -> t2!
+                val upgrades =
+                    listOf(
+                        PlaybackHistoryUpgrade(
+                            targetId = "z-sparse-1",
+                            upgradedRecord =
+                                sparseImportPlay.copy(
+                                    externalImportKey = "tautulli:srv-sp:1",
+                                    media =
+                                        sparseImportPlay.media.copy(
+                                            ratingKey = "rk-1-real",
+                                            durationMs = 8_000_000L,
+                                            year = 1999,
+                                            providerGuid = "tmdb://603",
+                                        ),
+                                    watchedDurationSec = 7_500,
+                                    completionPercent = 93.75,
+                                    isWatched = true,
+                                    streamTech = StreamTechRecord(streamDecision = "transcode", hwTranscode = true, bandwidthKbps = 15_000),
+                                    player = PlayerRecord(playerName = "Plex Web", ipAddress = "192.168.1.9", location = "lan"),
+                                    stoppedAtMs = t1 + 10_000L,
+                                ),
+                        ),
+                        PlaybackHistoryUpgrade(
+                            targetId = "a-sparse-2",
+                            upgradedRecord =
+                                sparseLivePlay.copy(
+                                    externalImportKey = null,
+                                    watchedDurationSec = 9_500,
+                                    completionPercent = 95.0,
+                                    isWatched = true,
+                                    streamTech = StreamTechRecord(streamDecision = "direct_play", bandwidthKbps = null),
+                                    player = PlayerRecord(playerName = "Apple TV", ipAddress = null, location = null),
+                                    stoppedAtMs = t1 + 50_000L,
+                                ),
+                        ),
+                    )
+                writeRepo.upgradeSparseBatch(upgrades).shouldBeRight() shouldBe 2
+
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val state = StatsRollupStateTable.selectAll().where { StatsRollupStateTable.id eq 1 }.single()
+                    state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe t2
+                }
+
+                // Active chunked rebuild fallback path: writes while rebuild_target_version IS NOT NULL update rebuild_* cleanly
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("UPDATE stats_rollup_state SET rollup_version = 0 WHERE id = 1")
+                    }
+                }
+                transaction(handle.database) {
+                    beginOrResumeRollupRebuildInTransaction(nowMs = t3 + 1_000L) shouldBe RebuildStartAction.StartedFresh
+                }
+                transaction(handle.database) {
+                    processRollupRebuildChunkInTransaction(chunkSize = 1, nowMs = t3 + 1_000L)
+                }
+                // Insert newer play (covered by DESC cursor) during active rebuild
+                val duringRebuild =
+                    anchorPlay.copy(
+                        id = "rebuild-play-1",
+                        externalImportKey = "tautulli:srv-sp:rebuild-1",
+                        startedAtMs = t3 + 5_000L,
+                        stoppedAtMs = t3 + 10_000L,
+                    )
+                writeRepo.insert(duringRebuild).shouldBeRight()
+                // Complete remaining chunks and verify exact sync
+                writeRepo.reconcileStatsRollupsChunked(nowMs = t3 + 20_000L, chunkSize = 2).shouldBeRight()
+                transaction(handle.database) {
+                    isStatsRollupStateInSync().shouldBeTrue()
+                    val state = StatsRollupStateTable.selectAll().where { StatsRollupStateTable.id eq 1 }.single()
+                    state[StatsRollupStateTable.rebuildTargetVersion].shouldBeNull()
+                    state[StatsRollupStateTable.historyRowCount] shouldBe 4L
+                    state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe duringRebuild.stoppedAtMs
+                }
             } finally {
                 handle.close()
             }

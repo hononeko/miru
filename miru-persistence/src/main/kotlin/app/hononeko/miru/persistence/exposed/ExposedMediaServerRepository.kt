@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.persistence.rollup.acquireRollupRebuildExclusiveLock
 import app.hononeko.miru.persistence.rollup.applyRollupStateAfterServerDelete
 import app.hononeko.miru.persistence.rollup.snapshotServerRollupTotalsBeforeDelete
 import app.hononeko.miru.domain.error.MiruError
@@ -409,6 +410,7 @@ class ExposedMediaServerRepository(
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("media_server_delete") {
+            acquireRollupRebuildExclusiveLock()
             val jdbc = TransactionManager.current().connection.connection as Connection
             val affectedEntityIds = MediaGraphStore.findEntityIdsByLiveServer(jdbc, id)
             val deletedTotals = snapshotServerRollupTotalsBeforeDelete(id)

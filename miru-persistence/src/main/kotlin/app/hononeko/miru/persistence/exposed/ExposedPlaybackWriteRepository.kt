@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.exposed
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.PlayRichness
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
@@ -17,11 +18,12 @@ import app.hononeko.miru.persistence.model.buildFinalizedHistoryRecord
 import app.hononeko.miru.persistence.model.mergeHistoryCandidate
 import app.hononeko.miru.persistence.rollup.RollupHistoryEntry
 import app.hononeko.miru.persistence.rollup.RollupMergeEntry
+import app.hononeko.miru.persistence.rollup.RollupWriteState
 import app.hononeko.miru.persistence.rollup.applyRollupBatchMerge
 import app.hononeko.miru.persistence.rollup.applyRollupDeleteForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.persistence.rollup.applyRollupMerge
-import app.hononeko.miru.persistence.rollup.loadStatsRollupStateForWrite
+import app.hononeko.miru.persistence.rollup.prepareRollupWriteInTransaction
 import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsChunked
 import app.hononeko.miru.persistence.port.runAfterTransactionCommit
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
@@ -46,6 +48,9 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import java.sql.Connection
+import java.sql.PreparedStatement
+import java.sql.Statement
+import java.sql.Types
 import app.hononeko.miru.persistence.repository.PLAYBACK_MILLIS_PER_SECOND
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.canMergeFinalizedCandidate
@@ -83,7 +88,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
         database
             .exposedQuery("playback_history_insert") {
-                loadStatsRollupStateForWrite()
+                val rollupState = prepareRollupWriteInTransaction()
                 val resolved = dimensionStore.resolveForRecord(record)
                 PlaybackHistoryTable.insert {
                     populateInsert(
@@ -95,14 +100,16 @@ class ExposedPlaybackWriteRepository(
                     )
                 }
                 applyRollupInsertForRecords(
-                    listOf(
-                        RollupHistoryEntry(
-                            record = record,
-                            deviceDimId = resolved.deviceDimId,
-                            streamProfileDimId = resolved.streamProfileDimId,
-                            mediaEntityId = resolved.mediaEntityId,
+                    entries =
+                        listOf(
+                            RollupHistoryEntry(
+                                record = record,
+                                deviceDimId = resolved.deviceDimId,
+                                streamProfileDimId = resolved.streamProfileDimId,
+                                mediaEntityId = resolved.mediaEntityId,
+                            ),
                         ),
-                    ),
+                    writeState = rollupState,
                 )
                 record to resolved.pendingUpdates
             }.map { (inserted, pending) ->
@@ -114,7 +121,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database
             .exposedQuery("playback_history_insert_if_absent") {
-                loadStatsRollupStateForWrite()
+                val rollupState = prepareRollupWriteInTransaction()
                 val resolved = dimensionStore.resolveForRecord(record)
                 val inserted =
                     PlaybackHistoryTable
@@ -129,14 +136,16 @@ class ExposedPlaybackWriteRepository(
                         }.insertedCount > 0
                 if (inserted) {
                     applyRollupInsertForRecords(
-                        listOf(
-                            RollupHistoryEntry(
-                                record = record,
-                                deviceDimId = resolved.deviceDimId,
-                                streamProfileDimId = resolved.streamProfileDimId,
-                                mediaEntityId = resolved.mediaEntityId,
+                        entries =
+                            listOf(
+                                RollupHistoryEntry(
+                                    record = record,
+                                    deviceDimId = resolved.deviceDimId,
+                                    streamProfileDimId = resolved.streamProfileDimId,
+                                    mediaEntityId = resolved.mediaEntityId,
+                                ),
                             ),
-                        ),
+                        writeState = rollupState,
                     )
                 }
                 inserted to resolved.pendingUpdates
@@ -152,7 +161,7 @@ class ExposedPlaybackWriteRepository(
             return Either.Right(0)
         }
         return database.exposedQuery("playback_history_insert_batch_if_absent") {
-            loadStatsRollupStateForWrite()
+            val rollupState = prepareRollupWriteInTransaction()
             val seenIds = HashSet<String>(records.size)
             val seenImportKeys = HashSet<String>(records.size)
             val seenLiveKeys = HashSet<LiveSessionCompositeKey>()
@@ -241,14 +250,16 @@ class ExposedPlaybackWriteRepository(
             val persistedIds = findExistingHistoryIds(resolvedBatch.records.map { it.record.id })
             val actuallyInserted = resolvedBatch.records.filter { it.record.id in persistedIds }
             applyRollupInsertForRecords(
-                actuallyInserted.map { item ->
-                    RollupHistoryEntry(
-                        record = item.record,
-                        deviceDimId = item.deviceDimId,
-                        streamProfileDimId = item.streamProfileDimId,
-                        mediaEntityId = item.mediaEntityId,
-                    )
-                },
+                entries =
+                    actuallyInserted.map { item ->
+                        RollupHistoryEntry(
+                            record = item.record,
+                            deviceDimId = item.deviceDimId,
+                            streamProfileDimId = item.streamProfileDimId,
+                            mediaEntityId = item.mediaEntityId,
+                        )
+                    },
+                writeState = rollupState,
             )
             actuallyInserted.size to resolvedBatch.pendingUpdates
         }.map { (insertedCount, pending) ->
@@ -350,10 +361,11 @@ class ExposedPlaybackWriteRepository(
         historyIdGenerator: () -> String,
     ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
         database.exposedQuery("active_session_finalize") {
-            // Acquire the singleton stats_rollup_state lock BEFORE deleting active_sessions so the
-            // lock order matches ExposedMediaServerRepository.delete (stats_rollup_state -> cascade
-            // DELETE active_sessions) and eliminates PostgreSQL AB-BA deadlocks.
-            loadStatsRollupStateForWrite()
+            // Acquire the shared rollup rebuild advisory lock BEFORE deleting active_sessions so
+            // ExposedMediaServerRepository.delete (which holds the exclusive lock) cannot interleave
+            // with cascade DELETE active_sessions, eliminating PostgreSQL AB-BA deadlocks without
+            // serializing concurrent normal playback writes.
+            val rollupState = prepareRollupWriteInTransaction()
             val record = request.session
             val key = record.key
             val deleted =
@@ -417,6 +429,7 @@ class ExposedPlaybackWriteRepository(
                             mergedDeviceDimId = resolved.deviceDimId,
                             mergedStreamProfileDimId = resolved.streamProfileDimId,
                             mediaEntityId = candidateMediaEntityId,
+                            writeState = rollupState,
                         )
                         return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched) to resolved.pendingUpdates
                     }
@@ -444,14 +457,16 @@ class ExposedPlaybackWriteRepository(
                 SessionFinalizationOutcome.AlreadyFinalized to resolved.pendingUpdates
             } else {
                 applyRollupInsertForRecords(
-                    listOf(
-                        RollupHistoryEntry(
-                            record = historyRecord,
-                            deviceDimId = resolved.deviceDimId,
-                            streamProfileDimId = resolved.streamProfileDimId,
-                            mediaEntityId = resolved.mediaEntityId,
+                    entries =
+                        listOf(
+                            RollupHistoryEntry(
+                                record = historyRecord,
+                                deviceDimId = resolved.deviceDimId,
+                                streamProfileDimId = resolved.streamProfileDimId,
+                                mediaEntityId = resolved.mediaEntityId,
+                            ),
                         ),
-                    ),
+                    writeState = rollupState,
                 )
                 SessionFinalizationOutcome.Inserted(historyRecord) to resolved.pendingUpdates
             }
@@ -463,7 +478,7 @@ class ExposedPlaybackWriteRepository(
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database
             .exposedQuery("playback_history_update_merged") {
-                loadStatsRollupStateForWrite()
+                val rollupState = prepareRollupWriteInTransaction()
                 val previousRow =
                     playbackHistoryWithDimensions()
                         .selectAll()
@@ -494,6 +509,7 @@ class ExposedPlaybackWriteRepository(
                         mergedDeviceDimId = resolved.deviceDimId,
                         mergedStreamProfileDimId = resolved.streamProfileDimId,
                         mediaEntityId = previousMediaEntityId,
+                        writeState = rollupState,
                     )
                 }
                 updated to resolved.pendingUpdates
@@ -511,7 +527,7 @@ class ExposedPlaybackWriteRepository(
 
         return database
             .exposedQuery("playback_history_upgrade_sparse_batch") {
-                loadStatsRollupStateForWrite()
+                val rollupState = prepareRollupWriteInTransaction()
                 val existingById = loadExistingHistoryRowsByIds(dedupedByTarget.map { it.targetId })
                 if (existingById.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
 
@@ -549,7 +565,7 @@ class ExposedPlaybackWriteRepository(
                     }
                 if (ready.isEmpty()) return@exposedQuery 0 to PendingDimensionCacheUpdates()
 
-                executeSparseUpgradeWrites(ready)
+                executeSparseUpgradeWrites(ready, rollupState)
             }.map { (upgradedCount, pending) ->
                 commitDimensionUpdates(pending)
                 upgradedCount
@@ -572,7 +588,7 @@ class ExposedPlaybackWriteRepository(
         if (nonOverlapping.isEmpty()) return Either.Right(0)
 
         return database.exposedQuery("playback_history_delete_duplicates_batch") {
-            loadStatsRollupStateForWrite()
+            val rollupState = prepareRollupWriteInTransaction()
             val keeperIds = nonOverlapping.mapTo(LinkedHashSet()) { it.keeperId }
             val existingKeeperIds = findExistingHistoryIds(keeperIds)
             val verifiedLoserIds =
@@ -602,16 +618,18 @@ class ExposedPlaybackWriteRepository(
             }
             if (actuallyDeletedIds.isEmpty()) return@exposedQuery 0
             applyRollupDeleteForRecords(
-                actuallyDeletedIds.mapNotNull { id ->
-                    loadedLosers[id]?.let { row ->
-                        RollupHistoryEntry(
-                            record = row.record,
-                            deviceDimId = row.deviceDimId,
-                            streamProfileDimId = row.streamProfileDimId,
-                            mediaEntityId = row.mediaEntityId,
-                        )
-                    }
-                },
+                entries =
+                    actuallyDeletedIds.mapNotNull { id ->
+                        loadedLosers[id]?.let { row ->
+                            RollupHistoryEntry(
+                                record = row.record,
+                                deviceDimId = row.deviceDimId,
+                                streamProfileDimId = row.streamProfileDimId,
+                                mediaEntityId = row.mediaEntityId,
+                            )
+                        }
+                    },
+                writeState = rollupState,
             )
             actuallyDeletedIds.size
         }
@@ -734,8 +752,18 @@ class ExposedPlaybackWriteRepository(
         return existing
     }
 
+    private data class PreparedSparseUpgrade(
+        val existing: LoadedHistoryRow,
+        val afterRecord: PlaybackHistoryRecord,
+        val newDeviceDimId: Int,
+        val newProfileDimId: Int,
+        val newMediaDimId: Long,
+        val newMediaEntityId: Long?,
+    )
+
     private fun executeSparseUpgradeWrites(
         ready: List<Pair<LoadedHistoryRow, PlaybackHistoryRecord>>,
+        writeState: RollupWriteState,
     ): Pair<Int, PendingDimensionCacheUpdates> {
         val mergedPlayers = ready.map { (existing, incoming) -> mergeSparseUpgradePlayer(existing.record.player, incoming.player) }
         val deviceKeys = mergedPlayers.map { HistoryDeviceDimKey.fromPlayer(it) }
@@ -763,7 +791,7 @@ class ExposedPlaybackWriteRepository(
                 emptyMap()
             }
 
-        val rollupMerges = ArrayList<RollupMergeEntry>(ready.size)
+        val prepared = ArrayList<PreparedSparseUpgrade>(ready.size)
         for ((idx, pair) in ready.withIndex()) {
             val (existing, incoming) = pair
             val mergedPlayer = mergedPlayers[idx]
@@ -794,44 +822,108 @@ class ExposedPlaybackWriteRepository(
                     primaryTranscodeCause = incoming.primaryTranscodeCause,
                     transcodeCauses = incoming.transcodeCauses,
                 )
+            prepared +=
+                PreparedSparseUpgrade(
+                    existing = existing,
+                    afterRecord = afterRecord,
+                    newDeviceDimId = newDeviceDimId,
+                    newProfileDimId = newProfileDimId,
+                    newMediaDimId = newMediaDimId,
+                    newMediaEntityId = newMediaEntityId,
+                )
+        }
+        // Deterministic ascending PK sort order prevents AB-BA row-lock deadlocks across concurrent writers.
+        if (prepared.size > 1) {
+            prepared.sortBy { it.existing.record.id }
+        }
+        val rollupMerges = runSparseUpgradeBatchSql(prepared)
+        applyRollupBatchMerge(rollupMerges, writeState = writeState)
+        return rollupMerges.size to PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles)
+    }
 
-            val updatedRows =
-                PlaybackHistoryTable.update({
-                    (PlaybackHistoryTable.id eq existing.record.id) and
-                        (PlaybackHistoryTable.externalImportKey eq existing.record.externalImportKey)
-                }) { stmt ->
-                    populateSparseUpgradeUpdate(
-                        stmt = stmt,
-                        record = afterRecord,
-                        deviceDimId = newDeviceDimId,
-                        streamProfileDimId = newProfileDimId,
-                        mediaDimId = newMediaDimId,
-                        updateMediaDim = upgradedMediaPair != null,
-                    )
+    private fun runSparseUpgradeBatchSql(prepared: List<PreparedSparseUpgrade>): List<RollupMergeEntry> {
+        val tx = TransactionManager.current()
+        val jdbc = tx.connection.connection as Connection
+        val dialect = SqlDialectOps.forDatabase(tx.db)
+        val updateSql =
+            """
+            UPDATE playback_history
+            SET external_import_key = ?,
+                view_offset_ms = ?,
+                watched_duration_sec = ?,
+                paused_duration_sec = ?,
+                completion_percent = ?,
+                is_watched = ?,
+                bandwidth_kbps = ?,
+                ip_address = ?,
+                location = ?,
+                device_dim_id = ?,
+                stream_profile_dim_id = ?,
+                media_dim_id = ?,
+                rating_key = ?,
+                started_at_ms = ?,
+                stopped_at_ms = ?
+            WHERE id = ? AND ${dialect.nullSafeEquals("external_import_key")}
+            """.trimIndent()
+
+        val rollupMerges = ArrayList<RollupMergeEntry>(prepared.size)
+        jdbc.prepareStatement(updateSql).use { stmt ->
+            for (chunk in prepared.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                for (item in chunk) {
+                    bindSparseUpgradeUpdate(stmt, dialect, item)
+                    stmt.addBatch()
                 }
-            if (updatedRows > 0) {
-                rollupMerges +=
-                    RollupMergeEntry(
-                        previous =
-                            RollupHistoryEntry(
-                                record = existing.record,
-                                deviceDimId = existing.deviceDimId,
-                                streamProfileDimId = existing.streamProfileDimId,
-                                mediaEntityId = existing.mediaEntityId,
-                            ),
-                        after =
-                            RollupHistoryEntry(
-                                record = afterRecord,
-                                deviceDimId = newDeviceDimId,
-                                streamProfileDimId = newProfileDimId,
-                                mediaEntityId = newMediaEntityId,
-                            ),
-                    )
+                val counts = stmt.executeBatch()
+                for ((idx, item) in chunk.withIndex()) {
+                    val updated = counts[idx]
+                    if (updated > 0 || updated == Statement.SUCCESS_NO_INFO) {
+                        rollupMerges +=
+                            RollupMergeEntry(
+                                previous =
+                                    RollupHistoryEntry(
+                                        record = item.existing.record,
+                                        deviceDimId = item.existing.deviceDimId,
+                                        streamProfileDimId = item.existing.streamProfileDimId,
+                                        mediaEntityId = item.existing.mediaEntityId,
+                                    ),
+                                after =
+                                    RollupHistoryEntry(
+                                        record = item.afterRecord,
+                                        deviceDimId = item.newDeviceDimId,
+                                        streamProfileDimId = item.newProfileDimId,
+                                        mediaEntityId = item.newMediaEntityId,
+                                    ),
+                            )
+                    }
+                }
             }
         }
+        return rollupMerges
+    }
 
-        applyRollupBatchMerge(rollupMerges)
-        return rollupMerges.size to PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles)
+    private fun bindSparseUpgradeUpdate(
+        stmt: PreparedStatement,
+        dialect: SqlDialectOps,
+        item: PreparedSparseUpgrade,
+    ) {
+        val after = item.afterRecord
+        stmt.setNullableString(1, after.externalImportKey)
+        stmt.setLong(2, after.viewOffsetMs)
+        stmt.setInt(3, after.watchedDurationSec)
+        stmt.setInt(4, after.pausedDurationSec)
+        stmt.setDouble(5, after.completionPercent)
+        dialect.bindBoolean(stmt, 6, after.isWatched)
+        stmt.setNullableInt(7, after.streamTech.bandwidthKbps)
+        stmt.setNullableString(8, after.player.ipAddress)
+        stmt.setNullableString(9, after.player.location)
+        stmt.setInt(10, item.newDeviceDimId)
+        stmt.setInt(11, item.newProfileDimId)
+        stmt.setLong(12, item.newMediaDimId)
+        stmt.setString(13, after.media.ratingKey)
+        stmt.setLong(14, after.startedAtMs)
+        stmt.setLong(15, after.stoppedAtMs)
+        stmt.setString(16, item.existing.record.id)
+        stmt.setNullableString(17, item.existing.record.externalImportKey)
     }
 
     private fun needsMediaDimUpgrade(
@@ -965,29 +1057,16 @@ private fun populateMergeUpdate(
     stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
 }
 
-private fun populateSparseUpgradeUpdate(
-    stmt: UpdateBuilder<*>,
-    record: PlaybackHistoryRecord,
-    deviceDimId: Int,
-    streamProfileDimId: Int,
-    mediaDimId: Long,
-    updateMediaDim: Boolean,
+private fun PreparedStatement.setNullableString(
+    index: Int,
+    value: String?,
 ) {
-    stmt[PlaybackHistoryTable.externalImportKey] = record.externalImportKey
-    stmt[PlaybackHistoryTable.viewOffsetMs] = record.viewOffsetMs
-    stmt[PlaybackHistoryTable.watchedDurationSec] = record.watchedDurationSec
-    stmt[PlaybackHistoryTable.pausedDurationSec] = record.pausedDurationSec
-    stmt[PlaybackHistoryTable.completionPercent] = record.completionPercent
-    stmt[PlaybackHistoryTable.isWatched] = record.isWatched
-    stmt[PlaybackHistoryTable.bandwidthKbps] = record.streamTech.bandwidthKbps
-    stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
-    stmt[PlaybackHistoryTable.location] = record.player.location
-    stmt[PlaybackHistoryTable.deviceDimId] = deviceDimId
-    stmt[PlaybackHistoryTable.streamProfileDimId] = streamProfileDimId
-    if (updateMediaDim) {
-        stmt[PlaybackHistoryTable.mediaDimId] = mediaDimId
-        stmt[PlaybackHistoryTable.ratingKey] = record.media.ratingKey
-    }
-    stmt[PlaybackHistoryTable.startedAtMs] = record.startedAtMs
-    stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
+    if (value != null) setString(index, value) else setNull(index, Types.VARCHAR)
+}
+
+private fun PreparedStatement.setNullableInt(
+    index: Int,
+    value: Int?,
+) {
+    if (value != null) setInt(index, value) else setNull(index, Types.INTEGER)
 }

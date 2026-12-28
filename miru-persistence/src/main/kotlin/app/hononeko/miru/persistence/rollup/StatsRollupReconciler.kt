@@ -197,7 +197,8 @@ private suspend fun runRebuildChunks(
     }
 
 fun beginOrResumeRollupRebuildInTransaction(nowMs: Long): RebuildStartAction {
-    val existingState = loadStatsRollupStateForWrite()
+    acquireRollupRebuildExclusiveLock()
+    val existingState = loadStatsRollupStateForUpdate()
     if (isStatsRollupStateInSync()) {
         val state = checkNotNull(existingState)
         val needsEnrichmentBump = state[StatsRollupStateTable.enrichmentVersion] < CURRENT_ENRICHMENT_VERSION
@@ -271,7 +272,8 @@ fun processRollupRebuildChunkInTransaction(
     chunkSize: Int,
     nowMs: Long,
 ): RebuildChunkOutcome {
-    val state = loadStatsRollupStateForWrite() ?: return RebuildChunkOutcome.Interrupted
+    acquireRollupRebuildExclusiveLock()
+    val state = loadStatsRollupStateForUpdate() ?: return RebuildChunkOutcome.Interrupted
     if (state[StatsRollupStateTable.rebuildTargetVersion] != STATS_ROLLUP_VERSION) {
         return RebuildChunkOutcome.Interrupted
     }

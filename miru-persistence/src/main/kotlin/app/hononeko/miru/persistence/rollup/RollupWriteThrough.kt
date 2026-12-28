@@ -17,6 +17,11 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
+import java.sql.Connection
+
+// Distinct from LEADER_ELECTION_LOCK_KEY ("MIRULEAD") and BRIN_TUNING_LOCK_KEY ("MIRUBRIN"):
+// ASCII "MIRURLUP" = 0x4D495255524C5550L
+internal const val ROLLUP_REBUILD_LOCK_KEY = 0x4D495255524C5550L
 
 internal data class RollupHistoryEntry(
     val record: PlaybackHistoryRecord,
@@ -30,12 +35,43 @@ internal data class RollupMergeEntry(
     val after: RollupHistoryEntry,
 )
 
+internal data class RollupWriteState(
+    val state: ResultRow?,
+)
+
 /**
- * Loads the singleton `stats_rollup_state` row for write transactions, taking a `FOR UPDATE` row lock
- * on PostgreSQL so concurrent play inserts, merges, server deletes, and chunked rebuild commits
- * cannot suffer lost updates or cursor races on `stats_rollup_state` (SQLite already serializes writers).
+ * Acquires the shared transaction-scoped advisory lock on PostgreSQL so normal playback writes
+ * run concurrently with each other while staying mutually excluded from chunked rebuilds and
+ * cascading server deletes. No-op on SQLite.
  */
-internal fun loadStatsRollupStateForWrite(): ResultRow? {
+internal fun acquireRollupWriteSharedLock() {
+    val tx = TransactionManager.current()
+    val conn = tx.connection.connection as Connection
+    SqlDialectOps.forDatabase(tx.db).acquireAdvisoryXactLockShared(conn, ROLLUP_REBUILD_LOCK_KEY)
+}
+
+/**
+ * Acquires the exclusive transaction-scoped advisory lock on PostgreSQL for chunked rebuilds,
+ * full reconciles, and cascading server deletes. No-op on SQLite.
+ */
+internal fun acquireRollupRebuildExclusiveLock() {
+    val tx = TransactionManager.current()
+    val conn = tx.connection.connection as Connection
+    SqlDialectOps.forDatabase(tx.db).acquireAdvisoryXactLock(conn, ROLLUP_REBUILD_LOCK_KEY)
+}
+
+private fun loadStatsRollupStateNoLock(): ResultRow? =
+    StatsRollupStateTable
+        .selectAll()
+        .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
+        .singleOrNull()
+
+/**
+ * Loads the singleton `stats_rollup_state` row with a PostgreSQL `FOR UPDATE` row lock
+ * (no-op on SQLite). Used by rebuild/delete exclusive paths, active-rebuild writes, and
+ * tail-of-TX delete/merge max-timestamp recomputation.
+ */
+internal fun loadStatsRollupStateForUpdate(): ResultRow? {
     val base =
         StatsRollupStateTable
             .selectAll()
@@ -46,9 +82,32 @@ internal fun loadStatsRollupStateForWrite(): ResultRow? {
         .singleOrNull()
 }
 
-internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
+/**
+ * Prepares a normal playback write transaction on PostgreSQL without taking an upfront global
+ * `FOR UPDATE` lock on `stats_rollup_state`:
+ * 1. Acquires `pg_advisory_xact_lock_shared(ROLLUP_REBUILD_LOCK_KEY)` so no rebuild chunk or
+ *    server delete can start or toggle `rebuild_target_version` during this transaction.
+ * 2. Reads `stats_rollup_state` without `FOR UPDATE`.
+ * 3. Falls back to upfront `FOR UPDATE` ONLY if `rebuild_target_version IS NOT NULL`.
+ */
+internal fun prepareRollupWriteInTransaction(): RollupWriteState {
+    acquireRollupWriteSharedLock()
+    val state = loadStatsRollupStateNoLock()
+    val effective =
+        if (state != null && state[StatsRollupStateTable.rebuildTargetVersion] != null) {
+            loadStatsRollupStateForUpdate()
+        } else {
+            state
+        }
+    return RollupWriteState(effective)
+}
+
+internal fun applyRollupInsertForRecords(
+    entries: List<RollupHistoryEntry>,
+    writeState: RollupWriteState? = null,
+) {
     if (entries.isEmpty()) return
-    val currentState = loadStatsRollupStateForWrite()
+    val currentState = (writeState ?: prepareRollupWriteInTransaction()).state
     val rebuildInProgress = currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null
     val effectiveEntries =
         if (rebuildInProgress) {
@@ -90,8 +149,7 @@ internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
             deltaCompletionBp = sumCompletionBp,
         )
     } else if (currentState != null) {
-        updateRollupStateOnInsert(
-            current = currentState,
+        updateRollupStateOnInsertAtomic(
             insertedCount = effectiveEntries.size.toLong(),
             batchMaxStoppedAtMs = maxStoppedAtMs,
             deltaWatchedSec = sumWatchedSec,
@@ -100,6 +158,7 @@ internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
     }
 }
 
+@Suppress("LongParameterList")
 internal fun applyRollupMerge(
     previous: PlaybackHistoryRecord,
     previousDeviceDimId: Int,
@@ -108,9 +167,10 @@ internal fun applyRollupMerge(
     mergedDeviceDimId: Int,
     mergedStreamProfileDimId: Int,
     mediaEntityId: Long? = null,
+    writeState: RollupWriteState? = null,
 ) {
     val after = mergedRollupAfterRecord(previous, merged)
-    val currentState = loadStatsRollupStateForWrite()
+    val currentState = (writeState ?: prepareRollupWriteInTransaction()).state
     if (currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null) {
         applyRollupMergeDuringRebuild(
             currentState = currentState,
@@ -141,10 +201,14 @@ internal fun applyRollupMerge(
     )
     batch.applyToDatabase()
     if (currentState != null) {
-        updateRollupStateOnMerge(current = currentState, previous = previous, after = after)
+        // Tail-of-TX FOR UPDATE before checking currentMax or calling queryGlobalMaxStoppedAtMs()
+        // preserves exact history_max_stopped_at_ms parity under PostgreSQL READ COMMITTED.
+        val lockedState = loadStatsRollupStateForUpdate() ?: return
+        updateRollupStateOnMerge(current = lockedState, previous = previous, after = after)
     }
 }
 
+@Suppress("LongParameterList")
 private fun applyRollupMergeDuringRebuild(
     currentState: ResultRow,
     previous: PlaybackHistoryRecord,
@@ -209,19 +273,21 @@ private fun applyRollupMergeDuringRebuild(
     }
 }
 
-internal fun applyRollupBatchMerge(entries: List<RollupMergeEntry>) {
+internal fun applyRollupBatchMerge(
+    entries: List<RollupMergeEntry>,
+    writeState: RollupWriteState? = null,
+) {
     if (entries.isEmpty()) return
-    val currentState = loadStatsRollupStateForWrite()
+    val currentState = (writeState ?: prepareRollupWriteInTransaction()).state
     if (currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null) {
         applyRollupBatchMergeDuringRebuild(currentState = currentState, entries = entries)
         return
     }
     val batch = StatsRollupDeltaBatch()
-    val currentMax = currentState?.get(StatsRollupStateTable.historyMaxStoppedAtMs)
     var deltaWatched = 0L
     var deltaBp = 0L
-    var maxAfterStopped: Long? = null
-    var needsMaxRecompute = false
+    var maxAfterStopped = Long.MIN_VALUE
+    var maxReducedPrevStopped: Long? = null
 
     for (entry in entries) {
         val prev = entry.previous
@@ -244,26 +310,39 @@ internal fun applyRollupBatchMerge(entries: List<RollupMergeEntry>) {
         deltaBp +=
             effectiveCompletionPercentBp(after.record.media.mediaType, after.record.completionPercent) -
                 effectiveCompletionPercentBp(prev.record.media.mediaType, prev.record.completionPercent)
-        if (maxAfterStopped == null || after.record.stoppedAtMs > maxAfterStopped) {
+        if (after.record.stoppedAtMs > maxAfterStopped) {
             maxAfterStopped = after.record.stoppedAtMs
         }
-        if (currentMax != null && prev.record.stoppedAtMs == currentMax && after.record.stoppedAtMs < currentMax) {
-            needsMaxRecompute = true
+        if (after.record.stoppedAtMs < prev.record.stoppedAtMs) {
+            val prevMax = maxReducedPrevStopped
+            if (prevMax == null || prev.record.stoppedAtMs > prevMax) {
+                maxReducedPrevStopped = prev.record.stoppedAtMs
+            }
         }
     }
     batch.applyToDatabase()
 
     if (currentState != null) {
+        // Tail-of-TX FOR UPDATE before checking currentMax or calling queryGlobalMaxStoppedAtMs()
+        // preserves exact history_max_stopped_at_ms parity under PostgreSQL READ COMMITTED.
+        val lockedState = loadStatsRollupStateForUpdate() ?: return
+        val currentMax = lockedState[StatsRollupStateTable.historyMaxStoppedAtMs]
+        val lostCurrentMax =
+            maxReducedPrevStopped != null &&
+                currentMax != null &&
+                maxReducedPrevStopped >= currentMax &&
+                maxAfterStopped < maxReducedPrevStopped
         val newMax =
             when {
-                maxAfterStopped != null && (currentMax == null || maxAfterStopped >= currentMax) -> maxAfterStopped
-                needsMaxRecompute -> queryGlobalMaxStoppedAtMs()
+                currentMax == null -> maxAfterStopped
+                lostCurrentMax -> queryGlobalMaxStoppedAtMs()
+                maxAfterStopped >= currentMax -> maxAfterStopped
                 else -> currentMax
             }
         StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
             it[historyMaxStoppedAtMs] = newMax
-            it[historySumWatchedSec] = (currentState[StatsRollupStateTable.historySumWatchedSec] + deltaWatched).coerceAtLeast(0L)
-            it[historySumCompletionBp] = (currentState[StatsRollupStateTable.historySumCompletionBp] + deltaBp).coerceAtLeast(0L)
+            it[historySumWatchedSec] = (lockedState[StatsRollupStateTable.historySumWatchedSec] + deltaWatched).coerceAtLeast(0L)
+            it[historySumCompletionBp] = (lockedState[StatsRollupStateTable.historySumCompletionBp] + deltaBp).coerceAtLeast(0L)
         }
     }
 }
@@ -344,9 +423,12 @@ private fun applyRollupBatchMergeDuringRebuild(
     }
 }
 
-internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
+internal fun applyRollupDeleteForRecords(
+    entries: List<RollupHistoryEntry>,
+    writeState: RollupWriteState? = null,
+) {
     if (entries.isEmpty()) return
-    val currentState = loadStatsRollupStateForWrite()
+    val currentState = (writeState ?: prepareRollupWriteInTransaction()).state
     val rebuildInProgress = currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null
     val cursorStoppedAtMs = if (rebuildInProgress) currentState[StatsRollupStateTable.rebuildCursorStoppedAtMs] else null
     val cursorId = if (rebuildInProgress) currentState[StatsRollupStateTable.rebuildCursorId] else null
@@ -362,13 +444,7 @@ internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
     val batch = StatsRollupDeltaBatch()
     var sumWatchedSec = 0L
     var sumCompletionBp = 0L
-    val currentMax =
-        if (rebuildInProgress) {
-            currentState[StatsRollupStateTable.rebuildMaxStoppedAtMs]
-        } else {
-            currentState?.get(StatsRollupStateTable.historyMaxStoppedAtMs)
-        }
-    var deletedMatchedMax = false
+    var deletedMaxStoppedAtMs = Long.MIN_VALUE
 
     for (entry in effectiveEntries) {
         val record = entry.record
@@ -381,18 +457,20 @@ internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
         )
         sumWatchedSec += record.watchedDurationSec.toLong()
         sumCompletionBp += effectiveCompletionPercentBp(record.media.mediaType, record.completionPercent)
-        if (currentMax != null && record.stoppedAtMs == currentMax) {
-            deletedMatchedMax = true
+        if (record.stoppedAtMs > deletedMaxStoppedAtMs) {
+            deletedMaxStoppedAtMs = record.stoppedAtMs
         }
     }
     batch.applyToDatabase()
 
     if (rebuildInProgress && cursorStoppedAtMs != null && cursorId != null) {
+        val currentMax = currentState[StatsRollupStateTable.rebuildMaxStoppedAtMs]
         val newProcessed = (currentState[StatsRollupStateTable.rebuildProcessedRows] - effectiveEntries.size.toLong()).coerceAtLeast(0L)
         val newMax =
             when {
                 newProcessed == 0L -> null
-                deletedMatchedMax -> queryMaxStoppedAtMsCoveredByCursor(cursorStoppedAtMs, cursorId)
+                currentMax == null || deletedMaxStoppedAtMs >= currentMax ->
+                    queryMaxStoppedAtMsCoveredByCursor(cursorStoppedAtMs, cursorId)
                 else -> currentMax
             }
         StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
@@ -402,18 +480,22 @@ internal fun applyRollupDeleteForRecords(entries: List<RollupHistoryEntry>) {
             it[rebuildSumCompletionBp] = (currentState[StatsRollupStateTable.rebuildSumCompletionBp] - sumCompletionBp).coerceAtLeast(0L)
         }
     } else if (currentState != null) {
-        val newCount = (currentState[StatsRollupStateTable.historyRowCount] - effectiveEntries.size.toLong()).coerceAtLeast(0L)
+        // Tail-of-TX FOR UPDATE before checking deletedMax >= currentMax or calling queryGlobalMaxStoppedAtMs()
+        // prevents PostgreSQL READ COMMITTED deletes from overwriting a concurrently inserted newer max.
+        val lockedState = loadStatsRollupStateForUpdate() ?: return
+        val currentMax = lockedState[StatsRollupStateTable.historyMaxStoppedAtMs]
+        val newCount = (lockedState[StatsRollupStateTable.historyRowCount] - effectiveEntries.size.toLong()).coerceAtLeast(0L)
         val newMax =
             when {
                 newCount == 0L -> null
-                deletedMatchedMax -> queryGlobalMaxStoppedAtMs()
+                currentMax == null || deletedMaxStoppedAtMs >= currentMax -> queryGlobalMaxStoppedAtMs()
                 else -> currentMax
             }
         StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
             it[historyRowCount] = newCount
             it[historyMaxStoppedAtMs] = newMax
-            it[historySumWatchedSec] = (currentState[StatsRollupStateTable.historySumWatchedSec] - sumWatchedSec).coerceAtLeast(0L)
-            it[historySumCompletionBp] = (currentState[StatsRollupStateTable.historySumCompletionBp] - sumCompletionBp).coerceAtLeast(0L)
+            it[historySumWatchedSec] = (lockedState[StatsRollupStateTable.historySumWatchedSec] - sumWatchedSec).coerceAtLeast(0L)
+            it[historySumCompletionBp] = (lockedState[StatsRollupStateTable.historySumCompletionBp] - sumCompletionBp).coerceAtLeast(0L)
         }
     }
 }
@@ -444,7 +526,8 @@ internal data class ServerRollupTotals(
 )
 
 internal fun snapshotServerRollupTotalsBeforeDelete(serverId: String): ServerRollupTotals? {
-    val stateExists = loadStatsRollupStateForWrite() != null
+    acquireRollupRebuildExclusiveLock()
+    val stateExists = loadStatsRollupStateForUpdate() != null
     if (!stateExists) return null
     val playSum = MonthlyDecisionRollupsTable.playCount.sum()
     val watchSum = MonthlyDecisionRollupsTable.watchDurationSec.sum()
@@ -463,7 +546,7 @@ internal fun snapshotServerRollupTotalsBeforeDelete(serverId: String): ServerRol
 
 internal fun applyRollupStateAfterServerDelete(deletedTotals: ServerRollupTotals?) {
     if (deletedTotals == null) return
-    val current = loadStatsRollupStateForWrite() ?: return
+    val current = loadStatsRollupStateForUpdate() ?: return
     if (current[StatsRollupStateTable.rebuildTargetVersion] != null) {
         // Server cascade deleted rows while a chunked rebuild was in progress; invalidate checkpoint
         // so the reconciler restarts cleanly from a consistent snapshot.
@@ -513,20 +596,33 @@ private fun updateRebuildStateOnInsert(
     }
 }
 
-private fun updateRollupStateOnInsert(
-    current: ResultRow,
+private fun updateRollupStateOnInsertAtomic(
     insertedCount: Long,
     batchMaxStoppedAtMs: Long,
     deltaWatchedSec: Long,
     deltaCompletionBp: Long,
 ) {
-    val currentMax = current[StatsRollupStateTable.historyMaxStoppedAtMs]
-    val newMax = if (currentMax == null || batchMaxStoppedAtMs > currentMax) batchMaxStoppedAtMs else currentMax
-    StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
-        it[historyRowCount] = current[StatsRollupStateTable.historyRowCount] + insertedCount
-        it[historyMaxStoppedAtMs] = newMax
-        it[historySumWatchedSec] = current[StatsRollupStateTable.historySumWatchedSec] + deltaWatchedSec
-        it[historySumCompletionBp] = current[StatsRollupStateTable.historySumCompletionBp] + deltaCompletionBp
+    val jdbc = TransactionManager.current().connection.connection as Connection
+    val sql =
+        """
+        UPDATE stats_rollup_state
+        SET history_row_count = history_row_count + ?,
+            history_max_stopped_at_ms = CASE
+                WHEN history_max_stopped_at_ms IS NULL OR ? > history_max_stopped_at_ms THEN ?
+                ELSE history_max_stopped_at_ms
+            END,
+            history_sum_watched_sec = history_sum_watched_sec + ?,
+            history_sum_completion_bp = history_sum_completion_bp + ?
+        WHERE id = ? AND rebuild_target_version IS NULL
+        """.trimIndent()
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.setLong(1, insertedCount)
+        stmt.setLong(2, batchMaxStoppedAtMs)
+        stmt.setLong(3, batchMaxStoppedAtMs)
+        stmt.setLong(4, deltaWatchedSec)
+        stmt.setLong(5, deltaCompletionBp)
+        stmt.setInt(6, STATS_ROLLUP_STATE_ID)
+        stmt.executeUpdate()
     }
 }
 
@@ -542,16 +638,15 @@ private fun updateRollupStateOnMerge(
     val currentMax = current[StatsRollupStateTable.historyMaxStoppedAtMs]
     val newMax =
         when {
-            currentMax == null || after.stoppedAtMs >= currentMax -> after.stoppedAtMs
-            previous.stoppedAtMs == currentMax && after.stoppedAtMs < previous.stoppedAtMs -> {
-                val maxExpr = PlaybackHistoryTable.stoppedAtMs.max()
-                PlaybackHistoryTable.select(maxExpr).singleOrNull()?.get(maxExpr)
-            }
+            currentMax == null -> after.stoppedAtMs
+            after.stoppedAtMs >= previous.stoppedAtMs ->
+                if (after.stoppedAtMs >= currentMax) after.stoppedAtMs else currentMax
+            previous.stoppedAtMs >= currentMax -> queryGlobalMaxStoppedAtMs()
             else -> currentMax
         }
     StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
         it[historyMaxStoppedAtMs] = newMax
-        it[historySumWatchedSec] = current[StatsRollupStateTable.historySumWatchedSec] + deltaWatched
-        it[historySumCompletionBp] = current[StatsRollupStateTable.historySumCompletionBp] + deltaCompletionBp
+        it[historySumWatchedSec] = (current[StatsRollupStateTable.historySumWatchedSec] + deltaWatched).coerceAtLeast(0L)
+        it[historySumCompletionBp] = (current[StatsRollupStateTable.historySumCompletionBp] + deltaCompletionBp).coerceAtLeast(0L)
     }
 }

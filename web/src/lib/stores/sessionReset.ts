@@ -1,7 +1,6 @@
 import { clearRouteCache } from '$lib/routeCache';
 import { settingsDirty } from '$lib/settingsDirty.svelte';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
-import { authStore } from './auth.svelte';
 import { capabilitiesStore } from './capabilities.svelte';
 import { mediaDetailsModal } from './mediaDetails.svelte';
 import { preferencesStore } from './preferences.svelte';
@@ -9,6 +8,16 @@ import { serversStore } from './servers.svelte';
 import { streamsStore } from './streams.svelte';
 import { terminationsStore } from './terminations.svelte';
 import { toastsStore } from './toasts.svelte';
+
+let authStoreResetter: (() => void) | null = null;
+
+/**
+ * Registers `authStore.reset` (called once by `auth.svelte.ts` at module init) so
+ * `auth.svelte.ts -> sessionReset.ts` stays strictly acyclic.
+ */
+export function registerAuthStoreResetter(resetter: () => void): void {
+	authStoreResetter = resetter;
+}
 
 export interface ResetSessionStoresOptions {
 	/**
@@ -36,6 +45,6 @@ export function resetSessionStores(options: ResetSessionStoresOptions = {}): voi
 	toastsStore.reset();
 	settingsDirty.clear();
 	if (options.includeAuth) {
-		authStore.reset();
+		authStoreResetter?.();
 	}
 }

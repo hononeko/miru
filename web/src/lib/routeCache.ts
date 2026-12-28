@@ -1,5 +1,3 @@
-import { authStore } from '$stores/auth.svelte';
-
 export const ROUTE_CACHE_TTL_MS = 5 * 60 * 1000;
 export const ROUTE_CACHE_MAX_ENTRIES = 64;
 export const IMAGE_CACHE_MAX_ENTRIES = 256;
@@ -18,6 +16,16 @@ let loadedImageUrls = new WeakMap<RouteCacheScope, Set<string>>();
 let lastAuthScope: RouteCacheScope | null = null;
 let effectiveScope: RouteCacheScope | null = null;
 const clearListeners = new Set<() => void>();
+let authScopeReader: () => RouteCacheScope | null = () => null;
+
+/**
+ * Registers the reactive auth-scope reader (called once by `auth.svelte.ts` at module init).
+ * Keeps `routeCache.ts` a dependency-free leaf so bundler chunk ordering can never hit a
+ * circular initialization TDZ with stores that call `onRouteCacheClear()` at module load.
+ */
+export function registerRouteCacheAuthScopeReader(reader: () => RouteCacheScope | null): void {
+	authScopeReader = reader;
+}
 
 /**
  * Matches a route/query cache key against a prefix on `:` segment boundaries.
@@ -39,7 +47,7 @@ export function matchesRouteCachePrefix(key: string, prefix: string): boolean {
  * metadata edits (`displayName`, `avatarUrl`, `username`) preserve the active scope token.
  */
 export function activeRouteCacheScope(): RouteCacheScope | null {
-	const authScope = authStore.routeCacheScope;
+	const authScope = authScopeReader();
 	if (authScope === null) {
 		lastAuthScope = null;
 		effectiveScope = null;

@@ -1,10 +1,10 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse, ProblemDetails } from '$api/types';
 import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
-import type { RouteCacheScope } from '$lib/routeCache';
+import { registerRouteCacheAuthScopeReader, type RouteCacheScope } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
 import { preferencesStore } from './preferences.svelte';
-import { resetSessionStores } from './sessionReset';
+import { registerAuthStoreResetter, resetSessionStores } from './sessionReset';
 
 function computeRouteCacheScopeFingerprint(principal: PrincipalResponse | null): string | null {
 	if (principal === null) return null;
@@ -214,3 +214,6 @@ export class AuthStore {
 }
 
 export const authStore = new AuthStore();
+
+registerRouteCacheAuthScopeReader(() => authStore.routeCacheScope);
+registerAuthStoreResetter(() => authStore.reset());

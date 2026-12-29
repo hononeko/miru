@@ -18,7 +18,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 | Subsystem | Path | Notes |
 |---|---|---|
-| Native image crate | `native/miru-img/Cargo.toml`, `native/miru-img/src/lib.rs` | Minimal Rust `cdylib` (`image`, `fast_image_resize`, `webp`, `jpeg-encoder`) invoked by `NativeImageTranscoder` via Java FFM; built into `/opt/miru/native/libmiru_img.so` in `Dockerfile` (`cd native/miru-img && cargo test`) |
+| Native image crate | `native/miru-img/Cargo.toml`, `native/miru-img/src/lib.rs` | Minimal Rust `cdylib` (`image`, `png` with `EXPAND`/`STRIP_16`, `fast_image_resize`, `webp`, `jpeg-encoder`) invoked by `NativeImageTranscoder` via Java FFM using fixed-width `u64`/`*mut u64` byte lengths; built into `/opt/miru/native/libmiru_img.so` in `Dockerfile` (`cd native/miru-img && cargo test`) |
 | Telemetry worker | `telemetry-worker/wrangler.jsonc`, `telemetry-worker/src`, `telemetry-worker/migrations`, `telemetry-worker/grafana-dashboard.json` | Zero-PII Cloudflare Worker + D1 receiver for Miru's opt-in daily version heartbeat (`POST /v1/ping`, `GET /v1/stats`, 90-day daily prune cron); see `telemetry-worker/README.md` (`cd telemetry-worker && bun run typecheck && bun run test && bun run check`) |
 
 ## Container Image (`Dockerfile`)

@@ -214,6 +214,7 @@ dependencies = [
  "fast_image_resize",
  "image",
  "jpeg-encoder",
+ "png",
  "webp",
 ]
 

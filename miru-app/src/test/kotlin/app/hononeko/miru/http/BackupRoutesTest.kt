@@ -634,12 +634,21 @@ class BackupRoutesTest :
                             setBody("{bad-json")
                         }.status shouldBe HttpStatusCode.BadRequest
 
-                    client
-                        .patch("/api/v1/admin/backups/policy") {
+                    val nonObjResp =
+                        client.patch("/api/v1/admin/backups/policy") {
                             cookie(SESSION_COOKIE_NAME, adminToken)
                             contentType(ContentType.Application.Json)
                             setBody("[1,2,3]")
-                        }.status shouldBe HttpStatusCode.BadRequest
+                        }
+                    nonObjResp.shouldBeProblem(HttpStatusCode.BadRequest).detail shouldBe "Request body must be a JSON object"
+
+                    val stringObjResp =
+                        client.patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("\"str\"")
+                        }
+                    stringObjResp.shouldBeProblem(HttpStatusCode.BadRequest).detail shouldBe "Request body must be a JSON object"
 
                     client
                         .patch("/api/v1/admin/backups/policy") {

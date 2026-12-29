@@ -6,6 +6,7 @@ import app.hononeko.miru.auth.service.Argon2Params
 import app.hononeko.miru.auth.service.Argon2idPasswordHasher
 import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -15,6 +16,7 @@ import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliCompatConfig
+import app.hononeko.miru.http.auth.installMiruAuthForTests
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
@@ -409,6 +411,40 @@ class SystemRoutesTest :
                     val body = MiruJson.decodeFromString<SystemCapabilitiesResponse>(ok.bodyAsText())
                     body.features.seerrIntegration shouldBe true
                     body.features.tautulliCompatApi shouldBe true
+                }
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("openApiRoutes returns 404 Problem Details when specResourcePath is missing") {
+            val dir = Files.createTempDirectory("miru-openapi-missing-test-")
+            val dbPath = dir.resolve("missing.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val authConfig =
+                    AuthConfig(
+                        mode = AuthMode.LOCAL,
+                        sessionSecret = TestCredentials.sessionSecret(),
+                    )
+                val authService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = authConfig,
+                    )
+                testApplication {
+                    application {
+                        installMiruAuthForTests(authService = authService, authConfig = authConfig)
+                        routing {
+                            openApiRoutes(specResourcePath = "openapi/does-not-exist.yaml")
+                        }
+                    }
+                    client.get("/api/v1/openapi.yaml").shouldBeProblem(HttpStatusCode.NotFound)
                 }
             } finally {
                 handle.close()

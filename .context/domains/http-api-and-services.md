@@ -31,7 +31,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `TautulliCompatRoutes.kt` | `/tautulli/{serverRef}/api/v2`, `/tautulli/{serverRef}/info` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` + `requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT)` (`/api/v2`), `publicApi` + `requireFeatureFlag(MiruFeature.TAUTULLI_COMPAT)` (`/info` redirect) | `TautulliCompatService`, `TautulliCompatJson.kt`, `StreamingJsonWriter.kt`; per-Plex-server Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant streaming JSON compat envelope + Seerr deep-link redirect, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`/`tautulli`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
-Exact paths for route modules: `miru-api/src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO helpers in `HttpDtoSupport.kt` and Ktor routing-tree traversal in `RoutingTreeTraversal.kt`) and `miru-api/src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
+Exact paths for route modules: `miru-api/src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO/request/query helpers in `HttpDtoSupport.kt`, `PatchField.kt`, and `HttpQueryParams.kt`, plus Ktor routing-tree traversal in `RoutingTreeTraversal.kt`) and `miru-api/src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
 
 ## Services (`miru-core/.../service`, `miru-auth/.../auth/service`, `miru-analytics/.../analytics/service`, `miru-app/.../service/http`)
 
@@ -73,8 +73,11 @@ Exact paths for route modules: `miru-api/src/main/kotlin/app/hononeko/miru/http/
 ## Cross-Cutting HTTP Contracts
 
 - **OpenAPI & compatibility:** `miru-api/src/main/resources/openapi/openapi.yaml` is the source of truth for
-  `/api/v1` (see `docs/compatibility.md`), verified 1:1 against Ktor's mounted `RoutingRoot` by
-  `miru-app/src/test/kotlin/app/hononeko/miru/http/OpenApiRouteParityTest.kt`. Frontend types are generated from it (`cd web && bun run api:gen`).
+  `/api/v1` (see `docs/compatibility.md`), verified 1:1 against Ktor's mounted `RoutingRoot` and every
+  `kotlinx.serialization` `SerialDescriptor`, wire-value enum, SSE event DTO, and path parameter by
+  `miru-app/src/test/kotlin/app/hononeko/miru/http/OpenApiRouteParityTest.kt` (`OpenApiSchemaParityValidator.kt`,
+  `OpenApiRouteManifest.kt`, test-only `snakeyaml-engine-kmp`). Frontend types are generated from it (`cd web && bun run api:gen`).
+  `SystemRoutes.kt` caches `/api/v1/openapi.yaml` bytes once at route registration.
 - **SSE & compression:** `/api/v1/streams/events` validates optional `serverId` pre-upgrade (`400`/`404` Problem Details), sends initial `snapshot` (with notification cursor `id:`), then shared pre-encoded
   `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`), scope-memoized `ServerStatusFrames`
   (`server_status`), strictly per-account `UserNotificationFrames` (`user_notification`, with `Last-Event-ID` / `afterNotificationId` replay), and shared pre-encoded `HeartbeatFrames` keepalive `heartbeat` events. Excluded from Ktor gzip/deflate in `Application.kt`.

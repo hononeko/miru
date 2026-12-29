@@ -119,6 +119,7 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
+import io.ktor.server.application.isHandled
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
@@ -834,7 +835,6 @@ fun Application.miruModule(
         corsAllowedOrigins = config.server.corsAllowedOrigins,
         trustProxyHeaders = config.server.trustProxyHeaders,
     )
-    installRequestBodyLimit(jsonMaxBodyBytes = serverOptions.jsonMaxBodyBytes)
     installDefaultStatusPages(jsonMaxBodyBytes = serverOptions.jsonMaxBodyBytes)
 
     val readinessService = ReadinessService(serverOptions.readinessChecks)
@@ -850,6 +850,7 @@ fun Application.miruModule(
     }
 
     routing {
+        this@routing.installRequestBodyLimit(jsonMaxBodyBytes = serverOptions.jsonMaxBodyBytes)
         healthRoutes(readinessService = readinessService, appVersion = serverOptions.appVersion)
         openApiRoutes()
         if (resolvedAuthService != null) {
@@ -1133,6 +1134,7 @@ private fun Application.installConfiguredCors(allowedOrigins: List<String>) {
 private fun Application.installDefaultStatusPages(jsonMaxBodyBytes: Long) {
     install(StatusPages) {
         exception<PayloadTooLargeException> { call, _ ->
+            if (call.isHandled) return@exception
             call.respondError(payloadTooLargeErrorForCall(call, jsonMaxBodyBytes))
         }
         exception<BadRequestException> { call, cause ->

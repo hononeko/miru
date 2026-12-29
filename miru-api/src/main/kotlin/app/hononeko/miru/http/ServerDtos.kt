@@ -117,9 +117,9 @@ data class AdminServersResponse(
 
 @Serializable
 data class UpdateMediaServerRequest(
-    val externalUrl: String? = null,
-    val slug: String? = null,
-    val name: String? = null,
+    val externalUrl: PatchField<String?> = PatchField.Absent,
+    val slug: PatchField<String> = PatchField.Absent,
+    val name: PatchField<String> = PatchField.Absent,
 )
 
 @Serializable

@@ -13,7 +13,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
-import io.ktor.server.response.respondText
+import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 
@@ -42,22 +42,21 @@ fun Route.healthRoutes(
 }
 
 fun Route.openApiRoutes(specResourcePath: String = "openapi/openapi.yaml") {
+    val cachedSpecBytes =
+        Thread.currentThread()
+            .contextClassLoader
+            .getResourceAsStream(specResourcePath)
+            ?.use { it.readBytes() }
+
     publicApi {
         get("/api/v1/openapi.yaml") {
-            val spec =
-                Thread.currentThread()
-                    .contextClassLoader
-                    .getResourceAsStream(specResourcePath)
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-
-            if (spec == null) {
+            if (cachedSpecBytes == null) {
                 call.respondError(MiruError.NotFound(resource = "OpenAPI specification"))
                 return@get
             }
 
-            call.respondText(
-                text = spec,
+            call.respondBytes(
+                bytes = cachedSpecBytes,
                 contentType = yamlContentType,
                 status = HttpStatusCode.OK,
             )

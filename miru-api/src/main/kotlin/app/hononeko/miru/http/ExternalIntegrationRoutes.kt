@@ -16,7 +16,6 @@ import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.Parameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
@@ -127,7 +126,13 @@ private fun Route.registerSeerrAdminRoutes(
                     either {
                         call.requireMiruPrincipal().bind().requireAdmin().bind()
                         val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
-                        val clearCache = call.parseClearCacheQueryParam().bind()
+                        val clearCache =
+                            parseBooleanQueryParam(
+                                params = call.request.queryParameters,
+                                name = "clearCache",
+                                defaultValue = true,
+                                message = "Invalid clearCache query parameter",
+                            ).bind()
                         service.deleteConfig(clearCache = clearCache).bind()
                     }
                 result.fold(
@@ -169,19 +174,19 @@ private fun Route.registerZombieRequestsRoute(zombieRequestService: ZombieReques
                     principal.requireAdmin().bind()
                     val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, zombieRequestService).bind()
                     val unwatchedDays =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "unwatchedDays",
                             defaultValue = ZombieRequestService.DEFAULT_UNWATCHED_DAYS,
                         ).bind()
                     val limit =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "limit",
                             defaultValue = ZombieRequestService.DEFAULT_LIMIT,
                         ).bind()
                     val offset =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "offset",
                             defaultValue = 0,
@@ -235,13 +240,13 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                     principal.requireAdmin().bind()
                     val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
                     val limit =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "limit",
                             defaultValue = RequestFunnelService.DEFAULT_LIMIT,
                         ).bind()
                     val offset =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "offset",
                             defaultValue = 0,
@@ -272,7 +277,7 @@ private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: Reque
                     val principal = call.requireMiruPrincipal().bind()
                     val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
                     val limit =
-                        parseOptionalSeerrIntParam(
+                        parseIntQueryParam(
                             params = query,
                             name = "limit",
                             defaultValue = RequestFunnelService.DEFAULT_PERSONAL_WAITING_LIMIT,
@@ -295,38 +300,6 @@ private fun <T : Any> requireFeatureService(
 ): Either<MiruError, T> =
     either {
         service ?: raise(feature.disabledError())
-    }
-
-private fun parseOptionalSeerrIntParam(
-    params: Parameters,
-    name: String,
-    defaultValue: Int,
-): Either<MiruError.ValidationError, Int> =
-    either {
-        val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return@either defaultValue
-        raw.toIntOrNull()
-            ?: raise(
-                MiruError.ValidationError(
-                    message = "Invalid query parameter '$name'",
-                    fieldErrors = mapOf(name to "must be a valid integer"),
-                ),
-            )
-    }
-
-private fun ApplicationCall.parseClearCacheQueryParam(): Either<MiruError.ValidationError, Boolean> =
-    either {
-        val raw = request.queryParameters["clearCache"]?.trim()?.takeIf { it.isNotEmpty() }
-        when (raw?.lowercase()) {
-            null, "true" -> true
-            "false" -> false
-            else ->
-                raise(
-                    MiruError.ValidationError(
-                        message = "Invalid clearCache query parameter",
-                        fieldErrors = mapOf("clearCache" to "must be 'true' or 'false'"),
-                    ),
-                )
-        }
     }
 
 private suspend fun ApplicationCall.receiveOptionalTestSeerrRequest(): Either<MiruError.ValidationError, TestSeerrConnectionRequest> =

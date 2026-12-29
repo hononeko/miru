@@ -65,7 +65,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.plugins.BadRequestException
@@ -461,32 +460,25 @@ class RequestBodyLimitTest :
                         }
                     }
 
-                    // Non-matching paths or non-PUT methods still receive the 64 KiB body limit
+                    // Matched non-PUT route stays capped at 64 KiB; unmatched paths return 404 without reading the body
                     val oversizedJson = ByteArray(DEFAULT_JSON_BODY_LIMIT_BYTES.toInt() + 1) { ' '.code.toByte() }
-                    for (
-                    (method, path) in listOf(
-                        HttpMethod.Put to "/api/v1/admin/accounts/avatar",
-                        HttpMethod.Put to "/api/v1/admin/accounts//avatar",
-                        HttpMethod.Put to "/api/v1/admin/accounts/a/b/avatar",
-                        HttpMethod.Delete to "/api/v1/auth/me/avatar",
+                    for (path in listOf(
+                        "/api/v1/admin/accounts/avatar",
+                        "/api/v1/admin/accounts//avatar",
+                        "/api/v1/admin/accounts/a/b/avatar",
                     )
                     ) {
-                        val resp =
-                            when (method) {
-                                HttpMethod.Put ->
-                                    client.put(path) {
-                                        header("X-Api-Key", adminKey)
-                                        setBody(oversizedJson)
-                                    }
-
-                                else ->
-                                    client.delete(path) {
-                                        header("X-Api-Key", adminKey)
-                                        setBody(oversizedJson)
-                                    }
-                            }
-                        resp.assertPayloadTooLargeProblem("64 KiB")
+                        client
+                            .put(path) {
+                                header("X-Api-Key", adminKey)
+                                setBody(oversizedJson)
+                            }.status shouldBe HttpStatusCode.NotFound
                     }
+                    client
+                        .delete("/api/v1/auth/me/avatar") {
+                            header("X-Api-Key", adminKey)
+                            setBody(oversizedJson)
+                        }.assertPayloadTooLargeProblem("64 KiB")
                 }
             }
         }
@@ -516,6 +508,26 @@ class RequestBodyLimitTest :
                         }
                     okResp.shouldHaveStatus(HttpStatusCode.OK)
                     MiruJson.decodeFromString<TautulliImportReport>(okResp.bodyAsText()).dryRun shouldBe true
+                }
+
+                // Default 256 MiB + 16 MiB multipart cap rejects declared oversized Content-Length immediately without buffering
+                testApplication {
+                    setupApp(harness)
+                    val overDefaultLimit = MAX_TAUTULLI_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES + 1L
+                    val problemResp =
+                        client.post("/api/v1/admin/imports/tautulli?dryRun=true") {
+                            header("X-Api-Key", adminKey)
+                            setBody(
+                                object : io.ktor.http.content.OutgoingContent.WriteChannelContent() {
+                                    override val contentType: ContentType = ContentType.MultiPart.FormData
+                                    override val contentLength: Long = overDefaultLimit
+
+                                    override suspend fun writeTo(channel: io.ktor.utils.io.ByteWriteChannel) = Unit
+                                },
+                            )
+                        }
+                    val problem = problemResp.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "file")
+                    problem.detail shouldContain "256 MiB"
                 }
 
                 // > tautulliMaxUploadBytes + 16 MiB hits RequestBodyLimit and preserves the detailed Tautulli 413 message
@@ -616,12 +628,12 @@ class RequestBodyLimitTest :
                             jsonBytesBody(paddedJsonObject("""{"dryRun":true}""", overJsonLimit), declareLength = true)
                         }.assertPayloadTooLargeProblem("64 KiB")
 
-                    // Non-matching PUT paths stay capped at 64 KiB
+                    // Unmatched PUT path returns 404 without reading the body
                     client
                         .put("/api/v1/admin/imports/tautulli/uploads/${upload.uploadId}/other/0") {
                             header("X-Api-Key", adminKey)
                             setBody(ByteArray(overJsonLimit) { 1 })
-                        }.assertPayloadTooLargeProblem("64 KiB")
+                        }.status shouldBe HttpStatusCode.NotFound
 
                     // Chunk > 64 KiB and <= 8 MiB succeeds
                     val mediumChunk = ByteArray(128 * 1024) { 1 }
@@ -674,6 +686,10 @@ class RequestBodyLimitTest :
                                     call.respondEither(arrow.core.Either.Right(mapOf("length" to body.length)))
                                 }
                             }
+                            post("/test/custom-limit/default/upload") {
+                                val body = call.receiveText()
+                                call.respondEither(arrow.core.Either.Right(mapOf("length" to body.length)))
+                            }
                             post("/test/default-limit") {
                                 val body = call.receiveText()
                                 call.respondEither(arrow.core.Either.Right(mapOf("length" to body.length)))
@@ -695,17 +711,78 @@ class RequestBodyLimitTest :
                             }.shouldBeProblem(status = HttpStatusCode.PayloadTooLarge, field = "payload")
                     customTooLarge.detail shouldContain "Custom route payload limit exceeded"
 
-                    // Empty parameter segment does not match routeBodyLimit and falls back to 128 bytes
+                    // Constant default-limit sibling is never shadowed by the parameterized routeBodyLimit route
+                    client
+                        .post("/test/custom-limit/default/upload") {
+                            setBody("a".repeat(129))
+                        }.assertPayloadTooLargeProblem("128 bytes")
+                    client
+                        .post("/test/custom-limit/default/upload") {
+                            setBody("a".repeat(128))
+                        }.shouldHaveStatus(HttpStatusCode.OK)
+
+                    // Empty parameter segment does not match routeBodyLimit and returns 404
                     client
                         .post("/test/custom-limit//upload") {
                             setBody("a".repeat(200))
-                        }.assertPayloadTooLargeProblem("128 bytes")
+                        }.status shouldBe HttpStatusCode.NotFound
 
                     // Default route stays bounded at 128 bytes
                     client
                         .post("/test/default-limit") {
                             setBody("a".repeat(129))
                         }.assertPayloadTooLargeProblem("128 bytes")
+                }
+            }
+        }
+
+        test("already-handled 401/403/CSRF requests with oversized Content-Length do not trigger 413 or double-logging") {
+            createBodyLimitHarness().use { harness ->
+                harness.authService.setupInitialAdmin("admin", "Admin-password-1234").shouldBeRight()
+                val member =
+                    harness.authService
+                        .createAccount("member", "Member-password-1234", role = MiruRole.USER)
+                        .shouldBeRight()
+                val memberKey =
+                    harness.authService
+                        .createApiKey(accountId = member.account.id, name = "member-key", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+                val oversized = paddedJsonObject("""{"displayName":"Too Big"}""", DEFAULT_JSON_BODY_LIMIT_BYTES.toInt() + 1)
+                val appender = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>()
+                appender.start()
+                val errorLogger =
+                    org.slf4j.LoggerFactory.getLogger("app.hononeko.miru.http.ErrorMapper") as ch.qos.logback.classic.Logger
+                val previousLevel = errorLogger.level
+                errorLogger.level = ch.qos.logback.classic.Level.DEBUG
+                errorLogger.addAppender(appender)
+                try {
+                    testApplication {
+                        setupApp(harness)
+
+                        client
+                            .patch("/api/v1/auth/me/profile") {
+                                jsonBytesBody(oversized, declareLength = true)
+                            }.shouldBeProblem(status = HttpStatusCode.Unauthorized)
+
+                        client
+                            .post("/api/v1/admin/webhooks") {
+                                header("X-Api-Key", memberKey)
+                                jsonBytesBody(oversized, declareLength = true)
+                            }.shouldBeProblem(status = HttpStatusCode.Forbidden)
+
+                        client
+                            .post("/api/v1/auth/login") {
+                                header(HttpHeaders.Origin, "https://evil.example")
+                                jsonBytesBody(oversized, declareLength = true)
+                            }.shouldBeProblem(status = HttpStatusCode.Forbidden)
+                    }
+                    appender.list.filter { it.formattedMessage.contains("(413)") } shouldBe emptyList()
+                    appender.list.size shouldBe 3
+                } finally {
+                    errorLogger.level = previousLevel
+                    errorLogger.detachAppender(appender)
+                    appender.stop()
                 }
             }
         }

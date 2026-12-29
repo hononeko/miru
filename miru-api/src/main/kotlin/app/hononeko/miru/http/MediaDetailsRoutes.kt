@@ -2,7 +2,6 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.http.auth.requireAuth
 import app.hononeko.miru.http.auth.requireMiruPrincipal
-import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.service.MediaDetailsService
 import arrow.core.raise.either
 import io.ktor.server.routing.Route
@@ -35,7 +34,14 @@ fun Route.mediaDetailsRoutes(mediaDetailsService: MediaDetailsService) {
                         val principal = call.requireMiruPrincipal().bind()
                         val ratingKey = call.parameters["ratingKey"].orEmpty()
                         val qp = call.request.queryParameters
-                        val allLeaves = parseBooleanParam(qp["allLeaves"], "allLeaves").bind()
+                        val allLeaves =
+                            parseBooleanQueryParam(
+                                params = qp,
+                                name = "allLeaves",
+                                defaultValue = false,
+                                message = "Invalid allLeaves parameter",
+                                fieldError = "Must be true or false",
+                            ).bind()
                         mediaDetailsService
                             .getMediaChildren(
                                 principal = principal,
@@ -72,7 +78,14 @@ fun Route.mediaDetailsRoutes(mediaDetailsService: MediaDetailsService) {
                         val principal = call.requireMiruPrincipal().bind()
                         val ratingKey = call.parameters["ratingKey"].orEmpty()
                         val serverId = call.request.queryParameters["serverId"]
-                        val archived = parseBooleanParam(call.request.queryParameters["archived"], "archived").bind()
+                        val archived =
+                            parseBooleanQueryParam(
+                                params = call.request.queryParameters,
+                                name = "archived",
+                                defaultValue = false,
+                                message = "Invalid archived parameter",
+                                fieldError = "Must be true or false",
+                            ).bind()
                         mediaDetailsService
                             .getMediaDetails(
                                 principal = principal,
@@ -85,22 +98,5 @@ fun Route.mediaDetailsRoutes(mediaDetailsService: MediaDetailsService) {
                 call.respondEither(result)
             }
         }
-    }
-}
-
-private fun parseBooleanParam(
-    raw: String?,
-    field: String,
-) = either {
-    when (raw?.trim()?.lowercase()) {
-        null, "", "false" -> false
-        "true" -> true
-        else ->
-            raise(
-                MiruError.ValidationError(
-                    message = "Invalid $field parameter",
-                    fieldErrors = mapOf(field to "Must be true or false"),
-                ),
-            )
     }
 }

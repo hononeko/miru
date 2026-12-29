@@ -161,33 +161,23 @@ private fun parseDeliveryFilter(params: Parameters): Either<MiruError.Validation
                     )
             }
 
-        val limitRaw = params["limit"]?.trim()?.takeIf { it.isNotEmpty() }
         val limit =
-            if (limitRaw == null) {
-                WebhookDeliveryFilter.DEFAULT_LIMIT
-            } else {
-                limitRaw.toIntOrNull()
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Invalid limit query parameter",
-                            fieldErrors = mapOf("limit" to "must be an integer"),
-                        ),
-                    )
-            }
+            parseIntQueryParam(
+                params = params,
+                name = "limit",
+                defaultValue = WebhookDeliveryFilter.DEFAULT_LIMIT,
+                message = "Invalid limit query parameter",
+                fieldError = "must be an integer",
+            ).bind()
 
-        val offsetRaw = params["offset"]?.trim()?.takeIf { it.isNotEmpty() }
         val offset =
-            if (offsetRaw == null) {
-                0
-            } else {
-                offsetRaw.toIntOrNull()
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Invalid offset query parameter",
-                            fieldErrors = mapOf("offset" to "must be an integer"),
-                        ),
-                    )
-            }
+            parseIntQueryParam(
+                params = params,
+                name = "offset",
+                defaultValue = 0,
+                message = "Invalid offset query parameter",
+                fieldError = "must be an integer",
+            ).bind()
 
         WebhookDeliveryFilter(
             targetId = targetId,

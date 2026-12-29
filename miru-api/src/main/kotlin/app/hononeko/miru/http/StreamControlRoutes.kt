@@ -145,33 +145,23 @@ private fun parseAuditFilter(params: Parameters): Either<MiruError.ValidationErr
                     )
             }
 
-        val limitRaw = params["limit"]?.trim()?.takeIf { it.isNotEmpty() }
         val limit =
-            if (limitRaw == null) {
-                DEFAULT_AUDIT_LIMIT
-            } else {
-                limitRaw.toIntOrNull()
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Invalid limit query parameter",
-                            fieldErrors = mapOf("limit" to "must be an integer"),
-                        ),
-                    )
-            }
+            parseIntQueryParam(
+                params = params,
+                name = "limit",
+                defaultValue = DEFAULT_AUDIT_LIMIT,
+                message = "Invalid limit query parameter",
+                fieldError = "must be an integer",
+            ).bind()
 
-        val offsetRaw = params["offset"]?.trim()?.takeIf { it.isNotEmpty() }
         val offset =
-            if (offsetRaw == null) {
-                0
-            } else {
-                offsetRaw.toIntOrNull()
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Invalid offset query parameter",
-                            fieldErrors = mapOf("offset" to "must be an integer"),
-                        ),
-                    )
-            }
+            parseIntQueryParam(
+                params = params,
+                name = "offset",
+                defaultValue = 0,
+                message = "Invalid offset query parameter",
+                fieldError = "must be an integer",
+            ).bind()
 
         TerminationAuditFilter(
             source = source,

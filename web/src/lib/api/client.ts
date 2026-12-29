@@ -15,7 +15,7 @@ export class MiruApiError extends Error {
 		this.status = status;
 		this.title = problem?.title || 'Error';
 		this.detail = detail;
-		this.fieldErrors = problem?.errors;
+		this.fieldErrors = problem?.errors ?? undefined;
 	}
 }
 

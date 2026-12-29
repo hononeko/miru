@@ -32,7 +32,7 @@ import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.scheduler.builtin.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.service.DatabaseBackupService
 import arrow.core.Either

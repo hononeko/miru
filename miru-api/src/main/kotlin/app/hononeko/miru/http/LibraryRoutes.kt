@@ -15,7 +15,7 @@ import app.hononeko.miru.notification.UserNotificationKind
 import app.hononeko.miru.notification.UserNotificationSeverity
 import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.analytics.service.LibraryQueryService
-import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.library.LibrarySyncTrigger
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

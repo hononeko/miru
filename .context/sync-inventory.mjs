@@ -15,6 +15,8 @@ const AGENTS_FILE = 'AGENTS.md';
 const WEB_AGENTS_FILE = 'web/AGENTS.md';
 const BACKEND_MODULES = [
 	'miru-core',
+	'miru-runtime',
+	'miru-services',
 	'miru-auth',
 	'miru-analytics',
 	'miru-persistence',
@@ -27,7 +29,7 @@ const KOTLIN_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/honone
 const TEST_FIXTURE_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/testFixtures/kotlin/app/hononeko/miru`);
 const API_ROOT = 'miru-api/src/main/kotlin/app/hononeko/miru';
 const SERVICE_DIRS = [
-	'miru-core/src/main/kotlin/app/hononeko/miru/service',
+	'miru-services/src/main/kotlin/app/hononeko/miru/service',
 	'miru-auth/src/main/kotlin/app/hononeko/miru/auth/service',
 	'miru-analytics/src/main/kotlin/app/hononeko/miru/analytics/service',
 	'miru-app/src/main/kotlin/app/hononeko/miru/service/http'
@@ -51,6 +53,8 @@ const MAX_LINE_CHARS = 900;
 const PATH_PREFIXES = [
 	'src/',
 	'miru-core/',
+	'miru-runtime/',
+	'miru-services/',
 	'miru-auth/',
 	'miru-analytics/',
 	'miru-persistence/',

@@ -223,9 +223,9 @@ class RuntimeBundlesTest :
                 listOf(
                     "inv-a",
                     "inv-b",
+                    "start-b",
                     "start-a",
                     "start-shared",
-                    "start-b",
                     "always-start-a",
                     "stop-a",
                     "stop-shared",
@@ -383,7 +383,7 @@ class RuntimeBundlesTest :
                 )
         }
 
-        test("createServerRuntime assembles all 6 domain bundles with PersistenceRuntime closed last and OIDC/Metrics hooks wired") {
+        test("createServerRuntime assembles all 8 runtime bundles with PersistenceRuntime closed last and OIDC/Metrics hooks wired") {
             val dir = Files.createTempDirectory("miru-runtime-bundles-test-")
             try {
                 val dbPath = dir.resolve("bundles.db").toString()
@@ -418,7 +418,16 @@ class RuntimeBundlesTest :
                     ).shouldBeRight()
 
                 runtime.bundles.map { it.name } shouldContainExactly
-                    listOf("core", "auth", "analytics", "import", "integration", "persistence")
+                    listOf(
+                        "import",
+                        "core",
+                        "auth",
+                        "integration",
+                        "analytics",
+                        "platform",
+                        "media-server-infrastructure",
+                        "persistence",
+                    )
                 runtime.authRuntime.oidcClient.shouldNotBeNull()
                 runtime.authRuntime.oidcAuthService.shouldNotBeNull()
                 runtime.coreRuntime.metricsRuntime.shouldNotBeNull()
@@ -443,14 +452,14 @@ class RuntimeBundlesTest :
                 enabledIntegrationRuntime.seerrClient.shouldNotBeNull()
                 enabledIntegrationRuntime.seerrIntegrationService.shouldNotBeNull()
 
-                // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly (including guardrailRuleRepository)
+                // Verify bundle-wide cache invalidation exercises all 8 bundles cleanly (including guardrailRuleRepository)
                 val guardrailGenBefore = runtime.persistenceRuntime.guardrailRuleRepository.snapshotGeneration()
                 runtime.analyticsRuntime.statsCache.managedRefreshScope?.isActive shouldBe true
                 invalidateRuntimeCaches(runtime.bundles)
                 runtime.persistenceRuntime.guardrailRuleRepository.snapshotGeneration() shouldBe guardrailGenBefore + 1
                 runtime.persistenceRuntime.reconcileRollups("test-check")
 
-                // Exercise cleanupOnStartupFailure with full 6-bundle stack (single-node mode)
+                // Exercise cleanupOnStartupFailure with full 8-bundle stack (single-node mode)
                 cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
                 runtime.analyticsRuntime.statsCache.managedRefreshScope?.isActive shouldBe false
             } finally {
@@ -487,6 +496,13 @@ class RuntimeBundlesTest :
                         mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                         isCacheActive = { true },
                     )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistenceRuntime,
+                        mediaInfrastructure = mediaInfra,
+                    )
                 val analyticsRuntime =
                     createAnalyticsRuntime(
                         appConfig = config,
@@ -500,6 +516,8 @@ class RuntimeBundlesTest :
                         persistenceRuntime = persistenceRuntime,
                         principalCacheActive = { true },
                         adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                     ).shouldBeRight()
                 val cleanupCalled = AtomicBoolean(false)
                 val engineClosedAtCleanup = AtomicBoolean(true)
@@ -511,17 +529,20 @@ class RuntimeBundlesTest :
                         }
                     }
                 val coreRuntime =
-                    createCoreRuntime(
+                    createCoreRuntimeForTesting(
                         appConfig = config,
                         appVersion = "1.0.0-test",
                         persistenceRuntime = persistenceRuntime,
                         authRuntime = authRuntime,
                         analyticsRuntime = analyticsRuntime,
                         mediaInfrastructure = mediaInfra,
-                        overrides = CoreRuntimeOverrides(jellyfinQuickConnectService = mockQuickConnect),
+                        platformRuntime = platformRuntime,
+                        jellyfinQuickConnectServiceOverride = mockQuickConnect,
                     )
 
-                cleanupOnStartupFailure(bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, persistenceRuntime))
+                cleanupOnStartupFailure(
+                    bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, platformRuntime, mediaInfra, persistenceRuntime),
+                )
 
                 cleanupCalled.get().shouldBeTrue()
                 engineClosedAtCleanup.get().shouldBeFalse()
@@ -929,7 +950,7 @@ class RuntimeBundlesTest :
                         )
                     }
                 thrown.message shouldBe "advisory lock factory boom"
-                // All 6 runtime bundles including PersistenceRuntime were torn down in LIFO order
+                // All 8 runtime bundles including PersistenceRuntime were torn down in LIFO order
                 shouldThrow<Exception> { handle.openWriteConnection() }
             } finally {
                 dir.toFile().deleteRecursively()
@@ -978,6 +999,13 @@ class RuntimeBundlesTest :
                         mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                         isCacheActive = { true },
                     )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaInfrastructure = mediaInfra,
+                    )
                 val analytics = createAnalyticsRuntime(config, persistence, statsCache, mediaInfra.mediaServerRegistry)
                 val auth =
                     createAuthRuntime(
@@ -985,6 +1013,8 @@ class RuntimeBundlesTest :
                         persistenceRuntime = persistence,
                         principalCacheActive = { true },
                         adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                     ).shouldBeRight()
                 val terminated = CopyOnWriteArrayList<Pair<String, String>>()
                 val fakeAdapter =
@@ -1052,14 +1082,15 @@ class RuntimeBundlesTest :
                         ) = 0.right()
                     }
                 val core =
-                    createCoreRuntime(
+                    createCoreRuntimeForTesting(
                         appConfig = config,
                         appVersion = "1.0.0-test",
                         persistenceRuntime = persistence,
                         authRuntime = auth,
                         analyticsRuntime = analytics,
                         mediaInfrastructure = mediaInfra,
-                        overrides = CoreRuntimeOverrides(activeSessionRepository = customActiveRepo),
+                        platformRuntime = platformRuntime,
+                        activeSessionRepositoryOverride = customActiveRepo,
                     )
                 try {
                     val admin =
@@ -1090,7 +1121,7 @@ class RuntimeBundlesTest :
                     directService.terminateStream(admin, "sid-live-1", "stop now").shouldBeRight()
                     terminated shouldContainExactly listOf("sid-live-1" to "stop now")
                 } finally {
-                    cleanupOnStartupFailure(bundles = listOf(core, auth, analytics, persistence))
+                    cleanupOnStartupFailure(bundles = listOf(core, auth, analytics, platformRuntime, mediaInfra, persistence))
                 }
             } finally {
                 dir.toFile().deleteRecursively()
@@ -1313,7 +1344,7 @@ class RuntimeBundlesTest :
                     cleanupOnStartupFailure(bundles = serverRuntime.bundles)
                 }
 
-                // Direct createCoreRuntime path (without prebuilt artwork overrides) also respects ARTWORK_CACHE_MAX_MB=0
+                // Direct createPlatformRuntime + createCoreRuntime path also respects ARTWORK_CACHE_MAX_MB=0
                 val coreConfig = config.copy(database = DatabaseConfig.Sqlite(dir.resolve("core.db").toString()))
                 val coreHandle = DatabaseFactory.createAndMigrate(coreConfig.database).shouldBeRight()
                 val statsCache = StatsResultCache(maxBytes = StatsResultCache.megabytes(1), ttlMs = 60_000L)
@@ -1333,6 +1364,13 @@ class RuntimeBundlesTest :
                         mediaServerHttpEngine = engine,
                         isCacheActive = { true },
                     )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = coreConfig,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaInfrastructure = mediaInfra,
+                    )
                 val analytics =
                     createAnalyticsRuntime(
                         appConfig = coreConfig,
@@ -1346,6 +1384,8 @@ class RuntimeBundlesTest :
                         persistenceRuntime = persistence,
                         principalCacheActive = { true },
                         adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                     ).shouldBeRight()
                 val coreRuntime =
                     createCoreRuntime(
@@ -1355,15 +1395,358 @@ class RuntimeBundlesTest :
                         authRuntime = auth,
                         analyticsRuntime = analytics,
                         mediaInfrastructure = mediaInfra,
+                        platformRuntime = platformRuntime,
                     )
                 try {
                     coreRuntime.artworkCache.l1.maxBytes shouldBe 0L
                     coreRuntime.artworkProxyService.originalCacheMaxBytes shouldBe 0L
                 } finally {
-                    cleanupOnStartupFailure(bundles = listOf(coreRuntime, auth, analytics, persistence))
+                    cleanupOnStartupFailure(bundles = listOf(coreRuntime, auth, analytics, platformRuntime, mediaInfra, persistence))
                 }
             } finally {
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("AuthRouteDeps.from binds single AuthRuntime source of truth and rejects split-brain overrides") {
+            val dir = Files.createTempDirectory("miru-auth-route-deps-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("deps.db").toString())).shouldBeRight()
+            try {
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dir.resolve("deps.db").toString()),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                    )
+                val persistence =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = StatsResultCache(),
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val authRuntime =
+                    createAuthRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistence,
+                        principalCacheActive = { true },
+                    ).shouldBeRight()
+                var cleanedUp = false
+                try {
+                    val deps = AuthRouteDeps.from(authRuntime)
+                    deps.authRuntime shouldBeSameInstanceAs authRuntime
+                    deps.authService shouldBeSameInstanceAs authRuntime.authService
+                    deps.oidcAuthService shouldBeSameInstanceAs authRuntime.oidcAuthService
+                    deps.authRateLimiter shouldBeSameInstanceAs authRuntime.authRateLimiter
+                    deps.adminProbeRateLimiter shouldBeSameInstanceAs authRuntime.adminProbeRateLimiter
+
+                    shouldThrow<IllegalArgumentException> {
+                        AuthRouteDeps(authRuntime = authRuntime, authService = mockk())
+                    }
+                    shouldThrow<IllegalArgumentException> {
+                        AuthRouteDeps(authRuntime = authRuntime, oidcAuthService = mockk())
+                    }
+                    shouldThrow<IllegalArgumentException> {
+                        AuthRouteDeps(authRuntime = authRuntime, authRateLimiter = mockk())
+                    }
+                    shouldThrow<IllegalArgumentException> {
+                        AuthRouteDeps(authRuntime = authRuntime, adminProbeRateLimiter = AdminProbeRateLimiter())
+                    }
+                    // AuthRuntime owns and drains its own profileImportScope cleanly
+                    authRuntime.profileImportScope.isActive.shouldBeTrue()
+                    cleanupOnStartupFailure(bundles = listOf(authRuntime, persistence))
+                    cleanedUp = true
+                    authRuntime.profileImportScope.isActive.shouldBeFalse()
+                } finally {
+                    if (!cleanedUp) {
+                        cleanupOnStartupFailure(bundles = listOf(authRuntime, persistence))
+                    }
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("8-bundle stack starts in FIFO dependency order (preserving intra-bundle order) and tears down in LIFO order") {
+            val events = CopyOnWriteArrayList<String>()
+            val lifoNames =
+                listOf(
+                    "import",
+                    "core",
+                    "auth",
+                    "integration",
+                    "analytics",
+                    "platform",
+                    "media-server-infrastructure",
+                    "persistence",
+                )
+            val bundles =
+                lifoNames.map { bundleName ->
+                    object : RuntimeBundle {
+                        override val name: String = bundleName
+                        override val alwaysOnStartHooks: List<() -> Unit> =
+                            listOf { events += "always-start:$bundleName" }
+                        override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                            if (bundleName == "platform") {
+                                listOf(
+                                    leaderManagedLifecycle("webhook-dispatcher", { events += "start:webhook-dispatcher" }, {}),
+                                    leaderManagedLifecycle("webhook-rail", { events += "start:webhook-rail" }, {}),
+                                    leaderManagedLifecycle("webhook-sources", { events += "start:webhook-sources" }, {}),
+                                )
+                            } else {
+                                listOf(leaderManagedLifecycle("worker:$bundleName", { events += "start:$bundleName" }, {}))
+                            }
+                        override val scopeShutdownHooks: List<() -> Unit> =
+                            listOf { events += "scope:$bundleName" }
+                        override val closeables: List<AutoCloseable> =
+                            listOf(AutoCloseable { events += "close:$bundleName" })
+                    }
+                }
+
+            startLeaderManagedLifecycles(bundles)
+            startAlwaysOnRuntimeHooks(bundles)
+            runRuntimeScopeShutdownHooks(bundles)
+            closeRuntimeResources(bundles, phase = "lifo-test")
+
+            events shouldContainExactly
+                listOf(
+                    "start:persistence",
+                    "start:media-server-infrastructure",
+                    "start:webhook-dispatcher",
+                    "start:webhook-rail",
+                    "start:webhook-sources",
+                    "start:analytics",
+                    "start:integration",
+                    "start:auth",
+                    "start:core",
+                    "start:import",
+                    "always-start:persistence",
+                    "always-start:media-server-infrastructure",
+                    "always-start:platform",
+                    "always-start:analytics",
+                    "always-start:integration",
+                    "always-start:auth",
+                    "always-start:core",
+                    "always-start:import",
+                    "scope:import",
+                    "scope:core",
+                    "scope:auth",
+                    "scope:integration",
+                    "scope:analytics",
+                    "scope:platform",
+                    "scope:media-server-infrastructure",
+                    "scope:persistence",
+                    "close:import",
+                    "close:core",
+                    "close:auth",
+                    "close:integration",
+                    "close:analytics",
+                    "close:platform",
+                    "close:media-server-infrastructure",
+                    "close:persistence",
+                )
+        }
+
+        test("partial-init failures in MediaServerInfrastructure, PlatformRuntime, and CoreRuntime tear down allocated resources") {
+            val dir = Files.createTempDirectory("miru-partial-bundle-init-")
+            try {
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dir.resolve("partial.db").toString()),
+                        session = SessionConfig(),
+                        auth = AuthConfig(mode = AuthMode.NONE),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+
+                // 1. MediaServerInfrastructure closes mediaServerHttpEngine when downstream construction throws
+                val failingEngine = SharedMediaServerHttpEngine()
+                val badInfraPersistence =
+                    mockk<PersistenceRuntime>(relaxed = true) {
+                        every { libraryRepository } throws IllegalStateException("library repo boom")
+                    }
+                shouldThrow<IllegalStateException> {
+                    createMediaServerInfrastructure(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = badInfraPersistence,
+                        mediaServerHttpEngine = failingEngine,
+                        isCacheActive = { true },
+                    )
+                }.message shouldBe "library repo boom"
+                failingEngine.isClosed.shouldBeTrue()
+
+                // 2. PlatformRuntime and createWebhookServices clean up earlier resources when webhook init throws
+                val handle = DatabaseFactory.createAndMigrate(config.database).shouldBeRight()
+                val statsCache = StatsResultCache()
+                val persistence =
+                    createPersistenceRuntime(
+                        databaseHandle = handle,
+                        statsCache = statsCache,
+                        isLeader = { true },
+                        singleReplicaCacheActive = { true },
+                    )
+                val engine = SharedMediaServerHttpEngine()
+                val mediaInfra =
+                    createMediaServerInfrastructure(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaServerHttpEngine = engine,
+                        isCacheActive = { true },
+                    )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        persistenceRuntime = persistence,
+                        mediaInfrastructure = mediaInfra,
+                    )
+                val analytics =
+                    createAnalyticsRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistence,
+                        statsCache = statsCache,
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                    )
+                val auth =
+                    createAuthRuntime(
+                        appConfig = config,
+                        persistenceRuntime = persistence,
+                        principalCacheActive = { true },
+                        adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
+                    ).shouldBeRight()
+                try {
+                    val badWebhookPersistence =
+                        mockk<PersistenceRuntime>(relaxed = true) {
+                            every { userRepository } returns persistence.userRepository
+                            every { libraryRepository } returns persistence.libraryRepository
+                            every { accountRepository } returns persistence.accountRepository
+                            every { mediaServerRepository } returns persistence.mediaServerRepository
+                            every { webhookTargetRepository } returns persistence.webhookTargetRepository
+                            every { webhookDeliveryRepository } throws IllegalStateException("webhook repo boom")
+                        }
+                    shouldThrow<IllegalStateException> {
+                        createPlatformRuntime(
+                            appConfig = config,
+                            appVersion = "1.0.0-test",
+                            persistenceRuntime = badWebhookPersistence,
+                            mediaInfrastructure = mediaInfra,
+                        )
+                    }.message shouldBe "webhook repo boom"
+
+                    // Standalone createWebhookServices cleans up its scope and poster on internal exception
+                    val failingAppConfig =
+                        mockk<AppConfig> {
+                            every { security } throws IllegalStateException("webhook config boom")
+                        }
+                    shouldThrow<IllegalStateException> {
+                        createWebhookServices(
+                            targetRepository = persistence.webhookTargetRepository,
+                            deliveryRepository = persistence.webhookDeliveryRepository,
+                            mediaServerRegistry = mediaInfra.mediaServerRegistry,
+                            mediaServerRepository = persistence.mediaServerRepository,
+                            userRepository = persistence.userRepository,
+                            playbackHistoryRepository = persistence.historyReadRepository,
+                            appConfig = failingAppConfig,
+                            appVersion = "1.0.0-test",
+                            authAccountRepository = persistence.accountRepository,
+                        )
+                    }.message shouldBe "webhook config boom"
+
+                    // createWebhookServices with caller-owned StartupCleanupStack delegates cleanup to caller
+                    val callerCleanup = StartupCleanupStack()
+                    shouldThrow<IllegalStateException> {
+                        createWebhookServices(
+                            targetRepository = persistence.webhookTargetRepository,
+                            deliveryRepository = persistence.webhookDeliveryRepository,
+                            mediaServerRegistry = mediaInfra.mediaServerRegistry,
+                            mediaServerRepository = persistence.mediaServerRepository,
+                            userRepository = persistence.userRepository,
+                            playbackHistoryRepository = persistence.historyReadRepository,
+                            appConfig = failingAppConfig,
+                            appVersion = "1.0.0-test",
+                            authAccountRepository = persistence.accountRepository,
+                            cleanup = callerCleanup,
+                        )
+                    }.message shouldBe "webhook config boom"
+                    callerCleanup.cleanupAll(phase = "unit-test")
+
+                    // createImportRuntime closes tautulliHttpEngine when downstream construction throws
+                    val badImportConfig =
+                        mockk<AppConfig> {
+                            every { enabledFeatures() } returns emptySet()
+                            every { session } returns config.session
+                            every { tautulliImport } throws IllegalStateException("tautulli config boom")
+                        }
+                    shouldThrow<IllegalStateException> {
+                        createImportRuntime(
+                            appConfig = badImportConfig,
+                            persistenceRuntime = persistence,
+                            mediaServerHttpEngine = engine,
+                            webhookEmitter = platformRuntime.webhookBundle.rail,
+                            onAccountProfileChanged = {},
+                            adapterResolver = mediaInfra.mediaServerRegistry,
+                        )
+                    }.message shouldBe "tautulli config boom"
+
+                    // 3. CoreRuntime cleans up earlier onboarding/operations resources when web push init throws
+                    val badCorePersistence =
+                        mockk<PersistenceRuntime>(relaxed = true) {
+                            every { databaseHandle } returns persistence.databaseHandle
+                            every { transactionRunner } returns persistence.transactionRunner
+                            every { mediaServerRepository } returns persistence.mediaServerRepository
+                            every { mediaRequestRepository } returns persistence.mediaRequestRepository
+                            every { libraryRepository } returns persistence.libraryRepository
+                            every { libraryExclusionRepository } returns persistence.libraryExclusionRepository
+                            every { libraryBundleRepository } returns persistence.libraryBundleRepository
+                            every { userRepository } returns persistence.userRepository
+                            every { accountRepository } returns persistence.accountRepository
+                            every { historyReadRepository } returns persistence.historyReadRepository
+                            every { playbackWriteRepository } returns persistence.playbackWriteRepository
+                            every { externalIntegrationRepository } returns persistence.externalIntegrationRepository
+                            every { guardrailRuleRepository } returns persistence.guardrailRuleRepository
+                            every { streamTerminationAuditRepository } returns persistence.streamTerminationAuditRepository
+                            every { trackingIgnoredUsersSnapshot } returns persistence.trackingIgnoredUsersSnapshot
+                            every { identityCache } returns persistence.identityCache
+                            every { releaseCheckStateRepository } returns persistence.releaseCheckStateRepository
+                            every { telemetryStateRepository } returns persistence.telemetryStateRepository
+                            every { backupSettingsRepository } returns persistence.backupSettingsRepository
+                            every { backupS3ConfigRepository } returns persistence.backupS3ConfigRepository
+                            every { scheduledJobRepository } returns persistence.scheduledJobRepository
+                            every { webPushRepository } throws IllegalStateException("web push repo boom")
+                        }
+                    shouldThrow<IllegalStateException> {
+                        createCoreRuntime(
+                            appConfig = config,
+                            appVersion = "1.0.0-test",
+                            persistenceRuntime = badCorePersistence,
+                            authRuntime = auth,
+                            analyticsRuntime = analytics,
+                            mediaInfrastructure = mediaInfra,
+                            platformRuntime = platformRuntime,
+                        )
+                    }.message shouldBe "web push repo boom"
+                } finally {
+                    cleanupOnStartupFailure(bundles = listOf(auth, analytics, platformRuntime, mediaInfra, persistence))
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("createSyncServices rejects dead onExpiredSessionsCleaned when sessionCleanupServiceOverride is set") {
+            shouldThrow<IllegalArgumentException> {
+                app.hononeko.miru.createSyncServices(
+                    mediaServerRegistry = mockk(relaxed = true),
+                    libraryRepository = mockk(relaxed = true),
+                    userRepository = mockk(relaxed = true),
+                    onExpiredSessionsCleaned = {},
+                    sessionCleanupServiceOverride = mockk(relaxed = true),
+                )
             }
         }
     })

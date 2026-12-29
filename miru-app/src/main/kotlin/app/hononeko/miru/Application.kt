@@ -3,11 +3,6 @@ package app.hononeko.miru
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.http.historyStatsRoutes
-import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
-import app.hononeko.miru.artwork.runtime.ArtworkProxyRuntimeOptions
-import app.hononeko.miru.artwork.runtime.ArtworkProxyService
-import app.hononeko.miru.artwork.runtime.NativeImageTranscoder
-import app.hononeko.miru.artwork.runtime.TieredArtworkCache
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.AuthCacheInvalidationBus
 import app.hononeko.miru.auth.AuthCacheInvalidationCodec
@@ -81,7 +76,6 @@ import app.hononeko.miru.runtime.AnalyticsRuntime
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.AuthRuntime
 import app.hononeko.miru.runtime.CoreRuntime
-import app.hononeko.miru.runtime.CoreRuntimeOverrides
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.ImportRuntime
 import app.hononeko.miru.runtime.IntegrationRouteDeps
@@ -90,9 +84,9 @@ import app.hononeko.miru.runtime.MediaRouteDeps
 import app.hononeko.miru.runtime.MediaServerInfrastructure
 import app.hononeko.miru.runtime.OperationsRouteDeps
 import app.hononeko.miru.runtime.PersistenceRuntime
+import app.hononeko.miru.runtime.PlatformRuntime
 import app.hononeko.miru.runtime.RuntimeBundle
 import app.hononeko.miru.runtime.StreamingRouteDeps
-import app.hononeko.miru.runtime.WebhookServicesBundle
 import app.hononeko.miru.runtime.buildLeaderManagedShutdownTasks
 import app.hononeko.miru.runtime.createAnalyticsRuntime
 import app.hononeko.miru.runtime.createAnalyticsStatsCache
@@ -102,7 +96,7 @@ import app.hononeko.miru.runtime.createImportRuntime
 import app.hononeko.miru.runtime.createIntegrationRuntime
 import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
-import app.hononeko.miru.runtime.createWebhookServices
+import app.hononeko.miru.runtime.createPlatformRuntime
 import app.hononeko.miru.runtime.drainCoroutineScope
 import app.hononeko.miru.runtime.invalidateRuntimeCaches
 import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
@@ -142,10 +136,6 @@ import io.ktor.server.request.path
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
-import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -186,6 +176,8 @@ fun main(args: Array<String>) {
 internal data class ServerRuntime(
     val server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
     val persistenceRuntime: PersistenceRuntime,
+    val mediaInfrastructure: MediaServerInfrastructure,
+    val platformRuntime: PlatformRuntime,
     val authRuntime: AuthRuntime,
     val coreRuntime: CoreRuntime,
     val analyticsRuntime: AnalyticsRuntime,
@@ -193,17 +185,20 @@ internal data class ServerRuntime(
     val integrationRuntime: IntegrationRuntime,
     val leaderElectionCoordinator: LeaderElectionCoordinator?,
 ) {
+    /** Bundles ordered strictly in reverse initialization (LIFO) order for safe teardown. */
     val bundles: List<RuntimeBundle>
-        get() = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime)
+        get() =
+            listOf(
+                importRuntime,
+                coreRuntime,
+                authRuntime,
+                integrationRuntime,
+                analyticsRuntime,
+                platformRuntime,
+                mediaInfrastructure,
+                persistenceRuntime,
+            )
 }
-
-private data class SharedCoreResources(
-    val artworkCache: TieredArtworkCache,
-    val artworkProxyService: ArtworkProxyService,
-    val webhookBundle: WebhookServicesBundle,
-    val userSyncScope: CoroutineScope,
-    val cleanupHandles: List<CleanupHandle>,
-)
 
 private fun runServer(): Either<MiruError, Unit> =
     either {
@@ -221,9 +216,7 @@ private fun runServer(): Either<MiruError, Unit> =
                 appVersion = appVersion,
                 databaseHandle = databaseHandle,
                 metricsTelemetry = metricsTelemetry,
-            ).onLeft {
-                databaseHandle.close()
-            }.bind()
+            ).bind()
         try {
             runtime.coreRuntime.metricsRuntime?.dedicatedServer?.let { dedicatedMetricsServer ->
                 logger.info(
@@ -262,79 +255,12 @@ private fun runStartupPersistenceChecks(
     }
 }
 
-private fun createSharedCoreResources(
-    appConfig: AppConfig,
-    appVersion: String,
-    persistenceRuntime: PersistenceRuntime,
-    mediaInfra: MediaServerInfrastructure,
-    adminProbeRateLimiter: AdminProbeRateLimiter,
-    metricsTelemetry: MiruMetricsTelemetry?,
-    cleanup: StartupCleanupStack,
-): SharedCoreResources {
-    val imageTranscoder =
-        NativeImageTranscoder.tryLoad(
-            configuredPath = appConfig.artworkCache.imageLibPath,
-            metricsListener = metricsTelemetry?.imageTranscodeMetricsListener() ?: ImageTranscodeMetricsListener.NO_OP,
-        )
-    val artworkCache =
-        TieredArtworkCache.fromConfig(
-            appConfig = appConfig,
-            metricsListener = metricsTelemetry?.artworkCacheMetricsListener(),
-        )
-    val artworkCacheHandle = cleanup.registerCloseable("artwork-cache", artworkCache)
-    val artworkProxyService =
-        ArtworkProxyService(
-            adapterResolver = mediaInfra.mediaServerRegistry,
-            userRepository = persistenceRuntime.userRepository,
-            libraryRepository = persistenceRuntime.libraryRepository,
-            sectionAccessChecker = mediaInfra.sectionAccessChecker,
-            authAccountRepository = persistenceRuntime.accountRepository,
-            imageTranscoder = imageTranscoder,
-            tieredCache = artworkCache,
-            mediaServerRepository = persistenceRuntime.mediaServerRepository,
-            runtimeOptions = ArtworkProxyRuntimeOptions.fromConfig(appConfig.artworkCache),
-        )
-    val artworkProxyHandle = cleanup.registerCloseable("artwork-proxy-service", artworkProxyService)
-    val webhookBundle =
-        createWebhookServices(
-            targetRepository = persistenceRuntime.webhookTargetRepository,
-            deliveryRepository = persistenceRuntime.webhookDeliveryRepository,
-            mediaServerRegistry = mediaInfra.mediaServerRegistry,
-            mediaServerRepository = persistenceRuntime.mediaServerRepository,
-            userRepository = persistenceRuntime.userRepository,
-            playbackHistoryRepository = persistenceRuntime.historyReadRepository,
-            appConfig = appConfig,
-            appVersion = appVersion,
-            authAccountRepository = persistenceRuntime.accountRepository,
-            probeRateLimiter = adminProbeRateLimiter,
-        )
-    val webhookPosterHandle =
-        webhookBundle.httpPosterCloseable?.let { poster ->
-            cleanup.registerCloseable("webhook-http-poster", poster)
-        }
-    val webhookScopeHandle = cleanup.registerScope("webhook-scope", webhookBundle.scope)
-    val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
-    val userSyncScopeHandle = cleanup.registerScope("media-user-sync-scope", userSyncScope)
-    return SharedCoreResources(
-        artworkCache = artworkCache,
-        artworkProxyService = artworkProxyService,
-        webhookBundle = webhookBundle,
-        userSyncScope = userSyncScope,
-        cleanupHandles =
-            listOfNotNull(
-                artworkCacheHandle,
-                artworkProxyHandle,
-                webhookPosterHandle,
-                webhookScopeHandle,
-                userSyncScopeHandle,
-            ),
-    )
-}
-
 /**
- * Composes all 6 domain runtime bundles in strict acyclic order with constructor-injected
- * leadership, SSE shutdown, and telemetry dependencies, tracking every allocated resource in an
- * incremental LIFO cleanup stack so any partial startup failure cleans up without leaks.
+ * Composes all 8 runtime bundles in strict acyclic order:
+ * `PersistenceRuntime` -> `MediaServerInfrastructure` -> `PlatformRuntime` -> `AnalyticsRuntime`
+ * -> `IntegrationRuntime` -> `AuthRuntime` -> `CoreRuntime` -> `ImportRuntime`,
+ * tracking every bundle in an incremental LIFO cleanup stack so any partial startup failure tears
+ * down cleanly without manual disarm juggling.
  */
 @Suppress("LongMethod")
 internal fun createServerRuntime(
@@ -402,18 +328,25 @@ internal fun createServerRuntime(
             runStartupPersistenceChecks(appConfig, persistenceRuntime)
 
             val adminProbeRateLimiter = AdminProbeRateLimiter()
-            val mediaServerHttpEngine = SharedMediaServerHttpEngine()
-            val engineHandle = cleanup.registerCloseable("media-server-http-engine", mediaServerHttpEngine)
             val mediaInfra =
                 createMediaServerInfrastructure(
                     appConfig = appConfig,
                     appVersion = appVersion,
                     persistenceRuntime = persistenceRuntime,
-                    mediaServerHttpEngine = mediaServerHttpEngine,
+                    mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                     isCacheActive = isLeader,
                 )
-            val qcClientHandle =
-                cleanup.registerCloseable("jellyfin-quick-connect-http-client", mediaInfra.jellyfinQuickConnectHttpClient)
+            cleanup.registerBundle(mediaInfra)
+            val platformRuntime =
+                createPlatformRuntime(
+                    appConfig = appConfig,
+                    appVersion = appVersion,
+                    persistenceRuntime = persistenceRuntime,
+                    mediaInfrastructure = mediaInfra,
+                    adminProbeRateLimiter = adminProbeRateLimiter,
+                    metricsTelemetry = metricsTelemetry,
+                )
+            cleanup.registerBundle(platformRuntime)
             val analyticsRuntime =
                 createAnalyticsRuntime(
                     appConfig = appConfig,
@@ -427,7 +360,7 @@ internal fun createServerRuntime(
                 createIntegrationRuntime(
                     appConfig = appConfig,
                     persistenceRuntime = persistenceRuntime,
-                    mediaServerHttpEngine = mediaServerHttpEngine,
+                    mediaServerHttpEngine = mediaInfra.mediaServerHttpEngine,
                     probeRateLimiter = adminProbeRateLimiter,
                     statsCache = statsCache,
                     sectionAccessChecker = mediaInfra.sectionAccessChecker,
@@ -435,16 +368,6 @@ internal fun createServerRuntime(
                 )
             cleanup.registerBundle(integrationRuntime)
 
-            val sharedCore =
-                createSharedCoreResources(
-                    appConfig = appConfig,
-                    appVersion = appVersion,
-                    persistenceRuntime = persistenceRuntime,
-                    mediaInfra = mediaInfra,
-                    adminProbeRateLimiter = adminProbeRateLimiter,
-                    metricsTelemetry = metricsTelemetry,
-                    cleanup = cleanup,
-                )
             val authRuntime =
                 createAuthRuntime(
                     appConfig = appConfig,
@@ -452,9 +375,8 @@ internal fun createServerRuntime(
                     principalCacheActive = authCacheActive,
                     principalCacheTtlMs = authCacheTtlMs,
                     adapterResolver = mediaInfra.mediaServerRegistry,
-                    artworkProxyService = sharedCore.artworkProxyService,
-                    profileImportScope = sharedCore.userSyncScope,
-                    webhookEmitter = sharedCore.webhookBundle.rail,
+                    artworkProxyService = platformRuntime.artworkProxyService,
+                    webhookEmitter = platformRuntime.webhookBundle.rail,
                     adminProbeRateLimiter = adminProbeRateLimiter,
                 ).bind()
             authCacheInvalidationBus?.let { bus ->
@@ -477,19 +399,10 @@ internal fun createServerRuntime(
                     authRuntime = authRuntime,
                     analyticsRuntime = analyticsRuntime,
                     mediaInfrastructure = mediaInfra,
+                    platformRuntime = platformRuntime,
                     integrationRuntime = integrationRuntime,
-                    overrides =
-                        CoreRuntimeOverrides(
-                            artworkCache = sharedCore.artworkCache,
-                            artworkProxyService = sharedCore.artworkProxyService,
-                            webhookBundle = sharedCore.webhookBundle,
-                            userSyncScope = sharedCore.userSyncScope,
-                            metricsTelemetry = metricsTelemetry,
-                        ),
+                    metricsTelemetry = metricsTelemetry,
                 )
-            engineHandle.disarm()
-            qcClientHandle.disarm()
-            sharedCore.cleanupHandles.forEach(CleanupHandle::disarm)
             cleanup.registerBundle(coreRuntime)
 
             val importRuntime =
@@ -497,7 +410,7 @@ internal fun createServerRuntime(
                     appConfig = appConfig,
                     persistenceRuntime = persistenceRuntime,
                     mediaServerHttpEngine = mediaInfra.mediaServerHttpEngine,
-                    webhookEmitter = coreRuntime.webhookBundle.rail,
+                    webhookEmitter = platformRuntime.webhookBundle.rail,
                     onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
                     adapterResolver = mediaInfra.mediaServerRegistry,
                     userNotificationEmitter = coreRuntime.userNotificationBus,
@@ -505,7 +418,16 @@ internal fun createServerRuntime(
             cleanup.registerBundle(importRuntime)
 
             val bundles: List<RuntimeBundle> =
-                listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime)
+                listOf(
+                    importRuntime,
+                    coreRuntime,
+                    authRuntime,
+                    integrationRuntime,
+                    analyticsRuntime,
+                    platformRuntime,
+                    mediaInfra,
+                    persistenceRuntime,
+                )
             val leaderElectionCoordinator =
                 createLeaderElectionCoordinator(
                     appConfig = appConfig,
@@ -544,6 +466,8 @@ internal fun createServerRuntime(
             ServerRuntime(
                 server = server,
                 persistenceRuntime = persistenceRuntime,
+                mediaInfrastructure = mediaInfra,
+                platformRuntime = platformRuntime,
                 authRuntime = authRuntime,
                 coreRuntime = coreRuntime,
                 analyticsRuntime = analyticsRuntime,
@@ -571,7 +495,16 @@ internal fun buildMainServer(
     importRuntime: ImportRuntime,
     integrationRuntime: IntegrationRuntime? = null,
     bundles: List<RuntimeBundle> =
-        listOfNotNull(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime),
+        listOfNotNull(
+            importRuntime,
+            coreRuntime,
+            authRuntime,
+            integrationRuntime,
+            analyticsRuntime,
+            coreRuntime.platformRuntime,
+            coreRuntime.mediaInfrastructure,
+            persistenceRuntime,
+        ),
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
     leadershipState: LeadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER,
     sseShutdownController: SseShutdownController? = null,
@@ -634,14 +567,7 @@ internal fun Application.installProductionMiruModule(
                 leadershipState = leadershipState,
                 sseShutdownController = sseShutdownController,
             ),
-        auth =
-            AuthRouteDeps(
-                authRuntime = authRuntime,
-                authService = authRuntime.authService,
-                oidcAuthService = authRuntime.oidcAuthService,
-                authRateLimiter = authRuntime.authRateLimiter,
-                adminProbeRateLimiter = authRuntime.adminProbeRateLimiter,
-            ),
+        auth = AuthRouteDeps.from(authRuntime),
         media =
             MediaRouteDeps(
                 artworkProxyService = coreRuntime.artworkProxyService,

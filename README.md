@@ -112,7 +112,7 @@ See [`docs/security.md`](docs/security.md) for the full source-verified security
 
 Miru sends one daily anonymous version ping (never on startup; skipped on dev builds and in-memory DBs) via `POST https://telemetry.miru.hononeko.app/v1/ping` containing only `{"installationId": "<random-uuid>", "version": "<version>"}`. No IPs, headers, server URLs, usernames, or history are collected; the receiver discards all headers and prunes IDs after 90 days.
 
-- **Audit the code:** [`VersionTelemetryService.kt`](miru-core/src/main/kotlin/app/hononeko/miru/service/VersionTelemetryService.kt) · [`KtorTelemetrySender.kt`](miru-app/src/main/kotlin/app/hononeko/miru/service/KtorTelemetrySender.kt) · [`telemetry-worker/`](telemetry-worker/src/index.ts)
+- **Audit the code:** [`VersionTelemetryService.kt`](miru-services/src/main/kotlin/app/hononeko/miru/service/VersionTelemetryService.kt) · [`KtorTelemetrySender.kt`](miru-app/src/main/kotlin/app/hononeko/miru/service/KtorTelemetrySender.kt) · [`telemetry-worker/`](telemetry-worker/src/index.ts)
 - **Disable anytime:** set `DO_NOT_TRACK=1` or `TELEMETRY_ENABLED=false`, Helm `--set telemetry.enabled=false`, or toggle **Anonymous Version Telemetry** off in **Admin → Tasks** (separate from `UPDATE_CHECK_ENABLED`).
 
 ## Documentation

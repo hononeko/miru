@@ -13,7 +13,7 @@ import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -21,10 +21,10 @@ import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerStatusService
-import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right

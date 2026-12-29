@@ -67,6 +67,7 @@ import app.hononeko.miru.runtime.createCoreRuntime
 import app.hononeko.miru.runtime.createImportRuntime
 import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
+import app.hononeko.miru.runtime.createPlatformRuntime
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.session.SessionStateEngine
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -394,6 +395,13 @@ class FollowerModeRoutesTest :
                         mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                         isCacheActive = { leadership.isLeader },
                     )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = appConfig,
+                        appVersion = "test",
+                        persistenceRuntime = persistenceRuntime,
+                        mediaInfrastructure = mediaInfra,
+                    )
                 val analyticsRuntime =
                     createAnalyticsRuntime(
                         appConfig = appConfig,
@@ -407,6 +415,8 @@ class FollowerModeRoutesTest :
                         persistenceRuntime = persistenceRuntime,
                         principalCacheActive = { leadership.isLeader },
                         adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                     ).shouldBeRight()
                 val authService = authRuntime.authService
                 authService.setupInitialAdmin("admin", "Very-strong-password-123").shouldBeRight()
@@ -422,17 +432,27 @@ class FollowerModeRoutesTest :
                         authRuntime = authRuntime,
                         analyticsRuntime = analyticsRuntime,
                         mediaInfrastructure = mediaInfra,
+                        platformRuntime = platformRuntime,
                     )
                 val importRuntime =
                     createImportRuntime(
                         appConfig = appConfig,
                         persistenceRuntime = persistenceRuntime,
                         mediaServerHttpEngine = mediaInfra.mediaServerHttpEngine,
-                        webhookEmitter = coreRuntime.webhookBundle.rail,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                         onAccountProfileChanged = { authService.invalidateAccount(it) },
                         adapterResolver = mediaInfra.mediaServerRegistry,
                     )
-                val bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
+                val bundles =
+                    listOf(
+                        importRuntime,
+                        coreRuntime,
+                        authRuntime,
+                        analyticsRuntime,
+                        platformRuntime,
+                        mediaInfra,
+                        persistenceRuntime,
+                    )
                 val mockHttp =
                     HttpClient(
                         MockEngine {

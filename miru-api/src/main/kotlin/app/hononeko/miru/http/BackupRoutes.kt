@@ -22,7 +22,7 @@ import app.hononeko.miru.notification.UserNotificationKind
 import app.hononeko.miru.notification.UserNotificationSeverity
 import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
 import arrow.core.Either
 import arrow.core.raise.either

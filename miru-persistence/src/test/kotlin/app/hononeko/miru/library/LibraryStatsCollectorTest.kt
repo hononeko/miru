@@ -75,6 +75,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 
 private class CollectorHarness(
     val tempDir: Path,

@@ -2,7 +2,7 @@ package app.hononeko.miru.metrics
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.createMetricsRuntime
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
 import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
@@ -33,7 +33,7 @@ import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -51,8 +51,8 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right

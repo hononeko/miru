@@ -46,10 +46,10 @@ import app.hononeko.miru.runtime.MediaRouteDeps
 import app.hononeko.miru.runtime.OperationsRouteDeps
 import app.hononeko.miru.runtime.StreamingRouteDeps
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
-import app.hononeko.miru.service.LibrarySyncTrigger
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.library.LibrarySyncTrigger
+import app.hononeko.miru.session.event.SessionEvent
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec

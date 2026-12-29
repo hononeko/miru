@@ -30,7 +30,7 @@ import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -55,8 +55,9 @@ import app.hononeko.miru.runtime.createAuthRuntime
 import app.hononeko.miru.runtime.createCoreRuntime
 import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
+import app.hononeko.miru.runtime.createPlatformRuntime
 import app.hononeko.miru.runtime.testLifecycleBundle
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.session.ReconcileTrigger
 import arrow.core.Either
@@ -556,6 +557,13 @@ class MultiServerWiringAndSecurityTest :
                     mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                     isCacheActive = { true },
                 )
+            val platformRuntime =
+                createPlatformRuntime(
+                    appConfig = appConfig,
+                    appVersion = "test-1.0",
+                    persistenceRuntime = persistenceRuntime,
+                    mediaInfrastructure = mediaInfra,
+                )
             val analyticsRuntime =
                 createAnalyticsRuntime(
                     appConfig = appConfig,
@@ -569,6 +577,8 @@ class MultiServerWiringAndSecurityTest :
                     persistenceRuntime = persistenceRuntime,
                     principalCacheActive = { true },
                     adapterResolver = mediaInfra.mediaServerRegistry,
+                    artworkProxyService = platformRuntime.artworkProxyService,
+                    webhookEmitter = platformRuntime.webhookBundle.rail,
                 ).shouldBeRight()
             authRuntime.authService.createAccount("admin", "AdminPass-123!", role = MiruRole.ADMIN).shouldBeRight()
             val coreRuntime =
@@ -579,8 +589,9 @@ class MultiServerWiringAndSecurityTest :
                     authRuntime = authRuntime,
                     analyticsRuntime = analyticsRuntime,
                     mediaInfrastructure = mediaInfra,
+                    platformRuntime = platformRuntime,
                 )
-            val bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, persistenceRuntime)
+            val bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, platformRuntime, mediaInfra, persistenceRuntime)
 
             try {
                 val adminCookie = authRuntime.authService.login("admin", "AdminPass-123!").shouldBeRight().signedToken

@@ -38,6 +38,8 @@ runs:
         set -euo pipefail
         releasable_paths=(
           miru-core/src/main
+          miru-runtime/src/main
+          miru-services/src/main
           miru-auth/src/main
           miru-analytics/src/main
           miru-persistence/src/main
@@ -46,6 +48,8 @@ runs:
           miru-api/src/main
           miru-app/src/main
           miru-core/build.gradle.kts
+          miru-runtime/build.gradle.kts
+          miru-services/build.gradle.kts
           miru-auth/build.gradle.kts
           miru-analytics/build.gradle.kts
           miru-persistence/build.gradle.kts

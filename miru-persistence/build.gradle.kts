@@ -17,6 +17,8 @@ dependencies {
     testFixturesImplementation(libs.testcontainers.postgresql)
 
     testImplementation(project(":miru-analytics"))
+    testImplementation(project(":miru-runtime"))
+    testImplementation(project(":miru-services"))
     testImplementation(testFixtures(project(":miru-core")))
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)

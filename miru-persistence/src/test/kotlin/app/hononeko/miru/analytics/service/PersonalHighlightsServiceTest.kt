@@ -41,7 +41,7 @@ import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

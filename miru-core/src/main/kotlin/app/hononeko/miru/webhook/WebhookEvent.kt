@@ -7,8 +7,8 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive

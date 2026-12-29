@@ -4,9 +4,9 @@ import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.adapter.http.awaitResponse
 import app.hononeko.miru.adapter.http.closeOkHttpClient
 import app.hononeko.miru.domain.OutboundIpPolicy
-import app.hononeko.miru.notification.WebPushHttpRequest
-import app.hononeko.miru.notification.WebPushHttpResponse
-import app.hononeko.miru.notification.WebPushPoster
+import app.hononeko.miru.notification.engine.WebPushHttpRequest
+import app.hononeko.miru.notification.engine.WebPushHttpResponse
+import app.hononeko.miru.notification.engine.WebPushPoster
 import io.ktor.http.HttpHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient

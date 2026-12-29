@@ -39,7 +39,7 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft

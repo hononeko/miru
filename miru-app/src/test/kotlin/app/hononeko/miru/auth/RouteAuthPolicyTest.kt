@@ -41,6 +41,7 @@ import app.hononeko.miru.runtime.createCoreRuntime
 import app.hononeko.miru.runtime.createImportRuntime
 import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
+import app.hononeko.miru.runtime.createPlatformRuntime
 import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -197,6 +198,13 @@ class RouteAuthPolicyTest :
                         mediaServerHttpEngine = SharedMediaServerHttpEngine(),
                         isCacheActive = { true },
                     )
+                val platformRuntime =
+                    createPlatformRuntime(
+                        appConfig = appConfig,
+                        appVersion = "test",
+                        persistenceRuntime = persistenceRuntime,
+                        mediaInfrastructure = mediaInfra,
+                    )
                 val analyticsRuntime =
                     createAnalyticsRuntime(
                         appConfig = appConfig,
@@ -210,6 +218,8 @@ class RouteAuthPolicyTest :
                         persistenceRuntime = persistenceRuntime,
                         principalCacheActive = { true },
                         adapterResolver = mediaInfra.mediaServerRegistry,
+                        artworkProxyService = platformRuntime.artworkProxyService,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                     ).shouldBeRight()
                 val coreRuntime =
                     createCoreRuntime(
@@ -219,17 +229,27 @@ class RouteAuthPolicyTest :
                         authRuntime = authRuntime,
                         analyticsRuntime = analyticsRuntime,
                         mediaInfrastructure = mediaInfra,
+                        platformRuntime = platformRuntime,
                     )
                 val importRuntime =
                     createImportRuntime(
                         appConfig = appConfig,
                         persistenceRuntime = persistenceRuntime,
                         mediaServerHttpEngine = mediaInfra.mediaServerHttpEngine,
-                        webhookEmitter = coreRuntime.webhookBundle.rail,
+                        webhookEmitter = platformRuntime.webhookBundle.rail,
                         onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
                         adapterResolver = mediaInfra.mediaServerRegistry,
                     )
-                val bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
+                val bundles =
+                    listOf(
+                        importRuntime,
+                        coreRuntime,
+                        authRuntime,
+                        analyticsRuntime,
+                        platformRuntime,
+                        mediaInfra,
+                        persistenceRuntime,
+                    )
 
                 try {
                     lateinit var audited: List<AuditedApiRoute>

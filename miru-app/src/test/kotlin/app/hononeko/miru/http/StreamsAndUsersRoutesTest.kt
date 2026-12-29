@@ -45,8 +45,8 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec

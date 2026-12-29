@@ -32,11 +32,12 @@ import kotlin.time.Duration.Companion.seconds
 
 private val authRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.AuthRuntime")
 private val AUTH_ACTIVITY_DRAIN_BUDGET = 2.seconds
+private val PROFILE_IMPORT_DRAIN_BUDGET = 2.seconds
 
 /**
  * Auth runtime bundle owning [AuthService] (and its cohesive sub-services), optional OIDC
- * client/service, [AuthRateLimiter], [SessionCleanupService], auth background scopes, and
- * [installAuth] Ktor plugin installation.
+ * client/service, [AuthRateLimiter], [SessionCleanupService], auth background scopes (including
+ * its own [profileImportScope]), and [installAuth] Ktor plugin installation.
  */
 class AuthRuntime internal constructor(
     private val appConfig: AppConfig,
@@ -45,6 +46,7 @@ class AuthRuntime internal constructor(
     val authRateLimiter: AuthRateLimiter,
     val adminProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     val authActivityScope: CoroutineScope,
+    val profileImportScope: CoroutineScope,
     val sessionCleanupScope: CoroutineScope,
     val sessionCleanupService: SessionCleanupService,
     val oidcClient: OidcClient? = null,
@@ -67,6 +69,7 @@ class AuthRuntime internal constructor(
     override val scopeShutdownHooks: List<() -> Unit> =
         listOf(
             { sessionCleanupScope.cancel() },
+            { drainCoroutineScope(profileImportScope, PROFILE_IMPORT_DRAIN_BUDGET, label = "auth profile import") },
             { drainCoroutineScope(authActivityScope, AUTH_ACTIVITY_DRAIN_BUDGET, label = "auth activity touch") },
         )
 
@@ -149,58 +152,77 @@ internal fun createAuthRuntime(
     enablePeriodicSessionCleanupLoop: Boolean = false,
     adapterResolver: ServerAdapterResolver? = null,
     artworkProxyService: ArtworkProxy? = null,
-    profileImportScope: CoroutineScope? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     adminProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
-): Either<MiruError, AuthRuntime> =
-    either {
-        val authActivityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-activity-touch"))
-        val composed =
-            composeAuthCore(
-                appConfig = appConfig,
-                persistenceRuntime = persistenceRuntime,
-                principalCacheActive = principalCacheActive,
-                principalCacheTtlMs = principalCacheTtlMs,
-                authActivityScope = authActivityScope,
-                adapterResolver = adapterResolver,
-                artworkProxyService = artworkProxyService,
-                profileImportScope = profileImportScope,
-            )
+): Either<MiruError, AuthRuntime> {
+    val authActivityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-activity-touch"))
+    val profileImportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-profile-import"))
+    var sessionCleanupScope: CoroutineScope? = null
+    var oidcClient: OidcClient? = null
+    return try {
+        either {
+            val composed =
+                composeAuthCore(
+                    appConfig = appConfig,
+                    persistenceRuntime = persistenceRuntime,
+                    principalCacheActive = principalCacheActive,
+                    principalCacheTtlMs = principalCacheTtlMs,
+                    authActivityScope = authActivityScope,
+                    adapterResolver = adapterResolver,
+                    artworkProxyService = artworkProxyService,
+                    profileImportScope = profileImportScope,
+                )
 
-        val bootstrapResult = runBlocking { composed.authService.bootstrapAdminIfConfigured() }
-        bootstrapResult
-            .onLeft { error ->
-                authRuntimeLogger.error("Initial admin bootstrap failed: {}", error.message)
-                authActivityScope.cancel()
-            }.map {}
-            .bind()
+            val bootstrapResult = runBlocking { composed.authService.bootstrapAdminIfConfigured() }
+            bootstrapResult
+                .onLeft { error ->
+                    authRuntimeLogger.error("Initial admin bootstrap failed: {}", error.message)
+                }.map {}
+                .bind()
 
-        val (oidcClient, oidcAuthService) =
-            initOidcServices(
+            val (createdOidcClient, oidcAuthService) =
+                initOidcServices(
+                    appConfig = appConfig,
+                    authService = composed.authService,
+                    accountRepository = persistenceRuntime.accountRepository,
+                    emailLinker = composed.emailLinker,
+                    webhookEmitter = webhookEmitter,
+                )
+            oidcClient = createdOidcClient
+            val createdCleanupScope =
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
+            sessionCleanupScope = createdCleanupScope
+            val sessionCleanupService =
+                SessionCleanupService(
+                    sessionRepository = persistenceRuntime.sessionRepository,
+                    scope = createdCleanupScope,
+                    onExpiredCleaned = { nowMs -> composed.authService.evictExpiredSessions(nowMs) },
+                    enablePeriodicLoop = enablePeriodicSessionCleanupLoop,
+                )
+            AuthRuntime(
                 appConfig = appConfig,
-                authService = composed.authService,
-                accountRepository = persistenceRuntime.accountRepository,
                 emailLinker = composed.emailLinker,
-                webhookEmitter = webhookEmitter,
+                authService = composed.authService,
+                authRateLimiter = AuthRateLimiter(appConfig.auth.rateLimit),
+                adminProbeRateLimiter = adminProbeRateLimiter,
+                authActivityScope = authActivityScope,
+                profileImportScope = profileImportScope,
+                sessionCleanupScope = createdCleanupScope,
+                sessionCleanupService = sessionCleanupService,
+                oidcClient = createdOidcClient,
+                oidcAuthService = oidcAuthService,
             )
-        val sessionCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
-        val sessionCleanupService =
-            SessionCleanupService(
-                sessionRepository = persistenceRuntime.sessionRepository,
-                scope = sessionCleanupScope,
-                onExpiredCleaned = { nowMs -> composed.authService.evictExpiredSessions(nowMs) },
-                enablePeriodicLoop = enablePeriodicSessionCleanupLoop,
-            )
-        AuthRuntime(
-            appConfig = appConfig,
-            emailLinker = composed.emailLinker,
-            authService = composed.authService,
-            authRateLimiter = AuthRateLimiter(appConfig.auth.rateLimit),
-            adminProbeRateLimiter = adminProbeRateLimiter,
-            authActivityScope = authActivityScope,
-            sessionCleanupScope = sessionCleanupScope,
-            sessionCleanupService = sessionCleanupService,
-            oidcClient = oidcClient,
-            oidcAuthService = oidcAuthService,
-        )
+        }.onLeft {
+            sessionCleanupScope?.cancel()
+            profileImportScope.cancel()
+            authActivityScope.cancel()
+            oidcClient?.close()
+        }
+    } catch (t: Throwable) {
+        sessionCleanupScope?.cancel()
+        profileImportScope.cancel()
+        authActivityScope.cancel()
+        oidcClient?.close()
+        throw t
     }
+}

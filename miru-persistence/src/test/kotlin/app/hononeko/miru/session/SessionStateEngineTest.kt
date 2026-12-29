@@ -61,6 +61,8 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 
 private const val DEFAULT_SERVER_ID = "srv-1"
 private const val DEFAULT_DURATION_MS = 1_000_000L

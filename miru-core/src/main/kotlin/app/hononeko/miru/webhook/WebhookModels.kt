@@ -160,7 +160,7 @@ internal fun JsonObjectBuilder.putOptionalMediaFields(media: MediaMetadataRecord
     put("durationMs", media.durationMs)
 }
 
-internal fun roundWebhookNumber(value: Double): Double = (value * 100.0).roundToLong() / 100.0
+fun roundWebhookNumber(value: Double): Double = (value * 100.0).roundToLong() / 100.0
 
 fun UserRecord.toWebhookUserPayload(): WebhookUserPayload =
     WebhookUserPayload(

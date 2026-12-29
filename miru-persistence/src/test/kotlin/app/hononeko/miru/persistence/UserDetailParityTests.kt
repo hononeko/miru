@@ -33,7 +33,7 @@ import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.toPlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.withClue

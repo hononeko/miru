@@ -5,7 +5,7 @@ import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.StopReason
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.maps.shouldNotContainKey

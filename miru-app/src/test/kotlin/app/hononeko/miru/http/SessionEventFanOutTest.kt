@@ -36,8 +36,8 @@ import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec

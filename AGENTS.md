@@ -11,7 +11,7 @@
 
 | Read | When |
 |---|---|
-| `.context/domains/core-and-config.md` | 8-module hexagonal DAG, entrypoint, DI/lifecycle, leader election, `AppConfig`/env vars, `MiruError` -> Problem Details, probes, JSON logs, Prometheus & Grafana |
+| `.context/domains/core-and-config.md` | 10-module hexagonal DAG, entrypoint, DI/lifecycle, leader election, `AppConfig`/env vars, `MiruError` -> Problem Details, probes, JSON logs, Prometheus & Grafana |
 | `.context/domains/media-servers-and-realtime.md` | Plex/Jellyfin/Silo/Subsonic/Navidrome/Dispatcharr adapters & runtimes, OAuth/Quick Connect, `MediaServerRegistry`, session state/reconciler, library/user sync, artwork proxy |
 | `.context/domains/auth-and-security.md` | Auth modes (`LOCAL`/`OIDC`/`NONE`), RBAC, principal cache, OIDC PKCE/JWT, email linking, Argon2id/AES-GCM, rate limits, CSP, body limits, SSRF |
 | `.context/domains/persistence.md` | `DatabaseFactory` (SQLite WAL read pool / PostgreSQL), Exposed tables/models/repositories/snapshots, Flyway migrations, dual-DB tests |
@@ -35,7 +35,7 @@ PRs touching `miru-*/` or Gradle scripts must meet CI's **>= 80% changed-line un
 
 ## 2. Rules
 
-* **Strict Kotlin, Detekt & module boundaries:** `allWarningsAsErrors = true` and type-resolved Detekt (`detektMain`/`detektTest`: max line 140, long method 120, complexity 30) are fatal in `check`. Keep `:miru-core` free of Ktor, Exposed, and BouncyCastle dependencies (see the 8-module DAG in `.context/domains/core-and-config.md`).
+* **Strict Kotlin, Detekt & module boundaries:** `allWarningsAsErrors = true` and type-resolved Detekt (`detektMain`/`detektTest`: max line 140, long method 120, complexity 30) are fatal in `check`. Keep `:miru-core` free of Ktor, Exposed, and BouncyCastle dependencies (see the 10-module DAG in `.context/domains/core-and-config.md`).
 * **Arrow-kt typed errors:** Use `Either<MiruError, T>` and `Raise<MiruError>` (`either { ... }`) across adapters, repositories, and services. Avoid exception-driven domain flow; map `MiruError` to RFC 7807 Problem Details at the Ktor boundary. At throwing I/O boundaries, wrap calls with `Either.catch { ... }` or `arrow.core.raise.catch(...)`—never `runCatching` or bare `catch (e: Exception)`, which swallow both coroutine `CancellationException` and Arrow's `Raise` short-circuiting.
 * **Kotest for all tests:** Use **Kotest** (`FunSpec` / `kotest-assertions-core` / `kotest-assertions-arrow`) for all unit and integration tests. Do not add JUnit Jupiter `@Test` suites.
 * **Dual-DB parity & 2-lane persistence:** All persistence changes must ship matching migrations and passing tests for both **SQLite** and **PostgreSQL**. Use Exposed DSL for simple/medium CRUD and `RollupDeltaSpecs` (Lane 1), and `SqlBuilder` + direct JDBC via `PreparedQuery.{query,forEachRow,executeUpdate}(tx)` / `tx.jdbcConnection()` for analytics, rollups, media graph, CTEs, window functions, and cross-table reports (Lane 2)—never Exposed `exec(sql, args = ...)` or raw `connection.connection as Connection` casts (see `.context/domains/persistence.md`).

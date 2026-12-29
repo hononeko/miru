@@ -1,5 +1,6 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.StartupCleanupStack
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
@@ -200,111 +201,117 @@ internal fun createImportRuntime(
     val importOperationCoordinator = ImportOperationCoordinator()
     // Tautulli enforces ALLOW_PRIVATE_BLOCK_LOOPBACK, so it MUST NOT share the ALLOW_PRIVATE_AND_LOOPBACK
     // mediaServerHttpEngine connection pool.
-    val tautulliHttpEngine =
-        SharedMediaServerHttpEngine {
-            createHardenedMediaServerEngine(policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK)
-        }
-    val tautulliImporterService =
-        TautulliImporterService(
-            importPort = importPort,
-            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            apiDataSourceFactory = TautulliApiClient.factory(engine = tautulliHttpEngine.engine),
-        )
-    val tautulliImportJobManager =
-        TautulliImportJobManager(
-            tautulliImporterService = tautulliImporterService,
-            stagingDir = resolveTautulliImportStagingDir(appConfig),
-            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            webhookEmitter = webhookEmitter,
-            userNotificationEmitter = userNotificationEmitter,
-            importCoordinator = importOperationCoordinator,
-        )
-    val tracearrImporterService =
-        TracearrImporterService(
-            dataSourceFactory =
-                TracearrDataSourceFactory { rawBaseUrl, rawApiToken ->
-                    TracearrPublicApiClient.create(
-                        rawBaseUrl = rawBaseUrl,
-                        rawApiToken = rawApiToken,
-                        engine = mediaServerHttpEngine.engine,
-                    )
-                },
-            importPort = importPort,
-            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-        )
-    val tracearrImportJobManager =
-        TracearrImportJobManager(
-            tracearrImporterService = tracearrImporterService,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            webhookEmitter = webhookEmitter,
-            userNotificationEmitter = userNotificationEmitter,
-            importCoordinator = importOperationCoordinator,
-        )
-    val serverHistoryImporterService =
-        if (adapterResolver != null && libraryRepository != null) {
-            if (libraryExclusionRepository != null && activeSessionRepository != null) {
-                MediaServerHistoryImporterService(
-                    mediaServerRepository = mediaServerRepository,
-                    adapterResolver = adapterResolver,
-                    importPort = importPort,
-                    userRepository = userRepository,
-                    libraryRepository = libraryRepository,
-                    libraryExclusionRepository = libraryExclusionRepository,
-                    activeSessionRepository = activeSessionRepository,
-                    authAccountRepository = authAccountRepository,
-                    defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-                    defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
-                    featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
-                )
-            } else {
-                null
-            }
-        } else {
-            null
-        }
-    val serverHistoryImportJobManager =
-        serverHistoryImporterService?.let { service ->
-            MediaServerHistoryImportJobManager(
-                importerService = service,
+    val cleanup = StartupCleanupStack()
+    return try {
+        val tautulliHttpEngine =
+            SharedMediaServerHttpEngine {
+                createHardenedMediaServerEngine(policy = OutboundIpPolicy.ALLOW_PRIVATE_BLOCK_LOOPBACK)
+            }.also { cleanup.registerCloseable("tautulli-http-engine", it) }
+        val tautulliImporterService =
+            TautulliImporterService(
+                importPort = importPort,
+                defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                apiDataSourceFactory = TautulliApiClient.factory(engine = tautulliHttpEngine.engine),
+            )
+        val tautulliImportJobManager =
+            TautulliImportJobManager(
+                tautulliImporterService = tautulliImporterService,
+                stagingDir = resolveTautulliImportStagingDir(appConfig),
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
                 watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
                 webhookEmitter = webhookEmitter,
                 userNotificationEmitter = userNotificationEmitter,
                 importCoordinator = importOperationCoordinator,
             )
-        }
-    val duplicateReconciliationService =
-        historyReadRepository?.let { readRepo ->
-            DuplicateReconciliationService(
-                historyReadRepository = readRepo,
-                playbackWriteRepository = playbackHistoryRepository,
-                mediaServerRepository = mediaServerRepository,
-                userRepository = userRepository,
-                authAccountRepository = authAccountRepository,
-                onHistoryReconciled = onHistoryImported,
+        val tracearrImporterService =
+            TracearrImporterService(
+                dataSourceFactory =
+                    TracearrDataSourceFactory { rawBaseUrl, rawApiToken ->
+                        TracearrPublicApiClient.create(
+                            rawBaseUrl = rawBaseUrl,
+                            rawApiToken = rawApiToken,
+                            engine = mediaServerHttpEngine.engine,
+                        )
+                    },
+                importPort = importPort,
+                defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             )
-        }
-    val duplicateReconciliationJobManager =
-        duplicateReconciliationService?.let { service ->
-            DuplicateReconciliationJobManager(
-                service = service,
+        val tracearrImportJobManager =
+            TracearrImportJobManager(
+                tracearrImporterService = tracearrImporterService,
+                watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                webhookEmitter = webhookEmitter,
                 userNotificationEmitter = userNotificationEmitter,
                 importCoordinator = importOperationCoordinator,
             )
-        }
-    return ImportRuntime(
-        importPort = importPort,
-        importOperationCoordinator = importOperationCoordinator,
-        tautulliImporterService = tautulliImporterService,
-        tautulliImportJobManager = tautulliImportJobManager,
-        tracearrImporterService = tracearrImporterService,
-        tracearrImportJobManager = tracearrImportJobManager,
-        serverHistoryImporterService = serverHistoryImporterService,
-        serverHistoryImportJobManager = serverHistoryImportJobManager,
-        duplicateReconciliationService = duplicateReconciliationService,
-        duplicateReconciliationJobManager = duplicateReconciliationJobManager,
-        tautulliHttpEngine = tautulliHttpEngine,
-    )
+        val serverHistoryImporterService =
+            if (adapterResolver != null && libraryRepository != null) {
+                if (libraryExclusionRepository != null && activeSessionRepository != null) {
+                    MediaServerHistoryImporterService(
+                        mediaServerRepository = mediaServerRepository,
+                        adapterResolver = adapterResolver,
+                        importPort = importPort,
+                        userRepository = userRepository,
+                        libraryRepository = libraryRepository,
+                        libraryExclusionRepository = libraryExclusionRepository,
+                        activeSessionRepository = activeSessionRepository,
+                        authAccountRepository = authAccountRepository,
+                        defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                        defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
+                        featurePolicy = MediaFeaturePolicy(appConfig.enabledFeatures()),
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        val serverHistoryImportJobManager =
+            serverHistoryImporterService?.let { service ->
+                MediaServerHistoryImportJobManager(
+                    importerService = service,
+                    watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                    webhookEmitter = webhookEmitter,
+                    userNotificationEmitter = userNotificationEmitter,
+                    importCoordinator = importOperationCoordinator,
+                )
+            }
+        val duplicateReconciliationService =
+            historyReadRepository?.let { readRepo ->
+                DuplicateReconciliationService(
+                    historyReadRepository = readRepo,
+                    playbackWriteRepository = playbackHistoryRepository,
+                    mediaServerRepository = mediaServerRepository,
+                    userRepository = userRepository,
+                    authAccountRepository = authAccountRepository,
+                    onHistoryReconciled = onHistoryImported,
+                )
+            }
+        val duplicateReconciliationJobManager =
+            duplicateReconciliationService?.let { service ->
+                DuplicateReconciliationJobManager(
+                    service = service,
+                    userNotificationEmitter = userNotificationEmitter,
+                    importCoordinator = importOperationCoordinator,
+                )
+            }
+        ImportRuntime(
+            importPort = importPort,
+            importOperationCoordinator = importOperationCoordinator,
+            tautulliImporterService = tautulliImporterService,
+            tautulliImportJobManager = tautulliImportJobManager,
+            tracearrImporterService = tracearrImporterService,
+            tracearrImportJobManager = tracearrImportJobManager,
+            serverHistoryImporterService = serverHistoryImporterService,
+            serverHistoryImportJobManager = serverHistoryImportJobManager,
+            duplicateReconciliationService = duplicateReconciliationService,
+            duplicateReconciliationJobManager = duplicateReconciliationJobManager,
+            tautulliHttpEngine = tautulliHttpEngine,
+        )
+    } catch (t: Throwable) {
+        cleanup.cleanupAll(phase = "import runtime initialization failure")
+        throw t
+    }
 }
 
 internal fun Application.resolveEffectiveImportRuntime(

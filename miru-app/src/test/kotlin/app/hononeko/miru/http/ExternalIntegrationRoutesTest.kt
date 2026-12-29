@@ -57,7 +57,7 @@ import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.analytics.service.LibraryQueryService
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.ZombieRequestService
 import arrow.core.Either

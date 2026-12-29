@@ -55,7 +55,7 @@ import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.service.MediaDetailsService
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
 import app.hononeko.miru.session.ReconcileTrigger

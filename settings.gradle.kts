@@ -14,6 +14,8 @@ rootProject.name = "miru"
 
 include(
     ":miru-core",
+    ":miru-runtime",
+    ":miru-services",
     ":miru-auth",
     ":miru-analytics",
     ":miru-persistence",

@@ -14,7 +14,7 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
-import app.hononeko.miru.webhook.WebhookDeliverySink
+import app.hononeko.miru.webhook.engine.WebhookDeliverySink
 import app.hononeko.miru.webhook.WebhookPayload
 import app.hononeko.miru.webhook.WebhookTestDispatcher
 import app.hononeko.miru.webhook.WebhookUrlSafety

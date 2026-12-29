@@ -13,7 +13,7 @@ import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.toDto
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
@@ -33,14 +33,14 @@ import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.service.ConnectMediaServerCommand
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
-import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right

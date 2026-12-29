@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Thread-safe delegating [MediaServerAdapter] with a stable [realtimeEvents] flow so downstream
  * consumers ([app.hononeko.miru.session.SessionReconciler],
- * [app.hononeko.miru.library.LibraryStatsCollector], SSE routes) stay subscribed across hot-reloads
+ * [app.hononeko.miru.library.collector.LibraryStatsCollector], SSE routes) stay subscribed across hot-reloads
  * while capability facets dynamically reflect the active delegate.
  */
 class DelegatingMediaServerAdapter(

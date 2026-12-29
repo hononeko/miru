@@ -20,7 +20,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
-import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.access.MediaSectionAccessChecker
 import io.ktor.server.routing.Route
 
 /**

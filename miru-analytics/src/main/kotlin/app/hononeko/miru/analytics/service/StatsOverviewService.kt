@@ -29,8 +29,8 @@ import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
+import app.hononeko.miru.identity.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -340,7 +340,7 @@ class StatsOverviewService(
         tzRaw: String?,
         granularityRaw: String?,
         includeDailyMediaRaw: String?,
-    ): CachedStatsPlan<Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>, UserStats> =
+    ): CachedStatsPlan<Pair<ZoneId, app.hononeko.miru.identity.ResolvedViewer>, UserStats> =
         CachedStatsPlan(
             endpoint = "user",
             range = rangeRaw ?: "30d",
@@ -383,7 +383,7 @@ class StatsOverviewService(
         granularityRaw: String?,
         includeDailyMediaRaw: String?,
         generation: Long,
-    ): Either<MiruError, Pair<StatsCacheKey<UserStats>, Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>>> =
+    ): Either<MiruError, Pair<StatsCacheKey<UserStats>, Pair<ZoneId, app.hononeko.miru.identity.ResolvedViewer>>> =
         either {
             val viewerId = userId.trim().takeIf { it.isNotEmpty() } ?: raise(MiruError.ValidationError("Invalid user id"))
             val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
@@ -820,7 +820,7 @@ class StatsOverviewService(
         granularityRaw: String? = null,
         includeDailyMediaRaw: String? = null,
         preloadedZone: ZoneId? = null,
-        preloadedViewer: app.hononeko.miru.service.ResolvedViewer? = null,
+        preloadedViewer: app.hononeko.miru.identity.ResolvedViewer? = null,
     ): Either<MiruError, UserStats> =
         either {
             val trimmedUserId = userId.trim()

@@ -24,12 +24,12 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.resolveAppVersion
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
-import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.library.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaRequestConfigService
 import app.hononeko.miru.service.MediaRequestQueryService
@@ -46,7 +46,7 @@ import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.service.ZombieRequestService
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.webhook.WebhookEmitter
 import kotlinx.coroutines.flow.SharedFlow
 import java.nio.file.Path
@@ -74,7 +74,36 @@ data class AuthRouteDeps(
     val oidcAuthService: OidcAuthService? = authRuntime?.oidcAuthService,
     val authRateLimiter: AuthRateLimiter? = authRuntime?.authRateLimiter,
     val adminProbeRateLimiter: AdminProbeRateLimiter = authRuntime?.adminProbeRateLimiter ?: AdminProbeRateLimiter(),
-)
+) {
+    init {
+        if (authRuntime != null) {
+            require(authService === authRuntime.authService) {
+                "AuthRouteDeps.authService must match authRuntime.authService (use AuthRouteDeps.from(authRuntime))"
+            }
+            require(oidcAuthService === authRuntime.oidcAuthService) {
+                "AuthRouteDeps.oidcAuthService must match authRuntime.oidcAuthService (use AuthRouteDeps.from(authRuntime))"
+            }
+            require(authRateLimiter === authRuntime.authRateLimiter) {
+                "AuthRouteDeps.authRateLimiter must match authRuntime.authRateLimiter (use AuthRouteDeps.from(authRuntime))"
+            }
+            require(adminProbeRateLimiter === authRuntime.adminProbeRateLimiter) {
+                "AuthRouteDeps.adminProbeRateLimiter must match authRuntime.adminProbeRateLimiter (use AuthRouteDeps.from(authRuntime))"
+            }
+        }
+    }
+
+    companion object {
+        /** Builds [AuthRouteDeps] from a single [AuthRuntime] source of truth to prevent split-brain wiring. */
+        fun from(authRuntime: AuthRuntime): AuthRouteDeps =
+            AuthRouteDeps(
+                authRuntime = authRuntime,
+                authService = authRuntime.authService,
+                oidcAuthService = authRuntime.oidcAuthService,
+                authRateLimiter = authRuntime.authRateLimiter,
+                adminProbeRateLimiter = authRuntime.adminProbeRateLimiter,
+            )
+    }
+}
 
 /** Media server, library, onboarding, and artwork route dependencies for [miruModule]. */
 data class MediaRouteDeps(

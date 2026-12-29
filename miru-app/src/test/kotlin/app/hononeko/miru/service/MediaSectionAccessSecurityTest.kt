@@ -56,6 +56,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 
 private class StubSecurityAdapter(
     override val serverType: String = "plex",

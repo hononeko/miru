@@ -38,7 +38,7 @@ import app.hononeko.miru.config.resolveBackupDir
 import app.hononeko.miru.domain.OutboundIpPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.createDedicatedMetricsServer
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
@@ -62,13 +62,13 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.scheduler.builtin.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.service.DatabaseBackupService
-import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.library.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaServerOnboardingService
-import app.hononeko.miru.service.MediaUserIdentityCache
-import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.identity.MediaUserIdentityCache
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StreamControlService
@@ -77,8 +77,8 @@ import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.webhook.WebhookEmitter
-import app.hononeko.miru.webhook.WebhookRail
-import app.hononeko.miru.webhook.WebhookSourceRunner
+import app.hononeko.miru.webhook.engine.WebhookRail
+import app.hononeko.miru.webhook.engine.WebhookSourceRunner
 import app.hononeko.miru.webhook.delivery.WebhookDispatcher
 import arrow.core.Either
 import io.ktor.server.engine.EmbeddedServer
@@ -480,7 +480,7 @@ internal fun createSyncServices(
     webhookScope: CoroutineScope? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
     sessionRepository: AuthSessionRepository? = null,
-    onExpiredSessionsCleaned: (Long) -> Unit = {},
+    onExpiredSessionsCleaned: ((Long) -> Unit)? = null,
     scheduledJobRepository: ScheduledJobRepository? = null,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
@@ -494,16 +494,16 @@ internal fun createSyncServices(
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
-    userSyncScopeOverride: CoroutineScope? = null,
     extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
+    require(sessionCleanupServiceOverride == null || onExpiredSessionsCleaned == null) {
+        "onExpiredSessionsCleaned is unused when sessionCleanupServiceOverride is provided"
+    }
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
     val enablePeriodicLoops = scheduledJobRepository == null
     val libraryCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
-    val userSyncScope =
-        userSyncScopeOverride
-            ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
+    val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
 
     mediaServerRegistry.setSyncWorkerAttacher { runtime ->
         val collector =
@@ -566,7 +566,7 @@ internal fun createSyncServices(
                 SessionCleanupService(
                     sessionRepository = sessionRepository,
                     scope = sessionCleanupScope,
-                    onExpiredCleaned = onExpiredSessionsCleaned,
+                    onExpiredCleaned = onExpiredSessionsCleaned ?: {},
                     enablePeriodicLoop = enablePeriodicLoops,
                 )
             } else {

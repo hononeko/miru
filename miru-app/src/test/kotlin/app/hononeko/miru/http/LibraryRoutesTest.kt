@@ -42,7 +42,7 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.analytics.service.LibraryQueryService
-import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.library.LibrarySyncTrigger
 import app.hononeko.miru.analytics.service.normalizeStorageRoiTier
 import arrow.core.Either
 import arrow.core.left

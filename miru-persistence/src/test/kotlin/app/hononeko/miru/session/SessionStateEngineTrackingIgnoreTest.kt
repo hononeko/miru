@@ -39,10 +39,10 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.EffectiveGuardrailRule
-import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import app.hononeko.miru.service.StreamGuardrailEvaluator
 import app.hononeko.miru.webhook.RecordingWebhookEmitter
-import app.hononeko.miru.webhook.SessionWebhookSource
+import app.hononeko.miru.webhook.engine.SessionWebhookSource
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.right
@@ -64,6 +64,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 
 private const val IGNORE_TEST_SERVER_ID = "srv-ignore"
 

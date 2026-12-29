@@ -1,6 +1,6 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.service.UserSummaryItem
+import app.hononeko.miru.identity.UserSummaryItem
 
 
 data class ActiveStreamsSummary(

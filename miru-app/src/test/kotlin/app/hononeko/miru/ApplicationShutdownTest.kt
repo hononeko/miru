@@ -31,7 +31,7 @@ import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.runtime.buildAllShutdownTasks
 import app.hononeko.miru.runtime.testLifecycleBundle
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder

@@ -6,6 +6,8 @@ plugins {
 
 dependencies {
     implementation(project(":miru-core"))
+    implementation(project(":miru-runtime"))
+    implementation(project(":miru-services"))
     implementation(project(":miru-auth"))
     implementation(project(":miru-analytics"))
     implementation(project(":miru-persistence"))
@@ -27,6 +29,7 @@ dependencies {
     implementation(libs.prometheus.metrics.exposition.textformats)
 
     testImplementation(testFixtures(project(":miru-core")))
+    testImplementation(testFixtures(project(":miru-runtime")))
     testImplementation(testFixtures(project(":miru-adapters")))
     testImplementation(testFixtures(project(":miru-api")))
     testImplementation(testFixtures(project(":miru-persistence")))
@@ -78,6 +81,8 @@ tasks.named<Test>("test") {
     inputs.file(rootProject.layout.projectDirectory.file("docs/grafana/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("charts/miru/files/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
     // Checked for module dependency boundaries by ArchitectureBoundaryTest
+    inputs.file(rootProject.layout.projectDirectory.file("miru-runtime/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("miru-services/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("miru-importers/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("miru-api/build.gradle.kts")).withPathSensitivity(PathSensitivity.RELATIVE)
     // Checked for env-var, logback, and webhook documentation parity by RepoDocumentationParityTest & HelmChartConfigParityTest

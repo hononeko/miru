@@ -47,7 +47,7 @@ import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.port.ImportChunkReader
 import app.hononeko.miru.importer.port.TautulliImportJobStatus
 import app.hononeko.miru.importer.port.TautulliImportReport
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.GuardrailMode
@@ -64,7 +64,7 @@ import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
-import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import app.hononeko.miru.service.StreamControlService
 import arrow.core.Either
 import arrow.core.left

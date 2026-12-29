@@ -94,16 +94,25 @@ internal fun invalidateRuntimeCaches(bundles: List<RuntimeBundle>) {
     }
 }
 
+/**
+ * Starts leader-gated lifecycles in dependency (FIFO) order. Because [bundles] is ordered in
+ * LIFO teardown order (`import` -> ... -> `persistence`), this iterates `bundles.asReversed()`
+ * while preserving intra-bundle declaration order.
+ */
 internal fun startLeaderManagedLifecycles(bundles: List<RuntimeBundle>) {
-    bundles.forEach { bundle ->
+    bundles.asReversed().forEach { bundle ->
         bundle.leaderLifecycles.forEach { lifecycle ->
             lifecycle.start()
         }
     }
 }
 
+/**
+ * Starts always-on hooks in dependency (FIFO) order (`bundles.asReversed()`), matching
+ * [startLeaderManagedLifecycles] while preserving intra-bundle declaration order.
+ */
 internal fun startAlwaysOnRuntimeHooks(bundles: List<RuntimeBundle>) {
-    bundles.forEach { bundle ->
+    bundles.asReversed().forEach { bundle ->
         bundle.alwaysOnStartHooks.forEach { hook ->
             hook()
         }

@@ -32,6 +32,7 @@ import java.nio.file.Files
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 
 class ScheduledJobServiceTest :
     FunSpec({

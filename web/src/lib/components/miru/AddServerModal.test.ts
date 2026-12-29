@@ -1439,4 +1439,26 @@ describe('AddServerModal', () => {
 		await fireEvent.input(slugInput, { target: { value: 'silo-legacy' } });
 		expect(screen.getByRole('alert').textContent).toMatch(/already/i);
 	});
+
+	it('recommends an unscoped Silo admin API key with auto-managed realtime companion key', async () => {
+		vi.useRealTimers();
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'silo', initialMethod: 'manual' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await tick();
+		expect(screen.getByText(/unscoped admin key/i)).toBeTruthy();
+		expect(screen.getByText(/companion key for Silo's realtime WebSocket/i)).toBeTruthy();
+		expect(screen.getByText(/Selected scopes/i)).toBeTruthy();
+		expect(screen.getByText(/monitoring without request triage/i)).toBeTruthy();
+		expect(screen.queryByText(/Full-access unscoped keys are rejected/i)).toBeNull();
+	});
 });

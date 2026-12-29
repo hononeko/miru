@@ -8,6 +8,10 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
 import arrow.core.right
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -27,7 +31,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
+import org.slf4j.LoggerFactory
 
 @Serializable
 private data class SampleCountPayload(
@@ -110,6 +116,46 @@ class ErrorMappingTest :
                 val crashResponse = client.get("/test/crash")
                 crashResponse.status shouldBe HttpStatusCode.InternalServerError
                 crashResponse.bodyAsText() shouldNotContain "super-secret-stack-detail"
+            }
+        }
+
+        test("StatusPages rethrows CancellationException without logging ErrorMapper ERROR") {
+            val errorAppender = ListAppender<ILoggingEvent>().apply { start() }
+            val appAppender = ListAppender<ILoggingEvent>().apply { start() }
+            val errorLogger = LoggerFactory.getLogger("app.hononeko.miru.http.ErrorMapper") as Logger
+            val appLogger = LoggerFactory.getLogger("app.hononeko.miru.Application") as Logger
+            val prevErrorLevel = errorLogger.level
+            val prevAppLevel = appLogger.level
+            errorLogger.level = Level.DEBUG
+            appLogger.level = Level.DEBUG
+            errorLogger.addAppender(errorAppender)
+            appLogger.addAppender(appAppender)
+            try {
+                testApplication {
+                    application {
+                        miruModule(config = testConfig)
+                        routing {
+                            get("/test/cancelled") {
+                                throw CancellationException("Response was cancelled")
+                            }
+                        }
+                    }
+
+                    val response = client.get("/test/cancelled")
+                    response.contentType()?.withoutParameters() shouldBe null
+                }
+                errorAppender.list.filter { it.level == Level.ERROR } shouldBe emptyList()
+                errorAppender.list.filter { it.formattedMessage.contains("Response was cancelled") } shouldBe emptyList()
+                appAppender.list.any {
+                    it.level == Level.DEBUG && it.formattedMessage.contains("Request cancelled at /test/cancelled")
+                } shouldBe true
+            } finally {
+                errorLogger.level = prevErrorLevel
+                appLogger.level = prevAppLevel
+                errorLogger.detachAppender(errorAppender)
+                appLogger.detachAppender(appAppender)
+                errorAppender.stop()
+                appAppender.stop()
             }
         }
     })

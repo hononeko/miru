@@ -567,4 +567,211 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
             serverRepo.delete(srv1).shouldBeRight()
             serverRepo.delete(srv2).shouldBeRight()
         }
+
+        test("resolveMediaMetadataForEntities self-heals pre-poisoned media_entities and isolates thumb_path on read") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val libraryRepo = ExposedLibraryRepository(handle)
+            val repo = ExposedMediaRequestRepository(handle)
+
+            val siloId = "0344-mr-heal-silo"
+            val plexId = "plex-mr-heal"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = siloId,
+                        name = "Silo Heal",
+                        serverType = "SILO",
+                        machineId = "mr-heal-silo-mach",
+                        baseUrl = "http://silo-heal.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = plexId,
+                        name = "Plex Heal",
+                        serverType = "PLEX",
+                        machineId = "mr-heal-plex-mach",
+                        baseUrl = "http://plex-heal.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            libraryRepo.upsertSection(LibrarySectionRecord(siloId, "sec-1", "Movies", "movie", updatedAtMs = 1_000L)).shouldBeRight()
+            libraryRepo.upsertSection(LibrarySectionRecord(plexId, "sec-1", "Movies", "movie", updatedAtMs = 1_000L)).shouldBeRight()
+
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = siloId,
+                            sectionKey = "sec-1",
+                            ratingKey = "silo-rk-15883",
+                            mediaType = "movie",
+                            title = "Heal Test Movie",
+                            year = 2024,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            thumbPath = null,
+                            providerGuid = "tmdb://515883",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = plexId,
+                            sectionKey = "sec-1",
+                            ratingKey = "15883",
+                            mediaType = "movie",
+                            title = "Heal Test Movie",
+                            year = 2024,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            thumbPath = "/library/metadata/15883/thumb/1",
+                            providerGuid = "tmdb://515883",
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val entityId =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://515883"))
+                    .shouldBeRight()
+                    .getValue("tmdb://515883")
+
+            val dialect = SqlDialectOps.forDatabase(handle.database)
+            // Simulate a pre-fix poisoned row in media_entities (Silo server paired with Plex's thumb_path)
+            handle.database
+                .exposedQuery("seed_poisoned_entity") {
+                    PreparedQuery(
+                        sql = "UPDATE media_entities SET live_server_id = ?, live_rating_key = ?, thumb_path = ? WHERE id = ?",
+                        params =
+                            listOf(
+                                SqlParam.Str(siloId),
+                                SqlParam.Str("silo-rk-15883"),
+                                SqlParam.Str("/library/metadata/15883/thumb/1"),
+                                SqlParam.LongVal(entityId),
+                            ),
+                    ).executeUpdate(this, dialect)
+                }.shouldBeRight()
+
+            // 1) Self-heals to Plex's coherent (server, ratingKey, thumbPath) from media_entity_keys
+            val healed = repo.resolveMediaMetadataForEntities(listOf(entityId)).shouldBeRight().getValue(entityId)
+            healed.liveServerId shouldBe plexId
+            healed.liveRatingKey shouldBe "15883"
+            healed.thumbPath shouldBe "/library/metadata/15883/thumb/1"
+            healed.isAvailable shouldBe true
+
+            // 2) With Plex offline, returns Silo with null thumbPath instead of leaking Plex's poisoned thumb_path
+            handle.database
+                .exposedQuery("mark_plex_key_offline") {
+                    PreparedQuery(
+                        sql =
+                            "UPDATE media_entity_keys SET is_live = ${dialect.falseLiteral} " +
+                                "WHERE server_id = ? AND rating_key = ?",
+                        params = listOf(SqlParam.Str(plexId), SqlParam.Str("15883")),
+                    ).executeUpdate(this, dialect)
+                }.shouldBeRight()
+            val siloOnly = repo.resolveMediaMetadataForEntities(listOf(entityId)).shouldBeRight().getValue(entityId)
+            siloOnly.liveServerId shouldBe siloId
+            siloOnly.liveRatingKey shouldBe "silo-rk-15883"
+            siloOnly.thumbPath.shouldBeNull()
+            siloOnly.isAvailable shouldBe true
+
+            // 3) Zombie & personal funnel queries ignore poisoned media_entities.thumb_path when footprint thumb is null
+            val userRepo = ExposedUserRepository(handle)
+            val accountRepo = ExposedAuthAccountRepository(handle)
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "mr-heal-user",
+                        serverId = siloId,
+                        externalUserId = "ext-heal-1",
+                        username = "heal-user",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            accountRepo
+                .insert(
+                    AuthAccountRecord(
+                        id = "mr-heal-acc",
+                        username = "heal-acc",
+                        usernameNormalized = "heal-acc",
+                        passwordHash = "synthetic-hash",
+                        role = "USER",
+                        authProvider = "LOCAL",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            accountRepo.replaceLinkedMediaUserIds("mr-heal-acc", setOf("mr-heal-user"), 1_000L).shouldBeRight()
+            repo
+                .upsertOne(
+                    MediaRequestCacheRecord(
+                        id = "mr-heal-req",
+                        sourceType = "silo",
+                        sourceInstanceId = siloId,
+                        serverId = siloId,
+                        externalRequestId = "ext-heal-req",
+                        requestStatus = CanonicalRequestStatus.COMPLETED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        title = "Heal Test Movie",
+                        tmdbId = 515883L,
+                        mediaEntityId = entityId,
+                        miruUserId = "mr-heal-user",
+                        miruAccountId = "mr-heal-acc",
+                        requestedAtMs = 1_000L,
+                        availableAtMs = 2_000L,
+                        syncedAtMs = 3_000L,
+                    ),
+                ).shouldBeRight()
+
+            val zombies =
+                repo
+                    .findZombieRequests(ZombieRequestFilter(unwatchedCutoffMs = 10_000L, serverId = siloId))
+                    .shouldBeRight()
+            zombies.items.single().thumbPath.shouldBeNull()
+
+            val personal =
+                repo
+                    .analyzePersonalRequestFunnel(
+                        PersonalRequestFunnelFilter(accountId = "mr-heal-acc", linkedMediaUserIds = setOf("mr-heal-user")),
+                    ).shouldBeRight()
+            personal.waitingCandidates.single().thumbPath.shouldBeNull()
+
+            // 4) Minimal fixture with is_available = true and no media_entity_keys row falls back to media_entities
+            handle.database
+                .exposedQuery("delete_entity_keys") {
+                    PreparedQuery(
+                        sql = "DELETE FROM media_entity_keys WHERE entity_id = ?",
+                        params = listOf(SqlParam.LongVal(entityId)),
+                    ).executeUpdate(this, dialect)
+                }.shouldBeRight()
+            val fallback = repo.resolveMediaMetadataForEntities(listOf(entityId)).shouldBeRight().getValue(entityId)
+            fallback.liveServerId shouldBe siloId
+            fallback.liveRatingKey shouldBe "silo-rk-15883"
+            fallback.thumbPath shouldBe "/library/metadata/15883/thumb/1"
+            fallback.isAvailable shouldBe true
+
+            // 5) Archived/offline entity (is_available = false, no live keys) returns null live fields
+            handle.database
+                .exposedQuery("mark_entity_unavailable") {
+                    PreparedQuery(
+                        sql = "UPDATE media_entities SET is_available = ${dialect.falseLiteral} WHERE id = ?",
+                        params = listOf(SqlParam.LongVal(entityId)),
+                    ).executeUpdate(this, dialect)
+                }.shouldBeRight()
+            val offline = repo.resolveMediaMetadataForEntities(listOf(entityId)).shouldBeRight().getValue(entityId)
+            offline.liveServerId.shouldBeNull()
+            offline.liveRatingKey.shouldBeNull()
+            offline.thumbPath.shouldBeNull()
+            offline.isAvailable shouldBe false
+
+            repo.deleteById("mr-heal-req").shouldBeRight()
+            accountRepo.delete("mr-heal-acc").shouldBeRight()
+            serverRepo.delete(siloId).shouldBeRight()
+            serverRepo.delete(plexId).shouldBeRight()
+        }
     }

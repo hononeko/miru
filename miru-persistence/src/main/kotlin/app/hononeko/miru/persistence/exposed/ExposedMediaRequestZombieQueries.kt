@@ -153,8 +153,7 @@ internal class ExposedMediaRequestZombieQueries(
                     me.title AS entity_title,
                     me.year AS entity_year,
                     me.provider_guid AS entity_provider_guid,
-                    me.live_server_id AS entity_live_server_id,
-                    me.thumb_path AS entity_thumb_path
+                    me.live_server_id AS entity_live_server_id
                 FROM media_requests_cache r
                 JOIN media_entities me ON me.id = r.media_entity_id
                 LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
@@ -184,7 +183,6 @@ internal class ExposedMediaRequestZombieQueries(
                                 entityTitle = rs.getString("entity_title")?.trim().orEmpty(),
                                 entityYear = (rs.getObject("entity_year") as? Number)?.toInt()?.takeIf { it > 0 },
                                 entityLiveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
-                                entityThumbPath = rs.getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
                             ),
                     )
             }
@@ -417,7 +415,7 @@ internal class ExposedMediaRequestZombieQueries(
                     year = meta.entityYear ?: req.year ?: fp.year,
                     serverId = fp.serverId,
                     ratingKey = fp.ratingKey,
-                    thumbPath = fp.thumbPath ?: meta.entityThumbPath,
+                    thumbPath = fp.thumbPath,
                     fileSizeBytes = fp.fileSizeBytes,
                     videoResolution = fp.videoResolution,
                     episodeCount = fp.episodeCount,
@@ -516,7 +514,6 @@ internal class ExposedMediaRequestZombieQueries(
         val entityTitle: String = "",
         val entityYear: Int? = null,
         val entityLiveServerId: String? = null,
-        val entityThumbPath: String? = null,
     )
 
     private data class RawZombieRow(

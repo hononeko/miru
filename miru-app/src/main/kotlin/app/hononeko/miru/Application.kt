@@ -136,6 +136,7 @@ import io.ktor.server.request.path
 import io.ktor.server.routing.Routing
 import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -1080,6 +1081,10 @@ private fun Application.installDefaultStatusPages(jsonMaxBodyBytes: Long) {
         // Both are IOExceptions, not BadRequestExceptions: without these, a body that is not JSON is a 500
         exception<UnsupportedMediaTypeException> { call, _ -> call.respondError(nonJsonRequestBodyError()) }
         exception<CannotTransformContentToTypeException> { call, _ -> call.respondError(nonJsonRequestBodyError()) }
+        exception<CancellationException> { call, cause ->
+            logger.debug("Request cancelled at {}: {}", call.request.path(), cause.message)
+            throw cause
+        }
         exception<Throwable> { call, cause ->
             call.respondError(
                 MiruError.InternalError(

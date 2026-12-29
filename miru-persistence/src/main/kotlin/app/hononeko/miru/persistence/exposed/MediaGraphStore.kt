@@ -419,7 +419,7 @@ object MediaGraphStore {
                 val targetServerId = live?.first
                 val targetRatingKey = live?.second
                 val targetAvailable = live != null
-                val targetThumb = live?.third ?: current.thumbPath
+                val targetThumb = resolveTargetEntityThumb(live, current)
                 current.liveServerId != targetServerId ||
                     current.liveRatingKey != targetRatingKey ||
                     current.isAvailable != targetAvailable ||
@@ -429,21 +429,15 @@ object MediaGraphStore {
 
         val updateSql =
             "UPDATE media_entities SET live_server_id = ?, live_rating_key = ?, is_available = ?, " +
-                "thumb_path = COALESCE(?, thumb_path), last_synced_at_ms = ? WHERE id = ?"
+                "thumb_path = ?, last_synced_at_ms = ? WHERE id = ?"
         conn.prepareStatement(updateSql).use { stmt ->
             for (eid in changedIds) {
                 val live = primaryLiveByEntity[eid]
-                if (live != null) {
-                    stmt.setString(1, live.first)
-                    stmt.setString(2, live.second)
-                    dialect.bindBoolean(stmt, 3, true)
-                    stmt.setNullableString(4, live.third)
-                } else {
-                    stmt.setNull(1, Types.VARCHAR)
-                    stmt.setNull(2, Types.VARCHAR)
-                    dialect.bindBoolean(stmt, 3, false)
-                    stmt.setNull(4, Types.VARCHAR)
-                }
+                val targetThumb = resolveTargetEntityThumb(live, currentLiveByEntity[eid])
+                stmt.setNullableString(1, live?.first)
+                stmt.setNullableString(2, live?.second)
+                dialect.bindBoolean(stmt, 3, live != null)
+                stmt.setNullableString(4, targetThumb)
                 stmt.setLong(5, nowMs)
                 stmt.setLong(6, eid)
                 stmt.addBatch()
@@ -451,6 +445,11 @@ object MediaGraphStore {
             stmt.executeBatch()
         }
     }
+
+    private fun resolveTargetEntityThumb(
+        live: Triple<String, String, String?>?,
+        current: ExistingEntityLiveState?,
+    ): String? = if (live != null) live.third else current?.thumbPath
 
     private fun loadCurrentEntitiesLiveStateChunk(
         conn: Connection,
@@ -488,21 +487,19 @@ object MediaGraphStore {
         val sql =
             "SELECT entity_id, server_id, rating_key, thumb_path FROM media_entity_keys " +
                 "WHERE entity_id IN ($placeholders) AND is_live = $trueLiteral " +
-                "ORDER BY entity_id ASC, server_id ASC, rating_key ASC"
+                "ORDER BY entity_id ASC, " +
+                "CASE WHEN thumb_path IS NOT NULL AND TRIM(thumb_path) <> '' THEN 0 ELSE 1 END ASC, " +
+                "server_id ASC, rating_key ASC"
         conn.prepareStatement(sql).use { stmt ->
             chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     val eid = rs.getLong(1)
+                    if (eid in primaryLiveByEntity) continue
                     val sid = rs.getString(2)
                     val rk = rs.getString(3)
                     val thumb = rs.getString(4)?.trim()?.takeIf { it.isNotEmpty() }
-                    val existing = primaryLiveByEntity[eid]
-                    if (existing == null) {
-                        primaryLiveByEntity[eid] = Triple(sid, rk, thumb)
-                    } else if (existing.third == null && thumb != null) {
-                        primaryLiveByEntity[eid] = existing.copy(third = thumb)
-                    }
+                    primaryLiveByEntity[eid] = Triple(sid, rk, thumb)
                 }
             }
         }
@@ -1244,6 +1241,7 @@ object MediaGraphStore {
         val providerGuid: String?,
         val parentEntityId: Long?,
         val thumbPath: String?,
+        val isAvailable: Boolean,
     )
 
     private data class ExistingEntityKeyState(
@@ -1263,7 +1261,8 @@ object MediaGraphStore {
         for (chunk in uniqueIds.chunked(GRAPH_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val sql =
-                "SELECT id, title, norm_title, parent_title, norm_parent_title, provider_guid, parent_entity_id, thumb_path " +
+                "SELECT id, title, norm_title, parent_title, norm_parent_title, " +
+                    "provider_guid, parent_entity_id, thumb_path, is_available " +
                     "FROM media_entities WHERE id IN ($placeholders)"
             conn.prepareStatement(sql).use { stmt ->
                 chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
@@ -1280,6 +1279,7 @@ object MediaGraphStore {
                                 providerGuid = rs.getString(6),
                                 parentEntityId = (rs.getObject(7) as? Number)?.toLong(),
                                 thumbPath = rs.getString(8),
+                                isAvailable = rs.getBoolean(9),
                             )
                     }
                 }
@@ -1332,7 +1332,7 @@ object MediaGraphStore {
                 current.copy(
                     providerGuid = current.providerGuid ?: spec.providerGuid,
                     parentEntityId = current.parentEntityId ?: spec.parentEntityId,
-                    thumbPath = current.thumbPath ?: spec.thumbPath,
+                    thumbPath = if (!current.isAvailable) current.thumbPath ?: spec.thumbPath else current.thumbPath,
                 )
             updateDisplayTitle ->
                 current.copy(
@@ -1341,12 +1341,11 @@ object MediaGraphStore {
                     parentTitle = spec.parentTitle ?: current.parentTitle,
                     normParentTitle = spec.normParentTitle ?: current.normParentTitle,
                     parentEntityId = current.parentEntityId ?: spec.parentEntityId,
-                    thumbPath = spec.thumbPath ?: current.thumbPath,
                 )
             else ->
                 current.copy(
                     parentEntityId = current.parentEntityId ?: spec.parentEntityId,
-                    thumbPath = current.thumbPath ?: spec.thumbPath,
+                    thumbPath = if (!current.isAvailable) current.thumbPath ?: spec.thumbPath else current.thumbPath,
                 )
         }
 
@@ -1369,7 +1368,7 @@ object MediaGraphStore {
                 for (row in changed) {
                     stmt.setNullableString(1, row.providerGuid)
                     stmt.setNullableLong(2, row.parentEntityId)
-                    stmt.setNullableString(3, row.thumbPath)
+                    stmt.setNullableString(3, if (row.isAvailable) null else row.thumbPath)
                     stmt.setLong(4, nowMs)
                     stmt.setLong(5, nowMs)
                     stmt.setLong(6, row.id)
@@ -1385,7 +1384,6 @@ object MediaGraphStore {
                     "parent_title = COALESCE(?, parent_title), " +
                     "norm_parent_title = COALESCE(?, norm_parent_title), " +
                     "parent_entity_id = COALESCE(parent_entity_id, ?), " +
-                    "thumb_path = COALESCE(?, thumb_path), " +
                     "last_synced_at_ms = CASE WHEN last_synced_at_ms < ? THEN ? ELSE last_synced_at_ms END " +
                     "WHERE id = ?"
             conn.prepareStatement(sql).use { stmt ->
@@ -1395,10 +1393,9 @@ object MediaGraphStore {
                     stmt.setNullableString(3, row.parentTitle)
                     stmt.setNullableString(4, row.normParentTitle)
                     stmt.setNullableLong(5, row.parentEntityId)
-                    stmt.setNullableString(6, row.thumbPath)
+                    stmt.setLong(6, nowMs)
                     stmt.setLong(7, nowMs)
-                    stmt.setLong(8, nowMs)
-                    stmt.setLong(9, row.id)
+                    stmt.setLong(8, row.id)
                     stmt.addBatch()
                 }
                 stmt.executeBatch()
@@ -1412,7 +1409,7 @@ object MediaGraphStore {
             conn.prepareStatement(sql).use { stmt ->
                 for (row in changed) {
                     stmt.setNullableLong(1, row.parentEntityId)
-                    stmt.setNullableString(2, row.thumbPath)
+                    stmt.setNullableString(2, if (row.isAvailable) null else row.thumbPath)
                     stmt.setLong(3, row.id)
                     stmt.addBatch()
                 }

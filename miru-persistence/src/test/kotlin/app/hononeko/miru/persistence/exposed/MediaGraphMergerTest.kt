@@ -197,11 +197,12 @@ class MediaGraphMergerTest :
                         )
                         st.execute(
                             """
-                            INSERT INTO media_entity_keys (server_id, rating_key, entity_id, media_type, is_live, last_seen_at_ms)
+                            INSERT INTO media_entity_keys (server_id, rating_key, entity_id, media_type, is_live, thumb_path, last_seen_at_ms)
                             VALUES
-                              ('srv-1', 'rk-ep-20', 20, 'episode', 1, 100),
-                              ('srv-1', 'rk-ep-30', 30, 'episode', 1, 100),
-                              ('srv-1', 'rk-mov-60', 60, 'movie', 1, 100)
+                              ('srv-1', 'rk-ep-20', 20, 'episode', 1, NULL, 100),
+                              ('srv-1', 'rk-ep-30', 30, 'episode', 1, NULL, 100),
+                              ('srv-1', 'rk-ep-40', 40, 'episode', 1, '/ep1.jpg', 100),
+                              ('srv-1', 'rk-mov-60', 60, 'movie', 1, NULL, 100)
                             """.trimIndent(),
                         )
                         st.execute(
@@ -385,7 +386,204 @@ class MediaGraphMergerTest :
                 Files.deleteIfExists(dbFile)
             }
         }
+
+        test("loadPrimaryLiveKeysChunk and refreshEntitiesLiveState never mix thumb_path across servers") {
+            val dbFile = Files.createTempFile("miru-graph-thumb-isolation-", ".db")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbFile.toString())).shouldBeRight()
+            try {
+                transaction(handle.database) {
+                    val conn = TransactionManager.current().connection.connection as Connection
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            """
+                            INSERT INTO media_servers (id, slug, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms)
+                            VALUES
+                              ('0344-silo', 'silo', 'Silo', 'silo', 'mach-silo', 'http://silo.local:8080', 100, 100),
+                              ('plex-srv', 'plex', 'Plex', 'plex', 'mach-plex', 'http://plex.local:32400', 100, 100)
+                            """.trimIndent(),
+                        )
+                        st.execute(
+                            """
+                            INSERT INTO media_entities
+                              (id, media_type, provider_guid, canonical_key, title, norm_title, year, is_available, last_synced_at_ms)
+                            VALUES
+                              (100, 'movie', 'tmdb://15883', 'guid:movie:tmdb://15883', 'Heat', 'heat', 1995, 0, 100)
+                            """.trimIndent(),
+                        )
+                        st.execute(
+                            """
+                            INSERT INTO media_entity_keys (server_id, rating_key, entity_id, media_type, is_live, thumb_path, last_seen_at_ms)
+                            VALUES
+                              ('0344-silo', 'silo-rk-1', 100, 'movie', 1, NULL, 100),
+                              ('plex-srv', '15883', 100, 'movie', 1, '/library/metadata/15883/thumb/1', 100)
+                            """.trimIndent(),
+                        )
+                    }
+
+                    // 1) Prefers the live key WITH a non-empty thumb_path instead of copying Plex's thumb onto 0344-silo
+                    MediaGraphStore.refreshEntitiesLiveState(conn, SqlDialectOps.SQLITE, listOf(100L), nowMs = 200L)
+                    readEntityLiveState(conn, 100L) shouldBe Triple("plex-srv", "15883", "/library/metadata/15883/thumb/1")
+
+                    // 2) Switching primary live server from Plex -> Silo (with null thumb_path) clears Plex's thumb_path
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET is_live = 0 WHERE server_id = 'plex-srv' AND rating_key = '15883'",
+                        )
+                    }
+                    MediaGraphStore.refreshEntitiesLiveState(conn, SqlDialectOps.SQLITE, listOf(100L), nowMs = 300L)
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", null)
+
+                    // 3) Switching from Plex (with thumb) -> Silo (with its own thumb) replaces thumb_path cleanly
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET is_live = 1 WHERE server_id = 'plex-srv' AND rating_key = '15883'",
+                        )
+                        st.execute(
+                            "UPDATE media_entity_keys SET thumb_path = '/api/v2/item-posters/silo-1' " +
+                                "WHERE server_id = '0344-silo' AND rating_key = 'silo-rk-1'",
+                        )
+                    }
+                    MediaGraphStore.refreshEntitiesLiveState(conn, SqlDialectOps.SQLITE, listOf(100L), nowMs = 400L)
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", "/api/v2/item-posters/silo-1")
+
+                    // 4) Syncing a secondary server item with a different thumb_path never poisons the live entity's thumb_path
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            "INSERT INTO media_servers (id, slug, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms) " +
+                                "VALUES ('zzz-plex', 'zzz-plex', 'Plex Z', 'plex', 'mach-z', 'http://plex-z.local:32400', 100, 100)",
+                        )
+                    }
+                    MediaGraphStore.syncFromCacheItems(
+                        conn = conn,
+                        items =
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "zzz-plex",
+                                    sectionKey = "sec-1",
+                                    ratingKey = "99999",
+                                    mediaType = "movie",
+                                    title = "Heat (Remastered)",
+                                    year = 1995,
+                                    addedAtMs = 500L,
+                                    updatedAtMs = 500L,
+                                    thumbPath = "/library/metadata/99999/thumb/5",
+                                    providerGuid = "tmdb://15883",
+                                ),
+                            ),
+                        nowMs = 500L,
+                    )
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", "/api/v2/item-posters/silo-1")
+
+                    // 5) Whitespace-only thumb_path on 0344-silo is treated as empty so Plex's live key wins
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET thumb_path = '   ' " +
+                                "WHERE server_id = '0344-silo' AND rating_key = 'silo-rk-1'",
+                        )
+                    }
+                    MediaGraphStore.refreshEntitiesLiveState(conn, SqlDialectOps.SQLITE, listOf(100L), nowMs = 600L)
+                    readEntityLiveState(conn, 100L) shouldBe Triple("plex-srv", "15883", "/library/metadata/15883/thumb/1")
+
+                    // 6) Pre-poisoned row with matching live_server_id/live_rating_key self-heals to null when key thumb is null
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            "UPDATE media_entity_keys SET is_live = 0 WHERE server_id IN ('plex-srv', 'zzz-plex')",
+                        )
+                        st.execute(
+                            "UPDATE media_entity_keys SET thumb_path = NULL WHERE server_id = '0344-silo' AND rating_key = 'silo-rk-1'",
+                        )
+                        st.execute(
+                            "UPDATE media_entities SET live_server_id = '0344-silo', live_rating_key = 'silo-rk-1', " +
+                                "is_available = 1, thumb_path = '/library/metadata/15883/thumb/1' WHERE id = 100",
+                        )
+                    }
+                    MediaGraphStore.refreshEntitiesLiveState(conn, SqlDialectOps.SQLITE, listOf(100L), nowMs = 700L)
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", null)
+
+                    // 7) History ingestion with Plex thumb_path never poisons a live Silo entity, while still filling offline entities
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            """
+                            INSERT INTO media_entities
+                              (id, media_type, provider_guid, canonical_key, title, norm_title, year, is_available, thumb_path, last_synced_at_ms)
+                            VALUES
+                              (101, 'movie', 'tmdb://200101', 'guid:movie:tmdb://200101', 'Offline Film', 'offline film', 2020, 0, NULL, 100)
+                            """.trimIndent(),
+                        )
+                    }
+                    MediaGraphStore.resolveEntitiesForHistoryMedia(
+                        conn = conn,
+                        items =
+                            listOf(
+                                HistoryMediaEntityInput(
+                                    fingerprint = "fp-live-silo-hist",
+                                    serverId = "plex-srv",
+                                    ratingKey = "15883-hist",
+                                    mediaType = "movie",
+                                    title = "Heat",
+                                    grandparentTitle = null,
+                                    year = 1995,
+                                    thumbPath = "/library/metadata/15883/thumb/99",
+                                    providerGuid = "tmdb://15883",
+                                ),
+                                HistoryMediaEntityInput(
+                                    fingerprint = "fp-offline-hist",
+                                    serverId = "plex-srv",
+                                    ratingKey = "200101-hist",
+                                    mediaType = "movie",
+                                    title = "Offline Film",
+                                    grandparentTitle = null,
+                                    year = 2020,
+                                    thumbPath = "/library/metadata/200101/thumb/1",
+                                    providerGuid = "tmdb://200101",
+                                ),
+                            ),
+                        nowMs = 800L,
+                    )
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", null)
+                    readEntityLiveState(conn, 101L) shouldBe Triple(null, null, "/library/metadata/200101/thumb/1")
+
+                    // 8) Merging an offline Plex duplicate with a thumb_path into a live Silo survivor never leaks Plex's thumb_path
+                    conn.createStatement().use { st ->
+                        st.execute(
+                            """
+                            INSERT INTO media_entities
+                              (id, media_type, provider_guid, canonical_key, title, norm_title, year, is_available, thumb_path, last_synced_at_ms)
+                            VALUES
+                              (102, 'movie', 'imdb://tt0113277', 'guid:movie:imdb://tt0113277', 'Heat', 'heat', 1995, 0,
+                               '/library/metadata/15883/thumb/dup', 100)
+                            """.trimIndent(),
+                        )
+                    }
+                    mergeDuplicateEntities(
+                        conn = conn,
+                        dialect = SqlDialectOps.SQLITE,
+                        hasGuidsTable = true,
+                        rawMergeMap = mapOf(102L to 100L),
+                        nowMs = 900L,
+                    )
+                    readEntityLiveState(conn, 100L) shouldBe Triple("0344-silo", "silo-rk-1", null)
+                }
+            } finally {
+                handle.close()
+                Files.deleteIfExists(dbFile)
+            }
+        }
     })
+
+private fun readEntityLiveState(
+    conn: Connection,
+    entityId: Long,
+): Triple<String?, String?, String?> =
+    conn
+        .prepareStatement("SELECT live_server_id, live_rating_key, thumb_path FROM media_entities WHERE id = ?")
+        .use { ps ->
+            ps.setLong(1, entityId)
+            ps.executeQuery().use { rs ->
+                rs.next().shouldBeTrue()
+                Triple(rs.getString(1), rs.getString(2), rs.getString(3))
+            }
+        }
 
 private fun wrapBooleanRecordingConnection(
     realConn: Connection,

@@ -45,6 +45,8 @@ export type WebPushConfigResponse = Schemas['WebPushConfigResponse'];
 export type WebPushSubscriptionDto = Schemas['WebPushSubscriptionDto'];
 export type SubscribeWebPushRequest = Schemas['SubscribeWebPushRequest'];
 export type UnsubscribeWebPushRequest = Schemas['UnsubscribeWebPushRequest'];
+export type TestWebPushRequest = Schemas['TestWebPushRequest'];
+export type TestWebPushResponse = Schemas['TestWebPushResponse'];
 export type TerminateStreamRequest = Schemas['TerminateStreamRequest'];
 export type TerminateStreamResponse = Schemas['TerminateStreamResponse'];
 

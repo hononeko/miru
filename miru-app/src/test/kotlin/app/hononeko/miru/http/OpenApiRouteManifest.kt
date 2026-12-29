@@ -100,6 +100,7 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindSystemAndAuthRoutes()
     bind("GET", "/api/v1/auth/me/push-subscriptions", jsonGet<WebPushConfigResponse>())
     bind("POST", "/api/v1/auth/me/push-subscriptions", jsonRoute<SubscribeWebPushRequest, WebPushSubscriptionDto>())
     bind("POST", "/api/v1/auth/me/push-subscriptions/unsubscribe", jsonReqOnly<UnsubscribeWebPushRequest>())
+    bind("POST", "/api/v1/auth/me/push-subscriptions/test", jsonRoute<TestWebPushRequest, TestWebPushResponse>())
     bind("DELETE", "/api/v1/auth/me/push-subscriptions/{id}", RouteContract.NoBody)
     bind("POST", "/api/v1/auth/me/password", jsonReqOnly<ChangePasswordRequest>())
 }

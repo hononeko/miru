@@ -58,12 +58,14 @@ data class ResolvedWebPushTarget(
     val endpoint: String,
     val publicKey: ECPublicKey,
     val authSecret: ByteArray,
+    val endpointHash: String = TokenCrypto.sha256Hex(endpoint),
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ResolvedWebPushTarget) return false
         return subscriptionId == other.subscriptionId &&
             endpoint == other.endpoint &&
+            endpointHash == other.endpointHash &&
             publicKey == other.publicKey &&
             authSecret.contentEquals(other.authSecret)
     }
@@ -71,6 +73,7 @@ data class ResolvedWebPushTarget(
     override fun hashCode(): Int {
         var result = subscriptionId.hashCode()
         result = 31 * result + endpoint.hashCode()
+        result = 31 * result + endpointHash.hashCode()
         result = 31 * result + publicKey.hashCode()
         result = 31 * result + authSecret.contentHashCode()
         return result
@@ -433,6 +436,7 @@ class WebPushService(
             endpoint = record.endpoint,
             publicKey = publicKey,
             authSecret = authSecret,
+            endpointHash = record.endpointHash,
         )
     }
 }

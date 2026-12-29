@@ -238,6 +238,7 @@ sw.addEventListener('push', (event) => {
 		title?: unknown;
 		detail?: unknown;
 		actionHref?: unknown;
+		forceVisible?: unknown;
 	} | null = null;
 	try {
 		payload = event.data ? (event.data.json() as typeof payload) : null;
@@ -255,28 +256,31 @@ sw.addEventListener('push', (event) => {
 	const detail = typeof payload?.detail === 'string' && payload.detail.trim() ? payload.detail.trim() : undefined;
 	const tag = typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : 'miru-push';
 	const href = sanitizeNotificationHref(payload?.actionHref);
+	const forceVisible = payload?.forceVisible === true;
 
 	event.waitUntil(
 		sw.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
-			// Skip OS banner on Chromium when a visible Miru tab is handling in-app feedback.
+			// Skip OS banner on Chromium when a visible Miru tab is handling in-app feedback,
+			// unless the push explicitly asks to stay visible (e.g. Settings end-to-end test push).
 			// On WebKit/Safari/iOS and Firefox, `userVisibleOnly: true` requires calling
 			// `showNotification()` on every push to avoid permanent subscription revocation;
 			// close it immediately afterward so visible tabs don't accumulate stale banners.
 			const hasVisibleTab = clients.some(
 				(client) => isSameOriginClient(client) && client.visibilityState === 'visible'
 			);
-			if (hasVisibleTab && !requiresShowNotificationOnVisibleTab()) return;
+			const suppressVisibleBanner = hasVisibleTab && !forceVisible;
+			if (suppressVisibleBanner && !requiresShowNotificationOnVisibleTab()) return;
 
 			await sw.registration.showNotification(title, {
 				body: detail,
 				icon: '/icon-192.png',
-				badge: '/icon-192.png',
+				badge: '/badge-96.png',
 				tag,
-				silent: hasVisibleTab,
+				silent: suppressVisibleBanner,
 				data: href ? { href } : undefined
 			});
 
-			if (hasVisibleTab && typeof sw.registration.getNotifications === 'function') {
+			if (suppressVisibleBanner && typeof sw.registration.getNotifications === 'function') {
 				const open = await sw.registration.getNotifications({ tag }).catch(() => []);
 				for (const item of open) {
 					item.close();

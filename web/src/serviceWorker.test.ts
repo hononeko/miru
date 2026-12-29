@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock, type MockIn
 let mockVersion = 'test-v1';
 const mockAssets = [
 	{ path: 'apple-touch-icon.png' },
+	{ path: 'badge-96.png' },
 	{ path: 'favicon.svg' },
 	{ path: 'icon-192.png' },
 	{ path: 'icon-512.png' },
@@ -274,6 +275,7 @@ describe('service-worker', () => {
 		// Shell HTML + static assets
 		expect(shellPaths).toContain('/index.html');
 		expect(shellPaths).toContain('/apple-touch-icon.png');
+		expect(shellPaths).toContain('/badge-96.png');
 		expect(shellPaths).toContain('/favicon.svg');
 		expect(shellPaths).toContain('/icon-192.png');
 		expect(shellPaths).toContain('/icon-512.png');
@@ -591,5 +593,92 @@ describe('service-worker', () => {
 		expect(emptyOfflineRes?.status).toBe(503);
 		expect(await emptyOfflineRes?.text()).toBe('Offline');
 		expect(mockCaches.match).not.toHaveBeenCalled();
+	});
+
+	it('displays Web Push notifications with the full-color icon and monochrome status-bar badge', async () => {
+		const showNotification = vi.fn(async () => {});
+		Object.defineProperty(self, 'clients', {
+			value: {
+				claim: clientsClaim,
+				matchAll: vi.fn(async () => [])
+			},
+			configurable: true
+		});
+		Object.defineProperty(self, 'registration', {
+			value: { showNotification },
+			configurable: true
+		});
+
+		const ev = createExtendableEvent();
+		const pushEvent = {
+			...ev,
+			data: {
+				json: () => ({
+					id: 'notif-42',
+					title: 'Import complete',
+					detail: '42 plays imported',
+					actionHref: '/admin?section=import'
+				})
+			}
+		};
+		for (const handler of listeners.get('push') ?? []) {
+			handler(pushEvent);
+		}
+		await ev.flush();
+
+		expect(showNotification).toHaveBeenCalledTimes(1);
+		expect(showNotification).toHaveBeenCalledWith('Import complete', {
+			body: '42 plays imported',
+			icon: '/icon-192.png',
+			badge: '/badge-96.png',
+			tag: 'notif-42',
+			silent: false,
+			data: { href: '/admin?section=import' }
+		});
+	});
+
+	it('displays forceVisible test pushes even when a same-origin Miru tab is visible', async () => {
+		const showNotification = vi.fn(async () => {});
+		const getNotifications = vi.fn(async () => []);
+		Object.defineProperty(self, 'clients', {
+			value: {
+				claim: clientsClaim,
+				matchAll: vi.fn(async () => [{ url: `${self.location.origin}/settings`, visibilityState: 'visible' }])
+			},
+			configurable: true
+		});
+		Object.defineProperty(self, 'registration', {
+			value: { showNotification, getNotifications },
+			configurable: true
+		});
+
+		const ev = createExtendableEvent();
+		const pushEvent = {
+			...ev,
+			data: {
+				json: () => ({
+					id: 'miru-test-1',
+					title: 'Miru Web Push active',
+					detail: 'Background notifications will arrive here even when Miru is closed.',
+					actionHref: '/settings#preferences',
+					forceVisible: true
+				})
+			}
+		};
+		for (const handler of listeners.get('push') ?? []) {
+			handler(pushEvent);
+		}
+		await ev.flush();
+
+		expect(showNotification).toHaveBeenCalledTimes(1);
+		expect(showNotification).toHaveBeenCalledWith('Miru Web Push active', {
+			body: 'Background notifications will arrive here even when Miru is closed.',
+			icon: '/icon-192.png',
+			badge: '/badge-96.png',
+			tag: 'miru-test-1',
+			silent: false,
+			data: { href: '/settings#preferences' }
+		});
+		expect(getNotifications).not.toHaveBeenCalled();
 	});
 });

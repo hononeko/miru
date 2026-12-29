@@ -1,14 +1,26 @@
 package app.hononeko.miru.notification.engine
 
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.TokenCrypto
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.notification.UserNotification
+import app.hononeko.miru.notification.UserNotificationBus
+import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.notification.WebPushUrlSafety
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.service.ResolvedWebPushTarget
 import app.hononeko.miru.service.WebPushDeliveryBundle
 import app.hononeko.miru.service.WebPushService
 import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -19,12 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import java.net.InetAddress
+import java.net.URI
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import app.hononeko.miru.notification.UserNotification
-import app.hononeko.miru.notification.UserNotificationBus
-import app.hononeko.miru.notification.UserNotificationSeverity
-import app.hononeko.miru.notification.WebPushUrlSafety
 
 private val logger = LoggerFactory.getLogger(WebPushDispatcher::class.java)
 private const val DEFAULT_QUEUE_CAPACITY = 128
@@ -69,6 +78,26 @@ data class WebPushHttpRequest(
 
 data class WebPushHttpResponse(
     val statusCode: Int,
+    val errorBodySnippet: String? = null,
+)
+
+data class WebPushTestDeliveryResult(
+    val attempted: Int,
+    val delivered: Int,
+    val failed: Int,
+    val pruned: Int,
+    val lastError: String? = null,
+)
+
+private enum class DeliveryOutcomeKind {
+    DELIVERED,
+    PRUNED,
+    FAILED,
+}
+
+private data class TargetDeliveryOutcome(
+    val kind: DeliveryOutcomeKind,
+    val errorDetail: String? = null,
 )
 
 fun interface WebPushPoster {
@@ -87,6 +116,7 @@ internal data class WebPushPayload(
     val detail: String? = null,
     val actionHref: String? = null,
     val createdAtMs: Long,
+    val forceVisible: Boolean = false,
 )
 
 /**
@@ -164,6 +194,75 @@ class WebPushDispatcher(
         }
     }
 
+    /**
+     * Synchronously sends a real encrypted VAPID test push to the caller's subscribed browser
+     * endpoint (when [endpoint] is provided) or all active subscriptions for the account.
+     */
+    suspend fun sendTestPush(
+        principal: MiruPrincipal,
+        endpoint: String? = null,
+    ): Either<MiruError, WebPushTestDeliveryResult> =
+        either {
+            ensure(webPushService.isAvailable) {
+                MiruError.Conflict("Web Push notifications are disabled on this Miru instance")
+            }
+            val accountId =
+                principal.interactiveAccountIdOrNull()
+                    ?: raise(MiruError.Forbidden("Web Push test notifications are only available to interactive user sessions"))
+
+            val bundle =
+                webPushService.resolveDeliveryBundle(accountId).bind()
+                    ?: raise(MiruError.NotFound("WebPushSubscription", accountId))
+
+            val trimmedEndpoint = endpoint?.trim()?.takeIf { it.isNotEmpty() }
+            val targets =
+                if (trimmedEndpoint != null) {
+                    val requestedHash = TokenCrypto.sha256Hex(trimmedEndpoint)
+                    bundle.targets.filter { it.endpointHash == requestedHash }.ifEmpty {
+                        raise(MiruError.NotFound("WebPushSubscription", "current-device"))
+                    }
+                } else {
+                    bundle.targets
+                }
+
+            val nowMs = clock()
+            val payloadBytes =
+                MiruJson
+                    .encodeToString(
+                        WebPushPayload(
+                            id = "miru-test-$nowMs",
+                            kind = "web_push_test",
+                            severity = UserNotificationSeverity.INFO.wireValue,
+                            title = "Miru Web Push active",
+                            detail = "Background notifications will arrive here even when Miru is closed.",
+                            actionHref = "/settings#preferences",
+                            createdAtMs = nowMs,
+                            forceVisible = true,
+                        ),
+                    ).toByteArray(Charsets.UTF_8)
+
+            val semaphore = Semaphore(maxConcurrency.coerceAtLeast(1))
+            val outcomes =
+                coroutineScope {
+                    targets
+                        .map { target ->
+                            async {
+                                semaphore.withPermit {
+                                    deliverToTarget(bundle, target, payloadBytes, urgency = "high")
+                                }
+                            }
+                        }.awaitAll()
+                }
+
+            WebPushTestDeliveryResult(
+                attempted = outcomes.size,
+                delivered = outcomes.count { it.kind == DeliveryOutcomeKind.DELIVERED },
+                failed = outcomes.count { it.kind == DeliveryOutcomeKind.FAILED },
+                pruned = outcomes.count { it.kind == DeliveryOutcomeKind.PRUNED },
+                lastError = outcomes.firstNotNullOfOrNull { it.errorDetail },
+            )
+        }
+
     internal suspend fun dispatchNotification(
         notification: UserNotification,
         semaphore: Semaphore = Semaphore(maxConcurrency.coerceAtLeast(1)),
@@ -209,13 +308,19 @@ class WebPushDispatcher(
         target: ResolvedWebPushTarget,
         payloadBytes: ByteArray,
         urgency: String,
-    ) {
+    ): TargetDeliveryOutcome {
+        val relayHost = endpointHostForLog(target.endpoint)
         val pinnedAddresses =
             WebPushUrlSafety.resolveAndValidateEndpoint(target.endpoint, dnsResolver = dnsResolver).fold(
                 ifLeft = { err ->
-                    logger.warn("Skipping Web Push delivery for subscription '{}': {}", target.subscriptionId, err.message)
+                    logger.warn(
+                        "Skipping Web Push delivery for subscription '{}' (relay={}): {}",
+                        target.subscriptionId,
+                        relayHost,
+                        err.message,
+                    )
                     webPushService.recordDeliveryFailure(target.subscriptionId)
-                    return
+                    return TargetDeliveryOutcome(DeliveryOutcomeKind.FAILED, err.message)
                 },
                 ifRight = { it },
             )
@@ -229,7 +334,7 @@ class WebPushDispatcher(
                 ).fold(
                     ifLeft = { err ->
                         logger.warn("Failed to encrypt Web Push payload for '{}': {}", target.subscriptionId, err.message)
-                        return
+                        return TargetDeliveryOutcome(DeliveryOutcomeKind.FAILED, err.message)
                     },
                     ifRight = { it },
                 )
@@ -245,7 +350,7 @@ class WebPushDispatcher(
                 ).fold(
                     ifLeft = { err ->
                         logger.warn("Failed to sign VAPID header for '{}': {}", target.subscriptionId, err.message)
-                        return
+                        return TargetDeliveryOutcome(DeliveryOutcomeKind.FAILED, err.message)
                     },
                     ifRight = { it },
                 )
@@ -267,37 +372,105 @@ class WebPushDispatcher(
                 }
             }
 
-        response.fold(
+        return response.fold(
             ifLeft = { err ->
-                logger.debug("Web Push delivery failed for subscription '{}': {}", target.subscriptionId, err.message)
+                val reason = sanitizeErrorMessageForLog(err, target.endpoint, relayHost)
+                logger.warn(
+                    "Web Push delivery failed for subscription '{}' (relay={}): {}",
+                    target.subscriptionId,
+                    relayHost,
+                    reason,
+                )
                 webPushService.recordDeliveryFailure(target.subscriptionId)
+                TargetDeliveryOutcome(DeliveryOutcomeKind.FAILED, "Push relay connection failed ($relayHost)")
             },
             ifRight = { res ->
                 if (res == null) {
-                    logger.debug("Web Push delivery timed out for subscription '{}'", target.subscriptionId)
+                    logger.warn(
+                        "Web Push delivery timed out after {} for subscription '{}' (relay={})",
+                        deliveryTimeout,
+                        target.subscriptionId,
+                        relayHost,
+                    )
                     webPushService.recordDeliveryFailure(target.subscriptionId)
-                    return
+                    return TargetDeliveryOutcome(DeliveryOutcomeKind.FAILED, "Push relay timed out ($relayHost)")
                 }
                 when (res.statusCode) {
-                    in HTTP_OK_MIN..HTTP_OK_MAX -> webPushService.recordDeliverySuccess(target.subscriptionId)
+                    in HTTP_OK_MIN..HTTP_OK_MAX -> {
+                        webPushService.recordDeliverySuccess(target.subscriptionId)
+                        TargetDeliveryOutcome(DeliveryOutcomeKind.DELIVERED)
+                    }
                     HTTP_NOT_FOUND, HTTP_GONE -> {
                         logger.info(
-                            "Pruning expired Web Push subscription '{}' (HTTP {})",
+                            "Pruning expired Web Push subscription '{}' (relay={}, HTTP {})",
                             target.subscriptionId,
+                            relayHost,
                             res.statusCode,
                         )
                         webPushService.pruneGoneSubscription(target.subscriptionId)
+                        TargetDeliveryOutcome(
+                            DeliveryOutcomeKind.PRUNED,
+                            "Subscription expired on push relay (HTTP ${res.statusCode}); re-enable notifications on this device.",
+                        )
                     }
                     else -> {
-                        logger.debug(
-                            "Web Push relay rejected subscription '{}' with HTTP {}",
+                        val snippetSuffix = res.errorBodySnippet?.let { " ($it)" }.orEmpty()
+                        logger.warn(
+                            "Web Push relay '{}' rejected subscription '{}' with HTTP {}{}",
+                            relayHost,
                             target.subscriptionId,
                             res.statusCode,
+                            snippetSuffix,
                         )
                         webPushService.recordDeliveryFailure(target.subscriptionId)
+                        TargetDeliveryOutcome(
+                            DeliveryOutcomeKind.FAILED,
+                            "Push relay rejected delivery (HTTP ${res.statusCode})",
+                        )
                     }
                 }
             },
         )
+    }
+
+    private fun endpointHostForLog(endpointUrl: String): String =
+        Either
+            .catch { URI(endpointUrl).host }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "unknown"
+
+    private fun sanitizeErrorMessageForLog(
+        err: Throwable,
+        endpointUrl: String,
+        relayHost: String,
+    ): String {
+        val typeName = err::class.simpleName ?: "IOException"
+        val raw = err.message?.takeIf { it.isNotBlank() } ?: return "$typeName: unknown error"
+        val redacted =
+            raw
+                .replace(endpointUrl, "https://$relayHost/***")
+                .replace(URL_PATH_LOG_REDACTION_REGEX, "$1/***")
+        val singleLine =
+            buildString(redacted.length) {
+                var lastWasSpace = true
+                for (ch in redacted) {
+                    if (ch.isISOControl() || ch.isWhitespace()) {
+                        if (!lastWasSpace) {
+                            append(' ')
+                            lastWasSpace = true
+                        }
+                    } else {
+                        append(ch)
+                        lastWasSpace = false
+                    }
+                }
+            }.trim()
+        return "$typeName: ${singleLine.take(MAX_LOG_ERROR_LENGTH)}"
+    }
+
+    private companion object {
+        private const val MAX_LOG_ERROR_LENGTH = 200
+        private val URL_PATH_LOG_REDACTION_REGEX = Regex("""(https?://[^/\s]+)/\S+""")
     }
 }

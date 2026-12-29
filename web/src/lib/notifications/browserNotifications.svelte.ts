@@ -1,5 +1,5 @@
 import { api } from '$api/client';
-import type { SubscribeWebPushRequest, WebPushConfigResponse } from '$api/types';
+import type { SubscribeWebPushRequest, TestWebPushResponse, WebPushConfigResponse } from '$api/types';
 
 export type BrowserNotificationPermissionState = NotificationPermission | 'unsupported';
 
@@ -12,10 +12,17 @@ export interface BackgroundAlertPayload {
 	fromServer?: boolean;
 }
 
+export interface WebPushTestApiResult {
+	data: TestWebPushResponse | null;
+	status: number;
+	errorDetail?: string | null;
+}
+
 export interface WebPushApiTransport {
 	getConfig: () => Promise<WebPushConfigResponse | null>;
 	subscribe: (body: SubscribeWebPushRequest) => Promise<boolean>;
 	unsubscribe: (endpoint: string) => Promise<boolean>;
+	sendTestPush?: (endpoint?: string) => Promise<TestWebPushResponse | WebPushTestApiResult | null>;
 }
 
 const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
@@ -32,6 +39,23 @@ const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
 			body: { endpoint }
 		});
 		return res.response.ok;
+	},
+	async sendTestPush(endpoint) {
+		const res = await api.POST('/api/v1/auth/me/push-subscriptions/test', {
+			body: endpoint ? { endpoint } : {}
+		});
+		const problem = res.error as { detail?: unknown; title?: unknown } | undefined;
+		const errorDetail =
+			typeof problem?.detail === 'string' && problem.detail.trim()
+				? problem.detail.trim()
+				: typeof problem?.title === 'string' && problem.title.trim()
+					? problem.title.trim()
+					: null;
+		return {
+			data: res.data ?? null,
+			status: res.response.status,
+			errorDetail
+		};
 	}
 };
 
@@ -202,6 +226,9 @@ export class BrowserNotificationsController {
 	serverPushEnabled = $state(false);
 	pushSubscribed = $state(false);
 	isIosNonStandalone = $state(detectIosNonStandalone());
+	sendingTest = $state(false);
+	lastTestVia = $state<'web_push' | 'local' | null>(null);
+	lastTestError = $state<string | null>(null);
 
 	readonly supported = $derived(this.permission !== 'unsupported');
 	readonly active = $derived(this.enabled && this.permission === 'granted');
@@ -363,16 +390,67 @@ export class BrowserNotificationsController {
 		return this.dispatchOsNotification(payload);
 	}
 
-	/** Sends a test OS notification directly in response to a Settings button click. */
+	/**
+	 * Sends a test notification in response to a Settings button click. When Web Push is active on
+	 * this device, exercises the real server-side VAPID push pipeline for this device's endpoint;
+	 * otherwise dispatches a local browser notification.
+	 */
 	async sendTest(): Promise<boolean> {
+		if (this.sendingTest) return false;
+		this.lastTestVia = null;
+		this.lastTestError = null;
 		this.refreshPermission();
 		if (this.permission !== 'granted') return false;
+
+		if (this.pushSubscribed && this.webPushApi.sendTestPush) {
+			this.lastTestVia = 'web_push';
+			this.sendingTest = true;
+			try {
+				const reg = await this.getActiveServiceWorkerRegistration();
+				const existing = await reg?.pushManager?.getSubscription().catch(() => null);
+				if (!existing?.endpoint) {
+					this.pushSubscribed = false;
+					this.lastTestError =
+						'This browser no longer has an active Web Push subscription; toggle notifications off and back on.';
+					return false;
+				}
+				const rawResult = await this.webPushApi.sendTestPush(existing.endpoint);
+				const normalized: WebPushTestApiResult =
+					rawResult && 'data' in rawResult
+						? rawResult
+						: { data: rawResult, status: rawResult ? 200 : 500, errorDetail: null };
+				const result = normalized.data;
+				if (result && result.delivered > 0) {
+					return true;
+				}
+				if (normalized.status === 404) {
+					this.pushSubscribed = false;
+					this.lastTestError =
+						'This device is no longer registered for Web Push on Miru; toggle notifications off and back on.';
+					return false;
+				}
+				if (result && result.pruned > 0) {
+					this.pushSubscribed = false;
+					await existing.unsubscribe().catch(() => false);
+				}
+				this.lastTestError =
+					result?.lastError ??
+					normalized.errorDetail ??
+					'Could not deliver a Web Push notification to this device.';
+				return false;
+			} catch {
+				this.lastTestError = 'Failed to reach the Miru server to send a test Web Push.';
+				return false;
+			} finally {
+				this.sendingTest = false;
+			}
+		}
+
+		this.lastTestVia = 'local';
 		return this.dispatchOsNotification({
 			id: 'miru-test-notification',
 			title: 'Miru background notifications active',
-			detail: this.pushSubscribed
-				? 'Completed background tasks will appear here even when Miru is closed.'
-				: 'Completed background tasks will appear here when Miru is in a hidden tab.',
+			detail: 'Completed background tasks will appear here when Miru is in a hidden tab.',
 			actionHref: '/settings#preferences'
 		});
 	}
@@ -424,6 +502,9 @@ export class BrowserNotificationsController {
 		this.serverPushEnabled = false;
 		this.vapidPublicKey = null;
 		this.pushSubscribed = false;
+		this.sendingTest = false;
+		this.lastTestVia = null;
+		this.lastTestError = null;
 		this.permission = readPermissionState();
 		this.peerVisibleTabs.clear();
 		this.claimedNotificationWinners.clear();
@@ -760,7 +841,7 @@ export class BrowserNotificationsController {
 		const options: NotificationOptions = {
 			body: payload.detail ?? undefined,
 			icon: '/icon-192.png',
-			badge: '/icon-192.png',
+			badge: '/badge-96.png',
 			tag: payload.id,
 			data: safeHref ? { href: safeHref } : undefined
 		};

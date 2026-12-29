@@ -596,6 +596,7 @@ internal fun Application.installProductionMiruModule(
                 sessionEvents = mediaServerRegistry.sessionEvents,
                 userNotificationBus = coreRuntime.userNotificationBus,
                 webPushService = coreRuntime.webPushService,
+                webPushDispatcher = coreRuntime.webPushDispatcher,
                 analyticsServices = analyticsRuntime.services,
                 tautulliCompatService = coreRuntime.tautulliCompatService,
             ),
@@ -862,7 +863,12 @@ private fun Routing.registerAuthenticatedRoutes(
         appVersion = appVersion,
     )
     streaming.webPushService?.let {
-        webPushRoutes(webPushService = it, leadershipState = leadershipState)
+        webPushRoutes(
+            webPushService = it,
+            webPushDispatcher = streaming.webPushDispatcher,
+            probeRateLimiter = auth.adminProbeRateLimiter,
+            leadershipState = leadershipState,
+        )
     }
     registerMediaAndStreamingRoutes(
         config = config,

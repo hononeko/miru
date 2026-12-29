@@ -21,7 +21,8 @@ const CSV_HEADERS = [
 	'Watch Status',
 	'Total Plays',
 	'Requester Plays',
-	'Seerr Request ID',
+	'Source',
+	'Request ID',
 	'Rating Key'
 ] as const;
 
@@ -64,7 +65,8 @@ export function buildZombieRequestsCsv(items: ReadonlyArray<ZombieRequestItemRes
 			formatZombieWatchStatus(item),
 			item.totalPlayCount,
 			item.requesterPlayCount,
-			item.requestId,
+			item.sourceName?.trim() || item.sourceType?.trim() || '',
+			item.externalRequestId?.trim() || String(item.requestId),
 			item.ratingKey
 		];
 		rows.push(cells.map((cell) => escapeCsvCell(cell)).join(','));

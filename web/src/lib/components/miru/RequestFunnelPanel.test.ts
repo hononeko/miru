@@ -210,7 +210,7 @@ describe('RequestFunnelPanel', () => {
 		// Matched requester links to /users/[id]; unlinked requester shows label
 		const aliceLink = screen.getByRole('link', { name: 'Alice' });
 		expect(aliceLink.getAttribute('href')).toBe('/users/acc-alice');
-		expect(screen.getByText('Unlinked Seerr user')).toBeTruthy();
+		expect(screen.getByText('Unlinked requester')).toBeTruthy();
 
 		// Clicking unwatched drill-down invokes callback with canonical requesterKey and displayName
 		const table = screen.getByRole('table');
@@ -267,7 +267,7 @@ describe('RequestFunnelPanel', () => {
 		}) as never);
 
 		render(RequestFunnelPanel);
-		expect(await screen.findByText('No Seerr requests in last 90 days')).toBeTruthy();
+		expect(await screen.findByText('No media requests in last 90 days')).toBeTruthy();
 		expect(screen.queryByRole('region', { name: 'Request conversion funnel' })).toBeNull();
 		expect(screen.queryByRole('region', { name: 'Requester breakdown' })).toBeNull();
 

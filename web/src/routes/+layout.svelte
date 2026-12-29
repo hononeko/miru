@@ -53,6 +53,14 @@
 					void invalidateMiruQueries(queryKeys.adminBackups());
 				} else if (dto.dedupeKey?.startsWith('admin:job:release_update_check:')) {
 					void invalidateMiruQueries(queryKeys.adminSystemUpdate());
+				} else if (dto.dedupeKey?.startsWith('admin:job:media_requests_sync:')) {
+					void invalidateMiruQueries(
+						'admin:requests',
+						'libraries:zombie-requests',
+						'stats:request-funnel',
+						'stats:request-funnel-requesters',
+						'stats:request-funnel-me'
+					);
 				}
 				return;
 			case 'import_completed':

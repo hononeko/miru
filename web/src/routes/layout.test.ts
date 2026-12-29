@@ -363,8 +363,9 @@ describe('Root layout auth redirect preservation', () => {
 	});
 
 	it('invalidates user: caches (including user:daily-media and user:stats) for import_completed and reconcile_apply_completed notifications', async () => {
-		let capturedInvalidator: ((dto: { id: string; kind: string; title: string; createdAtMs: number }) => void) | null =
-			null;
+		let capturedInvalidator:
+			| ((dto: { id: string; kind: string; title: string; dedupeKey?: string; createdAtMs: number }) => void)
+			| null = null;
 		vi.spyOn(toastsStore, 'setServerNotificationInvalidator').mockImplementation((fn) => {
 			capturedInvalidator = fn as never;
 		});
@@ -419,6 +420,32 @@ describe('Root layout auth redirect preservation', () => {
 			createdAtMs: Date.now()
 		});
 
+		expect(readRouteCache(reqSummaryKey)).toBeNull();
+		expect(readRouteCache(reqListKey)).toBeNull();
+		expect(readRouteCache(zombieKey)).toBeNull();
+		expect(readRouteCache(funnelKey)).toBeNull();
+		expect(readRouteCache(funnelRequestersKey)).toBeNull();
+		expect(readRouteCache(funnelMeKey)).toBeNull();
+
+		// Completing the scheduled media_requests_sync job also invalidates request caches
+		const jobsKey = queryKeys.adminJobs();
+		writeRouteCache(jobsKey, { jobs: [] });
+		writeRouteCache(reqSummaryKey, { needsApproval: 2 });
+		writeRouteCache(reqListKey, { items: [] });
+		writeRouteCache(zombieKey, { items: [] });
+		writeRouteCache(funnelKey, { total: 1 });
+		writeRouteCache(funnelRequestersKey, { requesters: [] });
+		writeRouteCache(funnelMeKey, { requests: [] });
+
+		capturedInvalidator!({
+			id: 'n-req-sync-job',
+			kind: 'scheduled_job_completed',
+			title: 'Media Requests Sync completed',
+			dedupeKey: 'admin:job:media_requests_sync:run-42',
+			createdAtMs: Date.now()
+		});
+
+		expect(readRouteCache(jobsKey)).toBeNull();
 		expect(readRouteCache(reqSummaryKey)).toBeNull();
 		expect(readRouteCache(reqListKey)).toBeNull();
 		expect(readRouteCache(zombieKey)).toBeNull();

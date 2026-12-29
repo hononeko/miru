@@ -58,6 +58,9 @@ describe('zombieRequestsCsv', () => {
 			}),
 			makeItem({
 				requestId: 202,
+				sourceType: 'silo',
+				sourceName: 'Home Silo',
+				externalRequestId: 'silo-req-uuid-202',
 				mediaType: 'tv',
 				is4k: false,
 				title: 'Andor',
@@ -71,10 +74,13 @@ describe('zombieRequestsCsv', () => {
 		const lines = csv.trimEnd().split('\r\n');
 		expect(lines).toHaveLength(3);
 		expect(lines[0]).toContain('Title,Year,Type,4K,Resolution,Episodes,Server');
+		expect(lines[0]).toContain('Total Plays,Requester Plays,Source,Request ID,Rating Key');
 		expect(lines[1]).toContain('"\'=HYPERLINK(""http://evil.example"",""Click"")"');
 		expect(lines[1]).toContain('"\'+Alice, ""Admin"""');
+		expect(lines[1]).toContain(',101,rk-dune');
 		expect(lines[2]).toContain('Andor,2024,TV Show,No,1080,12,Home Plex');
 		expect(lines[2]).toContain('Unwatched by requester (3 plays by others)');
+		expect(lines[2]).toContain(',Home Silo,silo-req-uuid-202,rk-dune');
 	});
 
 	it('builds deterministic export filenames', () => {

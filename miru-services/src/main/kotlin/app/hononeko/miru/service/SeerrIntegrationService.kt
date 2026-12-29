@@ -51,6 +51,7 @@ class SeerrIntegrationService(
     private val encryptionKey: String?,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val onConfigChanged: () -> Unit = {},
+    private val onConfigEnabled: () -> Unit = {},
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
@@ -138,6 +139,9 @@ class SeerrIntegrationService(
                     }.bind()
             val cachedCount = countSeerrRequests().bind()
             onConfigChanged()
+            if (saved.enabled) {
+                onConfigEnabled()
+            }
             SeerrConfigStatus(
                 configured = true,
                 baseUrl = saved.baseUrl,

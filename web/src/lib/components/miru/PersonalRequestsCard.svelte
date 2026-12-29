@@ -279,7 +279,7 @@
 					</div>
 
 					<ul class="flex min-w-0 flex-col gap-1.5">
-						{#each data.waitingToWatch as item (item.requestId)}
+						{#each data.waitingToWatch as item (item.id ?? item.requestId)}
 							<li class="min-w-0">
 								<button
 									type="button"

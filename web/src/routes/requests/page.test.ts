@@ -757,4 +757,79 @@ describe('/requests route', () => {
 			expect(link.getAttribute('href')).toBe('/admin#integrations');
 		});
 	});
+
+	it('closes detail sheet cleanly when cancelling a Seerr request so it does not refetch a deleted 404 id', async () => {
+		const seerrItem = makeItem({
+			id: 'seerr-cancel-1',
+			sourceType: 'seerr',
+			sourceInstanceId: 'int-seerr',
+			sourceDisplayName: 'Seerr',
+			title: 'Interstellar',
+			availableDecisions: ['approve', 'decline', 'cancel'],
+			sourceAccessMode: 'FULL',
+			supportsDeclineReason: false,
+			supportsCancelReason: false,
+			mirroredSources: [],
+			download: undefined
+		});
+		let detailFetches = 0;
+		let cancelled = false;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				detailFetches += 1;
+				if (cancelled) {
+					return {
+						data: undefined,
+						error: { title: 'Not Found', status: 404, detail: 'Media request not found' },
+						response: new Response(null, { status: 404 })
+					};
+				}
+				return {
+					data: { item: seerrItem, eventsSupported: false, eventsError: null, events: [] },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeListResponse({
+					items: cancelled ? [] : [seerrItem],
+					totalCount: cancelled ? 0 : 1,
+					counts: { needsApproval: cancelled ? 0 : 1, inProgress: 0, failed: 0, done: 0, total: cancelled ? 0 : 1 }
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/requests/{id}/cancel') {
+				cancelled = true;
+				return {
+					data: { ...seerrItem, requestStatus: 'cancelled', queueView: 'done', availableDecisions: [] },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: undefined, error: undefined, response: new Response(null, { status: 500 }) };
+		}) as never);
+
+		render(RequestsPage);
+		await waitFor(() => expect(screen.getByText('Interstellar')).toBeTruthy());
+
+		await fireEvent.click(screen.getByText('Interstellar'));
+		const detailBody = await screen.findByTestId('request-detail-sheet-body');
+		expect(detailFetches).toBe(1);
+
+		const cancelTrigger = within(detailBody).getByRole('button', { name: /^Cancel$/i });
+		await fireEvent.click(cancelTrigger);
+		const confirmCancel = await screen.findByRole('button', { name: /^Cancel request$/i });
+		await fireEvent.click(confirmCancel);
+
+		await waitFor(() => {
+			expect(screen.queryByTestId('request-detail-sheet-body')).toBeNull();
+		});
+		// Must not trigger a 404 detail refetch after the Seerr row was deleted
+		expect(detailFetches).toBe(1);
+	});
 });

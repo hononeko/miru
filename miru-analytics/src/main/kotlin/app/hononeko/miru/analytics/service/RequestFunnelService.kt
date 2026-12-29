@@ -21,6 +21,7 @@ import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
+import app.hononeko.miru.persistence.model.effectiveEnabledRequestSourceCount
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -610,16 +611,29 @@ class RequestFunnelService(
             if (!availability.hasAnySource) {
                 raise(MiruError.Conflict("No media request source is configured or enabled"))
             }
-            val providerNames =
+            val providers =
                 if (availability.configuredSourceCount > 0) {
-                    canonicalRequestSourceRegistry
-                        .listSources()
-                        .bind()
-                        .associate { (it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId) to it.source.displayName }
+                    canonicalRequestSourceRegistry.listSources().bind()
                 } else {
-                    emptyMap()
+                    emptyList()
                 }
-            Triple(availability.configuredSourceCount > 0, availability.enabledSourceCount > 0, providerNames)
+            val sourceSettings =
+                if (providers.any { it.source.serverId != null }) {
+                    mediaRequestRepository.findAllSourceSettings().bind()
+                } else {
+                    emptyList()
+                }
+            val effectiveEnabledSources =
+                effectiveEnabledRequestSourceCount(
+                    availability = availability,
+                    providers = providers,
+                    sourceSettings = sourceSettings,
+                )
+            val providerNames =
+                providers.associate {
+                    (it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId) to it.source.displayName
+                }
+            Triple(availability.configuredSourceCount > 0, effectiveEnabledSources > 0, providerNames)
         }
 
     private fun sortRequesters(

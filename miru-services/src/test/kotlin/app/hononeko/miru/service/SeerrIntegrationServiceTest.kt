@@ -476,4 +476,40 @@ class SeerrIntegrationServiceTest :
             cleared.showExternalUrlToViewers shouldBe false
             cleared.hasApiKey shouldBe true
         }
+
+        test("invokes onConfigEnabled callback only when saved with enabled=true") {
+            val extRepo = InMemoryExternalIntegrationRepo()
+            val extService =
+                ExternalIntegrationService(
+                    repository = extRepo,
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    validateSsrfDns = false,
+                    clock = { 10_000L },
+                )
+            var enabledTriggers = 0
+            val service =
+                SeerrIntegrationService(
+                    externalIntegrationService = extService,
+                    mediaRequestRepository = InMemoryMediaRequestRepo(),
+                    mediaRequestClient = StubMediaRequestClient(),
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    onConfigEnabled = { enabledTriggers += 1 },
+                )
+
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr"),
+                    enabled = false,
+                ).shouldBeRight()
+            enabledTriggers shouldBe 0
+
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = null,
+                    enabled = true,
+                ).shouldBeRight()
+            enabledTriggers shouldBe 1
+        }
     })

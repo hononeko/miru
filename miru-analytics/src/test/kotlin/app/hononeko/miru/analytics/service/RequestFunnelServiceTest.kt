@@ -18,6 +18,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
@@ -950,6 +951,7 @@ class RequestFunnelServiceTest :
             val unifiedRepo =
                 mockk<MediaRequestRepository> {
                     coEvery { count() } returns 5L.right()
+                    coEvery { findAllSourceSettings() } returns emptyList<MediaRequestSourceSettingsRecord>().right()
                     coEvery { analyzeRequestFunnel(any()) } returns sampleReport().right()
                     coEvery { analyzePersonalRequestFunnel(any()) } returns
                         PersonalRequestFunnelReportRecord(
@@ -1018,8 +1020,29 @@ class RequestFunnelServiceTest :
 
             val personalRes = activeService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
             personalRes.seerrConfigured shouldBe true
+            personalRes.seerrEnabled shouldBe true
             personalRes.waitingToWatch.single().id shouldBe "silo-srv-silo-uuid-1"
             personalRes.waitingToWatch.single().sourceType shouldBe "silo"
             personalRes.waitingToWatch.single().sourceName shouldBe "Home Silo"
+
+            // When Silo sync is paused in media_request_source_settings, seerrEnabled reports false
+            coEvery { unifiedRepo.findAllSourceSettings() } returns
+                listOf(
+                    MediaRequestSourceSettingsRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        syncEnabled = false,
+                        allowTriage = true,
+                        showExternalUrlToViewers = false,
+                        updatedAtMs = nowMs,
+                    ),
+                ).right()
+            val pausedAdminRes = activeService.getRequestFunnel(ADMIN).shouldBeRight()
+            pausedAdminRes.seerrConfigured shouldBe true
+            pausedAdminRes.seerrEnabled shouldBe false
+            val pausedPersonalRes = activeService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            pausedPersonalRes.seerrConfigured shouldBe true
+            pausedPersonalRes.seerrEnabled shouldBe false
         }
     })

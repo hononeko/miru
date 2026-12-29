@@ -1231,7 +1231,10 @@ class RuntimeBundlesTest :
                 try {
                     val jobs = disabledRuntime.coreRuntime.syncServices.scheduledJobService.shouldNotBeNull().listJobs().shouldBeRight()
                     jobs.map { it.id } shouldNotContain "seerr_requests_sync"
-                    jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC } shouldHaveSize 1
+                    val requestJobs = jobs.filter { it.id == BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC }
+                    requestJobs shouldHaveSize 1
+                    requestJobs.single().defaultCronExpression shouldBe "*/10 * * * *"
+                    disabledRuntime.coreRuntime.triggerMediaRequestSyncAsync().shouldNotBeNull().join()
                 } finally {
                     cleanupOnStartupFailure(bundles = disabledRuntime.bundles)
                 }

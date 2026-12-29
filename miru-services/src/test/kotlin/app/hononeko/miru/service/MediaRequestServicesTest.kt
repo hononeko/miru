@@ -1867,6 +1867,114 @@ class MediaRequestServicesTest :
             val item = done.items.single()
             item.thumbUrl shouldBe app.hononeko.miru.domain.buildRequestPosterUrl(item.id, "/archived-poster.jpg")
         }
+
+        test("triage decision preserves mirroredSources on the returned MediaRequestItem for deduplicated Silo and Seerr pairs") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val serverRepo = mockk<MediaServerRepository>()
+            coEvery { serverRepo.findAll() } returns emptyList<MediaServerRecord>().right()
+            coEvery { serverRepo.findByIdOrSlug(any()) } returns null.right()
+
+            val repo = InMemoryMediaRequestRepository()
+            val siloRecord =
+                MediaRequestCacheRecord(
+                    id = "req-silo-mirror-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    serverId = "srv-silo",
+                    externalRequestId = "silo-uuid-1",
+                    requestStatus = CanonicalRequestStatus.PENDING,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                    is4k = false,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
+                    title = "Arrival",
+                    year = 2016,
+                    tmdbId = 329865L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "42",
+                    requestedAtMs = 1_000L,
+                    syncedAtMs = 1_000L,
+                )
+            val seerrRecord =
+                MediaRequestCacheRecord(
+                    id = "req-seerr-mirror-42",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr",
+                    externalRequestId = "42",
+                    requestStatus = CanonicalRequestStatus.PENDING,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                    is4k = false,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
+                    title = "Arrival",
+                    year = 2016,
+                    tmdbId = 329865L,
+                    requestedAtMs = 1_000L,
+                    syncedAtMs = 1_000L,
+                )
+            repo.upsertBatch(listOf(siloRecord, seerrRecord)).shouldBeRight()
+
+            val siloProvider =
+                FakeCanonicalRequestProvider(
+                    source =
+                        CanonicalSourceRef(
+                            providerType = "silo",
+                            instanceId = "srv-silo",
+                            displayName = "Home Silo",
+                            serverId = "srv-silo",
+                            externalBaseUrl = "https://silo.example.com",
+                        ),
+                    decisionHandler = {
+                        CanonicalRequestDecisionOutcome
+                            .Updated(
+                                canonicalReq(
+                                    externalId = "silo-uuid-1",
+                                    status = CanonicalRequestStatus.APPROVED,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                    title = "Arrival",
+                                    year = 2016,
+                                    tmdbId = 329865L,
+                                    mirrorRefs = listOf(CanonicalMirrorRef(providerHint = "seerr", externalId = "42")),
+                                ),
+                            ).right()
+                    },
+                )
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source =
+                        CanonicalSourceRef(
+                            providerType = "seerr",
+                            instanceId = "int-seerr",
+                            displayName = "Main Seerr",
+                            externalBaseUrl = "https://seerr.example.com",
+                        ),
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(siloProvider, seerrProvider))
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            val triageService =
+                MediaRequestTriageService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    queryService = queryService,
+                )
+
+            val updated =
+                triageService
+                    .applyDecision(admin, siloRecord.id, CanonicalRequestDecisionKind.APPROVE)
+                    .shouldBeRight()
+            updated.requestStatus shouldBe CanonicalRequestStatus.APPROVED
+            updated.mirroredSources shouldHaveSize 1
+            updated.mirroredSources.single().sourceType shouldBe "seerr"
+            updated.mirroredSources.single().externalRequestId shouldBe "42"
+        }
     })
 
 private fun notificationTestAccounts(): List<AuthAccountRecord> =

@@ -315,7 +315,7 @@
 				allItems = [...displayedItems];
 			} else {
 				allItems = [];
-				const seenIds = new Set<number>();
+				const seenIds = new Set<string>();
 				let offset = 0;
 				let expectedTotal = totalZombieCount;
 				while (allItems.length < expectedTotal && offset < 100_000) {
@@ -338,8 +338,9 @@
 					expectedTotal = batch.totalZombieCount;
 					if (batch.items.length === 0) break;
 					for (const item of batch.items) {
-						if (!seenIds.has(item.requestId)) {
-							seenIds.add(item.requestId);
+						const dedupeKey = item.id ?? String(item.requestId);
+						if (!seenIds.has(dedupeKey)) {
+							seenIds.add(dedupeKey);
 							allItems.push(item);
 						}
 					}
@@ -389,7 +390,7 @@
 		</div>
 	{:else if loading && !report}
 		<div role="status" aria-busy="true" class="flex flex-col gap-5">
-			<span class="sr-only">Analyzing Seerr requests…</span>
+			<span class="sr-only">Analyzing media requests…</span>
 			<div class="overflow-hidden rounded-xl border border-border bg-surface">
 				<div class="grid grid-cols-2 sm:grid-cols-3">
 					<div class="flex flex-col gap-2 border-b border-border px-3.5 py-3 sm:border-r sm:border-b-0 sm:px-4 sm:py-3.5">
@@ -431,7 +432,7 @@
 			cachedRequestCount={report.cachedRequestCount}
 			unconfiguredTitle="Connect Seerr to detect zombie requests"
 			unconfiguredDescription="Add your Seerr URL and API key in Admin to cross-reference media requests against playback history and spot unwatched downloads."
-			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and flag unwatched titles."
+			pausedDescription="Enable request syncing in Admin so Miru can sync media requests and flag unwatched titles."
 		/>
 	{:else if report}
 		<SeerrStateGuard
@@ -440,7 +441,7 @@
 			cachedRequestCount={report.cachedRequestCount}
 			unconfiguredTitle="Connect Seerr to detect zombie requests"
 			unconfiguredDescription="Add your Seerr URL and API key in Admin to cross-reference media requests against playback history and spot unwatched downloads."
-			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and flag unwatched titles."
+			pausedDescription="Enable request syncing in Admin so Miru can sync media requests and flag unwatched titles."
 		/>
 
 		<!-- Unified Summary + Requester Breakdown Card (mirrors Libraries Overview & Storage ROI rhythm) -->
@@ -576,7 +577,7 @@
 			<div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
 				<div class="min-w-0">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Unwatched Seerr Requests
+						Unwatched Requests
 					</h2>
 					<p class="text-xs text-fg-muted text-pretty">
 						Available for at least <span class="font-mono tabular-nums">{unwatchedDays}</span> days with {scope === 'anyone'
@@ -678,7 +679,7 @@
 									description={hasActiveFilters
 										? 'Try clearing the requester or media type filter, or lowering the age threshold.'
 										: report.scope === 'anyone'
-											? `Every Seerr request available for at least ${report.unwatchedDays} days has been watched at least once.`
+											? `Every media request available for at least ${report.unwatchedDays} days has been watched at least once.`
 											: `Every matched requester has watched their requests available for at least ${report.unwatchedDays} days.`}
 									action={hasActiveFilters ? { label: 'Clear filters', onclick: clearFilters } : undefined}
 									class="py-10"

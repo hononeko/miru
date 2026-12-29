@@ -10,6 +10,7 @@ import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
@@ -496,6 +497,7 @@ class ZombieRequestServiceTest :
             val unifiedRepo =
                 mockk<MediaRequestRepository> {
                     coEvery { count() } returns 12L.right()
+                    coEvery { findAllSourceSettings() } returns emptyList<MediaRequestSourceSettingsRecord>().right()
                     coEvery { findZombieRequests(any()) } returns
                         ZombieRequestReportRecord(
                             totalZombieCount = 2,
@@ -597,5 +599,36 @@ class ZombieRequestServiceTest :
             res.items[1].sourceType shouldBe "seerr"
             res.items[1].seerrUrl shouldBe "https://seerr.example.com/tv/83867"
             res.items[1].externalUrl shouldBe "https://seerr.example.com/tv/83867"
+
+            // When a Silo-only install pauses request syncing in media_request_source_settings, seerrEnabled reports false
+            val pausedRepo =
+                mockk<MediaRequestRepository> {
+                    coEvery { count() } returns 5L.right()
+                    coEvery { findAllSourceSettings() } returns
+                        listOf(
+                            MediaRequestSourceSettingsRecord(
+                                sourceType = "silo",
+                                sourceInstanceId = "srv-silo",
+                                serverId = "srv-silo",
+                                syncEnabled = false,
+                                allowTriage = true,
+                                showExternalUrlToViewers = false,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ).right()
+                    coEvery { findZombieRequests(any()) } returns ZombieRequestReportRecord.EMPTY.right()
+                }
+            val pausedService =
+                ZombieRequestService(
+                    mediaRequestRepository = pausedRepo,
+                    canonicalRequestSourceRegistry = activeRegistry(listOf(siloProvider)),
+                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
+                    userRepository = stubUserRepo(emptyList()),
+                    authAccountRepository = stubAuthAccountRepo(emptyMap()),
+                    clock = { FIXED_NOW_MS },
+                )
+            val pausedRes = pausedService.getZombieRequests(ADMIN_PRINCIPAL).shouldBeRight()
+            pausedRes.seerrConfigured shouldBe true
+            pausedRes.seerrEnabled shouldBe false
         }
     })

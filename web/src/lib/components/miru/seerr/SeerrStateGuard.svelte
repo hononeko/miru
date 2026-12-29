@@ -33,15 +33,15 @@
 {:else if !seerrEnabled && cachedRequestCount === 0}
 	<EmptyState
 		icon={PauseCircle}
-		title="Seerr request sync is paused"
+		title="Media request sync is paused"
 		description={pausedDescription}
 		action={{ label: 'Open Integrations', href: '/admin#integrations' }}
 	/>
 {:else if cachedRequestCount === 0}
 	<EmptyState
 		icon={CalendarClock}
-		title="No Seerr requests synced yet"
-		description="Run the Seerr request sync in Admin, or wait for the next scheduled run."
+		title="No media requests synced yet"
+		description="Run Media Requests Sync in Admin, or wait for the next scheduled run."
 		action={{ label: 'Open Scheduled Tasks', href: '/admin#tasks' }}
 	/>
 {:else if !seerrEnabled}
@@ -52,7 +52,7 @@
 		<div class="flex min-w-0 items-center gap-2 text-fg-secondary">
 			<PauseCircle class="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 			<span>
-				Seerr request sync is paused. Showing results from <span class="font-mono tabular-nums">{cachedRequestCount.toLocaleString()}</span> {cachedRequestCount === 1 ? 'cached request' : 'cached requests'}.
+				Media request sync is paused. Showing results from <span class="font-mono tabular-nums">{cachedRequestCount.toLocaleString()}</span> {cachedRequestCount === 1 ? 'cached request' : 'cached requests'}.
 			</span>
 		</div>
 		<a

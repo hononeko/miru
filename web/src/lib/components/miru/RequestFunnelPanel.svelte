@@ -218,7 +218,7 @@
 				? 'movie'
 				: mediaTypeFilter === 'tv'
 					? 'TV show'
-					: 'Seerr';
+					: 'media';
 		return range === 'all'
 			? `No ${mediaLabel} requests matched`
 			: `No ${mediaLabel} requests in ${formatFunnelRangeLabel(range).toLowerCase()}`;
@@ -233,7 +233,7 @@
 		if (range !== 'all') {
 			return 'No synced requests fall inside this date range. Expand to all time to view earlier requests.';
 		}
-		return 'None of the synced Seerr requests match this media server yet.';
+		return 'None of the synced media requests match this media server yet.';
 	});
 
 	function resetEmptyFilters() {
@@ -299,7 +299,7 @@
 		</div>
 	{:else if loadingFunnel && !funnel}
 		<div role="status" aria-busy="true" class="flex flex-col gap-5">
-			<span class="sr-only">Analyzing Seerr request funnel…</span>
+			<span class="sr-only">Analyzing media request funnel…</span>
 			<div class="overflow-hidden rounded-xl border border-border bg-surface">
 				<div class="grid grid-cols-2 lg:grid-cols-4">
 					{#each [0, 1, 2, 3] as idx (idx)}
@@ -332,7 +332,7 @@
 			cachedRequestCount={funnel.cachedRequestCount}
 			unconfiguredTitle="Connect Seerr to track the request funnel"
 			unconfiguredDescription="Add your Seerr URL and API key in Admin to measure how quickly requested titles get watched and each requester's follow-through rate."
-			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and calculate watch conversion."
+			pausedDescription="Enable request syncing in Admin so Miru can sync media requests and calculate watch conversion."
 		/>
 	{:else if funnel}
 		<SeerrStateGuard
@@ -341,7 +341,7 @@
 			cachedRequestCount={funnel.cachedRequestCount}
 			unconfiguredTitle="Connect Seerr to track the request funnel"
 			unconfiguredDescription="Add your Seerr URL and API key in Admin to measure how quickly requested titles get watched and each requester's follow-through rate."
-			pausedDescription="Enable the Seerr integration in Admin so Miru can sync media requests and calculate watch conversion."
+			pausedDescription="Enable request syncing in Admin so Miru can sync media requests and calculate watch conversion."
 		/>
 
 		<!-- Filter Toolbar -->
@@ -645,7 +645,7 @@
 						Requester Follow-Through
 					</h2>
 					<p class="text-xs text-fg-muted text-pretty">
-						Watch rates, median time to first play, and requested disk footprint per Seerr requester.
+						Watch rates, median time to first play, and requested disk footprint per requester.
 					</p>
 				</div>
 				{#if requestersReport && requestersReport.totalRequesters > 0}
@@ -763,9 +763,9 @@
 														</span>
 														<span
 															class="text-xs text-fg-muted"
-															title="No matching Miru user was found for this Seerr requester"
+															title="No matching Miru user was found for this requester"
 														>
-															Unlinked Seerr user
+															Unlinked requester
 														</span>
 													{/if}
 													<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-muted md:hidden">

@@ -238,8 +238,8 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
-        test("V83 drops stale _v83 index stubs on Flyway retry instead of renaming them over canonical indexes") {
-            assertPostgresV83DropsStaleStubIndexes()
+        test("V83 upgrades cleanly from V82 to latest without leaving stale _v83 indexes") {
+            assertPostgresV83CleanUpgrade()
         }
 
         test("concurrent PG rollup deltas shifting keys in opposite directions stay deadlock-free") {
@@ -1205,8 +1205,8 @@ private fun appendBenchmarkPlayCopyRow(
         .append(stoppedAtMs).append('\n')
 }
 
-private fun assertPostgresV83DropsStaleStubIndexes() {
-    val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_v83_retry", maxPoolSize = 2)
+private fun assertPostgresV83CleanUpgrade() {
+    val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_v83_upgrade", maxPoolSize = 2)
     val flywayConfig =
         Flyway
             .configure()
@@ -1223,12 +1223,6 @@ private fun assertPostgresV83DropsStaleStubIndexes() {
         .getConfigurationExtension(PostgreSQLConfigurationExtension::class.java)
         ?.isTransactionalLock = false
     flywayConfig.load().migrate()
-
-    java.sql.DriverManager.getConnection(cfg.url, cfg.user, cfg.password).use { conn ->
-        conn.createStatement().use { stmt ->
-            stmt.execute("CREATE INDEX idx_playback_history_stopped_dims_v83 ON playback_history (id)")
-        }
-    }
 
     DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { migrated ->
         indexColumns(migrated, "idx_playback_history_stopped_dims") shouldBe

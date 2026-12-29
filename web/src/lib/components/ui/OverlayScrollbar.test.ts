@@ -123,4 +123,38 @@ describe('OverlayScrollbar', () => {
 
 		target.remove();
 	});
+
+	it('notifies onScrollableChange when overlay scrollability toggles', async () => {
+		mockDesktopFinePointer(true);
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) =>
+			window.setTimeout(() => cb(0), 0)
+		);
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id));
+		const onScrollableChange = vi.fn();
+
+		const target = document.createElement('div');
+		Object.defineProperty(target, 'clientWidth', { configurable: true, value: 400 });
+		Object.defineProperty(target, 'scrollWidth', { configurable: true, value: 300 });
+		document.body.appendChild(target);
+
+		render(OverlayScrollbar, {
+			props: { target, orientation: 'horizontal', alwaysVisible: true, onScrollableChange }
+		});
+		await tick();
+		expect(onScrollableChange).toHaveBeenLastCalledWith(false);
+
+		Object.defineProperty(target, 'scrollWidth', { configurable: true, value: 900 });
+		window.dispatchEvent(new Event('resize'));
+		await vi.advanceTimersByTimeAsync(0);
+		await tick();
+		expect(onScrollableChange).toHaveBeenLastCalledWith(true);
+
+		Object.defineProperty(target, 'scrollWidth', { configurable: true, value: 350 });
+		window.dispatchEvent(new Event('resize'));
+		await vi.advanceTimersByTimeAsync(0);
+		await tick();
+		expect(onScrollableChange).toHaveBeenLastCalledWith(false);
+
+		target.remove();
+	});
 });

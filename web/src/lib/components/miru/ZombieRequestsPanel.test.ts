@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { PrincipalResponse, ZombieRequestItemResponse, ZombieRequestsResponse } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/queryKeys';
+import { clearRouteCache, writeRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -398,12 +399,12 @@ describe('ZombieRequestsPanel', () => {
 		const exportBtn = screen.getByRole('button', { name: /Export CSV/ }) as HTMLButtonElement;
 		const mediaGroup = screen.getByRole('radiogroup', { name: 'Media type filter' });
 
-		// Fast (<150ms) filter switch to Movies: never dims summary/table or disables Export CSV
+		// Fast (<150ms) filter switch to Movies: never dims summary/table, disables Export CSV while placeholder data is shown
 		await fireEvent.click(within(mediaGroup).getByRole('radio', { name: 'Movies' }));
 		await vi.advanceTimersByTimeAsync(80);
 		expect(summary.className).not.toContain('opacity-65');
 		expect(results.className).not.toContain('opacity-65');
-		expect(exportBtn.disabled).toBe(false);
+		expect(exportBtn.disabled).toBe(true);
 
 		resolveMovies({
 			data: makeReport({
@@ -577,5 +578,68 @@ describe('ZombieRequestsPanel', () => {
 			expect(screen.getByText('Blade Runner')).toBeTruthy();
 			expect(screen.queryByText('Arrival')).toBeNull();
 		});
+	});
+
+	it('keeps cached SWR mount crisp with Export CSV enabled during same-key revalidation', async () => {
+		vi.useFakeTimers();
+		try {
+			authStore.loading = false;
+			authStore.principal = makeAdminPrincipal();
+			const cached = makeReport();
+			writeRouteCache(queryKeys.librariesZombieRequests(null, 60, 'anyone', null, null, 'size_desc'), cached);
+
+			let resolveInitial!: (value: unknown) => void;
+			let resolveThreshold!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				_url: string,
+				opts?: { params?: { query?: Record<string, unknown> } }
+			) => {
+				const days = Number(opts?.params?.query?.unwatchedDays ?? 60);
+				return new Promise((resolve) => {
+					if (days === 90) resolveThreshold = resolve;
+					else resolveInitial = resolve;
+				});
+			}) as never);
+
+			render(ZombieRequestsPanel);
+			await vi.advanceTimersByTimeAsync(0);
+
+			const summary = screen.getByRole('region', { name: 'Zombie requests summary' });
+			const results = screen.getByTestId('zombie-results');
+			const exportBtn = screen.getByRole('button', { name: /Export CSV/ }) as HTMLButtonElement;
+
+			// Silent same-key SWR revalidation (>150ms) must not dim or disable Export CSV
+			expect(summary.className).not.toContain('opacity-65');
+			expect(results.className).not.toContain('opacity-65');
+			expect(exportBtn.disabled).toBe(false);
+			await vi.advanceTimersByTimeAsync(500);
+			expect(summary.className).not.toContain('opacity-65');
+			expect(results.className).not.toContain('opacity-65');
+			expect(exportBtn.disabled).toBe(false);
+
+			resolveInitial({ data: cached, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+
+			// Switching threshold disables Export CSV at 0ms, stays crisp until 150ms, then dims
+			const thresholdGroup = screen.getByRole('radiogroup', { name: 'Unwatched threshold' });
+			await fireEvent.click(within(thresholdGroup).getByRole('radio', { name: '90d' }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(exportBtn.disabled).toBe(true);
+			expect(summary.className).not.toContain('opacity-65');
+			expect(results.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(150);
+			expect(summary.className).toContain('opacity-65');
+			expect(results.className).toContain('opacity-65');
+
+			resolveThreshold({ data: makeReport({ unwatchedDays: 90 }), response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(summary.className).not.toContain('opacity-65');
+			expect(results.className).not.toContain('opacity-65');
+			expect(exportBtn.disabled).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

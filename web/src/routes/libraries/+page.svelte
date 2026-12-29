@@ -398,10 +398,13 @@
 	);
 	const loadingList = $derived(librariesQuery.loading);
 	const loadingHygiene = $derived(authStore.isAdmin && hygieneQuery.loading);
-	const loadingStorageRoi = $derived(authStore.isAdmin && storageRoiQuery.fetching);
+	const loadingStorageRoi = $derived(authStore.isAdmin && storageRoiQuery.loading);
+	const refreshingStorageRoi = $derived(
+		authStore.isAdmin && storageRoiQuery.isPlaceholderData && storageRoiQuery.refreshing
+	);
 	const storageRoiError = $derived(authStore.isAdmin ? storageRoiQuery.error : null);
 	const hasLoaded = $derived(librariesQuery.hasLoaded);
-	const refreshing = $derived(librariesQuery.refreshing);
+	const refreshing = $derived(librariesQuery.isPlaceholderData && librariesQuery.refreshing);
 	const error = $derived(syncError ?? librariesQuery.error);
 	const loadedServerId = $derived.by(() => {
 		const dk = librariesQuery.dataKey;
@@ -903,7 +906,7 @@
 					</div>
 				</div>
 			{:else if !error && libraries.length === 0}
-				<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
+				<div class={cn('transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 					{#if loadedServerId}
 						<EmptyState
 							title="No library sections on this server"
@@ -939,7 +942,7 @@
 					{/if}
 				</div>
 			{:else if libraries.length > 0 && visibleCatalogUnitCount === 0}
-				<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
+				<div class={cn('transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 					<EmptyState
 						title="All libraries have 0 B size"
 						description={`${formatCount(libraries.length, 'library section is', 'library sections are')} hidden because their synced size is 0 B. Turn off the filter or run a deep sync to populate file sizes.`}
@@ -950,7 +953,7 @@
 					/>
 				</div>
 			{:else if visibleCatalogUnitCount > 0}
-				<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
+				<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 					<LibrariesOverviewSection
 						{visibleBundles}
 						{visibleLibraries}
@@ -980,6 +983,7 @@
 						<LibrariesStorageRoiCard
 							{storageRoi}
 							loading={loadingStorageRoi}
+							refreshing={refreshingStorageRoi && !refreshing}
 							error={storageRoiError}
 							{roiRange}
 							onRangeChange={(next) => (roiRange = next)}

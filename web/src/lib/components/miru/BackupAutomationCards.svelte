@@ -18,6 +18,7 @@
 		BackupS3TestResponse
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -73,6 +74,9 @@ docker compose start miru`;
 		onOpenS3Sheet,
 		onCopyText
 	}: Props = $props();
+
+	let dockerRestorePreEl = $state<HTMLPreElement | null>(null);
+	let dockerRestoreScrollable = $state(false);
 
 	function formatRetentionSummary(): string {
 		if (!retention) return '';
@@ -358,9 +362,23 @@ docker compose start miru`;
 					<span>{copiedKey === 'docker-restore' ? 'Copied' : 'Copy'}</span>
 				</Button>
 			</div>
-			<pre
-				class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-			><code>{DOCKER_RESTORE_SNIPPET}</code></pre>
+			<div class="relative mt-2 max-w-full">
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+				<pre
+					bind:this={dockerRestorePreEl}
+					tabindex="0"
+					class={cn(
+						'miru-overlay-scroll max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+						dockerRestoreScrollable && 'pb-4'
+					)}
+				><code>{DOCKER_RESTORE_SNIPPET}</code></pre>
+				<OverlayScrollbar
+					target={dockerRestorePreEl}
+					orientation="horizontal"
+					alwaysVisible
+					onScrollableChange={(next) => (dockerRestoreScrollable = next)}
+				/>
+			</div>
 		</div>
 	</details>
 </section>

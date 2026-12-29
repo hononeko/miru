@@ -7,7 +7,8 @@ import type {
 	LibraryStorageRoiResponse,
 	RecentMediaItemResponse
 } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/queryKeys';
+import { clearRouteCache, writeRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -1617,5 +1618,143 @@ describe('Libraries page', () => {
 		render(LibrariesPage);
 		expect(await screen.findByRole('tab', { name: 'Request Funnel' })).toBeTruthy();
 		expect(screen.getByRole('tab', { name: 'Zombie Requests' })).toBeTruthy();
+	});
+
+	it('does not dim the page or Storage ROI card during cached SWR revalidation, and dims after 150ms on slow server or range switches', async () => {
+		vi.useFakeTimers();
+		try {
+			const plexLib = makeLibrary('srv-plex', '1', 'Plex Movies');
+			const jfLib = makeLibrary('srv-jf', '2', 'Jellyfin Anime');
+			const initialRoi: LibraryStorageRoiResponse = {
+				range: '90d',
+				totalSizeBytes: 100_000_000_000,
+				itemCount: 42,
+				watchDurationSec: 3600,
+				playCount: 3,
+				watchHoursPerTiB: 10.9,
+				activeSizeBytes: 60_000_000_000,
+				archiveSizeBytes: 0,
+				neverPlayedSizeBytes: 40_000_000_000,
+				dormantSizeBytes: 40_000_000_000,
+				activePercent: 60,
+				archivePercent: 0,
+				neverPlayedPercent: 40,
+				sections: [],
+				qualityTiers: []
+			};
+
+			// Pre-populate routeCache to simulate a cached SWR mount on /libraries
+			writeRouteCache(queryKeys.libraries(null), { libraries: [plexLib, jfLib] });
+			writeRouteCache(queryKeys.librariesRecent(null, true), []);
+			writeRouteCache(queryKeys.librariesHygiene(null, true), {
+				unwatchedDays: 180,
+				totalStaleCount: 0,
+				totalReclaimableBytes: 0,
+				neverPlayedCount: 0,
+				sections: []
+			});
+			writeRouteCache(queryKeys.librariesStorageRoi('90d', null, true), initialRoi);
+
+			let resolveInitialLibs!: (value: unknown) => void;
+			let resolveInitialRoi!: (value: unknown) => void;
+			let resolveRangeRoi!: (value: unknown) => void;
+			let resolveServerLibs!: (value: unknown) => void;
+			let resolveServerRoi!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				url: string,
+				opts?: { params?: { query?: { serverId?: string; range?: string } } }
+			) => {
+				if (url === '/api/v1/libraries') {
+					const sid = opts?.params?.query?.serverId;
+					return new Promise((resolve) => {
+						if (sid === 'srv-plex') resolveServerLibs = resolve;
+						else resolveInitialLibs = resolve;
+					});
+				}
+				if (url === '/api/v1/libraries/storage-roi') {
+					const sid = opts?.params?.query?.serverId;
+					const range = opts?.params?.query?.range;
+					return new Promise((resolve) => {
+						if (sid === 'srv-plex') resolveServerRoi = resolve;
+						else if (range === '30d') resolveRangeRoi = resolve;
+						else resolveInitialRoi = resolve;
+					});
+				}
+				if (url === '/api/v1/libraries/recent') {
+					return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+				}
+				if (url === '/api/v1/libraries/hygiene') {
+					return Promise.resolve({
+						data: {
+							unwatchedDays: 180,
+							totalStaleCount: 0,
+							totalReclaimableBytes: 0,
+							neverPlayedCount: 0,
+							sections: []
+						},
+						response: new Response(null, { status: 200 })
+					});
+				}
+				return Promise.resolve({ data: { suggestions: [] }, response: new Response(null, { status: 200 }) });
+			}) as never);
+
+			render(LibrariesPage);
+			await vi.advanceTimersByTimeAsync(0);
+
+			const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
+			const roiContent = roiSection.querySelector<HTMLElement>(':scope > div.flex.flex-col.transition-opacity')!;
+			const pageContent = roiSection.parentElement!;
+
+			// During silent same-key SWR revalidation (0ms and past 150ms), neither page nor Storage ROI card dims
+			expect(pageContent.className).not.toContain('opacity-65');
+			expect(roiContent.className).not.toContain('opacity-65');
+			await vi.advanceTimersByTimeAsync(500);
+			expect(pageContent.className).not.toContain('opacity-65');
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			resolveInitialLibs({ data: { libraries: [plexLib, jfLib] }, response: new Response(null, { status: 200 }) });
+			resolveInitialRoi({ data: initialRoi, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+
+			// Switching roiRange to an uncached window keeps previous data crisp until 150ms, then dims Storage ROI card only
+			const rangeGroup = screen.getByRole('radiogroup', { name: 'Storage ROI watch window' });
+			await fireEvent.click(within(rangeGroup).getByRole('radio', { name: '30d' }));
+			await vi.advanceTimersByTimeAsync(149);
+			expect(roiContent.className).not.toContain('opacity-65');
+			expect(pageContent.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(roiContent.className).toContain('opacity-65');
+			expect(pageContent.className).not.toContain('opacity-65');
+
+			resolveRangeRoi({ data: { ...initialRoi, range: '30d' }, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			// Switching selectedServerId to an uncached server stays crisp until 150ms, then dims only page (no double-dimming on Storage ROI card)
+			await fireEvent.click(screen.getByRole('button', { name: 'All Servers' }));
+			await fireEvent.click(screen.getByRole('button', { name: /Home Plex/ }));
+			await vi.advanceTimersByTimeAsync(149);
+			expect(pageContent.className).not.toContain('opacity-65');
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(pageContent.className).toContain('opacity-65');
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			// When libraries finishes before Storage ROI, Storage ROI card picks up opacity-65 cleanly
+			resolveServerLibs({ data: { libraries: [plexLib] }, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(pageContent.className).not.toContain('opacity-65');
+			expect(roiContent.className).toContain('opacity-65');
+
+			resolveServerRoi({ data: { ...initialRoi, range: '30d' }, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(pageContent.className).not.toContain('opacity-65');
+			expect(roiContent.className).not.toContain('opacity-65');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -155,8 +155,12 @@
 			? { ...requestersQuery.latestPage, requesters: [...requestersQuery.items] }
 			: null
 	);
-	const loadingFunnel = $derived(funnelQuery.fetching);
-	const loadingRequesters = $derived(requestersQuery.fetching);
+	const loadingFunnel = $derived(funnelQuery.loading);
+	const refreshingFunnel = $derived(funnelQuery.isPlaceholderData && funnelQuery.refreshing);
+	const loadingRequesters = $derived(requestersQuery.loading);
+	const refreshingRequesters = $derived(
+		requestersQuery.isPlaceholderData && requestersQuery.refreshing
+	);
 	const funnelError = $derived(funnelQuery.error);
 	const requestersError = $derived(requestersQuery.error);
 	const loadingMore = $derived(requestersQuery.loadingMore);
@@ -376,8 +380,8 @@
 		<section
 			aria-label="Request funnel summary"
 			class={cn(
-				'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
-				loadingFunnel && 'opacity-65'
+				'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+				refreshingFunnel && 'opacity-65'
 			)}
 		>
 			<div class="grid grid-cols-2 lg:grid-cols-4">
@@ -475,8 +479,8 @@
 		{#if funnel.stages.requestedCount === 0}
 			<div
 				class={cn(
-					'rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none',
-					loadingFunnel && 'opacity-65'
+					'rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+					refreshingFunnel && 'opacity-65'
 				)}
 			>
 				<EmptyState
@@ -497,8 +501,8 @@
 		<!-- Funnel Stages + Time-to-First-Play Distribution -->
 		<div
 			class={cn(
-				'grid grid-cols-1 gap-5 transition-opacity duration-150 lg:grid-cols-2',
-				loadingFunnel && 'opacity-65'
+				'grid grid-cols-1 gap-5 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-2',
+				refreshingFunnel && 'opacity-65'
 			)}
 		>
 			<!-- Conversion Funnel Card -->
@@ -695,7 +699,7 @@
 					/>
 				</div>
 			{:else}
-				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loadingRequesters && 'opacity-65')}>
+				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150 motion-reduce:transition-none', refreshingRequesters && 'opacity-65')}>
 					<div class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 						<div class="overflow-x-auto">
 							<table class="w-full border-collapse text-left">

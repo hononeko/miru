@@ -12,9 +12,16 @@
 		orientation?: 'vertical' | 'horizontal';
 		/** Keep the thumb subtly visible at rest when scrollable (helpful for horizontal bars on mouse-only desktops). */
 		alwaysVisible?: boolean;
+		/** Notified whenever the target's overlay-scrollable state changes. */
+		onScrollableChange?: (scrollable: boolean) => void;
 	};
 
-	let { target, orientation = 'vertical', alwaysVisible = false }: Props = $props();
+	let {
+		target,
+		orientation = 'vertical',
+		alwaysVisible = false,
+		onScrollableChange
+	}: Props = $props();
 
 	let enabled = $state(false);
 	let scrollable = $state(false);
@@ -38,7 +45,12 @@
 
 	const isHorizontal = $derived(orientation === 'horizontal');
 	const activeInteraction = $derived(scrolling || hovering || dragging);
-	const visible = $derived(enabled && scrollable && (alwaysVisible || activeInteraction));
+	const isOverlayScrollable = $derived(enabled && scrollable);
+	const visible = $derived(isOverlayScrollable && (alwaysVisible || activeInteraction));
+
+	$effect(() => {
+		onScrollableChange?.(isOverlayScrollable);
+	});
 
 	function clearHideTimer() {
 		if (hideTimer !== null) {

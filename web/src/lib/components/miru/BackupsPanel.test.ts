@@ -200,7 +200,21 @@ describe('BackupsPanel', () => {
 		});
 	});
 
-	it('renders PostgreSQL unsupported guidance with pg_dump and CloudNativePG snippets', async () => {
+	it('renders PostgreSQL unsupported guidance with pg_dump and CloudNativePG snippets using horizontal OverlayScrollbar', async () => {
+		vi.spyOn(window, 'matchMedia').mockImplementation(
+			(query: string) =>
+				({
+					matches: query.includes('pointer: fine'),
+					media: query,
+					onchange: null,
+					addEventListener: vi.fn(),
+					removeEventListener: vi.fn(),
+					addListener: vi.fn(),
+					removeListener: vi.fn(),
+					dispatchEvent: vi.fn()
+				}) as unknown as MediaQueryList
+		);
+
 		getSpy.mockImplementation(((path: string) => {
 			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
 			if (path === '/api/v1/admin/backups') {
@@ -243,12 +257,27 @@ describe('BackupsPanel', () => {
 		expect(cnpgCard?.className).toContain('min-w-0');
 		expect(pgCard?.parentElement?.className).toContain('grid-cols-1');
 
-		const pgPre = pgCard?.querySelector('pre');
-		const cnpgPre = cnpgCard?.querySelector('pre');
-		expect(pgPre?.className).toContain('overflow-x-auto');
-		expect(pgPre?.className).toContain('max-w-full');
-		expect(cnpgPre?.className).toContain('overflow-x-auto');
-		expect(cnpgPre?.className).toContain('max-w-full');
+		for (const pre of [pgCard?.querySelector('pre'), cnpgCard?.querySelector('pre')]) {
+			expect(pre).toBeTruthy();
+			expect(pre?.getAttribute('tabindex')).toBe('0');
+			expect(pre?.className).toContain('miru-overlay-scroll');
+			expect(pre?.className).toContain('overflow-x-auto');
+			expect(pre?.className).toContain('max-w-full');
+			expect(pre?.className).toContain('rounded-md');
+			expect(pre?.className).toContain('bg-canvas');
+			expect(pre?.className).not.toContain('pb-4');
+			expect(pre?.parentElement?.className).toContain('relative');
+			expect(pre?.parentElement?.className).not.toContain('overflow-hidden');
+
+			Object.defineProperty(pre!, 'clientWidth', { configurable: true, value: 320 });
+			Object.defineProperty(pre!, 'scrollWidth', { configurable: true, value: 760 });
+			window.dispatchEvent(new Event('resize'));
+			await waitFor(() => {
+				const rail = pre?.parentElement?.querySelector('[data-orientation="horizontal"]');
+				expect(rail?.getAttribute('data-visible')).toBe('true');
+				expect(pre?.className).toContain('pb-4');
+			});
+		}
 	});
 
 	it('deletes a backup via ConfirmDestructiveButton', async () => {
@@ -384,6 +413,49 @@ describe('BackupsPanel', () => {
 			expect(screen.getByText(/Created miru-backup-older\.db\.gz \(1\.9 MB, verified\)/i)).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: 'Load more runs' })).toBeNull();
+	});
+
+	it('mounts horizontal OverlayScrollbar on the Docker Compose offline restore snippet', async () => {
+		vi.spyOn(window, 'matchMedia').mockImplementation(
+			(query: string) =>
+				({
+					matches: query.includes('pointer: fine'),
+					media: query,
+					onchange: null,
+					addEventListener: vi.fn(),
+					removeEventListener: vi.fn(),
+					addListener: vi.fn(),
+					removeListener: vi.fn(),
+					dispatchEvent: vi.fn()
+				}) as unknown as MediaQueryList
+		);
+
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
+			if (path === '/api/v1/admin/backups') return mockOk(makeOverview());
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
+
+		render(BackupsPanel);
+		const copyBtn = await screen.findByRole('button', { name: 'Copy offline restore commands' });
+		const pre = copyBtn.closest('div.rounded-lg')?.querySelector('pre');
+		expect(pre?.getAttribute('tabindex')).toBe('0');
+		expect(pre?.className).toContain('miru-overlay-scroll');
+		expect(pre?.className).toContain('overflow-x-auto');
+		expect(pre?.className).toContain('rounded-md');
+		expect(pre?.className).toContain('bg-canvas');
+		expect(pre?.className).not.toContain('pb-4');
+		expect(pre?.parentElement?.className).toContain('relative');
+		expect(pre?.parentElement?.className).not.toContain('overflow-hidden');
+
+		Object.defineProperty(pre!, 'clientWidth', { configurable: true, value: 280 });
+		Object.defineProperty(pre!, 'scrollWidth', { configurable: true, value: 640 });
+		window.dispatchEvent(new Event('resize'));
+		await waitFor(() => {
+			const rail = pre?.parentElement?.querySelector('[data-orientation="horizontal"]');
+			expect(rail?.getAttribute('data-visible')).toBe('true');
+			expect(pre?.className).toContain('pb-4');
+		});
 	});
 
 	it('renders Off-Site S3 card, configures S3 target with Test Connection, shows degraded banner & Upload to S3', async () => {

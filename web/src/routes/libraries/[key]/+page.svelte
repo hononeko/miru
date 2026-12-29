@@ -73,7 +73,7 @@
 	const stats = $derived(sectionQuery.data?.stats ?? null);
 	const recentItems = $derived(sectionQuery.data?.recentItems ?? []);
 	const loading = $derived(sectionQuery.loading);
-	const refreshing = $derived(sectionQuery.refreshing);
+	const refreshing = $derived(sectionQuery.isPlaceholderData && sectionQuery.refreshing);
 	const error = $derived(sectionQuery.error);
 	const accessDenied = $derived(
 		sectionQuery.errorObject instanceof MiruApiError &&
@@ -147,7 +147,7 @@
 			{error}
 		</div>
 	{:else if stats}
-		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
+		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 			<PageHeader
 				title={stats.section.title}
 				subtitle={sectionSubtitle}

@@ -60,7 +60,7 @@
 	const bundle = $derived(bundleQuery.data?.bundle ?? null);
 	const recentItems = $derived(bundleQuery.data?.recentItems ?? []);
 	const loading = $derived(bundleQuery.loading);
-	const refreshing = $derived(bundleQuery.refreshing);
+	const refreshing = $derived(bundleQuery.isPlaceholderData && bundleQuery.refreshing);
 	const error = $derived(bundleQuery.error);
 	const accessDenied = $derived(
 		bundleQuery.errorObject instanceof MiruApiError &&
@@ -137,7 +137,7 @@
 			{error}
 		</div>
 	{:else if bundle}
-		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
+		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 			<PageHeader title={bundle.name} subtitle={bundleSubtitle}>
 				{#snippet badges()}
 					<div class="flex flex-wrap items-center gap-1.5">

@@ -306,7 +306,10 @@
 	});
 
 	const sectionRoi = $derived(sectionRoiQuery.data);
-	const loadingSectionRoi = $derived(sectionRoiQuery.fetching);
+	const loadingSectionRoi = $derived(sectionRoiQuery.loading);
+	const refreshingSectionRoi = $derived(
+		sectionRoiQuery.isPlaceholderData && sectionRoiQuery.refreshing
+	);
 	const sectionRoiError = $derived(sectionRoiQuery.error);
 	const sectionActivitySlices = $derived(sectionRoi ? buildStorageActivitySlices(sectionRoi) : []);
 
@@ -353,7 +356,8 @@
 			? { ...staleQuery.latestPage, items: [...staleQuery.items] }
 			: null
 	);
-	const loadingStale = $derived(staleQuery.fetching);
+	const loadingStale = $derived(staleQuery.loading);
+	const refreshingStale = $derived(staleQuery.isPlaceholderData && staleQuery.refreshing);
 	const staleError = $derived(staleQuery.error);
 	const loadingMoreStale = $derived(staleQuery.loadingMore);
 	const staleLoadMoreError = $derived(staleQuery.loadMoreError);
@@ -372,7 +376,15 @@
 	}
 
 	async function exportStaleCsv() {
-		if (!staleReport || exportingCsv || loadingStale || staleReport.totalStaleCount === 0) return;
+		if (
+			!staleReport ||
+			exportingCsv ||
+			loadingStale ||
+			staleQuery.isPlaceholderData ||
+			staleReport.totalStaleCount === 0
+		) {
+			return;
+		}
 
 		const sectionKey = stats.section.sectionKey;
 		const normalizedServerId = stats.section.serverId?.trim() || undefined;
@@ -695,7 +707,7 @@
 					{/each}
 				</div>
 			{:else if sectionRoi}
-				<div class={cn('flex flex-col transition-opacity duration-150', loadingSectionRoi && 'opacity-65')}>
+				<div class={cn('flex flex-col transition-opacity duration-150 motion-reduce:transition-none', refreshingSectionRoi && 'opacity-65')}>
 					<div class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
 						<div class="flex flex-col gap-1.5 px-4 py-3.5">
 							<span class="font-heading text-xs font-semibold text-fg-secondary">
@@ -764,7 +776,7 @@
 		</section>
 
 		<!-- Reclaimable Storage KPI Strip -->
-		<div class={cn('grid grid-cols-1 gap-3 transition-opacity duration-150 sm:grid-cols-3', loadingStale && staleReport && 'opacity-65')}>
+		<div class={cn('grid grid-cols-1 gap-3 transition-opacity duration-150 motion-reduce:transition-none sm:grid-cols-3', refreshingStale && staleReport && 'opacity-65')}>
 			<KpiCard
 				label="Reclaimable Storage"
 				value={staleReport ? formatBytes(staleReport.totalReclaimableBytes) : '—'}
@@ -800,7 +812,7 @@
 					variant="outline"
 					size="sm"
 					class="shrink-0 self-start"
-					disabled={exportingCsv || loadingStale || !staleReport || staleReport.totalStaleCount === 0}
+					disabled={exportingCsv || loadingStale || staleQuery.isPlaceholderData || !staleReport || staleReport.totalStaleCount === 0}
 					onclick={() => void exportStaleCsv()}
 				>
 					<Download class="h-3.5 w-3.5" />
@@ -875,7 +887,7 @@
 					{/if}
 				</div>
 			{:else if !staleReport || staleReport.items.length === 0}
-				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loadingStale && 'opacity-65')}>
+				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none', refreshingStale && 'opacity-65')}>
 					<EmptyState
 						compact
 						title={isMusicSection
@@ -886,7 +898,7 @@
 					/>
 				</div>
 			{:else}
-				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loadingStale && 'opacity-65')}>
+				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150 motion-reduce:transition-none', refreshingStale && 'opacity-65')}>
 				<div class="flex items-center justify-between gap-2 text-xs text-fg-muted">
 					<span data-testid="stale-showing-count" class="font-mono text-xs tabular-nums">
 						Showing {staleReport.items.length.toLocaleString()} of {formatCount(staleReport.totalStaleCount, 'item', 'items')}

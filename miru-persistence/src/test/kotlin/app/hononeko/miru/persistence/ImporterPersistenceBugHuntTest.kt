@@ -19,8 +19,6 @@ import app.hononeko.miru.persistence.exposed.HistoryMediaDimKey
 import app.hononeko.miru.persistence.exposed.MediaEntitySpec
 import app.hononeko.miru.persistence.exposed.MediaGraphStore
 import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
-import app.hononeko.miru.persistence.table.MediaEntitiesTable
-import app.hononeko.miru.persistence.table.MediaEntityKeysTable
 import app.hononeko.miru.persistence.table.MonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.YearlyMediaRollupsTable
@@ -32,7 +30,6 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.nio.file.Files
@@ -322,7 +319,10 @@ class ImporterPersistenceBugHuntTest :
 
                         resolved[specCanonical] shouldBe existingId
                         resolved[specLocalized] shouldBe existingId
-                        MediaEntitiesTable.selectAll().toList() shouldHaveSize 1
+                        buildSql { append("SELECT COUNT(*) FROM media_entities") }.query(this) { rs ->
+                            rs.next() shouldBe true
+                            rs.getLong(1)
+                        } shouldBe 1L
                     }
                 }
             }
@@ -356,11 +356,14 @@ class ImporterPersistenceBugHuntTest :
                 // Ensure media_entity_keys has ("srv-1", "recycled-1") pointing to the track entity
                 transaction(handle.database) {
                     val trackEntityId =
-                        MediaEntitiesTable
-                            .selectAll()
-                            .where { MediaEntitiesTable.mediaType eq "track" }
-                            .single()[MediaEntitiesTable.id]
-                    val conn = connection.connection as java.sql.Connection
+                        buildSql {
+                            append("SELECT id FROM media_entities WHERE media_type = ")
+                            param("track")
+                        }.query(this) { rs ->
+                            rs.next() shouldBe true
+                            rs.getLong("id")
+                        }
+                    val conn = jdbcConnection()
                     conn.prepareStatement(
                         "INSERT OR IGNORE INTO media_entity_keys " +
                             "(server_id, rating_key, entity_id, media_type, is_live, last_seen_at_ms) " +
@@ -369,7 +372,10 @@ class ImporterPersistenceBugHuntTest :
                         stmt.setLong(1, trackEntityId)
                         stmt.executeUpdate()
                     }
-                    MediaEntityKeysTable.selectAll().toList() shouldHaveSize 1
+                    buildSql { append("SELECT COUNT(*) FROM media_entity_keys") }.query(this) { rs ->
+                        rs.next() shouldBe true
+                        rs.getLong(1)
+                    } shouldBe 1L
                 }
 
                 // Looking up a MOVIE with the recycled ratingKey must NOT resolve to the track entity
@@ -414,10 +420,13 @@ class ImporterPersistenceBugHuntTest :
                     val (_, entityId) = result.getValue(key.fingerprint)
                     entityId.shouldNotBeNull()
                     val savedGuid =
-                        MediaEntitiesTable
-                            .selectAll()
-                            .where { MediaEntitiesTable.id eq entityId }
-                            .single()[MediaEntitiesTable.providerGuid]
+                        buildSql {
+                            append("SELECT provider_guid FROM media_entities WHERE id = ")
+                            param(entityId)
+                        }.query(this) { rs ->
+                            rs.next() shouldBe true
+                            rs.getString("provider_guid")
+                        }
                     savedGuid shouldBe "tmdb://83867"
                 }
             }
@@ -533,7 +542,13 @@ class ImporterPersistenceBugHuntTest :
                         )
                     resolved[specA] shouldBe existingId
                     resolved[specB] shouldBe existingId
-                    MediaEntitiesTable.selectAll().where { MediaEntitiesTable.mediaType eq "movie" }.toList() shouldHaveSize 1
+                    buildSql {
+                        append("SELECT COUNT(*) FROM media_entities WHERE media_type = ")
+                        param("movie")
+                    }.query(this) { rs ->
+                        rs.next() shouldBe true
+                        rs.getLong(1)
+                    } shouldBe 1L
                 }
             }
         }

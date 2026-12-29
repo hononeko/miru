@@ -5,6 +5,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.SeerrDeepLinkUrl
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
@@ -19,14 +20,8 @@ import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
-import java.sql.Connection
 import java.sql.ResultSet
 import java.util.Locale
 
@@ -60,9 +55,8 @@ internal class ExposedMediaRequestZombieQueries(
         filter: ZombieRequestFilter,
     ): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
         readDatabase.exposedReadQuery("media_requests_find_zombie_requests") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
-            val dialect = SqlDialectOps.forConnection(jdbc)
-            val rawCandidates = loadCandidateRows(filter)
+            val dialect = SqlDialectOps.forTransaction(this)
+            val rawCandidates = loadCandidateRows(filter, dialect)
             if (rawCandidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
             val entityMetaById = rawCandidates.associateBy({ it.record.id }, { it.entityMeta })
@@ -98,7 +92,7 @@ internal class ExposedMediaRequestZombieQueries(
             val resolvedCandidates = resolveAvailableCandidates(withEntity, footprintsByEntity, filter.unwatchedCutoffMs)
             if (resolvedCandidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
-            val playCountsById = loadPlayCounts(resolvedCandidates)
+            val playCountsById = loadPlayCounts(resolvedCandidates, dialect)
             val allZombies = filterMatchingZombies(resolvedCandidates, playCountsById, filter.scope)
             if (allZombies.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
@@ -116,66 +110,68 @@ internal class ExposedMediaRequestZombieQueries(
             )
         }
 
-    private fun JdbcTransaction.loadCandidateRows(filter: ZombieRequestFilter): List<RawZombieRow> {
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(LongColumnType() to filter.unwatchedCutoffMs)
-        val mediaTypeClause =
+    private fun JdbcTransaction.loadCandidateRows(
+        filter: ZombieRequestFilter,
+        dialect: SqlDialectOps,
+    ): List<RawZombieRow> =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT
+                    r.id,
+                    r.source_type,
+                    r.source_instance_id,
+                    r.server_id,
+                    r.external_request_id,
+                    r.request_status,
+                    r.media_status,
+                    r.is_4k,
+                    r.media_type,
+                    r.title,
+                    r.year,
+                    r.seasons_json,
+                    r.tmdb_id,
+                    r.tvdb_id,
+                    r.rating_key,
+                    r.rating_key_4k,
+                    r.jellyfin_media_id,
+                    r.jellyfin_media_id_4k,
+                    r.media_entity_id,
+                    r.external_requester_id,
+                    r.miru_user_id,
+                    COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
+                    r.requester_display_name,
+                    r.source_origin,
+                    r.mirrored_provider_hint,
+                    r.mirrored_external_id,
+                    r.detail_json,
+                    r.requested_at_ms,
+                    r.approved_at_ms,
+                    r.available_at_ms,
+                    r.updated_at_ms,
+                    r.synced_at_ms,
+                    me.title AS entity_title,
+                    me.year AS entity_year,
+                    me.provider_guid AS entity_provider_guid,
+                    me.live_server_id AS entity_live_server_id,
+                    me.thumb_path AS entity_thumb_path
+                FROM media_requests_cache r
+                JOIN media_entities me ON me.id = r.media_entity_id
+                LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
+                WHERE r.media_status IN ('available', 'partially_available')
+                  AND r.request_status NOT IN ('declined', 'failed', 'cancelled')
+                  AND r.media_entity_id IS NOT NULL
+                  AND (r.available_at_ms IS NULL OR r.available_at_ms <=
+                """.trimIndent() + " ",
+            )
+            param(filter.unwatchedCutoffMs)
+            append(")")
             filter.mediaType?.let { mt ->
-                args += TextColumnType() to mt.wireValue
-                "AND r.media_type = ?"
-            }.orEmpty()
-
-        val sql =
-            """
-            SELECT
-                r.id,
-                r.source_type,
-                r.source_instance_id,
-                r.server_id,
-                r.external_request_id,
-                r.request_status,
-                r.media_status,
-                r.is_4k,
-                r.media_type,
-                r.title,
-                r.year,
-                r.seasons_json,
-                r.tmdb_id,
-                r.tvdb_id,
-                r.rating_key,
-                r.rating_key_4k,
-                r.jellyfin_media_id,
-                r.jellyfin_media_id_4k,
-                r.media_entity_id,
-                r.external_requester_id,
-                r.miru_user_id,
-                COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
-                r.requester_display_name,
-                r.source_origin,
-                r.mirrored_provider_hint,
-                r.mirrored_external_id,
-                r.detail_json,
-                r.requested_at_ms,
-                r.approved_at_ms,
-                r.available_at_ms,
-                r.updated_at_ms,
-                r.synced_at_ms,
-                me.title AS entity_title,
-                me.year AS entity_year,
-                me.provider_guid AS entity_provider_guid,
-                me.live_server_id AS entity_live_server_id,
-                me.thumb_path AS entity_thumb_path
-            FROM media_requests_cache r
-            JOIN media_entities me ON me.id = r.media_entity_id
-            LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
-            WHERE r.media_status IN ('available', 'partially_available')
-              AND r.request_status NOT IN ('declined', 'failed', 'cancelled')
-              AND r.media_entity_id IS NOT NULL
-              AND (r.available_at_ms IS NULL OR r.available_at_ms <= ?)
-              $mediaTypeClause
-            ORDER BY r.requested_at_ms ASC, r.id ASC
-            """.trimIndent()
-
-        return exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                append(" AND r.media_type = ")
+                param(mt.wireValue)
+            }
+            append(" ORDER BY r.requested_at_ms ASC, r.id ASC")
+        }.query(this, dialect) { rs ->
             val rows = mutableListOf<RawZombieRow>()
             while (rs.next()) {
                 val record = rs.toJoinedMediaRequestCacheRecord() ?: continue
@@ -193,8 +189,7 @@ internal class ExposedMediaRequestZombieQueries(
                     )
             }
             rows
-        }.orEmpty()
-    }
+        }
 
     private fun resolveAvailableCandidates(
         candidates: List<DeduplicatedZombieCandidate>,
@@ -221,7 +216,10 @@ internal class ExposedMediaRequestZombieQueries(
         return resolved
     }
 
-    private fun JdbcTransaction.loadPlayCounts(candidates: List<ResolvedZombieCandidate>): Map<String, Pair<Long, Long>> {
+    private fun JdbcTransaction.loadPlayCounts(
+        candidates: List<ResolvedZombieCandidate>,
+        dialect: SqlDialectOps,
+    ): Map<String, Pair<Long, Long>> {
         val rootEntityIds = candidates.mapTo(LinkedHashSet()) { it.mediaEntityId }
         val childToRoot = loadSeerrChildEntityToRootMap(rootEntityIds)
         val rootToAllEntities = HashMap<Long, MutableSet<Long>>(rootEntityIds.size)
@@ -241,7 +239,7 @@ internal class ExposedMediaRequestZombieQueries(
         }
 
         val allQueryEntityIds = rootToAllEntities.values.flatten().distinct()
-        val statsByRootAndUser = loadGroupedPlayStats(allQueryEntityIds, childToRoot, minFloorByRoot)
+        val statsByRootAndUser = loadGroupedPlayStats(allQueryEntityIds, childToRoot, minFloorByRoot, dialect)
         val exactCountCache = HashMap<Triple<Long, String, Long>, Long>()
 
         val result = HashMap<String, Pair<Long, Long>>(candidates.size)
@@ -265,6 +263,7 @@ internal class ExposedMediaRequestZombieQueries(
                         userId = userId,
                         floorMs = resolved.playWindowFloorMs,
                         bucket = bucket,
+                        dialect = dialect,
                         exactCountCache = exactCountCache,
                     )
                 totalPlays += countForWindow
@@ -281,6 +280,7 @@ internal class ExposedMediaRequestZombieQueries(
         allQueryEntityIds: List<Long>,
         childToRoot: Map<Long, Long>,
         minFloorByRoot: Map<Long, Long>,
+        dialect: SqlDialectOps,
     ): Map<Long, Map<String, ZombiePlayBucket>> {
         val result = HashMap<Long, MutableMap<String, ZombiePlayBucket>>()
         for (chunk in allQueryEntityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
@@ -289,48 +289,46 @@ internal class ExposedMediaRequestZombieQueries(
                     val rootId = childToRoot[entityId] ?: entityId
                     minFloorByRoot[rootId] ?: 0L
                 } ?: 0L
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-            chunk.forEach { args += LongColumnType() to it }
-            args += LongColumnType() to chunkMinFloor
-            val sql =
-                """
-                SELECT
-                    hmd.media_entity_id,
-                    ph.user_id,
-                    COUNT(*) AS play_count,
-                    MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
-                    MAX(ph.stopped_at_ms) AS max_stopped_at_ms
-                FROM history_media_dim hmd
-                JOIN playback_history ph ON ph.media_dim_id = hmd.id
-                WHERE hmd.media_entity_id IN ($placeholders)
-                  AND ph.stopped_at_ms >= ?
-                GROUP BY hmd.media_entity_id, ph.user_id
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    val rawEntityId = rs.getLong("media_entity_id")
-                    val rootId = childToRoot[rawEntityId] ?: rawEntityId
-                    val userId = rs.getString("user_id")
-                    val incoming =
+            buildSql(dialect) {
+                append(
+                    """
+                    SELECT
+                        hmd.media_entity_id,
+                        ph.user_id,
+                        COUNT(*) AS play_count,
+                        MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
+                        MAX(ph.stopped_at_ms) AS max_stopped_at_ms
+                    FROM history_media_dim hmd
+                    JOIN playback_history ph ON ph.media_dim_id = hmd.id
+                    WHERE
+                    """.trimIndent() + " ",
+                )
+                inLongs("hmd.media_entity_id", chunk)
+                append(" AND ph.stopped_at_ms >= ")
+                param(chunkMinFloor)
+                append(" GROUP BY hmd.media_entity_id, ph.user_id")
+            }.forEachRow(this, dialect) { rs ->
+                val rawEntityId = rs.getLong("media_entity_id")
+                val rootId = childToRoot[rawEntityId] ?: rawEntityId
+                val userId = rs.getString("user_id")
+                val incoming =
+                    ZombiePlayBucket(
+                        playCount = rs.getLong("play_count"),
+                        minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
+                        maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
+                    )
+                val userMap = result.getOrPut(rootId) { HashMap() }
+                val existing = userMap[userId]
+                userMap[userId] =
+                    if (existing == null) {
+                        incoming
+                    } else {
                         ZombiePlayBucket(
-                            playCount = rs.getLong("play_count"),
-                            minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
-                            maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
+                            playCount = existing.playCount + incoming.playCount,
+                            minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
+                            maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
                         )
-                    val userMap = result.getOrPut(rootId) { HashMap() }
-                    val existing = userMap[userId]
-                    userMap[userId] =
-                        if (existing == null) {
-                            incoming
-                        } else {
-                            ZombiePlayBucket(
-                                playCount = existing.playCount + incoming.playCount,
-                                minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
-                                maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
-                            )
-                        }
-                }
+                    }
             }
         }
         return result
@@ -342,6 +340,7 @@ internal class ExposedMediaRequestZombieQueries(
         userId: String,
         floorMs: Long,
         bucket: ZombiePlayBucket,
+        dialect: SqlDialectOps,
         exactCountCache: MutableMap<Triple<Long, String, Long>, Long>,
     ): Long =
         when {
@@ -349,7 +348,7 @@ internal class ExposedMediaRequestZombieQueries(
             floorMs > bucket.maxStoppedAtMs -> 0L
             else ->
                 exactCountCache.getOrPut(Triple(rootId, userId, floorMs)) {
-                    countExactPlaysSince(entityIds, userId, floorMs)
+                    countExactPlaysSince(entityIds, userId, floorMs, dialect)
                 }
         }
 
@@ -357,28 +356,29 @@ internal class ExposedMediaRequestZombieQueries(
         entityIds: Set<Long>,
         userId: String,
         floorMs: Long,
+        dialect: SqlDialectOps,
     ): Long {
         if (entityIds.isEmpty()) return 0L
         var total = 0L
         for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 2)
-            chunk.forEach { args += LongColumnType() to it }
-            args += TextColumnType() to userId
-            args += LongColumnType() to floorMs
-            val sql =
-                """
-                SELECT COUNT(*) AS play_count
-                FROM history_media_dim hmd
-                JOIN playback_history ph ON ph.media_dim_id = hmd.id
-                WHERE hmd.media_entity_id IN ($placeholders)
-                  AND ph.user_id = ?
-                  AND ph.stopped_at_ms >= ?
-                """.trimIndent()
             total +=
-                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT COUNT(*) AS play_count
+                        FROM history_media_dim hmd
+                        JOIN playback_history ph ON ph.media_dim_id = hmd.id
+                        WHERE
+                        """.trimIndent() + " ",
+                    )
+                    inLongs("hmd.media_entity_id", chunk)
+                    append(" AND ph.user_id = ")
+                    param(userId)
+                    append(" AND ph.stopped_at_ms >= ")
+                    param(floorMs)
+                }.query(this, dialect) { rs ->
                     if (rs.next()) rs.getLong("play_count") else 0L
-                } ?: 0L
+                }
         }
         return total
     }

@@ -243,7 +243,7 @@ internal class SqlDialectOps private constructor(
     ) {
         if (!isPostgres || channel.isNullOrEmpty()) return
         val payload = AuthCacheInvalidationCodec.encode(message)
-        val jdbc = tx.connection.connection as Connection
+        val jdbc = tx.jdbcConnection()
         jdbc.prepareStatement("SELECT pg_notify(?, ?)").use { stmt ->
             stmt.setString(1, channel)
             stmt.setString(2, payload)
@@ -352,7 +352,6 @@ internal class SqlDialectOps private constructor(
         fun forDatabase(database: Database): SqlDialectOps =
             if (database.dialect is SQLiteDialect) SQLITE else POSTGRES
 
-        fun forTransaction(tx: JdbcTransaction): SqlDialectOps =
-            forConnection(tx.connection.connection as Connection)
+        fun forTransaction(tx: JdbcTransaction): SqlDialectOps = forConnection(tx.jdbcConnection())
     }
 }

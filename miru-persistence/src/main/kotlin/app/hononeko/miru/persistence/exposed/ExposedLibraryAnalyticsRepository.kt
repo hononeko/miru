@@ -23,14 +23,9 @@ import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.IntegerColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.SortOrder
-import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.sql.ResultSet
@@ -102,7 +97,7 @@ class ExposedLibraryAnalyticsRepository(
                     )
                 }
 
-            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+            query.query(this, dialect) { rs ->
                 val days = mutableListOf<LibraryGrowthDayRecord>()
                 while (rs.next()) {
                     days +=
@@ -114,7 +109,7 @@ class ExposedLibraryAnalyticsRepository(
                         )
                 }
                 days
-            }.orEmpty()
+            }
         }
 
     override suspend fun findRecentlyAdded(
@@ -148,39 +143,36 @@ class ExposedLibraryAnalyticsRepository(
         val safeLimit = limit.coerceAtLeast(0)
         if (safeLimit == 0 || sections.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("library_find_recently_added_across_sections") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
             val sectionList = sections.toList()
             val candidates = ArrayList<MediaItemCacheRecord>(sectionList.size * safeLimit)
             for (chunk in sectionList.chunked(RECENT_UNION_CHUNK_SIZE)) {
-                val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size * 3)
-                val branches =
-                    chunk.mapIndexed { idx, (serverId, sectionKey) ->
-                        args += TextColumnType() to serverId
-                        args += TextColumnType() to sectionKey
-                        args += IntegerColumnType() to safeLimit
-                        """
-                        SELECT * FROM (
-                            SELECT
-                                $FULL_MEDIA_ITEM_CACHE_COLUMNS
-                            FROM media_items_cache m
-                            WHERE m.server_id = ? AND m.section_key = ?
-                            ORDER BY m.added_at_ms DESC, m.rating_key ASC
-                            LIMIT ?
-                        ) AS s$idx
-                        """.trimIndent()
+                val query =
+                    buildSql(dialect) {
+                        appendLine("SELECT * FROM (")
+                        chunk.forEachIndexed { idx, (serverId, sectionKey) ->
+                            if (idx > 0) appendLine("UNION ALL")
+                            append(
+                                """
+                                SELECT * FROM (
+                                    SELECT
+                                        $FULL_MEDIA_ITEM_CACHE_COLUMNS
+                                    FROM media_items_cache m
+                                    WHERE m.server_id =
+                                """.trimIndent() + " ",
+                            )
+                            param(serverId)
+                            append(" AND m.section_key = ")
+                            param(sectionKey)
+                            append(" ORDER BY m.added_at_ms DESC, m.rating_key ASC LIMIT ")
+                            param(safeLimit)
+                            appendLine(") AS s$idx")
+                        }
+                        append(") AS merged ORDER BY added_at_ms DESC, server_id ASC, rating_key ASC LIMIT ")
+                        param(safeLimit)
                     }
-                val sql =
-                    """
-                    SELECT * FROM (
-                        ${branches.joinToString("\nUNION ALL\n")}
-                    ) AS merged
-                    ORDER BY added_at_ms DESC, server_id ASC, rating_key ASC
-                    LIMIT ?
-                    """.trimIndent()
-                args += IntegerColumnType() to safeLimit
-                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                    while (rs.next()) {
-                        candidates += rs.toFullMediaItemCacheRecord()
-                    }
+                query.forEachRow(this, dialect) { rs ->
+                    candidates += rs.toFullMediaItemCacheRecord()
                 }
             }
             candidates
@@ -197,26 +189,28 @@ class ExposedLibraryAnalyticsRepository(
         sectionKey: String,
     ): Either<MiruError.PersistenceError, Pair<Long, Long>> =
         readDatabase.exposedReadQuery("library_summarize_cached_section_media") {
-            val sql =
-                """
-                SELECT
-                    COALESCE(SUM(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
-                FROM media_items_cache
-                WHERE server_id = ? AND section_key = ?
-                """.trimIndent()
-            val args =
-                listOf<Pair<IColumnType<*>, Any?>>(
-                    TextColumnType() to serverId,
-                    TextColumnType() to sectionKey,
-                )
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT
+                            COALESCE(SUM(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+                            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
+                        FROM media_items_cache
+                        WHERE server_id = :serverId AND section_key = :sectionKey
+                        """.trimIndent(),
+                    )
+                    bind("serverId", serverId)
+                    bind("sectionKey", sectionKey)
+                }
+            query.query(this, dialect) { rs ->
                 if (rs.next()) {
                     rs.getLong("total_size_bytes") to rs.getLong("total_duration_ms")
                 } else {
                     0L to 0L
                 }
-            } ?: (0L to 0L)
+            }
         }
 
     override suspend fun summarizeStaleMediaBySection(
@@ -226,8 +220,9 @@ class ExposedLibraryAnalyticsRepository(
     ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> =
         readDatabase.exposedReadQuery("library_summarize_stale_by_section") {
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
             val query =
-                buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+                buildSql(dialect) {
                     if (normalizedServerId != null) bind("serverId", normalizedServerId)
                     val historyWhere = if (normalizedServerId != null) "WHERE server_id = :serverId" else ""
                     val mediaServerPredicate = if (normalizedServerId != null) "m.server_id = :serverId AND " else ""
@@ -267,7 +262,7 @@ class ExposedLibraryAnalyticsRepository(
                         """.trimIndent(),
                     )
                 }
-            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+            query.query(this, dialect) { rs ->
                 val summaries = mutableListOf<SectionStaleSummaryRecord>()
                 while (rs.next()) {
                     summaries +=
@@ -280,7 +275,7 @@ class ExposedLibraryAnalyticsRepository(
                         )
                 }
                 summaries
-            }.orEmpty()
+            }
         }
 
     override suspend fun summarizeStorageRoi(
@@ -289,8 +284,9 @@ class ExposedLibraryAnalyticsRepository(
         fromMs: Long?,
     ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> =
         readDatabase.exposedReadQuery("library_summarize_storage_roi") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
             val query = buildStorageRoiQuery(serverId, sectionKey, fromMs)
-            exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+            query.query(this, dialect) { rs ->
                 val buckets = mutableListOf<StorageRoiBucketRecord>()
                 while (rs.next()) {
                     val archiveBytes = rs.getLong("archive_size_bytes")
@@ -313,7 +309,7 @@ class ExposedLibraryAnalyticsRepository(
                         )
                 }
                 buckets
-            }.orEmpty()
+            }
         }
 
     internal fun buildStorageRoiQuery(
@@ -389,56 +385,25 @@ class ExposedLibraryAnalyticsRepository(
         offset: Int,
     ): Either<MiruError.PersistenceError, StaleMediaReportRecord> =
         readDatabase.exposedReadQuery("library_find_stale_media") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
             val safeLimit = limit.coerceAtLeast(0)
             val safeOffset = offset.coerceAtLeast(0)
-            val (stalePredicate, filterArgs) = buildStalePredicate(serverId, sectionKey, unwatchedCutoffMs, neverPlayedOnly)
-            val orderByClause = staleSortOrderByClause(sort)
-            // The totals are window functions over every stale item, so the plays of the server are aggregated once for
-            // both the totals and the page. COUNT(*) rather than COUNT(id) keeps that aggregation within its index.
-            val sql =
-                """
-                SELECT
-                    m.server_id,
-                    m.rating_key,
-                    m.section_key,
-                    m.media_type,
-                    m.title,
-                    m.parent_title,
-                    m.grandparent_title,
-                    m.year,
-                    m.thumb_path,
-                    m.duration_ms,
-                    m.file_size_bytes,
-                    m.video_resolution,
-                    m.video_codec,
-                    m.audio_codec,
-                    m.added_at_ms,
-                    m.updated_at_ms,
-                    COALESCE(p.play_count, 0) AS play_count,
-                    p.last_played_at_ms,
-                    COUNT(*) OVER () AS total_stale_count,
-                    SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) OVER () AS total_reclaimable_bytes,
-                    SUM(
-                        CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END
-                    ) OVER () AS never_played_count
-                FROM media_items_cache m
-                LEFT JOIN (
-                    SELECT rating_key, COUNT(*) AS play_count, MAX(stopped_at_ms) AS last_played_at_ms
-                    FROM playback_history
-                    WHERE server_id = ?
-                    GROUP BY rating_key
-                ) p ON p.rating_key = m.rating_key
-                WHERE m.server_id = ? AND m.section_key = ? AND $stalePredicate
-                $orderByClause
-                LIMIT ? OFFSET ?
-                """.trimIndent()
-
-            // Every row carries the totals, so a summary without items still reads one row
-            val args = filterArgs + (IntegerColumnType() to maxOf(safeLimit, 1)) + (IntegerColumnType() to safeOffset)
+            val pageQuery =
+                buildStaleMediaQuery(
+                    dialect = dialect,
+                    serverId = serverId,
+                    sectionKey = sectionKey,
+                    unwatchedCutoffMs = unwatchedCutoffMs,
+                    neverPlayedOnly = neverPlayedOnly,
+                    sort = sort,
+                    limit = maxOf(safeLimit, 1),
+                    offset = safeOffset,
+                )
             val emptyReport =
                 StaleMediaReportRecord(items = emptyList(), totalStaleCount = 0, totalReclaimableBytes = 0L, neverPlayedCount = 0)
+            // Every row carries the totals, so a summary without items still reads one row
             val pagedReport =
-                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                pageQuery.query(this, dialect) { rs ->
                     var report = emptyReport
                     val items = ArrayList<StaleMediaItemRecord>()
                     while (rs.next()) {
@@ -453,12 +418,22 @@ class ExposedLibraryAnalyticsRepository(
                         items += rs.toStaleMediaItemRecord()
                     }
                     report.copy(items = if (safeLimit == 0) emptyList() else items)
-                } ?: emptyReport
+                }
 
             // If an out-of-range offset returned no rows, read the summary totals from offset 0
             if (safeOffset > 0 && pagedReport.items.isEmpty() && pagedReport.totalStaleCount == 0) {
-                val summaryArgs = filterArgs + (IntegerColumnType() to 1) + (IntegerColumnType() to 0)
-                exec(sql, args = summaryArgs, explicitStatementType = StatementType.SELECT) { rs ->
+                val summaryQuery =
+                    buildStaleMediaQuery(
+                        dialect = dialect,
+                        serverId = serverId,
+                        sectionKey = sectionKey,
+                        unwatchedCutoffMs = unwatchedCutoffMs,
+                        neverPlayedOnly = neverPlayedOnly,
+                        sort = sort,
+                        limit = 1,
+                        offset = 0,
+                    )
+                summaryQuery.query(this, dialect) { rs ->
                     if (rs.next()) {
                         emptyReport.copy(
                             totalStaleCount = rs.getInt("total_stale_count"),
@@ -468,7 +443,7 @@ class ExposedLibraryAnalyticsRepository(
                     } else {
                         emptyReport
                     }
-                } ?: emptyReport
+                }
             } else {
                 pagedReport
             }
@@ -622,29 +597,73 @@ class ExposedLibraryAnalyticsRepository(
         END
         """.trimIndent()
 
-    private fun buildStalePredicate(
+    @Suppress("LongParameterList")
+    private fun buildStaleMediaQuery(
+        dialect: SqlDialectOps,
         serverId: String,
         sectionKey: String,
         unwatchedCutoffMs: Long?,
         neverPlayedOnly: Boolean,
-    ): Pair<String, List<Pair<IColumnType<*>, Any?>>> {
-        val baseArgs =
-            mutableListOf<Pair<IColumnType<*>, Any?>>(
-                TextColumnType() to serverId,
-                TextColumnType() to serverId,
-                TextColumnType() to sectionKey,
-            )
-        val predicate =
-            when {
-                neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
-                unwatchedCutoffMs != null -> {
-                    baseArgs += LongColumnType() to unwatchedCutoffMs
-                    "(p.last_played_at_ms IS NULL OR p.last_played_at_ms <= ?)"
+        sort: StaleMediaSort,
+        limit: Int,
+        offset: Int,
+    ): PreparedQuery =
+        buildSql(dialect) {
+            bind("serverId", serverId)
+            bind("sectionKey", sectionKey)
+            bind("limit", limit)
+            bind("offset", offset)
+            val stalePredicate =
+                when {
+                    neverPlayedOnly -> "(p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL)"
+                    unwatchedCutoffMs != null -> {
+                        bind("cutoffMs", unwatchedCutoffMs)
+                        "(p.last_played_at_ms IS NULL OR p.last_played_at_ms <= :cutoffMs)"
+                    }
+                    else -> "(p.last_played_at_ms IS NULL)"
                 }
-                else -> "(p.last_played_at_ms IS NULL)"
-            }
-        return predicate to baseArgs
-    }
+            val orderByClause = staleSortOrderByClause(sort)
+            // The totals are window functions over every stale item, so the plays of the server are aggregated once for
+            // both the totals and the page. COUNT(*) rather than COUNT(id) keeps that aggregation within its index.
+            append(
+                """
+                SELECT
+                    m.server_id,
+                    m.rating_key,
+                    m.section_key,
+                    m.media_type,
+                    m.title,
+                    m.parent_title,
+                    m.grandparent_title,
+                    m.year,
+                    m.thumb_path,
+                    m.duration_ms,
+                    m.file_size_bytes,
+                    m.video_resolution,
+                    m.video_codec,
+                    m.audio_codec,
+                    m.added_at_ms,
+                    m.updated_at_ms,
+                    COALESCE(p.play_count, 0) AS play_count,
+                    p.last_played_at_ms,
+                    COUNT(*) OVER () AS total_stale_count,
+                    SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) OVER () AS total_reclaimable_bytes,
+                    SUM(
+                        CASE WHEN p.play_count IS NULL OR p.play_count = 0 OR p.last_played_at_ms IS NULL THEN 1 ELSE 0 END
+                    ) OVER () AS never_played_count
+                FROM media_items_cache m
+                LEFT JOIN (
+                    SELECT rating_key, COUNT(*) AS play_count, MAX(stopped_at_ms) AS last_played_at_ms
+                    FROM playback_history
+                    WHERE server_id = :serverId
+                    GROUP BY rating_key
+                ) p ON p.rating_key = m.rating_key
+                WHERE m.server_id = :serverId AND m.section_key = :sectionKey AND $stalePredicate
+                $orderByClause
+                LIMIT :limit OFFSET :offset
+                """.trimIndent(),
+            )
+        }
 
     private fun staleSortOrderByClause(sort: StaleMediaSort): String =
         when (sort) {

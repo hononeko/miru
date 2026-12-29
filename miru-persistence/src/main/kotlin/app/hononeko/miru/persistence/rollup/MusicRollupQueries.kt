@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
@@ -81,7 +82,7 @@ internal fun queryTopMusicTracks(
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (split.isEmpty) return TopMusicStatsRollup.EMPTY
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val isPersonal = scope.userIds != null
     val safeLimit = limit.coerceAtLeast(0)

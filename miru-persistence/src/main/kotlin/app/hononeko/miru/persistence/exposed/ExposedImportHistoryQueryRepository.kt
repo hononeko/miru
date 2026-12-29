@@ -5,6 +5,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.CanonicalMediaEntityLookupInput
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -17,7 +18,6 @@ import arrow.core.Either
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
-import java.sql.Connection
 import java.sql.ResultSet
 
 private const val IMPORT_QUERY_KEY_CHUNK_SIZE = 500
@@ -40,7 +40,7 @@ class ExposedImportHistoryQueryRepository(
     ): Either<MiruError.PersistenceError, List<SemanticDedupPlayRecord>> {
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_list_semantic_dedup_plays") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val results = ArrayList<SemanticDedupPlayRecord>()
             val sortedUsers = userIds.sorted()
@@ -92,7 +92,7 @@ class ExposedImportHistoryQueryRepository(
     ): Either<MiruError.PersistenceError, Map<Int, Long>> {
         if (inputs.isEmpty()) return Either.Right(emptyMap())
         return readDatabase.exposedReadQuery("playback_history_resolve_existing_media_entity_ids") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveExistingHistoryMediaEntityIds(jdbc, inputs)
         }
     }
@@ -103,7 +103,7 @@ class ExposedImportHistoryQueryRepository(
         val trimmedServerId = serverId.trim()
         if (trimmedServerId.isEmpty()) return Either.Right(0L)
         return readDatabase.exposedReadQuery("playback_history_count_sparse_native_plays") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forDatabase(readDatabase)
             val predicate = sparseNativeKeySqlPredicate(dialect)
             buildSql(dialect) {
@@ -121,7 +121,7 @@ class ExposedImportHistoryQueryRepository(
         val trimmedServerId = serverId.trim()
         if (trimmedServerId.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_list_sparse_native_upgrade_candidates") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forDatabase(readDatabase)
             val predicate = sparseNativeKeySqlPredicate(dialect)
             val query =
@@ -184,7 +184,7 @@ class ExposedImportHistoryQueryRepository(
             return Either.Right(Unit)
         }
         return readDatabase.exposedReadQuery("playback_history_stream_reconcile_candidates") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val sortedUsers = userIds.sorted()
             val sortedServers = serverIds?.sorted()

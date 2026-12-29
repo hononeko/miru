@@ -5,8 +5,10 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -18,7 +20,6 @@ import app.hononeko.miru.persistence.table.LibrarySnapshotsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.ServerExcludedLibrariesTable
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -33,16 +34,13 @@ import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.notExists
 import org.jetbrains.exposed.v1.core.or
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.upsert
-import java.sql.Connection
 
 internal const val LIBRARY_QUERY_BATCH_SIZE = 500
 internal const val LIBRARY_MILLIS_PER_DAY = 86_400_000L
@@ -207,34 +205,34 @@ class ExposedLibraryCatalogRepository(
         if (olderThanMs <= Long.MIN_VALUE + LIBRARY_MILLIS_PER_DAY) return Either.Right(0)
         val alignedCutoffMs = Math.floorDiv(olderThanMs, LIBRARY_MILLIS_PER_DAY) * LIBRARY_MILLIS_PER_DAY
         return database.exposedQuery("library_compact_snapshots") {
-            val utcDayExpr = SqlDialectOps.forDatabase(database).utcDayBucket("captured_at_ms")
-            val selectSql =
-                """
-                SELECT id
-                FROM (
-                    SELECT
-                        id,
-                        ROW_NUMBER() OVER (
-                            PARTITION BY server_id, section_key, $utcDayExpr
-                            ORDER BY captured_at_ms DESC, id DESC
-                        ) AS row_num
-                    FROM library_snapshots
-                    WHERE captured_at_ms < ?
-                ) ranked
-                WHERE row_num > 1
-                """.trimIndent()
+            val dialect = SqlDialectOps.forDatabase(database)
+            val utcDayExpr = dialect.utcDayBucket("captured_at_ms")
             val idsToDelete =
-                exec(
-                    selectSql,
-                    args = listOf(LongColumnType() to alignedCutoffMs),
-                    explicitStatementType = StatementType.SELECT,
-                ) { rs ->
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT id
+                        FROM (
+                            SELECT
+                                id,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY server_id, section_key, $utcDayExpr
+                                    ORDER BY captured_at_ms DESC, id DESC
+                                ) AS row_num
+                            FROM library_snapshots
+                            WHERE captured_at_ms < :cutoffMs
+                        ) ranked
+                        WHERE row_num > 1
+                        """.trimIndent(),
+                    )
+                    bind("cutoffMs", alignedCutoffMs)
+                }.query(this, dialect) { rs ->
                     val ids = mutableListOf<String>()
                     while (rs.next()) {
                         ids += rs.getString("id")
                     }
                     ids
-                }.orEmpty()
+                }
             if (idsToDelete.isEmpty()) return@exposedQuery 0
 
             var deleted = 0
@@ -255,7 +253,7 @@ class ExposedLibraryCatalogRepository(
             val (enriched, unenriched) = items.partition { it.metadataSyncedAtMs != null }
             upsertMediaItemBatch(enriched, preserveExistingMetadataOnConflict = false)
             upsertMediaItemBatch(unenriched, preserveExistingMetadataOnConflict = true)
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             val graphStartNanos = System.nanoTime()
             MediaGraphStore.syncFromCacheItems(jdbc, items)
             DatabaseTelemetryRegistry.forDatabase(database)?.recordCoreWrite(
@@ -356,7 +354,7 @@ class ExposedLibraryCatalogRepository(
                         (MediaItemsCacheTable.serverId eq serverId) and (MediaItemsCacheTable.sectionKey eq sectionKey)
                     }
                 if (existingRows.isNotEmpty()) {
-                    val jdbc = TransactionManager.current().connection.connection as Connection
+                    val jdbc = jdbcConnection()
                     MediaGraphStore.markPrunedKeysOffline(
                         conn = jdbc,
                         serverId = serverId,
@@ -387,7 +385,7 @@ class ExposedLibraryCatalogRepository(
                             (MediaItemsCacheTable.ratingKey inList chunk)
                     }
             }
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphStore.markPrunedKeysOffline(
                 conn = jdbc,
                 serverId = serverId,
@@ -419,7 +417,7 @@ class ExposedLibraryCatalogRepository(
             if (staleRows.isEmpty()) return@exposedQuery 0
 
             val deletedCount = MediaItemsCacheTable.deleteWhere { stalePredicate }
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphStore.markPrunedKeysOffline(
                 conn = jdbc,
                 serverId = serverId,

@@ -4,18 +4,16 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.SeerrDeepLinkUrl
+import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
 import app.hononeko.miru.persistence.model.MediaRequestMirrorSourceRef
 import app.hononeko.miru.persistence.model.MediaRequestProvenanceRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.IntegerColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.ResultSet
@@ -149,37 +147,35 @@ internal class ExposedMediaRequestContextQueries(
         ratingKey: String,
         targetMediaType: String,
     ): ResolvedEntityRef? {
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
         val candidates =
-            if (serverId != null) {
-                val sql =
-                    """
-                    SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
-                    FROM media_entity_keys k
-                    JOIN media_entities e ON e.id = k.entity_id
-                    WHERE k.server_id = ? AND k.rating_key = ?
-                    LIMIT 1
-                    """.trimIndent()
-                exec(
-                    sql,
-                    args = listOf(TextColumnType() to serverId, TextColumnType() to ratingKey),
-                    explicitStatementType = StatementType.SELECT,
-                ) { rs -> readEntityRows(rs) }.orEmpty()
-            } else {
-                val sql =
-                    """
-                    SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
-                    FROM media_entity_keys k
-                    JOIN media_entities e ON e.id = k.entity_id
-                    WHERE k.rating_key = ?
-                    ORDER BY k.is_live DESC, k.last_seen_at_ms DESC, k.server_id ASC
-                    LIMIT $UNSCOPED_CONTEXT_KEY_LOOKUP_LIMIT
-                    """.trimIndent()
-                exec(
-                    sql,
-                    args = listOf(TextColumnType() to ratingKey),
-                    explicitStatementType = StatementType.SELECT,
-                ) { rs -> readEntityRows(rs) }.orEmpty()
-            }
+            buildSql(dialect) {
+                if (serverId != null) {
+                    append(
+                        """
+                        SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
+                        FROM media_entity_keys k
+                        JOIN media_entities e ON e.id = k.entity_id
+                        WHERE k.server_id = :serverId AND k.rating_key = :ratingKey
+                        LIMIT 1
+                        """.trimIndent(),
+                    )
+                    bind("serverId", serverId)
+                    bind("ratingKey", ratingKey)
+                } else {
+                    append(
+                        """
+                        SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
+                        FROM media_entity_keys k
+                        JOIN media_entities e ON e.id = k.entity_id
+                        WHERE k.rating_key = :ratingKey
+                        ORDER BY k.is_live DESC, k.last_seen_at_ms DESC, k.server_id ASC
+                        LIMIT $UNSCOPED_CONTEXT_KEY_LOOKUP_LIMIT
+                        """.trimIndent(),
+                    )
+                    bind("ratingKey", ratingKey)
+                }
+            }.query(this, dialect) { rs -> readEntityRows(rs) }
         return resolveTargetEntityFromCandidates(candidates, targetMediaType)
     }
 
@@ -187,29 +183,32 @@ internal class ExposedMediaRequestContextQueries(
         serverId: String?,
         ratingKey: String,
     ): Pair<String, String>? {
-        val sql: String
-        val args: List<Pair<IColumnType<*>, Any?>>
-        if (serverId != null) {
-            sql =
-                """
-                SELECT server_id, grandparent_rating_key
-                FROM media_items_cache
-                WHERE server_id = ? AND rating_key = ? AND grandparent_rating_key IS NOT NULL
-                LIMIT 1
-                """.trimIndent()
-            args = listOf(TextColumnType() to serverId, TextColumnType() to ratingKey)
-        } else {
-            sql =
-                """
-                SELECT server_id, grandparent_rating_key
-                FROM media_items_cache
-                WHERE rating_key = ? AND grandparent_rating_key IS NOT NULL
-                ORDER BY added_at_ms DESC, server_id ASC
-                LIMIT 1
-                """.trimIndent()
-            args = listOf(TextColumnType() to ratingKey)
-        }
-        return exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
+        return buildSql(dialect) {
+            if (serverId != null) {
+                append(
+                    """
+                    SELECT server_id, grandparent_rating_key
+                    FROM media_items_cache
+                    WHERE server_id = :serverId AND rating_key = :ratingKey AND grandparent_rating_key IS NOT NULL
+                    LIMIT 1
+                    """.trimIndent(),
+                )
+                bind("serverId", serverId)
+                bind("ratingKey", ratingKey)
+            } else {
+                append(
+                    """
+                    SELECT server_id, grandparent_rating_key
+                    FROM media_items_cache
+                    WHERE rating_key = :ratingKey AND grandparent_rating_key IS NOT NULL
+                    ORDER BY added_at_ms DESC, server_id ASC
+                    LIMIT 1
+                    """.trimIndent(),
+                )
+                bind("ratingKey", ratingKey)
+            }
+        }.query(this, dialect) { rs ->
             if (rs.next()) {
                 val sid = rs.getString("server_id")?.trim()?.takeIf(String::isNotEmpty)
                 val gp = rs.getString("grandparent_rating_key")?.trim()?.takeIf(String::isNotEmpty)
@@ -225,28 +224,28 @@ internal class ExposedMediaRequestContextQueries(
         ratingKey: String,
         targetMediaType: String,
     ): ResolvedEntityRef? {
-        val args = ArrayList<Pair<IColumnType<*>, Any?>>(2)
-        val serverClause =
-            if (serverId != null) {
-                args += TextColumnType() to serverId
-                "h.server_id = ? AND "
-            } else {
-                ""
-            }
-        args += TextColumnType() to ratingKey
-        val sql =
-            """
-            SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
-            FROM history_media_dim h
-            JOIN media_entities e ON e.id = h.media_entity_id
-            WHERE ${serverClause}h.rating_key = ?
-            ORDER BY h.id DESC
-            LIMIT $UNSCOPED_CONTEXT_KEY_LOOKUP_LIMIT
-            """.trimIndent()
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
         val candidates =
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                readEntityRows(rs)
-            }.orEmpty()
+            buildSql(dialect) {
+                val serverClause =
+                    if (serverId != null) {
+                        bind("serverId", serverId)
+                        "h.server_id = :serverId AND "
+                    } else {
+                        ""
+                    }
+                bind("ratingKey", ratingKey)
+                append(
+                    """
+                    SELECT e.id, e.media_type, e.provider_guid, e.parent_entity_id
+                    FROM history_media_dim h
+                    JOIN media_entities e ON e.id = h.media_entity_id
+                    WHERE ${serverClause}h.rating_key = :ratingKey
+                    ORDER BY h.id DESC
+                    LIMIT $UNSCOPED_CONTEXT_KEY_LOOKUP_LIMIT
+                    """.trimIndent(),
+                )
+            }.query(this, dialect) { rs -> readEntityRows(rs) }
         return resolveTargetEntityFromCandidates(candidates, targetMediaType)
     }
 
@@ -254,19 +253,20 @@ internal class ExposedMediaRequestContextQueries(
         targetMediaType: String,
         tmdbId: Long,
     ): ResolvedEntityRef? {
-        val sql =
-            """
-            SELECT e.id, e.provider_guid
-            FROM media_entity_guids g
-            JOIN media_entities e ON e.id = g.entity_id
-            WHERE g.media_type = ? AND g.provider_guid = ?
-            LIMIT 1
-            """.trimIndent()
-        return exec(
-            sql,
-            args = listOf(TextColumnType() to targetMediaType, TextColumnType() to "tmdb://$tmdbId"),
-            explicitStatementType = StatementType.SELECT,
-        ) { rs ->
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
+        return buildSql(dialect) {
+            append(
+                """
+                SELECT e.id, e.provider_guid
+                FROM media_entity_guids g
+                JOIN media_entities e ON e.id = g.entity_id
+                WHERE g.media_type = :mediaType AND g.provider_guid = :guid
+                LIMIT 1
+                """.trimIndent(),
+            )
+            bind("mediaType", targetMediaType)
+            bind("guid", "tmdb://$tmdbId")
+        }.query(this, dialect) { rs ->
             if (rs.next()) {
                 ResolvedEntityRef(
                     id = rs.getLong("id"),
@@ -280,19 +280,19 @@ internal class ExposedMediaRequestContextQueries(
 
     private fun JdbcTransaction.lookupUnambiguousShowByTitle(rawTitle: String): ResolvedEntityRef? {
         val normTitle = foldTitleForGraph(rawTitle).takeIf { it.isNotEmpty() } ?: return null
-        val sql =
-            """
-            SELECT id, provider_guid
-            FROM media_entities
-            WHERE media_type = 'show' AND norm_title = ?
-            LIMIT 2
-            """.trimIndent()
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
         val matches =
-            exec(
-                sql,
-                args = listOf(TextColumnType() to normTitle),
-                explicitStatementType = StatementType.SELECT,
-            ) { rs ->
+            buildSql(dialect) {
+                append(
+                    """
+                    SELECT id, provider_guid
+                    FROM media_entities
+                    WHERE media_type = 'show' AND norm_title = :normTitle
+                    LIMIT 2
+                    """.trimIndent(),
+                )
+                bind("normTitle", normTitle)
+            }.query(this, dialect) { rs ->
                 val list = ArrayList<ResolvedEntityRef>(2)
                 while (rs.next()) {
                     list +=
@@ -302,7 +302,7 @@ internal class ExposedMediaRequestContextQueries(
                         )
                 }
                 list
-            }.orEmpty()
+            }
         return matches.singleOrNull()
     }
 
@@ -325,38 +325,35 @@ internal class ExposedMediaRequestContextQueries(
     }
 
     private fun JdbcTransaction.loadEntityById(entityId: Long): RawEntityRow? {
-        val sql =
-            """
-            SELECT id, media_type, provider_guid, parent_entity_id
-            FROM media_entities
-            WHERE id = ?
-            LIMIT 1
-            """.trimIndent()
-        return exec(
-            sql,
-            args = listOf(LongColumnType() to entityId),
-            explicitStatementType = StatementType.SELECT,
-        ) { rs ->
-            readEntityRows(rs).singleOrNull()
-        }
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
+        return buildSql(dialect) {
+            append(
+                """
+                SELECT id, media_type, provider_guid, parent_entity_id
+                FROM media_entities
+                WHERE id = :entityId
+                LIMIT 1
+                """.trimIndent(),
+            )
+            bind("entityId", entityId)
+        }.query(this, dialect) { rs -> readEntityRows(rs).singleOrNull() }
     }
 
     private fun JdbcTransaction.resolveEntityTmdbId(entity: ResolvedEntityRef?): Long? {
         if (entity == null) return null
         SeerrDeepLinkUrl.extractTmdbIdFromGuid(entity.providerGuid)?.let { return it }
-        val sql = "SELECT provider_guid FROM media_entity_guids WHERE entity_id = ?"
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
         val guids =
-            exec(
-                sql,
-                args = listOf(LongColumnType() to entity.id),
-                explicitStatementType = StatementType.SELECT,
-            ) { rs ->
+            buildSql(dialect) {
+                append("SELECT provider_guid FROM media_entity_guids WHERE entity_id = :entityId")
+                bind("entityId", entity.id)
+            }.query(this, dialect) { rs ->
                 val list = ArrayList<String>(4)
                 while (rs.next()) {
                     rs.getString("provider_guid")?.let { list += it }
                 }
                 list
-            }.orEmpty()
+            }
         return SeerrDeepLinkUrl.extractTmdbId(guids)
     }
 
@@ -366,92 +363,90 @@ internal class ExposedMediaRequestContextQueries(
         tmdbId: Long?,
         fallbackKeys: List<String>,
         limit: Int,
-    ): List<app.hononeko.miru.persistence.model.MediaRequestCacheRecord> {
-        val args = ArrayList<Pair<IColumnType<*>, Any?>>()
-        args += TextColumnType() to mediaType.wireValue
-
-        val matchClause =
+    ): List<MediaRequestCacheRecord> {
+        if (mediaEntityId == null && tmdbId == null && fallbackKeys.isEmpty()) return emptyList()
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
+        return buildSql(dialect) {
+            append(
+                """
+                SELECT
+                    r.id,
+                    r.source_type,
+                    r.source_instance_id,
+                    r.server_id,
+                    r.external_request_id,
+                    r.request_status,
+                    r.media_status,
+                    r.is_4k,
+                    r.media_type,
+                    r.title,
+                    r.year,
+                    r.seasons_json,
+                    r.tmdb_id,
+                    r.tvdb_id,
+                    r.rating_key,
+                    r.rating_key_4k,
+                    r.jellyfin_media_id,
+                    r.jellyfin_media_id_4k,
+                    r.media_entity_id,
+                    r.external_requester_id,
+                    r.miru_user_id,
+                    COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
+                    r.requester_display_name,
+                    r.source_origin,
+                    r.mirrored_provider_hint,
+                    r.mirrored_external_id,
+                    r.detail_json,
+                    r.requested_at_ms,
+                    r.approved_at_ms,
+                    r.available_at_ms,
+                    r.updated_at_ms,
+                    r.synced_at_ms
+                FROM media_requests_cache r
+                LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
+                WHERE r.request_status NOT IN ('declined', 'failed', 'cancelled')
+                  AND r.media_type =
+                """.trimIndent() + " ",
+            )
+            param(mediaType.wireValue)
+            append(" AND ")
             when {
                 mediaEntityId != null && tmdbId != null -> {
-                    args += LongColumnType() to mediaEntityId
-                    args += LongColumnType() to tmdbId
-                    "(r.media_entity_id = ? OR r.tmdb_id = ?)"
+                    append("(r.media_entity_id = ")
+                    param(mediaEntityId)
+                    append(" OR r.tmdb_id = ")
+                    param(tmdbId)
+                    append(")")
                 }
-
                 mediaEntityId != null -> {
-                    args += LongColumnType() to mediaEntityId
-                    "r.media_entity_id = ?"
+                    append("r.media_entity_id = ")
+                    param(mediaEntityId)
                 }
-
                 tmdbId != null -> {
-                    args += LongColumnType() to tmdbId
-                    "r.tmdb_id = ?"
+                    append("r.tmdb_id = ")
+                    param(tmdbId)
                 }
-
-                fallbackKeys.isNotEmpty() -> {
-                    val placeholders = fallbackKeys.joinToString(",") { "?" }
-                    repeat(4) {
-                        fallbackKeys.forEach { key -> args += TextColumnType() to key }
-                    }
-                    "(r.rating_key IN ($placeholders) OR r.rating_key_4k IN ($placeholders) " +
-                        "OR r.jellyfin_media_id IN ($placeholders) OR r.jellyfin_media_id_4k IN ($placeholders))"
+                else -> {
+                    append("(")
+                    inStrings("r.rating_key", fallbackKeys)
+                    append(" OR ")
+                    inStrings("r.rating_key_4k", fallbackKeys)
+                    append(" OR ")
+                    inStrings("r.jellyfin_media_id", fallbackKeys)
+                    append(" OR ")
+                    inStrings("r.jellyfin_media_id_4k", fallbackKeys)
+                    append(")")
                 }
-
-                else -> return emptyList()
             }
-
-        args += IntegerColumnType() to limit
-        val sql =
-            """
-            SELECT
-                r.id,
-                r.source_type,
-                r.source_instance_id,
-                r.server_id,
-                r.external_request_id,
-                r.request_status,
-                r.media_status,
-                r.is_4k,
-                r.media_type,
-                r.title,
-                r.year,
-                r.seasons_json,
-                r.tmdb_id,
-                r.tvdb_id,
-                r.rating_key,
-                r.rating_key_4k,
-                r.jellyfin_media_id,
-                r.jellyfin_media_id_4k,
-                r.media_entity_id,
-                r.external_requester_id,
-                r.miru_user_id,
-                COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
-                r.requester_display_name,
-                r.source_origin,
-                r.mirrored_provider_hint,
-                r.mirrored_external_id,
-                r.detail_json,
-                r.requested_at_ms,
-                r.approved_at_ms,
-                r.available_at_ms,
-                r.updated_at_ms,
-                r.synced_at_ms
-            FROM media_requests_cache r
-            LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
-            WHERE r.request_status NOT IN ('declined', 'failed', 'cancelled')
-              AND r.media_type = ?
-              AND $matchClause
-            ORDER BY r.requested_at_ms DESC, r.id DESC
-            LIMIT ?
-            """.trimIndent()
-
-        return exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            val rows = mutableListOf<app.hononeko.miru.persistence.model.MediaRequestCacheRecord>()
+            append(" ORDER BY r.requested_at_ms DESC, r.id DESC LIMIT ")
+            param(limit)
+        }.query(this, dialect) { rs ->
+            val rows = mutableListOf<MediaRequestCacheRecord>()
             while (rs.next()) {
                 rs.toJoinedMediaRequestCacheRecord()?.let { rows += it }
             }
             rows
-        }.orEmpty()
+        }
     }
 
     private fun readEntityRows(rs: ResultSet): List<RawEntityRow> {

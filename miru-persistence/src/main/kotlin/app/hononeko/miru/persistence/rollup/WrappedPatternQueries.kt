@@ -8,6 +8,7 @@ import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
@@ -77,7 +78,7 @@ internal fun queryPersonalPlaysForPatterns(
 ): List<PersonalPatternPlayRow> {
     if (userIds.isEmpty() || fromMs > toMs) return emptyList()
     if (maxRows != null && maxRows <= 0) return emptyList()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = fromMs, toMs = toMs)
     val bounded = maxRows != null
@@ -182,7 +183,7 @@ internal fun queryPersonalPriorHistoryForPatterns(
     beforeMs: Long,
 ): List<PriorMediaPlayRow> {
     if (userIds.isEmpty()) return emptyList()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L)
     val query =
@@ -245,7 +246,7 @@ internal fun queryActiveUserIdsInWindow(
     toMs: Long,
 ): Set<String> {
     if (fromMs > toMs) return emptySet()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val query =
         buildSql(dialect) {
@@ -367,7 +368,7 @@ internal fun queryPersonalPriorHistorySummaryForPatterns(
     beforePlayId: String? = null,
 ): PriorHistoryPatternSummary {
     if (userIds.isEmpty()) return PriorHistoryPatternSummary.EMPTY
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val effectiveBeforePlayId = beforePlayId?.takeIf { it.isNotEmpty() }
     val scope =

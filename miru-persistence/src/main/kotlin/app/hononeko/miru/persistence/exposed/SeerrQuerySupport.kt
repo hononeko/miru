@@ -2,10 +2,7 @@ package app.hononeko.miru.persistence.exposed
 
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.persistence.SqlDialectOps
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
-import org.jetbrains.exposed.v1.core.statements.StatementType
+import app.hononeko.miru.persistence.buildSql
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 
 internal const val SEERR_QUERY_CHUNK_SIZE = 400
@@ -107,15 +104,165 @@ private fun JdbcTransaction.loadSeerrLiveMovieFootprints(
     val trueLiteral = dialect.trueLiteral
     val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
     for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-        val placeholders = chunk.joinToString(",") { "?" }
-        val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-        chunk.forEach { args += LongColumnType() to it }
-        val serverClause =
+        buildSql(dialect) {
+            append(
+                """
+                SELECT
+                    mek.entity_id,
+                    m.server_id,
+                    m.rating_key,
+                    m.section_key,
+                    m.title,
+                    m.year,
+                    m.thumb_path,
+                    mek.thumb_path AS key_thumb_path,
+                    m.file_size_bytes,
+                    m.video_resolution,
+                    ${seerrResolutionRankSql("m.video_resolution")} AS res_rank,
+                    m.added_at_ms
+                FROM media_entity_keys mek
+                JOIN media_items_cache m
+                    ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
+                WHERE
+                """.trimIndent() + " ",
+            )
+            inLongs("mek.entity_id", chunk)
+            append(" AND mek.is_live = $trueLiteral ")
             normalizedServerId?.let {
-                args += TextColumnType() to it
-                "AND m.server_id = ?"
-            }.orEmpty()
-        val sql =
+                append("AND m.server_id = ")
+                param(it)
+                append(" ")
+            }
+            append(
+                """
+                AND NOT EXISTS (
+                    SELECT 1 FROM server_excluded_libraries ex
+                    WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
+                )
+                """.trimIndent(),
+            )
+        }.forEachRow(this, dialect) { rs ->
+            val entityId = rs.getLong("entity_id")
+            val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
+            val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
+            val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
+            out.getOrPut(entityId) { mutableListOf() } +=
+                SeerrLiveMediaFootprint(
+                    entityId = entityId,
+                    serverId = rs.getString("server_id"),
+                    ratingKey = rs.getString("rating_key"),
+                    sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
+                    title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                    year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                    thumbPath =
+                        rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty)
+                            ?: rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                    fileSizeBytes = rawSize,
+                    videoResolution = rawResolution ?: seerrRankToResolutionLabel(resRank),
+                    resolutionRank = resRank,
+                    minAddedAtMs = rs.getLong("added_at_ms"),
+                    episodeCount = null,
+                )
+        }
+    }
+}
+
+private fun JdbcTransaction.loadSeerrLiveShowFootprints(
+    entityIds: List<Long>,
+    serverId: String?,
+    dialect: SqlDialectOps,
+    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
+) {
+    val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
+    for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
+        loadSeerrShowEpisodeFootprintsChunk(chunk, normalizedServerId, dialect, out)
+        val missing = chunk.filter { it !in out }
+        if (missing.isNotEmpty()) {
+            loadSeerrDirectShowFootprintsChunk(missing, normalizedServerId, dialect, out)
+        }
+    }
+}
+
+private fun JdbcTransaction.loadSeerrShowEpisodeFootprintsChunk(
+    chunk: List<Long>,
+    normalizedServerId: String?,
+    dialect: SqlDialectOps,
+    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
+) {
+    val trueLiteral = dialect.trueLiteral
+    buildSql(dialect) {
+        append(
+            """
+            SELECT
+                mek.entity_id,
+                mek.server_id,
+                mek.rating_key AS show_rating_key,
+                mek.thumb_path AS key_thumb_path,
+                MAX(m.section_key) AS section_key,
+                SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS sum_size_bytes,
+                MAX(CASE WHEN m.file_size_bytes > 0 THEN 1 ELSE 0 END) AS has_size,
+                MIN(m.added_at_ms) AS min_added_at_ms,
+                MIN(CASE WHEN m.year > 0 THEN m.year ELSE NULL END) AS min_year,
+                MAX(${seerrResolutionRankSql("m.video_resolution")}) AS max_res_rank,
+                MAX(m.grandparent_title) AS show_title,
+                MAX(m.thumb_path) AS item_thumb_path,
+                COUNT(*) AS episode_count
+            FROM media_entity_keys mek
+            JOIN media_items_cache m
+                ON m.server_id = mek.server_id AND m.grandparent_rating_key = mek.rating_key
+            WHERE
+            """.trimIndent() + " ",
+        )
+        inLongs("mek.entity_id", chunk)
+        append(" AND mek.is_live = $trueLiteral ")
+        normalizedServerId?.let {
+            append("AND mek.server_id = ")
+            param(it)
+            append(" ")
+        }
+        append(
+            """
+            AND NOT EXISTS (
+                SELECT 1 FROM server_excluded_libraries ex
+                WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
+            )
+            GROUP BY mek.entity_id, mek.server_id, mek.rating_key, mek.thumb_path
+            """.trimIndent(),
+        )
+    }.forEachRow(this, dialect) { rs ->
+        val entityId = rs.getLong("entity_id")
+        val hasSize = rs.getInt("has_size") > 0
+        val sizeBytes = if (hasSize) rs.getLong("sum_size_bytes") else null
+        val resRank = (rs.getObject("max_res_rank") as? Number)?.toInt()
+        out.getOrPut(entityId) { mutableListOf() } +=
+            SeerrLiveMediaFootprint(
+                entityId = entityId,
+                serverId = rs.getString("server_id"),
+                ratingKey = rs.getString("show_rating_key"),
+                sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
+                title = rs.getString("show_title")?.trim()?.takeIf(String::isNotEmpty),
+                year = (rs.getObject("min_year") as? Number)?.toInt(),
+                thumbPath =
+                    rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
+                        ?: rs.getString("item_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                fileSizeBytes = sizeBytes,
+                videoResolution = seerrRankToResolutionLabel(resRank),
+                resolutionRank = resRank,
+                minAddedAtMs = rs.getLong("min_added_at_ms"),
+                episodeCount = rs.getInt("episode_count"),
+            )
+    }
+}
+
+private fun JdbcTransaction.loadSeerrDirectShowFootprintsChunk(
+    chunk: List<Long>,
+    normalizedServerId: String?,
+    dialect: SqlDialectOps,
+    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
+) {
+    val trueLiteral = dialect.trueLiteral
+    buildSql(dialect) {
+        append(
             """
             SELECT
                 mek.entity_id,
@@ -133,192 +280,46 @@ private fun JdbcTransaction.loadSeerrLiveMovieFootprints(
             FROM media_entity_keys mek
             JOIN media_items_cache m
                 ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
-            WHERE mek.entity_id IN ($placeholders)
-              AND mek.is_live = $trueLiteral
-              $serverClause
-              AND NOT EXISTS (
-                  SELECT 1 FROM server_excluded_libraries ex
-                  WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-              )
-            """.trimIndent()
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val entityId = rs.getLong("entity_id")
-                val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
-                val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
-                val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
-                out.getOrPut(entityId) { mutableListOf() } +=
-                    SeerrLiveMediaFootprint(
-                        entityId = entityId,
-                        serverId = rs.getString("server_id"),
-                        ratingKey = rs.getString("rating_key"),
-                        sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
-                        title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                        year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                        thumbPath =
-                            rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                                ?: rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                        fileSizeBytes = rawSize,
-                        videoResolution = rawResolution ?: seerrRankToResolutionLabel(resRank),
-                        resolutionRank = resRank,
-                        minAddedAtMs = rs.getLong("added_at_ms"),
-                        episodeCount = null,
-                    )
-            }
-        }
-    }
-}
-
-private fun JdbcTransaction.loadSeerrLiveShowFootprints(
-    entityIds: List<Long>,
-    serverId: String?,
-    dialect: SqlDialectOps,
-    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
-) {
-    val trueLiteral = dialect.trueLiteral
-    val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
-    for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-        loadSeerrShowEpisodeFootprintsChunk(chunk, normalizedServerId, trueLiteral, out)
-        val missing = chunk.filter { it !in out }
-        if (missing.isNotEmpty()) {
-            loadSeerrDirectShowFootprintsChunk(missing, normalizedServerId, trueLiteral, out)
-        }
-    }
-}
-
-private fun JdbcTransaction.loadSeerrShowEpisodeFootprintsChunk(
-    chunk: List<Long>,
-    normalizedServerId: String?,
-    trueLiteral: String,
-    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
-) {
-    val placeholders = chunk.joinToString(",") { "?" }
-    val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-    chunk.forEach { args += LongColumnType() to it }
-    val serverClause =
+            WHERE
+            """.trimIndent() + " ",
+        )
+        inLongs("mek.entity_id", chunk)
+        append(" AND mek.is_live = $trueLiteral ")
         normalizedServerId?.let {
-            args += TextColumnType() to it
-            "AND mek.server_id = ?"
-        }.orEmpty()
-    val sql =
-        """
-        SELECT
-            mek.entity_id,
-            mek.server_id,
-            mek.rating_key AS show_rating_key,
-            mek.thumb_path AS key_thumb_path,
-            MAX(m.section_key) AS section_key,
-            SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS sum_size_bytes,
-            MAX(CASE WHEN m.file_size_bytes > 0 THEN 1 ELSE 0 END) AS has_size,
-            MIN(m.added_at_ms) AS min_added_at_ms,
-            MIN(CASE WHEN m.year > 0 THEN m.year ELSE NULL END) AS min_year,
-            MAX(${seerrResolutionRankSql("m.video_resolution")}) AS max_res_rank,
-            MAX(m.grandparent_title) AS show_title,
-            MAX(m.thumb_path) AS item_thumb_path,
-            COUNT(*) AS episode_count
-        FROM media_entity_keys mek
-        JOIN media_items_cache m
-            ON m.server_id = mek.server_id AND m.grandparent_rating_key = mek.rating_key
-        WHERE mek.entity_id IN ($placeholders)
-          AND mek.is_live = $trueLiteral
-          $serverClause
-          AND NOT EXISTS (
-              SELECT 1 FROM server_excluded_libraries ex
-              WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-          )
-        GROUP BY mek.entity_id, mek.server_id, mek.rating_key, mek.thumb_path
-        """.trimIndent()
-    exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-        while (rs.next()) {
-            val entityId = rs.getLong("entity_id")
-            val hasSize = rs.getInt("has_size") > 0
-            val sizeBytes = if (hasSize) rs.getLong("sum_size_bytes") else null
-            val resRank = (rs.getObject("max_res_rank") as? Number)?.toInt()
-            out.getOrPut(entityId) { mutableListOf() } +=
-                SeerrLiveMediaFootprint(
-                    entityId = entityId,
-                    serverId = rs.getString("server_id"),
-                    ratingKey = rs.getString("show_rating_key"),
-                    sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
-                    title = rs.getString("show_title")?.trim()?.takeIf(String::isNotEmpty),
-                    year = (rs.getObject("min_year") as? Number)?.toInt(),
-                    thumbPath =
-                        rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                            ?: rs.getString("item_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                    fileSizeBytes = sizeBytes,
-                    videoResolution = seerrRankToResolutionLabel(resRank),
-                    resolutionRank = resRank,
-                    minAddedAtMs = rs.getLong("min_added_at_ms"),
-                    episodeCount = rs.getInt("episode_count"),
-                )
+            append("AND m.server_id = ")
+            param(it)
+            append(" ")
         }
-    }
-}
-
-private fun JdbcTransaction.loadSeerrDirectShowFootprintsChunk(
-    chunk: List<Long>,
-    normalizedServerId: String?,
-    trueLiteral: String,
-    out: MutableMap<Long, MutableList<SeerrLiveMediaFootprint>>,
-) {
-    val placeholders = chunk.joinToString(",") { "?" }
-    val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-    chunk.forEach { args += LongColumnType() to it }
-    val serverClause =
-        normalizedServerId?.let {
-            args += TextColumnType() to it
-            "AND m.server_id = ?"
-        }.orEmpty()
-    val sql =
-        """
-        SELECT
-            mek.entity_id,
-            m.server_id,
-            m.rating_key,
-            m.section_key,
-            m.title,
-            m.year,
-            m.thumb_path,
-            mek.thumb_path AS key_thumb_path,
-            m.file_size_bytes,
-            m.video_resolution,
-            ${seerrResolutionRankSql("m.video_resolution")} AS res_rank,
-            m.added_at_ms
-        FROM media_entity_keys mek
-        JOIN media_items_cache m
-            ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
-        WHERE mek.entity_id IN ($placeholders)
-          AND mek.is_live = $trueLiteral
-          $serverClause
-          AND NOT EXISTS (
-              SELECT 1 FROM server_excluded_libraries ex
-              WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-          )
-        """.trimIndent()
-    exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-        while (rs.next()) {
-            val entityId = rs.getLong("entity_id")
-            val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
-            val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
-            val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
-            out.getOrPut(entityId) { mutableListOf() } +=
-                SeerrLiveMediaFootprint(
-                    entityId = entityId,
-                    serverId = rs.getString("server_id"),
-                    ratingKey = rs.getString("rating_key"),
-                    sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
-                    title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                    year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                    thumbPath =
-                        rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                            ?: rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                    fileSizeBytes = rawSize,
-                    videoResolution = rawResolution ?: seerrRankToResolutionLabel(resRank),
-                    resolutionRank = resRank,
-                    minAddedAtMs = rs.getLong("added_at_ms"),
-                    episodeCount = null,
-                )
-        }
+        append(
+            """
+            AND NOT EXISTS (
+                SELECT 1 FROM server_excluded_libraries ex
+                WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
+            )
+            """.trimIndent(),
+        )
+    }.forEachRow(this, dialect) { rs ->
+        val entityId = rs.getLong("entity_id")
+        val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
+        val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
+        val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
+        out.getOrPut(entityId) { mutableListOf() } +=
+            SeerrLiveMediaFootprint(
+                entityId = entityId,
+                serverId = rs.getString("server_id"),
+                ratingKey = rs.getString("rating_key"),
+                sectionKey = rs.getString("section_key")?.trim()?.takeIf(String::isNotEmpty),
+                title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                thumbPath =
+                    rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
+                        ?: rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                fileSizeBytes = rawSize,
+                videoResolution = rawResolution ?: seerrRankToResolutionLabel(resRank),
+                resolutionRank = resRank,
+                minAddedAtMs = rs.getLong("added_at_ms"),
+                episodeCount = null,
+            )
     }
 }
 
@@ -364,15 +365,15 @@ private fun seerrFootprintPreferenceComparator(liveServerId: String?): Comparato
         .thenBy { it.ratingKey }
 
 internal fun JdbcTransaction.loadSeerrChildEntityToRootMap(rootEntityIds: Set<Long>): Map<Long, Long> {
+    if (rootEntityIds.isEmpty()) return emptyMap()
+    val dialect = SqlDialectOps.forTransaction(this)
     val result = HashMap<Long, Long>()
     for (chunk in rootEntityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-        val placeholders = chunk.joinToString(",") { "?" }
-        val args = chunk.map { LongColumnType() to it }
-        val sql = "SELECT id, parent_entity_id FROM media_entities WHERE parent_entity_id IN ($placeholders)"
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                result[rs.getLong("id")] = rs.getLong("parent_entity_id")
-            }
+        buildSql(dialect) {
+            append("SELECT id, parent_entity_id FROM media_entities WHERE ")
+            inLongs("parent_entity_id", chunk)
+        }.forEachRow(this, dialect) { rs ->
+            result[rs.getLong("id")] = rs.getLong("parent_entity_id")
         }
     }
     return result
@@ -380,17 +381,14 @@ internal fun JdbcTransaction.loadSeerrChildEntityToRootMap(rootEntityIds: Set<Lo
 
 internal fun JdbcTransaction.loadSeerrLinkedMediaUserIdsByAccount(accountIds: Set<String>): Map<String, Set<String>> {
     if (accountIds.isEmpty()) return emptyMap()
+    val dialect = SqlDialectOps.forTransaction(this)
     val result = HashMap<String, MutableSet<String>>(accountIds.size)
     for (chunk in accountIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-        val placeholders = chunk.joinToString(",") { "?" }
-        val args = chunk.map { TextColumnType() to it }
-        val sql =
-            "SELECT account_id, media_user_id FROM auth_account_media_users " +
-                "WHERE account_id IN ($placeholders)"
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                result.getOrPut(rs.getString("account_id")) { LinkedHashSet() } += rs.getString("media_user_id")
-            }
+        buildSql(dialect) {
+            append("SELECT account_id, media_user_id FROM auth_account_media_users WHERE ")
+            inStrings("account_id", chunk)
+        }.forEachRow(this, dialect) { rs ->
+            result.getOrPut(rs.getString("account_id")) { LinkedHashSet() } += rs.getString("media_user_id")
         }
     }
     return result

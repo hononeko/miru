@@ -4,6 +4,9 @@ import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.PreparedQuery
+import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
@@ -27,13 +30,11 @@ import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
@@ -176,12 +177,10 @@ class ExposedMediaRequestRepository(
                 FROM media_requests_cache
                 GROUP BY LOWER(source_type), source_instance_id
                 """.trimIndent()
-            exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    val srcType = rs.getString("src_type")?.trim()?.lowercase(Locale.ROOT) ?: continue
-                    val instanceId = rs.getString("source_instance_id") ?: continue
-                    out[srcType to instanceId] = rs.getLong("cnt")
-                }
+            PreparedQuery(sql, emptyList()).forEachRow(this, SqlDialectOps.forDatabase(readDatabase)) { rs ->
+                val srcType = rs.getString("src_type")?.trim()?.lowercase(Locale.ROOT) ?: return@forEachRow
+                val instanceId = rs.getString("source_instance_id") ?: return@forEachRow
+                out[srcType to instanceId] = rs.getLong("cnt")
             }
             out
         }
@@ -347,30 +346,30 @@ class ExposedMediaRequestRepository(
         val uniqueIds = entityIds.distinct()
         if (uniqueIds.isEmpty()) return Either.Right(emptyMap())
         return readDatabase.exposedReadQuery("media_requests_resolve_entity_metadata") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
             val out = HashMap<Long, MediaRequestEntityMetadata>(uniqueIds.size)
             for (chunk in uniqueIds.chunked(MEDIA_REQUEST_META_CHUNK_SIZE)) {
-                val placeholders = chunk.joinToString(",") { "?" }
-                val args = chunk.map { LongColumnType() to it }
-                val sql =
-                    """
-                    SELECT id, title, year, live_server_id, live_rating_key, thumb_path, is_available
-                    FROM media_entities
-                    WHERE id IN ($placeholders)
-                    """.trimIndent()
-                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                    while (rs.next()) {
-                        val entityId = rs.getLong("id")
-                        out[entityId] =
-                            MediaRequestEntityMetadata(
-                                entityId = entityId,
-                                title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                                year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                                liveServerId = rs.getString("live_server_id")?.trim()?.takeIf(String::isNotEmpty),
-                                liveRatingKey = rs.getString("live_rating_key")?.trim()?.takeIf(String::isNotEmpty),
-                                thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                                isAvailable = rs.getBoolean("is_available"),
-                            )
-                    }
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT id, title, year, live_server_id, live_rating_key, thumb_path, is_available
+                        FROM media_entities
+                        WHERE
+                        """.trimIndent() + " ",
+                    )
+                    inLongs("id", chunk)
+                }.forEachRow(this, dialect) { rs ->
+                    val entityId = rs.getLong("id")
+                    out[entityId] =
+                        MediaRequestEntityMetadata(
+                            entityId = entityId,
+                            title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                            year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                            liveServerId = rs.getString("live_server_id")?.trim()?.takeIf(String::isNotEmpty),
+                            liveRatingKey = rs.getString("live_rating_key")?.trim()?.takeIf(String::isNotEmpty),
+                            thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                            isAvailable = rs.getBoolean("is_available"),
+                        )
                 }
             }
             out

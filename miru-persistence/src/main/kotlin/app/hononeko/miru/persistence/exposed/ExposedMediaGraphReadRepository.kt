@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -28,12 +29,9 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.or
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
-import java.sql.Connection
 import java.sql.ResultSet
 import java.util.concurrent.atomic.AtomicLong
 
@@ -286,7 +284,7 @@ class ExposedMediaGraphReadRepository(
         if (validKeys.isEmpty()) return Either.Right(emptyMap())
 
         return readDatabase.exposedReadQuery("library_find_media_availability") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             val result = HashMap<Pair<String?, String>, Boolean>(validKeys.size)
             val scopedByServer = linkedMapOf<String, LinkedHashSet<String>>()
             val unscopedRatingKeys = linkedSetOf<String>()
@@ -356,7 +354,7 @@ class ExposedMediaGraphReadRepository(
         val normalizedScope = scopeServerId?.trim()?.takeIf { it.isNotEmpty() }
 
         return readDatabase.exposedReadQuery("library_resolve_live_show_targets") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveLiveShowTargets(jdbc, distinctLookups, normalizedScope)
         }
     }
@@ -370,7 +368,7 @@ class ExposedMediaGraphReadRepository(
         val normalizedScope = scopeServerId?.trim()?.takeIf { it.isNotEmpty() }
 
         return readDatabase.exposedReadQuery("library_resolve_live_movie_targets") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveLiveMovieTargets(jdbc, distinctLookups, normalizedScope)
         }
     }
@@ -384,7 +382,7 @@ class ExposedMediaGraphReadRepository(
         val normalizedScope = scopeServerId?.trim()?.takeIf { it.isNotEmpty() }
 
         return readDatabase.exposedReadQuery("library_resolve_live_track_targets") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveLiveTrackTargets(jdbc, distinctLookups, normalizedScope)
         }
     }
@@ -516,7 +514,7 @@ class ExposedMediaGraphReadRepository(
         val trimmedGuid = providerGuid.trim()
         if (trimmedGuid.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("library_find_media_by_external_guid") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.findMediaByExternalGuid(
                 conn = jdbc,
                 providerGuid = trimmedGuid,
@@ -532,7 +530,7 @@ class ExposedMediaGraphReadRepository(
     ): Either<MiruError.PersistenceError, Map<String, Long>> {
         if (providerGuids.isEmpty()) return Either.Right(emptyMap())
         return readDatabase.exposedReadQuery("library_resolve_entity_ids_by_external_guids") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveEntityIdsByExternalGuids(
                 conn = jdbc,
                 mediaType = mediaType,
@@ -547,7 +545,7 @@ class ExposedMediaGraphReadRepository(
     ): Either<MiruError.PersistenceError, Map<String, Long>> {
         if (ratingKeys.isEmpty()) return Either.Right(emptyMap())
         return readDatabase.exposedReadQuery("library_resolve_entity_ids_by_rating_keys") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             MediaGraphQueries.resolveEntityIdsByRatingKeys(
                 conn = jdbc,
                 mediaType = mediaType,
@@ -568,8 +566,9 @@ class ExposedMediaGraphReadRepository(
         while (true) {
             val chunkResult =
                 readDatabase.exposedReadQuery("library_find_history_hydration_by_server_chunk") {
+                    val dialect = SqlDialectOps.forDatabase(readDatabase)
                     val query =
-                        buildSql(SqlDialectOps.forDatabase(readDatabase)) {
+                        buildSql(dialect) {
                             bind("serverId", normalizedServerId)
                             bind("limit", effectiveChunkSize)
                             val cursorPredicate =
@@ -598,13 +597,13 @@ class ExposedMediaGraphReadRepository(
                                 """.trimIndent(),
                             )
                         }
-                    exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
+                    query.query(this, dialect) { rs ->
                         val rows = ArrayList<MediaItemHistoryHydrationRecord>(minOf(effectiveChunkSize, LIBRARY_QUERY_BATCH_SIZE))
                         while (rs.next()) {
                             rows += rs.toHistoryHydrationRecord()
                         }
                         rows
-                    }.orEmpty()
+                    }
                 }
             val chunk =
                 when (chunkResult) {
@@ -661,18 +660,16 @@ class ExposedMediaGraphReadRepository(
                                 parent_index,
                                 media_index
                             FROM media_items_cache
-                            WHERE server_id = 
-                            """.trimIndent(),
+                            WHERE server_id =
+                            """.trimIndent() + " ",
                         )
                         param(normalizedServerId)
                         append(" AND ")
                         inStrings("rating_key", chunk)
                     }
-                exec(query.sql, args = query.toExposedArgs(), explicitStatementType = StatementType.SELECT) { rs ->
-                    while (rs.next()) {
-                        val record = rs.toHistoryHydrationRecord()
-                        result[record.ratingKey] = record
-                    }
+                query.forEachRow(this, dialect) { rs ->
+                    val record = rs.toHistoryHydrationRecord()
+                    result[record.ratingKey] = record
                 }
             }
             result

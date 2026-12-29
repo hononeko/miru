@@ -15,11 +15,6 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import org.jetbrains.exposed.v1.core.BooleanColumnType
-import org.jetbrains.exposed.v1.core.DoubleColumnType
-import org.jetbrains.exposed.v1.core.IntegerColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.lang.reflect.Proxy
@@ -150,7 +145,7 @@ class SqlDialectOpsAndBuilderTest :
             }
         }
 
-        test("SqlBuilder handles empty IN collections, SqlWhereBuilder, and exposes typed Exposed args") {
+        test("SqlBuilder handles empty IN collections, SqlWhereBuilder, and preserves typed SqlParams") {
             val where =
                 buildWhere(SqlDialectOps.SQLITE) {
                     and {
@@ -173,7 +168,7 @@ class SqlDialectOpsAndBuilderTest :
                     SqlParam.IntVal(2),
                 )
 
-            val exposedQuery =
+            val typedQuery =
                 buildSql {
                     append("SELECT ")
                     param("txt")
@@ -188,20 +183,18 @@ class SqlDialectOpsAndBuilderTest :
                     append(", ")
                     nullableStringParam(null)
                 }
-            val exposedArgs = exposedQuery.toExposedArgs()
-            exposedArgs.map { it.first::class } shouldContainExactly
+            typedQuery.params shouldContainExactly
                 listOf(
-                    TextColumnType::class,
-                    IntegerColumnType::class,
-                    LongColumnType::class,
-                    DoubleColumnType::class,
-                    BooleanColumnType::class,
-                    TextColumnType::class,
+                    SqlParam.Str("txt"),
+                    SqlParam.IntVal(7),
+                    SqlParam.LongVal(99L),
+                    SqlParam.DoubleVal(1.5),
+                    SqlParam.BoolVal(true),
+                    SqlParam.NullVal(java.sql.Types.VARCHAR),
                 )
-            exposedArgs.map { it.second } shouldContainExactly listOf("txt", 7, 99L, 1.5, true, null)
         }
 
-        test("SqlBuilder rejects unbound named parameters and executes cleanly on SQLite") {
+        test("SqlBuilder rejects unbound named parameters and executes via PreparedQuery transaction helpers on SQLite") {
             shouldThrow<IllegalArgumentException> {
                 buildSql {
                     append("SELECT * FROM t WHERE a = :missing")
@@ -213,8 +206,7 @@ class SqlDialectOpsAndBuilderTest :
             try {
                 val results = mutableListOf<Triple<String, Long, Boolean>>()
                 transaction(handle.database) {
-                    val jdbc = connection.connection as Connection
-                    val dialect = SqlDialectOps.forDatabase(handle.database)
+                    val dialect = SqlDialectOps.forTransaction(this)
                     dialect.isSqlite shouldBe true
                     buildSql(dialect) {
                         append("SELECT :label AS lbl, ")
@@ -222,9 +214,22 @@ class SqlDialectOpsAndBuilderTest :
                         append(" AS num, :flag AS flg")
                         bind("label", "hello")
                         bind("flag", true)
-                    }.forEachRow(jdbc, dialect) { rs ->
+                    }.forEachRow(this, dialect) { rs ->
                         results += Triple(rs.getString("lbl"), rs.getLong("num"), rs.getInt("flg") == 1)
                     }
+                    val scalar =
+                        buildSql(dialect) {
+                            append("SELECT :val")
+                            bind("val", 42L)
+                        }.query(this) { rs ->
+                            rs.next() shouldBe true
+                            rs.getLong(1)
+                        }
+                    scalar shouldBe 42L
+                    buildSql(dialect) {
+                        append("UPDATE stats_rollup_state SET enrichment_version = enrichment_version WHERE id = :id")
+                        bind("id", -1)
+                    }.executeUpdate(this) shouldBe 0
                 }
                 results shouldContainExactly listOf(Triple("hello", 123L, true))
             } finally {
@@ -291,9 +296,6 @@ class SqlDialectOpsAndBuilderTest :
             val built = outer.build()
             built.sql shouldBe "WHERE id = ANY(?::int4[]) AND active = TRUE"
             built.params shouldContainExactly listOf(SqlParam.IntArray(listOf(1, 2, 3)))
-            shouldThrow<IllegalStateException> {
-                built.toExposedArgs()
-            }
 
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
             try {

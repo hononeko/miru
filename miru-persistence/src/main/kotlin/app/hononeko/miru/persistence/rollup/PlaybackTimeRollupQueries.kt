@@ -14,6 +14,7 @@ import app.hononeko.miru.domain.parsePlayerPlatformKey
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
@@ -46,7 +47,7 @@ internal fun queryMonthlyStreamTechRollup(
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (split.isEmpty) return emptyList()
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val cast = dialect.bigintCastSuffix
 
@@ -135,7 +136,7 @@ internal fun queryHourlyPlaybackRollup(
     val split = splitRangeByUtcHour(scope.fromMs, scope.toMs)
     if (split.isEmpty) return emptyList()
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val table = if (scope.userIds == null) HourlyRollupTable.SERVER else HourlyRollupTable.USER
 
@@ -232,7 +233,7 @@ internal fun queryHourlyUserPlaybackRollup(
     val split = splitRangeByUtcHour(scope.fromMs, scope.toMs)
     if (split.isEmpty) return emptyList()
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val cast = dialect.bigintCastSuffix
 
@@ -314,7 +315,7 @@ internal fun queryDailyPlaybackRollup(
     val daySplit = splitRangeByUtcDay(scope.fromMs, scope.toMs)
     if (daySplit.isEmpty) return DailyPlaybackStatsRollup.EMPTY
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     if (!isRollupStateReady(jdbc)) {
         val decisions = HashMap<Pair<String, Boolean>, LongArray>()
@@ -375,7 +376,7 @@ internal fun queryActiveUserIdsRollup(
     val monthSplit = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (monthSplit.isEmpty) return emptySet()
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val activeUserIds = HashSet<String>()
     if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
@@ -755,7 +756,7 @@ internal fun queryDailyDimensionRollup(
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (split.isEmpty) return DailyDimensionStatsRollup.EMPTY
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val platforms = HashMap<String, LongArray>()
     val clients = HashMap<String, LongArray>()
@@ -945,7 +946,7 @@ internal fun queryPersonalMoviePlaysForHighlights(
     toMs: Long,
 ): List<PersonalMoviePlayRow> {
     if (userIds.isEmpty() || fromMs > toMs) return emptyList()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs)
     val query =
@@ -1015,7 +1016,7 @@ internal fun queryBulkImportedMovieDays(
     threshold: Int = BULK_IMPORT_MOVIE_DAY_THRESHOLD,
 ): Set<MovieImportDayBucket> {
     if (buckets.isEmpty()) return emptySet()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val bulkDays = HashSet<MovieImportDayBucket>()
     for (bucket in buckets) {

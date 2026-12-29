@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.SqlWhereBuilder
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
 import app.hononeko.miru.persistence.model.MediaItemDetailedStatsRecord
@@ -74,7 +75,7 @@ internal class ExposedHistoryMediaQueries(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_media_plays") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where =
                 buildWhere(dialect, prefix = "WHERE ") {
@@ -135,7 +136,7 @@ internal class ExposedHistoryMediaQueries(
             return Either.Right(Unit)
         }
         return readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val baseWhere =
                 buildWhere(dialect, prefix = "") {
@@ -303,7 +304,7 @@ internal class ExposedHistoryMediaQueries(
             return Either.Right(emptyMap())
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_user") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val cast = dialect.bigintCastSuffix
             val summaries = linkedMapOf<String, UserPlaybackSummary>()
@@ -460,10 +461,9 @@ internal class ExposedHistoryMediaQueries(
             val fastDimIds = matchedMediaIds?.takeIf { it.size <= MEDIA_MAX_DIM_IN_LIST_SIZE }
             if (fastDimIds != null) {
                 summarizeMediaDetailedStatsByDimIdsJdbc(
-                    jdbc = connection.connection as Connection,
+                    jdbc = jdbcConnection(),
                     mediaDimIds = fastDimIds,
-                    windowDays = windowDays,
-                    windowCutoffs = windowCutoffs,
+                    windowDays = windowDays, windowCutoffs = windowCutoffs,
                     serverId = serverId,
                     tenantScope = tenantScope,
                 )
@@ -696,7 +696,7 @@ internal class ExposedHistoryMediaQueries(
 
             if (resolvedMediaIds != null) {
                 scanSummaryByMediaDimIdsJdbc(
-                    jdbc = connection.connection as Connection,
+                    jdbc = jdbcConnection(),
                     mediaDimIds = resolvedMediaIds,
                     serverId = serverId,
                     tenantScope = tenantScope,
@@ -940,7 +940,7 @@ internal class ExposedHistoryMediaQueries(
     ): Either<MiruError.PersistenceError, List<UserPlaybackBreakdownRow>> {
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_summarize_user_breakdown") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val cast = dialect.bigintCastSuffix
             val where =
@@ -1023,7 +1023,7 @@ internal class ExposedHistoryMediaQueries(
             return Either.Right(emptyMap())
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_library_sections") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where =
                 buildWhere(dialect, prefix = "WHERE ") {

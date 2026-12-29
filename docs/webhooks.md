@@ -143,6 +143,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `media_request.created` | A new media request is detected during Silo or Seerr request sync (once per deduplicated logical request). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `needsApproval`, `requesterName` |
 | `media_request.failed` | A non-baseline media request transitions to `failed` (or arrives newly failed) during Silo or Seerr request sync (once per deduplicated logical request). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `requesterName`, `outcomeReason` |
 | `media_request.available` | A non-baseline media request transitions to `completed` or media availability `available` (or arrives newly available) during Silo or Seerr request sync (once per deduplicated logical request, excluding `declined`, `cancelled`, and `failed`). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `requesterName` |
+| `media.issue_reported` | A new `open` reported media issue is detected during Silo or Seerr issues sync (once per deduplicated logical issue). | `issueId`, `externalIssueId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `episodeTitle`, `year`, `seasonNumber`, `episodeNumber`, `category`, `status`, `reportCount`, `reporterName`, `summaryText` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -253,6 +254,16 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `needsApproval` | boolean | Whether the request is currently awaiting admin approval (`requestStatus == "pending"`). |
 | `requesterName` | string | Resolved display name of the requester. |
 | `outcomeReason` | string | Optional upstream reason explaining why a media request failed. |
+| `issueId` | string | Miru's internal ID for the deduplicated logical reported issue. |
+| `externalIssueId` | string | Upstream issue ID on the primary issue source. |
+| `episodeTitle` | string | Title of the affected episode, when applicable. |
+| `seasonNumber` | integer | Season number of the affected show, season, or episode, when applicable. |
+| `episodeNumber` | integer | Episode number of the affected episode, when applicable. |
+| `category` | string | Canonical issue category (`video`, `audio`, `subtitles`, `metadata`, `version`, or `other`). |
+| `status` | string | Canonical issue status (`open`, `resolved`, or `dismissed`). |
+| `reportCount` | integer | Total user reports attached to the deduplicated issue. |
+| `reporterName` | string | Resolved display name of the reporter. |
+| `summaryText` | string | Optional summary or initial report description snippet. |
 | `message` | string | Text of the test. |
 
 ## Payload

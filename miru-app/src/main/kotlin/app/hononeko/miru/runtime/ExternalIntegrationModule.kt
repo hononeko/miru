@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
@@ -29,6 +30,7 @@ import io.ktor.server.routing.Route
 data class ExternalIntegrationRepositories(
     val externalIntegrationRepository: ExternalIntegrationRepository,
     val mediaRequestRepository: MediaRequestRepository? = null,
+    val reportedIssueRepository: ReportedIssueRepository? = null,
     val libraryRepository: LibraryRepository? = null,
     val mediaServerRepository: MediaServerRepository? = null,
     val userRepository: UserRepository? = null,

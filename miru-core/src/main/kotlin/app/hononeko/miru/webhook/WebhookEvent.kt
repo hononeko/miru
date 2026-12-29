@@ -1010,6 +1010,50 @@ sealed interface WebhookEvent {
             }
     }
 
+    data class MediaIssueReported(
+        val issueId: String,
+        val externalIssueId: String,
+        val sourceType: String,
+        val sourceDisplayName: String,
+        override val serverId: String? = null,
+        val mediaType: String,
+        val title: String,
+        val episodeTitle: String? = null,
+        val year: Int? = null,
+        val seasonNumber: Int? = null,
+        val episodeNumber: Int? = null,
+        val category: String,
+        val status: String,
+        val reportCount: Int = 1,
+        val reporterName: String,
+        val summaryText: String? = null,
+        override val userId: String? = null,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.MEDIA_ISSUE_REPORTED
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = issueId
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                put("issueId", issueId)
+                put("externalIssueId", externalIssueId)
+                put("sourceType", sourceType)
+                put("sourceDisplayName", sourceDisplayName)
+                put("mediaType", mediaType)
+                put("title", title)
+                episodeTitle?.trim()?.takeIf(String::isNotEmpty)?.let { put("episodeTitle", it) }
+                year?.let { put("year", it) }
+                seasonNumber?.let { put("seasonNumber", it) }
+                episodeNumber?.let { put("episodeNumber", it) }
+                put("category", category)
+                put("status", status)
+                put("reportCount", reportCount)
+                put("reporterName", reporterName)
+                summaryText?.trim()?.takeIf(String::isNotEmpty)?.let { put("summaryText", it) }
+            }
+    }
+
     companion object {
         const val DEFAULT_SERVER_COOLDOWN_SCOPE = "media_server"
     }

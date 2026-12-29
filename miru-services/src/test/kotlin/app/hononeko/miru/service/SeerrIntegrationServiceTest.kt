@@ -1,12 +1,16 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.TestCredentials
+import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.canonical.CanonicalMediaType
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.issues.CanonicalIssueCategory
+import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestContextRecord
@@ -16,6 +20,8 @@ import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
+import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
@@ -217,6 +223,7 @@ class SeerrIntegrationServiceTest :
         fun newHarness(
             encryptionKey: String? = TEST_ENCRYPTION_KEY,
             client: StubMediaRequestClient = StubMediaRequestClient(),
+            reportedIssueRepo: InMemoryReportedIssueRepository? = null,
         ): Triple<SeerrIntegrationService, InMemoryMediaRequestRepo, IntArray> {
             val integrationRepo = InMemoryExternalIntegrationRepo()
             val mediaRequestRepo = InMemoryMediaRequestRepo()
@@ -235,6 +242,7 @@ class SeerrIntegrationServiceTest :
                     mediaRequestClient = client,
                     encryptionKey = encryptionKey,
                     onConfigChanged = { invalidations[0] += 1 },
+                    reportedIssueRepository = reportedIssueRepo,
                 )
             return Triple(service, mediaRequestRepo, invalidations)
         }
@@ -415,6 +423,76 @@ class SeerrIntegrationServiceTest :
             requestRepo.findById("silo-srv-1-99").shouldBeRight().shouldNotBeNull()
             service.getConfig().shouldBeRight().configured shouldBe false
             invalidations[0] shouldBe 4
+        }
+
+        test("deleteConfig with clearCache clears Seerr reported issues and source statuses without touching Silo") {
+            val issueRepo = InMemoryReportedIssueRepository()
+            val (service, _, _) = newHarness(reportedIssueRepo = issueRepo)
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr"),
+                    enabled = true,
+                ).shouldBeRight()
+            val seerrIssue =
+                ReportedIssueCacheRecord(
+                    id = "seerr-iss-1",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-1",
+                    externalIssueId = "1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    reportedAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                    firstSeenAtMs = 1_000L,
+                    syncedAtMs = 2_000L,
+                )
+            val siloIssue =
+                seerrIssue.copy(
+                    id = "silo-iss-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-1",
+                    serverId = "srv-1",
+                )
+            issueRepo.upsertBatch(listOf(seerrIssue, siloIssue)).shouldBeRight()
+            issueRepo
+                .upsertSourceStatus(
+                    ReportedIssueSourceStatusRecord(
+                        sourceType = "seerr",
+                        sourceInstanceId = "int-1",
+                        reportingEnabled = true,
+                        accessMode = CanonicalAccessMode.FULL,
+                        lastSyncedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+            issueRepo
+                .upsertSourceStatus(
+                    ReportedIssueSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-1",
+                        serverId = "srv-1",
+                        reportingEnabled = true,
+                        accessMode = CanonicalAccessMode.FULL,
+                        lastSyncedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+
+            service.deleteConfig(clearCache = false).shouldBeRight()
+            issueRepo.findById("seerr-iss-1").shouldBeRight().shouldNotBeNull()
+            issueRepo.findSourceStatus("seerr", "int-1").shouldBeRight().shouldNotBeNull()
+
+            service
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr"),
+                    enabled = true,
+                ).shouldBeRight()
+            service.deleteConfig(clearCache = true).shouldBeRight()
+            issueRepo.findById("seerr-iss-1").shouldBeRight().shouldBeNull()
+            issueRepo.findSourceStatus("seerr", "int-1").shouldBeRight().shouldBeNull()
+            issueRepo.findById("silo-iss-1").shouldBeRight().shouldNotBeNull()
+            issueRepo.findSourceStatus("silo", "srv-1").shouldBeRight().shouldNotBeNull()
         }
 
         test("persists, updates, validates, and clears externalUrl and showExternalUrlToViewers without re-entering API key") {

@@ -99,6 +99,7 @@ sealed interface MediaDetailsResult {
     val recentPlays: List<MediaRecentPlayEntry>
     val removedFromServer: Boolean
     val seerr: MediaSeerrContext?
+    val reportedIssues: MediaReportedIssuesContext?
 
     data class Live(
         val details: MediaItemDetails,
@@ -108,6 +109,7 @@ sealed interface MediaDetailsResult {
         val server: MediaServerRecord? = null,
         val externalUrl: String? = null,
         override val seerr: MediaSeerrContext? = null,
+        override val reportedIssues: MediaReportedIssuesContext? = null,
     ) : MediaDetailsResult {
         override val serverId: String? get() = server?.id
         override val ratingKey: String get() = details.ratingKey
@@ -134,6 +136,7 @@ sealed interface MediaDetailsResult {
         override val seriesPlaySummary: MediaPlaySummary? = null,
         override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
         override val seerr: MediaSeerrContext? = null,
+        override val reportedIssues: MediaReportedIssuesContext? = null,
     ) : MediaDetailsResult {
         override val removedFromServer: Boolean get() = true
     }
@@ -160,6 +163,7 @@ class MediaDetailsService(
     userRepository: UserRepository? = null,
     authAccountRepository: AuthAccountRepository? = null,
     seerrContextResolver: MediaSeerrContextResolver? = null,
+    reportedIssueQueryService: ReportedIssueQueryService? = null,
     clock: () -> Long = System::currentTimeMillis,
     featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
@@ -173,6 +177,7 @@ class MediaDetailsService(
         userRepository: UserRepository? = null,
         authAccountRepository: AuthAccountRepository? = null,
         seerrContextResolver: MediaSeerrContextResolver? = null,
+        reportedIssueQueryService: ReportedIssueQueryService? = null,
         clock: () -> Long = System::currentTimeMillis,
         featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     ) : this(
@@ -186,6 +191,7 @@ class MediaDetailsService(
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
         seerrContextResolver = seerrContextResolver,
+        reportedIssueQueryService = reportedIssueQueryService,
         clock = clock,
         featurePolicy = featurePolicy,
     )
@@ -227,6 +233,7 @@ class MediaDetailsService(
             userRepository = userRepository,
             authAccountRepository = authAccountRepository,
             seerrContextResolver = seerrContextResolver,
+            reportedIssueQueryService = reportedIssueQueryService,
             featurePolicy = featurePolicy,
         )
 

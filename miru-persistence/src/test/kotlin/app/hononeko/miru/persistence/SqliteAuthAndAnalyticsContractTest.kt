@@ -34,6 +34,7 @@ class SqliteAuthAndAnalyticsContractTest :
         include(repositoryAuthAndOpsContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })
         include(mediaRequestContractSpec { requireHandle() })
+        include(reportedIssueContractSpec { requireHandle() })
 
         test("V80 migration backfills seerr_requests_cache when external_integrations stores uppercase SEERR") {
             val upgradeDir = Files.createTempDirectory("miru-v80-backfill-test-")

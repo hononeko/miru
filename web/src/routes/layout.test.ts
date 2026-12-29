@@ -475,6 +475,38 @@ describe('Root layout auth redirect preservation', () => {
 			expect(readRouteCache(funnelRequestersKey)).toBeNull();
 			expect(readRouteCache(funnelMeKey)).toBeNull();
 		}
+
+		// media_issue_reported and reported_issues_sync job invalidate admin:issues caches
+		const issuesSummaryKey = 'admin:issues:summary';
+		const issuesListKey = 'admin:issues:list:open';
+		writeRouteCache(issuesSummaryKey, { openCount: 1 });
+		writeRouteCache(issuesListKey, { items: [] });
+
+		capturedInvalidator!({
+			id: 'n-media-issue',
+			kind: 'media_issue_reported',
+			title: 'Issue reported: Severance',
+			createdAtMs: Date.now()
+		});
+
+		expect(readRouteCache(issuesSummaryKey)).toBeNull();
+		expect(readRouteCache(issuesListKey)).toBeNull();
+
+		writeRouteCache(jobsKey, { jobs: [] });
+		writeRouteCache(issuesSummaryKey, { openCount: 2 });
+		writeRouteCache(issuesListKey, { items: [] });
+
+		capturedInvalidator!({
+			id: 'n-issues-sync-job',
+			kind: 'scheduled_job_completed',
+			title: 'Reported Issues Sync completed',
+			dedupeKey: 'admin:job:reported_issues_sync:run-7',
+			createdAtMs: Date.now()
+		});
+
+		expect(readRouteCache(jobsKey)).toBeNull();
+		expect(readRouteCache(issuesSummaryKey)).toBeNull();
+		expect(readRouteCache(issuesListKey)).toBeNull();
 	});
 
 	it('re-binds streamsStore with the full principal scope key when role or links change on the same account', async () => {

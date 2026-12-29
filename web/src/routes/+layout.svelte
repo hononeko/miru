@@ -61,6 +61,8 @@
 						'stats:request-funnel-requesters',
 						'stats:request-funnel-me'
 					);
+				} else if (dto.dedupeKey?.startsWith('admin:job:reported_issues_sync:')) {
+					void invalidateMiruQueries('admin:issues');
 				}
 				return;
 			case 'import_completed':
@@ -84,6 +86,9 @@
 					'stats:request-funnel-requesters',
 					'stats:request-funnel-me'
 				);
+				return;
+			case 'media_issue_reported':
+				void invalidateMiruQueries('admin:issues');
 				return;
 			default:
 				return;

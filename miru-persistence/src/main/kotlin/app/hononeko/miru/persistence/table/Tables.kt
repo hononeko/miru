@@ -668,6 +668,66 @@ object MediaRequestSourceSettingsTable : Table("media_request_source_settings") 
     override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
 }
 
+object ReportedIssuesCacheTable : Table("reported_issues_cache") {
+    val id = text("id")
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
+    val externalIssueId = text("external_issue_id")
+    val revision = text("revision").nullable()
+    val status = text("status")
+    val category = text("category")
+    val mediaType = text("media_type")
+    val title = text("title").nullable()
+    val episodeTitle = text("episode_title").nullable()
+    val year = integer("year").nullable()
+    val seasonNumber = integer("season_number").nullable()
+    val episodeNumber = integer("episode_number").nullable()
+    val tmdbId = long("tmdb_id").nullable()
+    val tvdbId = long("tvdb_id").nullable()
+    val imdbId = text("imdb_id").nullable()
+    val sourceContentId = text("source_content_id").nullable()
+    val sourceSeriesId = text("source_series_id").nullable()
+    val mediaEntityId = long("media_entity_id").nullable()
+    val miruUserId = text("miru_user_id").references(UsersTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val miruAccountId = text("miru_account_id").references(AuthAccountsTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val reporterDisplayName = text("reporter_display_name").nullable()
+    val reportCount = integer("report_count").default(1)
+    val summaryText = text("summary_text").nullable()
+    val resolutionNote = text("resolution_note").nullable()
+    val mirroredProviderHint = text("mirrored_provider_hint").nullable()
+    val mirroredExternalId = text("mirrored_external_id").nullable()
+    val mirroredExternalUrl = text("mirrored_external_url").nullable()
+    val playbackSessionId = text("playback_session_id").nullable()
+    val detailJson = text("detail_json").default("{}")
+    val reportedAtMs = long("reported_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+    val resolvedAtMs = long("resolved_at_ms").nullable()
+    val firstSeenAtMs = long("first_seen_at_ms")
+    val syncedAtMs = long("synced_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+
+    init {
+        uniqueIndex(sourceType, sourceInstanceId, externalIssueId)
+    }
+}
+
+object ReportedIssueSourceStatusTable : Table("reported_issue_source_status") {
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
+    val reportingEnabled = bool("reporting_enabled").default(false)
+    val accessMode = text("access_mode")
+    val openCount = integer("open_count").nullable()
+    val resolvedCount = integer("resolved_count").nullable()
+    val dismissedCount = integer("dismissed_count").nullable()
+    val lastSyncedAtMs = long("last_synced_at_ms").nullable()
+    val lastError = text("last_error").nullable()
+
+    override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
+}
+
 object LibraryBundlesTable : Table("library_bundles") {
     val id = text("id")
     val name = text("name")

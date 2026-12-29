@@ -160,6 +160,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     transactionRunner = context.transactionRunner,
                     onConfigChanged = context.onCacheInvalidated,
                     onConfigEnabled = context.onRequestSourceActivated,
+                    reportedIssueRepository = context.repositories.reportedIssueRepository,
                 )
             }
 

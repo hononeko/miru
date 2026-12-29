@@ -1441,6 +1441,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List deduplicated reported media issues across all configured sources (admin only) */
+        get: operations["listReportedIssues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get lightweight deduplicated reported issue counts and source availability (admin only) */
+        get: operations["getReportedIssuesSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger an immediate multi-source reported issues synchronization run (admin only, leader only, rate-limited) */
+        post: operations["syncReportedIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch one deduplicated reported issue with merged reports, activity, files, validated external links, and correlated playback history (admin only) */
+        get: operations["getReportedIssueDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/requests": {
         parameters: {
             query?: never;
@@ -5874,6 +5942,24 @@ export interface components {
             removedFromServer: boolean;
             /** @description Optional RBAC-scoped Seerr browser deep-link and request provenance. Omitted when Seerr integration is disabled or unconfigured, for non-movie/TV media types, or when no link or visible requests apply to the caller. */
             seerr?: components["schemas"]["MediaSeerrContextDto"] | null;
+            /** @description Optional admin-only summary of open reported media issues matching this title. Always omitted for non-admin callers or when no issue sources are configured. */
+            reportedIssues?: components["schemas"]["MediaReportedIssuesDto"] | null;
+        };
+        MediaReportedIssueSummaryDto: {
+            id: string;
+            category: string;
+            sourceType: string;
+            sourceDisplayName: string;
+            reporterDisplayName: string;
+            /** Format: int64 */
+            reportedAtMs: number;
+            summaryText?: string | null;
+        };
+        MediaReportedIssuesDto: {
+            /** Format: int32 */
+            openCount: number;
+            /** @default [] */
+            items: components["schemas"]["MediaReportedIssueSummaryDto"][];
         };
         MediaSeerrRequestDto: {
             /** Format: int64 */
@@ -5983,7 +6069,7 @@ export interface components {
             offset: number;
         };
         /** @enum {string} */
-        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "backup.completed" | "backup.failed" | "media_request.created" | "media_request.failed" | "media_request.available";
+        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "backup.completed" | "backup.failed" | "media_request.created" | "media_request.failed" | "media_request.available" | "media.issue_reported";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
         /**
@@ -7021,6 +7107,328 @@ export interface components {
             skippedReason?: string | null;
             summary: string;
             sources: components["schemas"]["MediaRequestSourceSyncOutcomeDto"][];
+        };
+        ReportedIssueCountsDto: {
+            /** Format: int32 */
+            openCount: number;
+            /** Format: int32 */
+            resolvedCount: number;
+            /** Format: int32 */
+            dismissedCount: number;
+            /** Format: int32 */
+            totalCount: number;
+        };
+        ReportedIssueSummaryResponse: {
+            hasSources: boolean;
+            /** Format: int32 */
+            configuredSourceCount: number;
+            /** Format: int32 */
+            enabledSourceCount: number;
+            /** Format: int32 */
+            openCount: number;
+            /** Format: int32 */
+            resolvedCount: number;
+            /** Format: int32 */
+            dismissedCount: number;
+            /** Format: int32 */
+            totalCount: number;
+        };
+        ReportedIssueSourceInfoDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            serverId?: string | null;
+            reportingEnabled: boolean;
+            accessMode: string;
+            /** Format: int32 */
+            openCount?: number | null;
+            /** Format: int32 */
+            resolvedCount?: number | null;
+            /** Format: int32 */
+            dismissedCount?: number | null;
+            externalUrl?: string | null;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            lastError?: string | null;
+        };
+        ReportedIssueExternalLinkDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            externalIssueId: string;
+            externalUrl: string;
+        };
+        ReportedIssueVersionDto: {
+            fileId?: string | null;
+            label?: string | null;
+            edition?: string | null;
+            resolution?: string | null;
+            videoCodec?: string | null;
+            hdr?: boolean | null;
+        };
+        ReportedIssueSubtitleDto: {
+            trackId?: string | null;
+            language?: string | null;
+            codec?: string | null;
+            format?: string | null;
+            source?: string | null;
+            delivery?: string | null;
+            forced?: boolean | null;
+            hearingImpaired?: boolean | null;
+        };
+        ReportedIssuePlaybackContextDto: {
+            playbackSessionId?: string | null;
+            ended?: boolean | null;
+            playMethod?: string | null;
+            clientName?: string | null;
+            clientVersion?: string | null;
+            clientBuild?: string | null;
+            devicePlatform?: string | null;
+            /** @default [] */
+            adaptationReasons: string[];
+            targetResolution?: string | null;
+            targetVideoCodec?: string | null;
+            targetAudioCodec?: string | null;
+            /** Format: int32 */
+            targetBitrateKbps?: number | null;
+            outputContainer?: string | null;
+            outputProtocol?: string | null;
+            hardwareAccel?: string | null;
+            toneMapMode?: string | null;
+            videoDecision?: string | null;
+            audioDecision?: string | null;
+            endReason?: string | null;
+            subtitle?: components["schemas"]["ReportedIssueSubtitleDto"] | null;
+        };
+        ReportedIssueClientObservationsDto: {
+            decodeEngine?: string | null;
+            /** Format: int64 */
+            droppedFrames?: number | null;
+            /** Format: int64 */
+            subtitleDelayMs?: number | null;
+        };
+        ReportedIssueReportDto: {
+            id: string;
+            reporterDisplayName?: string | null;
+            externalUserId?: string | null;
+            description: string;
+            /** Format: int64 */
+            positionMs?: number | null;
+            playbackContext?: components["schemas"]["ReportedIssuePlaybackContextDto"] | null;
+            clientObservations?: components["schemas"]["ReportedIssueClientObservationsDto"] | null;
+            /** Format: int64 */
+            createdAtMs: number;
+        };
+        ReportedIssueActivityDto: {
+            id: string;
+            kind: string;
+            audience?: string | null;
+            authorRole?: string | null;
+            authorName?: string | null;
+            body: string;
+            statusFrom?: string | null;
+            statusTo?: string | null;
+            reportId?: string | null;
+            /** Format: int64 */
+            createdAtMs: number;
+        };
+        ReportedIssueFileDto: {
+            fileId: string;
+            filePath: string;
+            libraryName?: string | null;
+            label?: string | null;
+            edition?: string | null;
+            resolution?: string | null;
+            /** @default false */
+            hdr: boolean;
+            videoCodec?: string | null;
+            audioCodec?: string | null;
+            container?: string | null;
+            /** Format: int64 */
+            fileSizeBytes?: number | null;
+            /** @default true */
+            present: boolean;
+        };
+        ReportedIssueCorrelatedPlayDto: {
+            id: string;
+            serverId: string;
+            userId: string;
+            username?: string | null;
+            displayName?: string | null;
+            /** @default false */
+            userDeactivated: boolean;
+            ratingKey: string;
+            mediaType: string;
+            title: string;
+            /** Format: int32 */
+            parentIndex?: number | null;
+            /** Format: int32 */
+            mediaIndex?: number | null;
+            /** Format: int64 */
+            durationMs: number;
+            /** Format: int64 */
+            viewOffsetMs: number;
+            /** Format: int32 */
+            watchedDurationSec: number;
+            /** Format: int32 */
+            pausedDurationSec: number;
+            /** Format: double */
+            completionPercent: number;
+            isWatched: boolean;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            stoppedAtMs: number;
+            streamTech: components["schemas"]["HistoryStreamTechDto"];
+            player: components["schemas"]["HistoryPlayerDto"];
+            /** @default false */
+            matchedBySessionId: boolean;
+        };
+        ReportedIssueItemDto: {
+            id: string;
+            sourceType: string;
+            sourceInstanceId: string;
+            sourceDisplayName: string;
+            serverId?: string | null;
+            externalIssueId: string;
+            status: string;
+            category: string;
+            mediaType: string;
+            title: string;
+            episodeTitle?: string | null;
+            /** Format: int32 */
+            year?: number | null;
+            /** Format: int32 */
+            seasonNumber?: number | null;
+            /** Format: int32 */
+            episodeNumber?: number | null;
+            /** Format: int64 */
+            tmdbId?: number | null;
+            /** Format: int64 */
+            tvdbId?: number | null;
+            imdbId?: string | null;
+            /** Format: int64 */
+            mediaEntityId?: number | null;
+            liveServerId?: string | null;
+            liveRatingKey?: string | null;
+            thumbUrl?: string | null;
+            /** @default false */
+            mediaAvailable: boolean;
+            reporterDisplayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            /** @default false */
+            reporterMatched: boolean;
+            /**
+             * Format: int32
+             * @default 1
+             */
+            reportCount: number;
+            summaryText?: string | null;
+            resolutionNote?: string | null;
+            externalUrl?: string | null;
+            /** @default [] */
+            mirroredSources: components["schemas"]["ReportedIssueExternalLinkDto"][];
+            /** Format: int64 */
+            reportedAtMs: number;
+            /** Format: int64 */
+            updatedAtMs: number;
+            /** Format: int64 */
+            resolvedAtMs?: number | null;
+            /** Format: int64 */
+            syncedAtMs: number;
+        };
+        ReportedIssueListResponse: {
+            items: components["schemas"]["ReportedIssueItemDto"][];
+            /** Format: int32 */
+            totalCount: number;
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            pageSize: number;
+            counts: components["schemas"]["ReportedIssueCountsDto"];
+            sources: components["schemas"]["ReportedIssueSourceInfoDto"][];
+            /** @default [] */
+            unconfiguredSources: components["schemas"]["UnconfiguredRequestSourceDto"][];
+        };
+        ReportedIssueDetailResponse: {
+            item: components["schemas"]["ReportedIssueItemDto"];
+            version?: components["schemas"]["ReportedIssueVersionDto"] | null;
+            /** @default [] */
+            reports: components["schemas"]["ReportedIssueReportDto"][];
+            /** @default [] */
+            activity: components["schemas"]["ReportedIssueActivityDto"][];
+            /** @default [] */
+            files: components["schemas"]["ReportedIssueFileDto"][];
+            /** @default [] */
+            folderPaths: string[];
+            /** @default [] */
+            externalLinks: components["schemas"]["ReportedIssueExternalLinkDto"][];
+            /** @default [] */
+            recentPlays: components["schemas"]["ReportedIssueCorrelatedPlayDto"][];
+        };
+        ReportedIssueSourceSyncOutcomeDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            accessMode: string;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            syncedCount: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            detailsFetched: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            matchedMediaCount: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            matchedUserCount: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            prunedCount: number;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            pagesFetched: number;
+            /** @default false */
+            skipped: boolean;
+            error?: string | null;
+        };
+        ReportedIssueSyncResponse: {
+            /** Format: int32 */
+            syncedCount: number;
+            /** Format: int32 */
+            detailsFetched: number;
+            /** Format: int32 */
+            matchedMediaCount: number;
+            /** Format: int32 */
+            matchedUserCount: number;
+            /** Format: int32 */
+            prunedCount: number;
+            /** Format: int32 */
+            pagesFetched: number;
+            /** Format: int32 */
+            sourcesAttempted: number;
+            /** Format: int32 */
+            sourcesSucceeded: number;
+            /** Format: int32 */
+            sourcesFailed: number;
+            skippedReason?: string | null;
+            summary: string;
+            /** @default [] */
+            sources: components["schemas"]["ReportedIssueSourceSyncOutcomeDto"][];
         };
     };
     responses: {
@@ -12673,6 +13081,218 @@ export interface operations {
             };
             /** @description Standby follower instance */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listReportedIssues: {
+        parameters: {
+            query?: {
+                status?: "open" | "resolved" | "dismissed" | "all";
+                source?: string;
+                serverId?: string;
+                category?: "video" | "audio" | "subtitles" | "metadata" | "version" | "other";
+                q?: string;
+                sort?: "reported_desc" | "updated_desc";
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated unified reported issues queue */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueListResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getReportedIssuesSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reported issues summary */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueSummaryResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    syncReportedIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Multi-source reported issues synchronization summary */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueSyncResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues sync is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Sync rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getReportedIssueDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reported issue detail */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueDetailResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issue not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

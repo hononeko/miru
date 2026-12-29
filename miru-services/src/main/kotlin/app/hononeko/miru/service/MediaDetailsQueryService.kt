@@ -89,6 +89,7 @@ class MediaDetailsQueryService(
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val seerrContextResolver: MediaSeerrContextResolver? = null,
+    private val reportedIssueQueryService: ReportedIssueQueryService? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     /**
@@ -290,6 +291,17 @@ class MediaDetailsQueryService(
                     details = details,
                     fallbackRatingKey = ratingKey,
                 )
+            val reportedIssuesContext =
+                if (principal.isAdmin()) {
+                    reportedIssueQueryService?.findOpenIssuesForLiveMedia(
+                        principal = principal,
+                        serverId = resolvedServerId,
+                        details = details,
+                        fallbackRatingKey = ratingKey,
+                    )
+                } else {
+                    null
+                }
             MediaDetailsResult.Live(
                 details = details,
                 playSummary = effectivePlaySummary,
@@ -298,6 +310,7 @@ class MediaDetailsQueryService(
                 server = serverRecord,
                 externalUrl = resolveMediaExternalUrl(adapterResolver, serverRecord, details.ratingKey),
                 seerr = seerrContext,
+                reportedIssues = reportedIssuesContext,
             )
         }
 
@@ -492,6 +505,16 @@ class MediaDetailsQueryService(
                     latest = latest,
                     fallbackRatingKey = ratingKey,
                 )
+            val reportedIssuesContext =
+                if (principal.isAdmin()) {
+                    reportedIssueQueryService?.findOpenIssuesForArchivedMedia(
+                        principal = principal,
+                        latest = latest,
+                        fallbackRatingKey = ratingKey,
+                    )
+                } else {
+                    null
+                }
 
             MediaDetailsResult.Archived(
                 serverId = latest.serverId,
@@ -511,6 +534,7 @@ class MediaDetailsQueryService(
                 seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays,
                 seerr = seerrContext,
+                reportedIssues = reportedIssuesContext,
             )
         }
 

@@ -514,4 +514,26 @@ private fun emitSampleOperationalEvents(
             timestampMs = 96_000L,
         ),
     )
+    emitted.emit(
+        WebhookEvent.MediaIssueReported(
+            issueId = "iss-1",
+            externalIssueId = "ext-iss-1",
+            sourceType = "silo",
+            sourceDisplayName = "Home Silo",
+            serverId = "srv-1",
+            mediaType = "episode",
+            title = "Severance",
+            episodeTitle = "Hello, Ms. Cobel",
+            year = 2025,
+            seasonNumber = 2,
+            episodeNumber = 1,
+            category = "subtitles",
+            status = "open",
+            reportCount = 2,
+            reporterName = "Alice",
+            summaryText = "English subtitles drift out of sync",
+            userId = "u-1",
+            timestampMs = 97_000L,
+        ),
+    )
 }

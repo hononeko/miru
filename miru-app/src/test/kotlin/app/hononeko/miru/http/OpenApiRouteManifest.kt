@@ -229,6 +229,10 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("POST", "/api/v1/admin/requests/{id}/decline", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/retry", jsonGet<MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/cancel", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
+    bind("GET", "/api/v1/admin/issues", jsonGet<ReportedIssueListResponse>())
+    bind("GET", "/api/v1/admin/issues/summary", jsonGet<ReportedIssueSummaryResponse>())
+    bind("POST", "/api/v1/admin/issues/sync", jsonGet<ReportedIssueSyncResponse>())
+    bind("GET", "/api/v1/admin/issues/{id}", jsonGet<ReportedIssueDetailResponse>())
 }
 
 private fun MutableMap<MountedApiRoute, RouteContract>.bindMediaStreamingAndAnalyticsRoutes() {

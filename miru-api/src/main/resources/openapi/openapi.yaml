@@ -4764,6 +4764,231 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/issues:
+    get:
+      tags: [Admin, System]
+      operationId: listReportedIssues
+      summary: List deduplicated reported media issues across all configured sources (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [open, resolved, dismissed, all]
+            default: open
+        - name: source
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [video, audio, subtitles, metadata, version, other]
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [reported_desc, updated_desc]
+            default: reported_desc
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Paginated unified reported issues queue
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueListResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/summary:
+    get:
+      tags: [Admin, System]
+      operationId: getReportedIssuesSummary
+      summary: Get lightweight deduplicated reported issue counts and source availability (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Reported issues summary
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueSummaryResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/sync:
+    post:
+      tags: [Admin, System]
+      operationId: syncReportedIssues
+      summary: Trigger an immediate multi-source reported issues synchronization run (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Multi-source reported issues synchronization summary
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueSyncResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues sync is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Sync rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/{id}:
+    get:
+      tags: [Admin, System]
+      operationId: getReportedIssueDetail
+      summary: Fetch one deduplicated reported issue with merged reports, activity, files, validated external links, and correlated playback history (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Reported issue detail
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/requests:
     get:
       tags: [Admin, System]
@@ -16928,6 +17153,54 @@ components:
             Optional RBAC-scoped Seerr browser deep-link and request provenance. Omitted when
             Seerr integration is disabled or unconfigured, for non-movie/TV media types, or when
             no link or visible requests apply to the caller.
+        reportedIssues:
+          oneOf:
+            - $ref: '#/components/schemas/MediaReportedIssuesDto'
+            - type: 'null'
+          description: >-
+            Optional admin-only summary of open reported media issues matching this title.
+            Always omitted for non-admin callers or when no issue sources are configured.
+
+    MediaReportedIssueSummaryDto:
+      type: object
+      required:
+        - id
+        - category
+        - sourceType
+        - sourceDisplayName
+        - reporterDisplayName
+        - reportedAtMs
+      properties:
+        id:
+          type: string
+        category:
+          type: string
+        sourceType:
+          type: string
+        sourceDisplayName:
+          type: string
+        reporterDisplayName:
+          type: string
+        reportedAtMs:
+          type: integer
+          format: int64
+        summaryText:
+          type: string
+          nullable: true
+
+    MediaReportedIssuesDto:
+      type: object
+      required:
+        - openCount
+      properties:
+        openCount:
+          type: integer
+          format: int32
+        items:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/MediaReportedIssueSummaryDto'
 
     MediaSeerrRequestDto:
       type: object
@@ -17214,6 +17487,7 @@ components:
         - media_request.created
         - media_request.failed
         - media_request.available
+        - media.issue_reported
 
     WebhookDeliveryStatus:
       type: string
@@ -19771,3 +20045,744 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MediaRequestSourceSyncOutcomeDto'
+
+    ReportedIssueCountsDto:
+      type: object
+      required:
+        - openCount
+        - resolvedCount
+        - dismissedCount
+        - totalCount
+      properties:
+        openCount:
+          type: integer
+          format: int32
+        resolvedCount:
+          type: integer
+          format: int32
+        dismissedCount:
+          type: integer
+          format: int32
+        totalCount:
+          type: integer
+          format: int32
+
+    ReportedIssueSummaryResponse:
+      type: object
+      required:
+        - hasSources
+        - configuredSourceCount
+        - enabledSourceCount
+        - openCount
+        - resolvedCount
+        - dismissedCount
+        - totalCount
+      properties:
+        hasSources:
+          type: boolean
+        configuredSourceCount:
+          type: integer
+          format: int32
+        enabledSourceCount:
+          type: integer
+          format: int32
+        openCount:
+          type: integer
+          format: int32
+        resolvedCount:
+          type: integer
+          format: int32
+        dismissedCount:
+          type: integer
+          format: int32
+        totalCount:
+          type: integer
+          format: int32
+
+    ReportedIssueSourceInfoDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - reportingEnabled
+        - accessMode
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        serverId:
+          type: string
+          nullable: true
+        reportingEnabled:
+          type: boolean
+        accessMode:
+          type: string
+        openCount:
+          type: integer
+          format: int32
+          nullable: true
+        resolvedCount:
+          type: integer
+          format: int32
+          nullable: true
+        dismissedCount:
+          type: integer
+          format: int32
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+        lastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+
+    ReportedIssueExternalLinkDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - externalIssueId
+        - externalUrl
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        externalIssueId:
+          type: string
+        externalUrl:
+          type: string
+
+    ReportedIssueVersionDto:
+      type: object
+      properties:
+        fileId:
+          type: string
+          nullable: true
+        label:
+          type: string
+          nullable: true
+        edition:
+          type: string
+          nullable: true
+        resolution:
+          type: string
+          nullable: true
+        videoCodec:
+          type: string
+          nullable: true
+        hdr:
+          type: boolean
+          nullable: true
+
+    ReportedIssueSubtitleDto:
+      type: object
+      properties:
+        trackId:
+          type: string
+          nullable: true
+        language:
+          type: string
+          nullable: true
+        codec:
+          type: string
+          nullable: true
+        format:
+          type: string
+          nullable: true
+        source:
+          type: string
+          nullable: true
+        delivery:
+          type: string
+          nullable: true
+        forced:
+          type: boolean
+          nullable: true
+        hearingImpaired:
+          type: boolean
+          nullable: true
+
+    ReportedIssuePlaybackContextDto:
+      type: object
+      properties:
+        playbackSessionId:
+          type: string
+          nullable: true
+        ended:
+          type: boolean
+          nullable: true
+        playMethod:
+          type: string
+          nullable: true
+        clientName:
+          type: string
+          nullable: true
+        clientVersion:
+          type: string
+          nullable: true
+        clientBuild:
+          type: string
+          nullable: true
+        devicePlatform:
+          type: string
+          nullable: true
+        adaptationReasons:
+          type: array
+          default: []
+          items:
+            type: string
+        targetResolution:
+          type: string
+          nullable: true
+        targetVideoCodec:
+          type: string
+          nullable: true
+        targetAudioCodec:
+          type: string
+          nullable: true
+        targetBitrateKbps:
+          type: integer
+          format: int32
+          nullable: true
+        outputContainer:
+          type: string
+          nullable: true
+        outputProtocol:
+          type: string
+          nullable: true
+        hardwareAccel:
+          type: string
+          nullable: true
+        toneMapMode:
+          type: string
+          nullable: true
+        videoDecision:
+          type: string
+          nullable: true
+        audioDecision:
+          type: string
+          nullable: true
+        endReason:
+          type: string
+          nullable: true
+        subtitle:
+          oneOf:
+            - $ref: '#/components/schemas/ReportedIssueSubtitleDto'
+            - type: 'null'
+
+    ReportedIssueClientObservationsDto:
+      type: object
+      properties:
+        decodeEngine:
+          type: string
+          nullable: true
+        droppedFrames:
+          type: integer
+          format: int64
+          nullable: true
+        subtitleDelayMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    ReportedIssueReportDto:
+      type: object
+      required:
+        - id
+        - description
+        - createdAtMs
+      properties:
+        id:
+          type: string
+        reporterDisplayName:
+          type: string
+          nullable: true
+        externalUserId:
+          type: string
+          nullable: true
+        description:
+          type: string
+        positionMs:
+          type: integer
+          format: int64
+          nullable: true
+        playbackContext:
+          oneOf:
+            - $ref: '#/components/schemas/ReportedIssuePlaybackContextDto'
+            - type: 'null'
+        clientObservations:
+          oneOf:
+            - $ref: '#/components/schemas/ReportedIssueClientObservationsDto'
+            - type: 'null'
+        createdAtMs:
+          type: integer
+          format: int64
+
+    ReportedIssueActivityDto:
+      type: object
+      required:
+        - id
+        - kind
+        - body
+        - createdAtMs
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        audience:
+          type: string
+          nullable: true
+        authorRole:
+          type: string
+          nullable: true
+        authorName:
+          type: string
+          nullable: true
+        body:
+          type: string
+        statusFrom:
+          type: string
+          nullable: true
+        statusTo:
+          type: string
+          nullable: true
+        reportId:
+          type: string
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
+
+    ReportedIssueFileDto:
+      type: object
+      required:
+        - fileId
+        - filePath
+      properties:
+        fileId:
+          type: string
+        filePath:
+          type: string
+        libraryName:
+          type: string
+          nullable: true
+        label:
+          type: string
+          nullable: true
+        edition:
+          type: string
+          nullable: true
+        resolution:
+          type: string
+          nullable: true
+        hdr:
+          type: boolean
+          default: false
+        videoCodec:
+          type: string
+          nullable: true
+        audioCodec:
+          type: string
+          nullable: true
+        container:
+          type: string
+          nullable: true
+        fileSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        present:
+          type: boolean
+          default: true
+
+    ReportedIssueCorrelatedPlayDto:
+      type: object
+      required:
+        - id
+        - serverId
+        - userId
+        - ratingKey
+        - mediaType
+        - title
+        - durationMs
+        - viewOffsetMs
+        - watchedDurationSec
+        - pausedDurationSec
+        - completionPercent
+        - isWatched
+        - startedAtMs
+        - stoppedAtMs
+        - streamTech
+        - player
+      properties:
+        id:
+          type: string
+        serverId:
+          type: string
+        userId:
+          type: string
+        username:
+          type: string
+          nullable: true
+        displayName:
+          type: string
+          nullable: true
+        userDeactivated:
+          type: boolean
+          default: false
+        ratingKey:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        parentIndex:
+          type: integer
+          format: int32
+          nullable: true
+        mediaIndex:
+          type: integer
+          format: int32
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+        viewOffsetMs:
+          type: integer
+          format: int64
+        watchedDurationSec:
+          type: integer
+          format: int32
+        pausedDurationSec:
+          type: integer
+          format: int32
+        completionPercent:
+          type: number
+          format: double
+        isWatched:
+          type: boolean
+        startedAtMs:
+          type: integer
+          format: int64
+        stoppedAtMs:
+          type: integer
+          format: int64
+        streamTech:
+          $ref: '#/components/schemas/HistoryStreamTechDto'
+        player:
+          $ref: '#/components/schemas/HistoryPlayerDto'
+        matchedBySessionId:
+          type: boolean
+          default: false
+
+    ReportedIssueItemDto:
+      type: object
+      required:
+        - id
+        - sourceType
+        - sourceInstanceId
+        - sourceDisplayName
+        - externalIssueId
+        - status
+        - category
+        - mediaType
+        - title
+        - reporterDisplayName
+        - reportedAtMs
+        - updatedAtMs
+        - syncedAtMs
+      properties:
+        id:
+          type: string
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        sourceDisplayName:
+          type: string
+        serverId:
+          type: string
+          nullable: true
+        externalIssueId:
+          type: string
+        status:
+          type: string
+        category:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        episodeTitle:
+          type: string
+          nullable: true
+        year:
+          type: integer
+          format: int32
+          nullable: true
+        seasonNumber:
+          type: integer
+          format: int32
+          nullable: true
+        episodeNumber:
+          type: integer
+          format: int32
+          nullable: true
+        tmdbId:
+          type: integer
+          format: int64
+          nullable: true
+        tvdbId:
+          type: integer
+          format: int64
+          nullable: true
+        imdbId:
+          type: string
+          nullable: true
+        mediaEntityId:
+          type: integer
+          format: int64
+          nullable: true
+        liveServerId:
+          type: string
+          nullable: true
+        liveRatingKey:
+          type: string
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          default: false
+        reporterDisplayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        reporterMatched:
+          type: boolean
+          default: false
+        reportCount:
+          type: integer
+          format: int32
+          default: 1
+        summaryText:
+          type: string
+          nullable: true
+        resolutionNote:
+          type: string
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+        mirroredSources:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueExternalLinkDto'
+        reportedAtMs:
+          type: integer
+          format: int64
+        updatedAtMs:
+          type: integer
+          format: int64
+        resolvedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        syncedAtMs:
+          type: integer
+          format: int64
+
+    ReportedIssueListResponse:
+      type: object
+      required:
+        - items
+        - totalCount
+        - page
+        - pageSize
+        - counts
+        - sources
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportedIssueItemDto'
+        totalCount:
+          type: integer
+          format: int32
+        page:
+          type: integer
+          format: int32
+        pageSize:
+          type: integer
+          format: int32
+        counts:
+          $ref: '#/components/schemas/ReportedIssueCountsDto'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportedIssueSourceInfoDto'
+        unconfiguredSources:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/UnconfiguredRequestSourceDto'
+
+    ReportedIssueDetailResponse:
+      type: object
+      required:
+        - item
+      properties:
+        item:
+          $ref: '#/components/schemas/ReportedIssueItemDto'
+        version:
+          oneOf:
+            - $ref: '#/components/schemas/ReportedIssueVersionDto'
+            - type: 'null'
+        reports:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueReportDto'
+        activity:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueActivityDto'
+        files:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueFileDto'
+        folderPaths:
+          type: array
+          default: []
+          items:
+            type: string
+        externalLinks:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueExternalLinkDto'
+        recentPlays:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueCorrelatedPlayDto'
+
+    ReportedIssueSourceSyncOutcomeDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - accessMode
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        accessMode:
+          type: string
+        syncedCount:
+          type: integer
+          format: int32
+          default: 0
+        detailsFetched:
+          type: integer
+          format: int32
+          default: 0
+        matchedMediaCount:
+          type: integer
+          format: int32
+          default: 0
+        matchedUserCount:
+          type: integer
+          format: int32
+          default: 0
+        prunedCount:
+          type: integer
+          format: int32
+          default: 0
+        pagesFetched:
+          type: integer
+          format: int32
+          default: 0
+        skipped:
+          type: boolean
+          default: false
+        error:
+          type: string
+          nullable: true
+
+    ReportedIssueSyncResponse:
+      type: object
+      required:
+        - syncedCount
+        - detailsFetched
+        - matchedMediaCount
+        - matchedUserCount
+        - prunedCount
+        - pagesFetched
+        - sourcesAttempted
+        - sourcesSucceeded
+        - sourcesFailed
+        - summary
+      properties:
+        syncedCount:
+          type: integer
+          format: int32
+        detailsFetched:
+          type: integer
+          format: int32
+        matchedMediaCount:
+          type: integer
+          format: int32
+        matchedUserCount:
+          type: integer
+          format: int32
+        prunedCount:
+          type: integer
+          format: int32
+        pagesFetched:
+          type: integer
+          format: int32
+        sourcesAttempted:
+          type: integer
+          format: int32
+        sourcesSucceeded:
+          type: integer
+          format: int32
+        sourcesFailed:
+          type: integer
+          format: int32
+        skippedReason:
+          type: string
+          nullable: true
+        summary:
+          type: string
+        sources:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/ReportedIssueSourceSyncOutcomeDto'

@@ -40,6 +40,7 @@ object BuiltInScheduledJobs {
     const val VERSION_TELEMETRY = "version_telemetry"
     const val DATABASE_BACKUP = DatabaseBackupService.DATABASE_BACKUP_JOB_ID
     const val MEDIA_REQUESTS_SYNC = "media_requests_sync"
+    const val REPORTED_ISSUES_SYNC = "reported_issues_sync"
 }
 
 @Suppress("LongParameterList", "LongMethod")

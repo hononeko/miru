@@ -159,6 +159,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     encryptionKey = context.appConfig.security.encryptionKey,
                     transactionRunner = context.transactionRunner,
                     onConfigChanged = context.onCacheInvalidated,
+                    onConfigEnabled = context.onRequestSourceActivated,
                 )
             }
 

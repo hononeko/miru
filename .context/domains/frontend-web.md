@@ -77,7 +77,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 ## Frontend & E2E Tests
 
 - **Unit/component tests:** Vitest (`happy-dom`) colocated as `*.test.ts` beside stores, helpers, components, and routes (`cd web && bun run test`).
-- **Playwright E2E (`web/e2e/`, `web/playwright.config.ts`):** Includes `web/e2e/accessibility.spec.ts` (WCAG 2.2 AA). Boots the real `miru-app/build/libs/miru-all.jar` serving `web/build` via `web/e2e/helpers/miru-server.ts` against mock Plex (`mock-plex.ts`), Jellyfin (`mock-jellyfin.ts`), OIDC (`mock-oidc.ts`), and Tautulli SQLite fixtures (`tautulli-fixture.ts`).
+- **Playwright E2E (`web/e2e/`, `web/playwright.config.ts`):** Includes `web/e2e/accessibility.spec.ts` (WCAG 2.2 AA) and `web/e2e/requests.spec.ts` (unified requests queue, triage, analytics & RBAC). Boots the real `miru-app/build/libs/miru-all.jar` serving `web/build` via `web/e2e/helpers/miru-server.ts` against mock Plex (`mock-plex.ts`), Jellyfin (`mock-jellyfin.ts`), Seerr (`mock-seerr.ts`), OIDC (`mock-oidc.ts`), and Tautulli SQLite fixtures (`tautulli-fixture.ts`).
 
 ## Local Dev Server
 

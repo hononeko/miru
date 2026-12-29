@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
+import app.hononeko.miru.persistence.model.effectiveEnabledRequestSourceCount
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -203,18 +204,18 @@ class MediaRequestQueryService(
             principal.requireAdmin().bind()
             val availability = sourceRegistry.availability().bind()
             val providers = sourceRegistry.listSources().bind()
-            val settingsByKey =
-                mediaRequestRepository
-                    .findAllSourceSettings()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val pausedServerSources =
-                providers.count { provider ->
-                    provider.source.serverId != null &&
-                        settingsByKey[provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId]
-                            ?.syncEnabled == false
+            val sourceSettings =
+                if (providers.any { it.source.serverId != null }) {
+                    mediaRequestRepository.findAllSourceSettings().bind()
+                } else {
+                    emptyList()
                 }
-            val effectiveEnabledSources = (availability.enabledSourceCount - pausedServerSources).coerceAtLeast(0)
+            val effectiveEnabledSources =
+                effectiveEnabledRequestSourceCount(
+                    availability = availability,
+                    providers = providers,
+                    sourceSettings = sourceSettings,
+                )
             val records = mediaRequestRepository.findAll().bind()
             val deduplicated = MediaRequestDeduplicator.deduplicate(records)
             MediaRequestSummaryResult(
@@ -431,8 +432,15 @@ class MediaRequestQueryService(
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val allRecords = mediaRequestRepository.findAll().bind()
+            val entry =
+                MediaRequestDeduplicator
+                    .deduplicate(allRecords)
+                    .firstOrNull { dedup ->
+                        dedup.primary.id == record.id || dedup.mirroredPartners.any { it.id == record.id }
+                    } ?: DeduplicatedMediaRequest(primary = record)
             hydrateItems(
-                entries = listOf(DeduplicatedMediaRequest(primary = record)),
+                entries = listOf(entry),
                 providerByKey = providerByKey,
                 statusByKey = statusByKey,
                 settingsByKey = settingsByKey,

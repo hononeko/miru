@@ -99,6 +99,7 @@ internal fun createIntegrationRuntime(
     sectionAccessChecker: MediaSectionAccessChecker? = null,
     sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { sectionAccessChecker },
     onCacheInvalidated: () -> Unit = {},
+    onRequestSourceActivated: () -> Unit = {},
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime =
     createIntegrationRuntime(
@@ -115,6 +116,7 @@ internal fun createIntegrationRuntime(
         statsCache = statsCache,
         sectionAccessCheckerProvider = sectionAccessCheckerProvider,
         onCacheInvalidated = onCacheInvalidated,
+        onRequestSourceActivated = onRequestSourceActivated,
         modules = modules,
     )
 
@@ -133,6 +135,7 @@ internal fun createIntegrationRuntime(
     statsCache: StatsResultCache? = null,
     sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     onCacheInvalidated: () -> Unit = {},
+    onRequestSourceActivated: () -> Unit = {},
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime {
     val enabledFeatures = appConfig.enabledFeatures()
@@ -162,6 +165,7 @@ internal fun createIntegrationRuntime(
             statsCache = statsCache,
             sectionAccessCheckerProvider = sectionAccessCheckerProvider,
             onCacheInvalidated = onCacheInvalidated,
+            onRequestSourceActivated = onRequestSourceActivated,
         )
 
     val activeIntegrations = linkedMapOf<IntegrationType, ActivatedExternalIntegration>()

@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
+import app.hononeko.miru.persistence.model.effectiveEnabledRequestSourceCount
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -146,15 +147,25 @@ class ZombieRequestService(
 
             val serversById = mediaServerRepository.findAll().bind().associateBy { it.id }
             val identityBundle = loadRequesterIdentities(report).bind()
+            val providers = canonicalRequestSourceRegistry.listSources().bind()
+            val sourceSettings =
+                if (providers.any { it.source.serverId != null }) {
+                    mediaRequestRepository.findAllSourceSettings().bind()
+                } else {
+                    emptyList()
+                }
+            val effectiveEnabledSources =
+                effectiveEnabledRequestSourceCount(
+                    availability = availability,
+                    providers = providers,
+                    sourceSettings = sourceSettings,
+                )
             val providersByKey: Map<Pair<String, String>, CanonicalRequestProvider> =
-                canonicalRequestSourceRegistry
-                    .listSources()
-                    .bind()
-                    .associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
+                providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
 
             ZombieRequestsResult(
                 seerrConfigured = true,
-                seerrEnabled = availability.enabledSourceCount > 0,
+                seerrEnabled = effectiveEnabledSources > 0,
                 cachedRequestCount = cachedCount,
                 unwatchedDays = params.unwatchedDays,
                 scope = params.scope,

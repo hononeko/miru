@@ -136,6 +136,7 @@ class MediaServerOnboardingService(
     private val encryptionKey: String? = null,
     private val libraryExclusionRepository: LibraryExclusionRepository? = null,
     private val onExclusionsChanged: suspend (String) -> Unit = {},
+    private val onServerActivated: (MediaServerRecord) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,
@@ -377,6 +378,7 @@ class MediaServerOnboardingService(
                     onExclusionsChanged(finalRecord.id)
                 }
                 mediaServerRegistry.notifyServerStatusChanged()
+                onServerActivated(finalRecord)
 
                 ActivatedMediaServer(
                     record = finalRecord,

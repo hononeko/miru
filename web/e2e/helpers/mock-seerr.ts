@@ -1,0 +1,365 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+export interface MockSeerrRequest {
+	id: number;
+	/** 1=pending, 2=approved, 3=declined, 4=failed, 5=completed */
+	status: number;
+	type: 'movie' | 'tv';
+	is4k: boolean;
+	createdAt: string;
+	updatedAt: string;
+	seasons?: Array<{ seasonNumber: number }>;
+	requestedBy: {
+		id: number;
+		displayName: string;
+		email?: string;
+		plexId?: number;
+		plexUsername?: string;
+	};
+	media: {
+		id: number;
+		mediaType: 'movie' | 'tv';
+		tmdbId: number;
+		tvdbId?: number;
+		/** 1=unknown, 2=pending, 3=processing, 4=partially_available, 5=available */
+		status: number;
+		status4k: number;
+		ratingKey?: string;
+		ratingKey4k?: string;
+		mediaAddedAt?: string;
+		updatedAt?: string;
+	};
+}
+
+export interface MockSeerrMediaDetails {
+	title?: string;
+	name?: string;
+	releaseDate?: string;
+	firstAirDate?: string;
+	posterPath?: string | null;
+}
+
+export interface MockSeerrOptions {
+	apiKey?: string;
+	version?: string;
+	requests?: MockSeerrRequest[];
+	mediaDetails?: Record<string, MockSeerrMediaDetails>;
+}
+
+export interface MockSeerrServer {
+	readonly port: number;
+	readonly baseUrl: string;
+	readonly apiKey: string;
+	getRequests(): MockSeerrRequest[];
+	setRequests(next: MockSeerrRequest[]): void;
+	getRecordedActions(): Array<{ method: string; path: string }>;
+	stop(): Promise<void>;
+}
+
+function defaultSeedRequests(): {
+	requests: MockSeerrRequest[];
+	mediaDetails: Record<string, MockSeerrMediaDetails>;
+} {
+	const now = Date.now();
+	const dayMs = 86_400_000;
+	const iso = (ms: number) => new Date(ms).toISOString();
+
+	return {
+		requests: [
+			{
+				id: 1001,
+				status: 1, // pending
+				type: 'movie',
+				is4k: true,
+				createdAt: iso(now - 2 * 3_600_000),
+				updatedAt: iso(now - 2 * 3_600_000),
+				requestedBy: {
+					id: 10,
+					displayName: 'alice',
+					email: 'alice@example.test',
+					plexUsername: 'alice'
+				},
+				media: {
+					id: 5001,
+					mediaType: 'movie',
+					tmdbId: 693134,
+					status: 2,
+					status4k: 2,
+					updatedAt: iso(now - 2 * 3_600_000)
+				}
+			},
+			{
+				id: 1002,
+				status: 1, // pending
+				type: 'movie',
+				is4k: false,
+				createdAt: iso(now - 4 * 3_600_000),
+				updatedAt: iso(now - 4 * 3_600_000),
+				requestedBy: {
+					id: 11,
+					displayName: 'bob',
+					email: 'bob@example.test',
+					plexUsername: 'bob'
+				},
+				media: {
+					id: 5002,
+					mediaType: 'movie',
+					tmdbId: 666277,
+					status: 2,
+					status4k: 1,
+					updatedAt: iso(now - 4 * 3_600_000)
+				}
+			},
+			{
+				id: 1003,
+				status: 1, // pending (cancelled from detail sheet in E2E)
+				type: 'movie',
+				is4k: false,
+				createdAt: iso(now - 6 * 3_600_000),
+				updatedAt: iso(now - 6 * 3_600_000),
+				requestedBy: {
+					id: 12,
+					displayName: 'carol',
+					email: 'carol@example.test',
+					plexUsername: 'carol'
+				},
+				media: {
+					id: 5003,
+					mediaType: 'movie',
+					tmdbId: 329865,
+					status: 2,
+					status4k: 1,
+					updatedAt: iso(now - 6 * 3_600_000)
+				}
+			},
+			{
+				id: 1004,
+				status: 4, // failed
+				type: 'tv',
+				is4k: false,
+				createdAt: iso(now - 12 * 3_600_000),
+				updatedAt: iso(now - 10 * 3_600_000),
+				seasons: [{ seasonNumber: 1 }, { seasonNumber: 2 }],
+				requestedBy: {
+					id: 10,
+					displayName: 'alice',
+					email: 'alice@example.test',
+					plexUsername: 'alice'
+				},
+				media: {
+					id: 5004,
+					mediaType: 'tv',
+					tmdbId: 83867,
+					status: 3,
+					status4k: 1,
+					updatedAt: iso(now - 10 * 3_600_000)
+				}
+			},
+			{
+				id: 1005,
+				status: 2, // approved + media available -> normalized to COMPLETED / DONE
+				type: 'movie',
+				is4k: false,
+				createdAt: iso(now - 90 * dayMs),
+				updatedAt: iso(now - 85 * dayMs),
+				requestedBy: {
+					id: 11,
+					displayName: 'bob',
+					email: 'bob@example.test',
+					plexUsername: 'bob'
+				},
+				media: {
+					id: 5005,
+					mediaType: 'movie',
+					tmdbId: 149,
+					status: 5, // available
+					status4k: 1,
+					ratingKey: '102', // Akira in mock-plex.ts
+					mediaAddedAt: iso(now - 85 * dayMs),
+					updatedAt: iso(now - 85 * dayMs)
+				}
+			}
+		],
+		mediaDetails: {
+			'movie:693134': {
+				title: 'Dune: Part Two',
+				releaseDate: '2024-02-27',
+				posterPath: null
+			},
+			'movie:666277': {
+				title: 'Past Lives',
+				releaseDate: '2023-06-02',
+				posterPath: null
+			},
+			'movie:329865': {
+				title: 'Arrival',
+				releaseDate: '2016-11-10',
+				posterPath: null
+			},
+			'tv:83867': {
+				name: 'Andor',
+				firstAirDate: '2022-09-21',
+				posterPath: null
+			},
+			'movie:149': {
+				title: 'Akira',
+				releaseDate: '1988-07-16',
+				posterPath: null
+			}
+		}
+	};
+}
+
+export async function startMockSeerrServer(options: MockSeerrOptions = {}): Promise<MockSeerrServer> {
+	const apiKey = options.apiKey ?? 'e2e-seerr-api-key-0123456789abcdef';
+	const version = options.version ?? '2.3.0';
+	const seeded = defaultSeedRequests();
+	let requests: MockSeerrRequest[] = (options.requests ?? seeded.requests).map((r) => structuredClone(r));
+	const mediaDetails: Record<string, MockSeerrMediaDetails> = {
+		...seeded.mediaDetails,
+		...(options.mediaDetails ?? {})
+	};
+	const recordedActions: Array<{ method: string; path: string }> = [];
+
+	const sendJson = (res: http.ServerResponse, status: number, body: unknown) => {
+		const payload = JSON.stringify(body);
+		res.writeHead(status, {
+			'Content-Type': 'application/json',
+			'Content-Length': Buffer.byteLength(payload)
+		});
+		res.end(payload);
+	};
+
+	const server = http.createServer((req, res) => {
+		const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+		const method = req.method ?? 'GET';
+		const pathname = url.pathname;
+
+		// Drain any request body before replying
+		req.resume();
+
+		if (method === 'GET' && pathname === '/api/v1/status') {
+			sendJson(res, 200, { version });
+			return;
+		}
+
+		const providedKey = req.headers['x-api-key'];
+		if (providedKey !== apiKey) {
+			sendJson(res, 401, { message: 'Unauthorized' });
+			return;
+		}
+
+		if (method === 'GET' && pathname === '/api/v1/request/count') {
+			const pending = requests.filter((r) => r.status === 1).length;
+			const approved = requests.filter((r) => r.status === 2).length;
+			const declined = requests.filter((r) => r.status === 3).length;
+			const processing = requests.filter((r) => r.status === 2 && r.media.status !== 5).length;
+			const available = requests.filter((r) => r.media.status === 5).length;
+			sendJson(res, 200, {
+				total: requests.length,
+				movie: requests.filter((r) => r.type === 'movie').length,
+				tv: requests.filter((r) => r.type === 'tv').length,
+				pending,
+				approved,
+				declined,
+				processing,
+				available,
+				completed: requests.filter((r) => r.status === 5).length
+			});
+			return;
+		}
+
+		if (method === 'GET' && pathname === '/api/v1/request') {
+			const take = Math.max(1, Number(url.searchParams.get('take') ?? '50'));
+			const skip = Math.max(0, Number(url.searchParams.get('skip') ?? '0'));
+			const slice = requests.slice(skip, skip + take);
+			const totalPages = Math.max(1, Math.ceil(requests.length / take));
+			const currentPage = Math.floor(skip / take) + 1;
+			sendJson(res, 200, {
+				pageInfo: {
+					pages: totalPages,
+					pageSize: take,
+					results: requests.length,
+					page: currentPage
+				},
+				results: slice
+			});
+			return;
+		}
+
+		const detailsMatch = /^\/api\/v1\/(movie|tv)\/(\d+)$/.exec(pathname);
+		if (method === 'GET' && detailsMatch) {
+			const key = `${detailsMatch[1]}:${detailsMatch[2]}`;
+			const info = mediaDetails[key];
+			if (!info) {
+				sendJson(res, 404, { message: 'Not Found' });
+				return;
+			}
+			sendJson(res, 200, info);
+			return;
+		}
+
+		const actionMatch = /^\/api\/v1\/request\/(\d+)\/(approve|decline|retry)$/.exec(pathname);
+		if (method === 'POST' && actionMatch) {
+			const reqId = Number(actionMatch[1]);
+			const action = actionMatch[2];
+			const target = requests.find((r) => r.id === reqId);
+			if (!target) {
+				sendJson(res, 404, { message: 'Request not found' });
+				return;
+			}
+			recordedActions.push({ method, path: pathname });
+			target.updatedAt = new Date().toISOString();
+			if (action === 'approve' || action === 'retry') {
+				target.status = 2;
+				if (target.is4k) target.media.status4k = 3;
+				else target.media.status = 3;
+			} else if (action === 'decline') {
+				target.status = 3;
+			}
+			sendJson(res, 200, target);
+			return;
+		}
+
+		const deleteMatch = /^\/api\/v1\/request\/(\d+)$/.exec(pathname);
+		if (method === 'DELETE' && deleteMatch) {
+			const reqId = Number(deleteMatch[1]);
+			const idx = requests.findIndex((r) => r.id === reqId);
+			if (idx < 0) {
+				sendJson(res, 404, { message: 'Request not found' });
+				return;
+			}
+			recordedActions.push({ method, path: pathname });
+			requests.splice(idx, 1);
+			res.writeHead(204);
+			res.end();
+			return;
+		}
+
+		sendJson(res, 404, { message: `Unhandled mock Seerr route: ${method} ${pathname}` });
+	});
+
+	await new Promise<void>((resolve, reject) => {
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => resolve());
+	});
+
+	const addr = server.address() as AddressInfo;
+	const port = addr.port;
+	const baseUrl = `http://127.0.0.1:${port}`;
+
+	return {
+		port,
+		baseUrl,
+		apiKey,
+		getRequests: () => requests.map((r) => structuredClone(r)),
+		setRequests: (next) => {
+			requests = next.map((r) => structuredClone(r));
+		},
+		getRecordedActions: () => [...recordedActions],
+		stop: async () => {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	};
+}

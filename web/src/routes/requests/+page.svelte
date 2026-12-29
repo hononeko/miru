@@ -604,8 +604,14 @@
 				);
 			}
 
+			const removedOnCancel =
+				kind === 'cancel' && item.sourceType.trim().toLowerCase() === 'seerr';
 			if (selectedRequestId === item.id) {
-				selectedFallbackItem = updated;
+				if (removedOnCancel) {
+					closeDetail();
+				} else {
+					selectedFallbackItem = updated;
+				}
 			}
 
 			const verb =

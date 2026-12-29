@@ -1,0 +1,301 @@
+import fs from 'node:fs/promises';
+import { expect, test } from '@playwright/test';
+import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
+import { startMockSeerrServer, type MockSeerrServer } from './helpers/mock-seerr';
+import {
+	E2E_ADMIN_PASSWORD,
+	E2E_ADMIN_USERNAME,
+	loginViaUi,
+	startMiruServer,
+	type MiruServer
+} from './helpers/miru-server';
+
+const VIEWER_PASSWORD = 'RequestsViewer123!';
+
+test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
+	let mockPlex: MockPlexServer;
+	let mockSeerr: MockSeerrServer;
+	let miru: MiruServer;
+	let adminCookie: string;
+
+	test.beforeAll(async () => {
+		mockPlex = await startMockPlexServer({ serverName: 'Home Plex' });
+		mockSeerr = await startMockSeerrServer();
+		miru = await startMiruServer({
+			mockPlex,
+			extraEnv: {
+				ENABLE_SEERR_INTEGRATION: 'true'
+			}
+		});
+
+		adminCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+		await miru.waitForLibrariesPopulated(adminCookie, 2, 2);
+		const users = await miru.waitForUsers(adminCookie, 2);
+		const bob = users.find((u) => u.username === 'bob');
+		if (!bob) {
+			throw new Error(`Expected bob in users list, got: ${JSON.stringify(users)}`);
+		}
+		await miru.apiTriggerLibrarySync(adminCookie, true);
+
+		await miru.apiCreateAccount(adminCookie, {
+			username: 'bob_viewer',
+			password: VIEWER_PASSWORD,
+			email: 'bob@example.test',
+			role: 'USER',
+			linkedMediaUserIds: [bob.id]
+		});
+	});
+
+	test.afterAll(async () => {
+		await miru?.stop();
+		await mockSeerr?.stop();
+		await mockPlex?.stop();
+	});
+
+	test('admin configures Seerr, auto-syncs baseline requests, triages inline and via detail sheet, and toggles view-only mode', async ({
+		page
+	}) => {
+		test.setTimeout(90_000);
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+		// 1. Configure Seerr in Admin -> Integrations and verify Test + Save triggers automatic baseline sync
+		await page.goto(`${miru.baseUrl}/admin#integrations`);
+		await expect(page.getByTestId('seerr-integration-panel')).toBeVisible();
+
+		await page.getByLabel('Base URL').fill(mockSeerr.baseUrl);
+		await page.getByLabel('API Key').fill(mockSeerr.apiKey);
+		await page.getByLabel('External URL (optional)').fill('https://seerr.example.test');
+		await page.getByRole('switch', { name: /Show.*Open in Seerr.*links to non-admin viewers/i }).click();
+
+		await page.getByRole('button', { name: 'Test Connection' }).click();
+		await expect(page.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
+
+		await page.getByRole('button', { name: 'Save Settings' }).click();
+		await expect(page.getByTestId('seerr-notice')).toContainText('Seerr settings saved');
+
+		// Wait for the automatic baseline sync triggered by saveConfig(enabled=true) to populate cache
+		await expect
+			.poll(
+				async () => {
+					const res = await fetch(`${miru.baseUrl}/api/v1/admin/requests/summary`, {
+						headers: { Cookie: adminCookie }
+					});
+					if (!res.ok) return 0;
+					const json = (await res.json()) as { total: number };
+					return json.total;
+				},
+				{ timeout: 15_000 }
+			)
+			.toBe(5);
+
+		// 2. Navigate to /requests via sidebar link (with pending count badge)
+		await page.goto(`${miru.baseUrl}/requests`);
+		await expect(page.getByRole('heading', { name: 'Requests' })).toBeVisible();
+		const primaryNav = page.getByRole('navigation', { name: 'Primary navigation' });
+		await expect(primaryNav.getByRole('link', { name: /Requests/i })).toContainText('3');
+
+		// Pending tab shows all 3 pending un-added movies resolved via Seerr metadata fallback
+		await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Past Lives', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Arrival', exact: true })).toBeVisible();
+
+		// 3. Search filters by title and clears cleanly
+		const searchInput = page.getByRole('searchbox', { name: 'Search requests by title or requester' });
+		await searchInput.fill('Dune');
+		await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Past Lives', exact: true })).toHaveCount(0);
+		await page.getByRole('button', { name: 'Clear search' }).click();
+		await expect(page.getByTestId('request-row-card')).toHaveCount(3);
+		await expect(page.getByRole('button', { name: 'Past Lives', exact: true })).toBeVisible();
+
+		// 4. Inline Approve with 3s Undo -> cancel undo first, then approve for real
+		const duneRow = page.getByTestId('request-row-card').filter({ hasText: 'Dune: Part Two' });
+		await expect(duneRow).toHaveCount(1);
+		await duneRow.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(duneRow.getByTestId('request-approve-pending')).toBeVisible();
+		await duneRow.getByRole('button', { name: 'Undo', exact: true }).click();
+		await expect(duneRow.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+
+		await duneRow.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(page.getByTestId('request-row-card').filter({ hasText: 'Dune: Part Two' })).toHaveCount(0, {
+			timeout: 10_000
+		});
+
+		// 5. Inline Decline with confirmation popover
+		const pastLivesRow = page.getByTestId('request-row-card').filter({ hasText: 'Past Lives' });
+		await pastLivesRow.getByRole('button', { name: 'Decline', exact: true }).click();
+		await page.getByRole('button', { name: 'Decline request', exact: true }).click();
+		await expect(page.getByTestId('request-row-card').filter({ hasText: 'Past Lives' })).toHaveCount(0, {
+			timeout: 10_000
+		});
+
+		// 6. Open Detail Sheet (?request=<id>) for Arrival and Cancel Seerr request -> closes cleanly with no 404
+		const arrivalRow = page.getByTestId('request-row-card').filter({ hasText: 'Arrival' });
+		await arrivalRow.getByRole('button', { name: 'Arrival', exact: true }).click();
+		await expect(page).toHaveURL(/\/requests\?.*request=/);
+		const detailBody = page.getByTestId('request-detail-sheet-body');
+		await expect(detailBody).toBeVisible();
+		await expect(detailBody.getByRole('link', { name: 'Open in Seerr' })).toHaveAttribute(
+			'href',
+			'https://seerr.example.test/movie/329865'
+		);
+
+		await detailBody.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await page.getByRole('button', { name: 'Cancel request', exact: true }).click();
+
+		// Sheet closes cleanly, URL loses ?request=, and Arrival is gone without a 404 alert
+		await expect(detailBody).toHaveCount(0);
+		await expect(page).not.toHaveURL(/[?&]request=/);
+		await expect(page.getByText('No approvals waiting')).toBeVisible();
+
+		// 7. Retry Failed TV request (Andor) -> moves to In Progress
+		await page.getByRole('button', { name: 'View 1 failed' }).click();
+		const andorRow = page.getByTestId('request-row-card').filter({ hasText: 'Andor' });
+		await expect(andorRow).toBeVisible();
+		await expect(andorRow).toContainText('Seasons 1–2');
+		await andorRow.getByRole('button', { name: 'Retry', exact: true }).click();
+		await expect(page.getByText('No failed requests')).toBeVisible();
+
+		// In Progress tab now contains both Dune: Part Two and Andor
+		await page.getByRole('tab', { name: /In Progress/i }).click();
+		await expect(page.getByTestId('request-row-card')).toHaveCount(2);
+		await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Andor', exact: true })).toBeVisible();
+
+		// Done tab contains Akira (available in Plex library -> View in Library) and declined Past Lives
+		await page.getByRole('tab', { name: /Done/i }).click();
+		await expect(page.getByTestId('request-row-card')).toHaveCount(2);
+		await expect(page.getByRole('button', { name: 'Akira', exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Past Lives', exact: true })).toBeVisible();
+
+		// 8. Toggle Allow inline triage off in Admin -> Integrations -> verify /requests becomes view-only
+		await page.goto(`${miru.baseUrl}/admin#integrations`);
+		const triageSwitch = page.getByRole('switch', { name: /Allow inline triage actions/i });
+		await expect(triageSwitch).toHaveAttribute('aria-checked', 'true');
+		await triageSwitch.click();
+		await expect(triageSwitch).toHaveAttribute('aria-checked', 'false');
+		await page.getByRole('button', { name: 'Save Settings' }).click();
+		await expect(page.getByTestId('seerr-notice')).toBeVisible();
+
+		await page.goto(`${miru.baseUrl}/requests?view=in_progress`);
+		await expect(page.getByTestId('requests-readonly-callout')).toContainText('Inline triage actions are paused');
+		await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+
+		// Re-enable inline triage so state stays clean
+		await page.goto(`${miru.baseUrl}/admin#integrations`);
+		await page.getByRole('switch', { name: /Allow inline triage actions/i }).click();
+		await page.getByRole('button', { name: 'Save Settings' }).click();
+		await expect(page.getByTestId('seerr-notice')).toBeVisible();
+	});
+
+	test('surfaces Request Funnel, Zombie Requests CSV export, and enforces non-admin RBAC on /requests, /profile, and MediaDetailsModal', async ({
+		browser
+	}) => {
+		// Ensure Seerr is configured & synced even when this test runs standalone
+		const cfgRes = await fetch(`${miru.baseUrl}/api/v1/admin/integrations/seerr`, {
+			headers: { Cookie: adminCookie }
+		});
+		const cfg = (await cfgRes.json()) as { configured?: boolean; cachedRequestCount?: number };
+		if (!cfg.configured) {
+			const putRes = await fetch(`${miru.baseUrl}/api/v1/admin/integrations/seerr`, {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+				body: JSON.stringify({
+					baseUrl: mockSeerr.baseUrl,
+					apiKey: mockSeerr.apiKey,
+					enabled: true,
+					externalUrl: 'https://seerr.example.test',
+					showExternalUrlToViewers: true,
+					allowTriage: true
+				})
+			});
+			expect(putRes.ok).toBe(true);
+		}
+		if (!cfg.cachedRequestCount) {
+			await expect
+				.poll(
+					async () => {
+						const res = await fetch(`${miru.baseUrl}/api/v1/admin/requests/summary`, {
+							headers: { Cookie: adminCookie }
+						});
+						if (!res.ok) return 0;
+						const json = (await res.json()) as { total: number };
+						return json.total;
+					},
+					{ timeout: 15_000 }
+				)
+				.toBeGreaterThan(0);
+		}
+
+		// 1. Admin inspects Libraries -> Request Funnel & Zombie Requests CSV
+		const adminCtx = await browser.newContext();
+		const adminPage = await adminCtx.newPage();
+		try {
+			await loginViaUi(adminPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+			await adminPage.goto(`${miru.baseUrl}/libraries?tab=request-funnel`);
+			await expect(adminPage.getByTestId('request-funnel-panel')).toBeVisible();
+			await adminPage.getByRole('radiogroup', { name: 'Funnel date range' }).getByRole('radio', { name: 'All' }).click();
+			await expect(adminPage.getByRole('region', { name: 'Request funnel summary' })).toBeVisible();
+			await expect(adminPage.getByText('Requester Follow-Through')).toBeVisible();
+
+			await adminPage.getByRole('tab', { name: 'Zombie Requests' }).click();
+			await expect(adminPage.getByTestId('zombie-requests-panel')).toBeVisible();
+			await expect(adminPage.getByRole('heading', { name: 'Unwatched Requests' })).toBeVisible();
+			await expect(adminPage.getByRole('button', { name: 'Akira' })).toBeVisible();
+
+			const [download] = await Promise.all([
+				adminPage.waitForEvent('download'),
+				adminPage.getByRole('button', { name: 'Export CSV' }).click()
+			]);
+			const csvPath = await download.path();
+			expect(csvPath).toBeTruthy();
+			const csvContent = await fs.readFile(csvPath!, 'utf8');
+			const [header, firstRow] = csvContent.trimEnd().split('\r\n');
+			expect(header).toContain('Total Plays,Requester Plays,Source,Request ID,Rating Key');
+			expect(firstRow).toContain('Akira');
+			expect(firstRow).toContain(',Seerr,1005,102');
+		} finally {
+			await adminCtx.close();
+		}
+
+		// 2. Non-admin linked viewer (bob_viewer) sees zero admin queue access, own requests on /profile, and self provenance in MediaDetailsModal
+		const viewerCtx = await browser.newContext();
+		const viewerPage = await viewerCtx.newPage();
+		try {
+			await loginViaUi(viewerPage, miru.baseUrl, 'bob_viewer', VIEWER_PASSWORD);
+
+			const nav = viewerPage.getByRole('navigation', { name: 'Primary navigation' });
+			await expect(nav.getByRole('link', { name: /Requests/i })).toHaveCount(0);
+
+			// Direct API access is denied with 403
+			const apiStatus = await viewerPage.evaluate(async () => {
+				const res = await fetch('/api/v1/admin/requests');
+				return res.status;
+			});
+			expect(apiStatus).toBe(403);
+
+			// Direct /requests navigation renders Admin access required
+			await viewerPage.goto(`${miru.baseUrl}/requests`);
+			await expect(viewerPage.getByText('Admin access required')).toBeVisible();
+
+			// Profile shows bob's personal requests card with Akira waiting to watch
+			await viewerPage.goto(`${miru.baseUrl}/profile`);
+			await expect(viewerPage.getByRole('heading', { name: 'Your Requests' })).toBeVisible();
+			const waitingAkira = viewerPage.getByRole('button', { name: /Akira/i });
+			await expect(waitingAkira).toBeVisible();
+
+			// Clicking Akira opens MediaDetailsModal with viewer-scoped provenance and enabled viewer Seerr link
+			await waitingAkira.click();
+			const dialog = viewerPage.locator('[role="dialog"].media-details-dialog');
+			await expect(dialog).toBeVisible();
+			const provenance = dialog.getByTestId('media-details-seerr-provenance');
+			await expect(provenance).toContainText('Requested by you');
+			await expect(provenance.getByRole('link', { name: 'Open in Seerr' })).toHaveAttribute(
+				'href',
+				'https://seerr.example.test/movie/149'
+			);
+		} finally {
+			await viewerCtx.close();
+		}
+	});
+});

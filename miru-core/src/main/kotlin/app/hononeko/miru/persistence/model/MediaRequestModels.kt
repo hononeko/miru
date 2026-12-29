@@ -3,11 +3,13 @@ package app.hononeko.miru.persistence.model
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalMirrorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.canonical.CanonicalSourceAvailability
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
 import app.hononeko.miru.requests.CanonicalRequestDownload
+import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSeasonProgress
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
 import app.hononeko.miru.requests.CanonicalRequestStatus
@@ -436,3 +438,26 @@ private fun CanonicalMirrorRef.toJsonDto(): MediaRequestMirrorRefJsonDto =
         externalId = externalId,
         externalUrl = externalUrl,
     )
+
+/**
+ * Computes the effective count of enabled request sources by subtracting locally paused
+ * media-server request sources (`media_request_source_settings.sync_enabled == false`) from
+ * [CanonicalSourceAvailability.enabledSourceCount]. External integrations (e.g. Seerr) already
+ * reflect their `enabled` state in [CanonicalSourceAvailability.enabledSourceCount].
+ */
+fun effectiveEnabledRequestSourceCount(
+    availability: CanonicalSourceAvailability,
+    providers: List<CanonicalRequestProvider>,
+    sourceSettings: List<MediaRequestSourceSettingsRecord>,
+): Int {
+    if (availability.enabledSourceCount <= 0) return 0
+    val settingsByKey =
+        sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val pausedServerSources =
+        providers.count { provider ->
+            provider.source.serverId != null &&
+                settingsByKey[provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId]
+                    ?.syncEnabled == false
+        }
+    return (availability.enabledSourceCount - pausedServerSources).coerceAtLeast(0)
+}

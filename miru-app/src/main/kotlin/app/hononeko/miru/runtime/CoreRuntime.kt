@@ -15,6 +15,7 @@ import app.hononeko.miru.artwork.runtime.TieredArtworkCache
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.createDatabaseBackupService
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.createPlexOAuthService
@@ -63,6 +64,8 @@ import arrow.core.Either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -112,6 +115,7 @@ internal class CoreRuntime(
     val webPushDispatcher: WebPushDispatcher? = null,
     private val webPushPosterCloseable: AutoCloseable? = null,
     private val webPushScope: CoroutineScope? = null,
+    private val mediaRequestSyncTriggerScope: CoroutineScope? = null,
     val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
     val mediaRequestSyncService: MediaRequestSyncService? = null,
@@ -174,6 +178,7 @@ internal class CoreRuntime(
             syncServices.guardrailScope?.let { scope -> add { scope.cancel() } }
             syncServices.scheduledJobScope?.let { scope -> add { scope.cancel() } }
             webPushScope?.let { scope -> add { scope.cancel() } }
+            mediaRequestSyncTriggerScope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.scope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.dedicatedServer?.let { server ->
                 add {
@@ -218,6 +223,23 @@ internal class CoreRuntime(
                 add(AutoCloseable { service.close() })
             }
         }
+
+    fun triggerMediaRequestSyncAsync(): Job? =
+        launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+}
+
+private fun launchMediaRequestSyncAsync(
+    scope: CoroutineScope?,
+    syncService: MediaRequestSyncService?,
+): Job? {
+    if (scope == null || syncService == null) return null
+    return scope.launch {
+        syncService.syncAll().onLeft { err ->
+            if (err !is MiruError.Conflict) {
+                coreRuntimeLogger.warn("Background media request sync trigger failed: {}", err.message)
+            }
+        }
+    }
 }
 
 private data class CoreOnboardingBundle(
@@ -405,6 +427,10 @@ private fun buildCoreRuntime(
                 seerrIntegrationEnabled = integrationRuntime?.seerrEnabled == true,
             )
 
+        val mediaRequestSyncTriggerScope =
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-requests-sync-trigger"))
+                .also { cleanup.registerScope("media-requests-sync-trigger-scope", it) }
+
         val onboarding =
             createCoreOnboardingBundle(
                 appConfig = appConfig,
@@ -413,6 +439,9 @@ private fun buildCoreRuntime(
                 authRuntime = authRuntime,
                 mediaInfrastructure = mediaInfrastructure,
                 jellyfinQuickConnectServiceOverride = jellyfinQuickConnectServiceOverride,
+                onMediaRequestSourceActivated = {
+                    launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+                },
                 cleanup = cleanup,
             )
         val streamsAndUsersService =
@@ -507,6 +536,7 @@ private fun buildCoreRuntime(
             webPushDispatcher = webPush.dispatcher,
             webPushPosterCloseable = webPush.posterCloseable,
             webPushScope = webPush.scope,
+            mediaRequestSyncTriggerScope = mediaRequestSyncTriggerScope,
             canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
             mediaRequestSyncService = mediaRequestSyncService,
@@ -664,6 +694,7 @@ private fun createCoreOnboardingBundle(
     authRuntime: AuthRuntime,
     mediaInfrastructure: MediaServerInfrastructure,
     jellyfinQuickConnectServiceOverride: JellyfinQuickConnectService?,
+    onMediaRequestSourceActivated: () -> Unit,
     cleanup: StartupCleanupStack,
 ): CoreOnboardingBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
@@ -684,6 +715,11 @@ private fun createCoreOnboardingBundle(
             encryptionKey = appConfig.security.encryptionKey,
             libraryExclusionRepository = persistenceRuntime.libraryExclusionRepository,
             onExclusionsChanged = { mediaInfrastructure.sectionAccessChecker.invalidateCache() },
+            onServerActivated = { record ->
+                if (mediaServerRegistry.runtimeForServerId(record.id)?.adapter?.mediaRequests != null) {
+                    onMediaRequestSourceActivated()
+                }
+            },
             probeRateLimiter = adminProbeRateLimiter,
         )
     val plexTvAllowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(appConfig.mediaServers.plexTvBaseUrl))
@@ -945,7 +981,7 @@ internal fun createMediaRequestsSyncJobDefinition(syncService: MediaRequestSyncS
             "Synchronizes media requests from configured request sources (such as Silo and Seerr), " +
                 "resolves titles against the Canonical Media Graph and Miru users, and refreshes the local cache.",
         category = "sync",
-        defaultCron = "30 * * * *",
+        defaultCron = "*/10 * * * *",
         defaultEnabled = true,
         defaultRunOnStartup = false,
         supportsManualRun = true,

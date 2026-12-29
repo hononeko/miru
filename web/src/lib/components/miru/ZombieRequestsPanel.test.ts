@@ -168,7 +168,7 @@ describe('ZombieRequestsPanel', () => {
 		} as never);
 
 		render(ZombieRequestsPanel);
-		expect(await screen.findByText('Seerr request sync is paused')).toBeTruthy();
+		expect(await screen.findByText('Media request sync is paused')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Open Integrations' }).getAttribute('href')).toBe(
 			'/admin#integrations'
 		);

@@ -104,7 +104,7 @@ RUN jlink \
 
 # Compile Miru's native image downscaler / WebP-JPEG encoder natively for TARGETARCH.
 # Bundles libgcc_s.so.1 with RPATH=$ORIGIN so base-nossl-debian13 stays OpenSSL-free and minimal.
-FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS native-img-build
+FROM rust:1.101.0-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be AS native-img-build
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 WORKDIR /native
 COPY native/miru-img/Cargo.toml native/miru-img/Cargo.lock ./

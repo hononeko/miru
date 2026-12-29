@@ -305,5 +305,104 @@ class WebhookEventPayloadTest :
                     it shouldContainKey "year"
                     it shouldContainKey "seasons"
                 }
+
+            // MediaRequestFailed omits blank/null outcomeReason, year & seasons; includes them when populated
+            WebhookEvent
+                .MediaRequestFailed(
+                    requestId = "req-3",
+                    externalRequestId = "ext-3",
+                    sourceType = "seerr",
+                    sourceDisplayName = "Seerr",
+                    serverId = null,
+                    mediaType = "movie",
+                    title = "Dune: Part Two",
+                    year = null,
+                    is4k = false,
+                    seasons = emptyList(),
+                    requestStatus = "failed",
+                    requesterName = "Alice",
+                    outcomeReason = "   ",
+                    userId = null,
+                    timestampMs = 3L,
+                ).detailsFor(target)
+                .let {
+                    it shouldNotContainKey "year"
+                    it shouldNotContainKey "seasons"
+                    it shouldNotContainKey "outcomeReason"
+                    it shouldNotContainKey "needsApproval"
+                    it shouldContainKey "requestId"
+                }
+            WebhookEvent
+                .MediaRequestFailed(
+                    requestId = "req-4",
+                    externalRequestId = "ext-4",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "tv",
+                    title = "Severance",
+                    year = 2025,
+                    is4k = true,
+                    seasons = listOf(2),
+                    requestStatus = "failed",
+                    requesterName = "Bob",
+                    outcomeReason = "  Indexer timeout  ",
+                    userId = "u-2",
+                    timestampMs = 4L,
+                ).detailsFor(target)
+                .let {
+                    it shouldContainKey "year"
+                    it shouldContainKey "seasons"
+                    it["outcomeReason"]?.toString() shouldBe "\"Indexer timeout\""
+                }
+
+            // MediaRequestAvailable omits optional year & seasons when absent, includes them when present
+            WebhookEvent
+                .MediaRequestAvailable(
+                    requestId = "req-5",
+                    externalRequestId = "ext-5",
+                    sourceType = "seerr",
+                    sourceDisplayName = "Seerr",
+                    serverId = null,
+                    mediaType = "movie",
+                    title = "Arrival",
+                    year = null,
+                    is4k = false,
+                    seasons = emptyList(),
+                    requestStatus = "completed",
+                    requesterName = "Alice",
+                    userId = null,
+                    timestampMs = 5L,
+                ).detailsFor(target)
+                .let {
+                    it shouldNotContainKey "year"
+                    it shouldNotContainKey "seasons"
+                    it shouldNotContainKey "needsApproval"
+                    it shouldContainKey "requestId"
+                }
+            WebhookEvent
+                .MediaRequestAvailable(
+                    requestId = "req-6",
+                    externalRequestId = "ext-6",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "tv",
+                    title = "Andor",
+                    year = 2022,
+                    is4k = true,
+                    seasons = listOf(1),
+                    requestStatus = "completed",
+                    requesterName = "Bob",
+                    userId = "u-2",
+                    timestampMs = 6L,
+                ).detailsFor(target)
+                .let {
+                    it shouldContainKey "year"
+                    it shouldContainKey "seasons"
+                }
+
+            WebhookEventType.fromKey("media_request.failed") shouldBe WebhookEventType.MEDIA_REQUEST_FAILED
+            WebhookEventType.fromKey("media_request.available") shouldBe WebhookEventType.MEDIA_REQUEST_AVAILABLE
         }
     })

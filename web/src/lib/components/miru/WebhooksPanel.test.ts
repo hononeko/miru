@@ -1505,5 +1505,36 @@ describe('WebhooksPanel', () => {
 		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
 		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Media Requests/i }));
 		expect(screen.getByText('media_request.created')).toBeTruthy();
+		expect(screen.getByText('media_request.failed')).toBeTruthy();
+		expect(screen.getByText('media_request.available')).toBeTruthy();
+	});
+
+	it('displays Media Request Failed and Media Request Available labels for subscribed targets', async () => {
+		const target = {
+			...makeTargets()[0],
+			subscribedEvents: [
+				'media_request.failed',
+				'media_request.available'
+			] as WebhookTargetDto['subscribedEvents']
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/webhooks') {
+				return Promise.resolve({
+					data: { targets: [target], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { items: [], totalCount: 0 },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(WebhooksPanel);
+
+		await waitFor(() => {
+			expect(screen.getByText('Media Request Failed')).toBeTruthy();
+			expect(screen.getByText('Media Request Available')).toBeTruthy();
+		});
 	});
 });

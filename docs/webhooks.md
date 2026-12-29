@@ -141,6 +141,8 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `backup.completed` | A manual or scheduled SQLite database backup finishes and passes integrity verification. | `backupId`, `filename`, `trigger`, `compressedSizeBytes`, `uncompressedSizeBytes`, `sha256`, `schemaVersion`, `durationMs`, `verified`, `prunedCount`, `storageLocations`, `s3Key`, `encrypted`, `s3PrunedCount` |
 | `backup.failed` | A manual or scheduled SQLite database backup fails. | `trigger`, `error`, `durationMs` |
 | `media_request.created` | A new media request is detected during Silo or Seerr request sync (once per deduplicated logical request). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `needsApproval`, `requesterName` |
+| `media_request.failed` | A non-baseline media request transitions to `failed` (or arrives newly failed) during Silo or Seerr request sync (once per deduplicated logical request). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `requesterName`, `outcomeReason` |
+| `media_request.available` | A non-baseline media request transitions to `completed` or media availability `available` (or arrives newly available) during Silo or Seerr request sync (once per deduplicated logical request, excluding `declined`, `cancelled`, and `failed`). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `requesterName` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -250,6 +252,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `requestStatus` | string | Canonical request status (e.g. `pending`, `approved`, `queued`, `downloading`, `completed`, `failed`). |
 | `needsApproval` | boolean | Whether the request is currently awaiting admin approval (`requestStatus == "pending"`). |
 | `requesterName` | string | Resolved display name of the requester. |
+| `outcomeReason` | string | Optional upstream reason explaining why a media request failed. |
 | `message` | string | Text of the test. |
 
 ## Payload

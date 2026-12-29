@@ -330,4 +330,46 @@ describe('ToastsStore', () => {
 		expect(invalidated).toHaveLength(1);
 		expect(invalidated[0].kind).toBe('media_request_received');
 	});
+
+	it('ingests media_request_failed and media_request_available notifications with expected actions and invalidation', () => {
+		const failedToast = store.ingestServerNotification({
+			id: 'req-fail-1',
+			kind: 'media_request_failed',
+			severity: 'warning',
+			title: 'Request failed: Dune: Part Two (2024) · 4K',
+			detail: 'Requested by Alice · Main Seerr · Indexer timeout',
+			dedupeKey: 'media-request-failed:req-123',
+			actionHref: '/requests?request=req-123',
+			actionLabel: 'Review',
+			createdAtMs: 31_000,
+			channels: ['in_app', 'browser_push']
+		});
+		const availableToast = store.ingestServerNotification({
+			id: 'req-avail-1',
+			kind: 'media_request_available',
+			severity: 'success',
+			title: 'Now available: Dune: Part Two (2024)',
+			detail: 'Ready to watch · Main Seerr',
+			dedupeKey: 'media-request-available:req-123',
+			actionHref: '/profile',
+			actionLabel: 'View',
+			createdAtMs: 32_000,
+			channels: ['in_app', 'browser_push']
+		});
+
+		expect(failedToast?.action).toEqual({
+			label: 'Review',
+			href: '/requests?request=req-123'
+		});
+		expect(failedToast?.notifyInBackground).toBe(true);
+		expect(availableToast?.action).toEqual({
+			label: 'View',
+			href: '/profile'
+		});
+		expect(availableToast?.notifyInBackground).toBe(true);
+		expect(invalidated.map((n) => n.kind)).toEqual([
+			'media_request_failed',
+			'media_request_available'
+		]);
+	});
 });

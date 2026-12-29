@@ -477,4 +477,41 @@ private fun emitSampleOperationalEvents(
             timestampMs = 94_000L,
         ),
     )
+    emitted.emit(
+        WebhookEvent.MediaRequestFailed(
+            requestId = "req-1",
+            externalRequestId = "ext-1",
+            sourceType = "silo",
+            sourceDisplayName = "Home Silo",
+            serverId = "srv-1",
+            mediaType = "tv",
+            title = "Severance",
+            year = 2025,
+            is4k = true,
+            seasons = listOf(1, 2),
+            requestStatus = "failed",
+            requesterName = "Alice",
+            outcomeReason = "Indexer returned 500",
+            userId = "u-1",
+            timestampMs = 95_000L,
+        ),
+    )
+    emitted.emit(
+        WebhookEvent.MediaRequestAvailable(
+            requestId = "req-1",
+            externalRequestId = "ext-1",
+            sourceType = "silo",
+            sourceDisplayName = "Home Silo",
+            serverId = "srv-1",
+            mediaType = "tv",
+            title = "Severance",
+            year = 2025,
+            is4k = true,
+            seasons = listOf(1, 2),
+            requestStatus = "completed",
+            requesterName = "Alice",
+            userId = "u-1",
+            timestampMs = 96_000L,
+        ),
+    )
 }

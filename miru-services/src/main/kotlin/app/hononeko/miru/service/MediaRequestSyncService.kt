@@ -161,13 +161,17 @@ class MediaRequestSyncService(
             }
 
             val actorContext = buildActorContext().bind()
-            val preSyncRecordIds = mediaRequestRepository.findAll().bind().mapTo(HashSet()) { it.id }
-            val newRequestTracker = SyncNewRequestTracker(preSyncRecordIds = preSyncRecordIds)
+            val preSyncRecordsById = mediaRequestRepository.findAll().bind().associateBy { it.id }
+            val requestChangeTracker = SyncRequestChangeTracker(preSyncRecordsById = preSyncRecordsById)
+            for (provider in providers) {
+                val source = provider.source
+                requestChangeTracker.registerSourceDisplayName(source.providerType, source.instanceId, source.displayName)
+            }
             val outcomes = ArrayList<MediaRequestSourceSyncOutcome>(providers.size)
             var anyMutation = false
 
             for (provider in providers) {
-                val outcome = syncSingleSource(provider, actorContext.lookup, newRequestTracker).bind()
+                val outcome = syncSingleSource(provider, actorContext.lookup, requestChangeTracker).bind()
                 outcomes += outcome
                 if (!outcome.failed && !outcome.skipped) {
                     anyMutation = true
@@ -177,8 +181,8 @@ class MediaRequestSyncService(
             if (anyMutation) {
                 onSyncCompleted()
             }
-            if (newRequestTracker.nonBaselineNewIds.isNotEmpty()) {
-                notifyNewRequestsBestEffort(newRequestTracker, actorContext)
+            if (requestChangeTracker.nonBaselineSyncedIds.isNotEmpty()) {
+                notifyRequestChangesBestEffort(requestChangeTracker, actorContext)
             }
 
             val nonSkipped = outcomes.filterNot { it.skipped }
@@ -206,7 +210,7 @@ class MediaRequestSyncService(
     private suspend fun syncSingleSource(
         provider: CanonicalRequestProvider,
         actorLookup: CanonicalActorIdentityLookup,
-        newRequestTracker: SyncNewRequestTracker,
+        requestChangeTracker: SyncRequestChangeTracker,
     ): Either<MiruError, MediaRequestSourceSyncOutcome> =
         either {
             val source = provider.source
@@ -319,7 +323,7 @@ class MediaRequestSyncService(
                     }.bind()
 
             val isBaseline = existingStatus?.lastSyncedAtMs == null || existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY
-            newRequestTracker.recordNewIds(
+            requestChangeTracker.recordSyncedSource(
                 source.providerType, source.instanceId, source.displayName, isBaseline, records, existingByExternalId,
             )
 
@@ -734,8 +738,8 @@ class MediaRequestSyncService(
         return CanonicalMediaTitleInfo(title = title.orEmpty(), year = year, posterPath = posterPath)
     }
 
-    private suspend fun notifyNewRequestsBestEffort(
-        tracker: SyncNewRequestTracker,
+    private suspend fun notifyRequestChangesBestEffort(
+        tracker: SyncRequestChangeTracker,
         actorContext: MediaRequestActorContext,
     ) {
         val afterRecords =
@@ -756,9 +760,9 @@ class MediaRequestSyncService(
                         )
                     },
                 )
-        val notifiable = selectNewNotifiableRequests(afterRecords, tracker)
-        dispatchNewMediaRequestNotifications(
-            notifiable = notifiable,
+        val plan = selectRequestNotifications(afterRecords, tracker)
+        dispatchMediaRequestNotifications(
+            plan = plan,
             sourceDisplayNames = tracker.sourceDisplayNames,
             actorContext = actorContext,
             nowMs = clock(),

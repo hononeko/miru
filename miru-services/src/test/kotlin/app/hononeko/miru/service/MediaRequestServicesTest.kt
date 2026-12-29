@@ -1975,6 +1975,778 @@ class MediaRequestServicesTest :
             updated.mirroredSources.single().sourceType shouldBe "seerr"
             updated.mirroredSources.single().externalRequestId shouldBe "42"
         }
+
+        test("notifies active admins on failed transitions with outcomeReason, burst coalescing, and re-sync idempotency") {
+            val (mediaGraph, userRepo, _) = buildBaseMocks()
+            val accountRepo = mockk<AuthAccountRepository>()
+            coEvery { accountRepo.findAll() } returns notificationTestAccounts().right()
+            coEvery { accountRepo.findAllMediaUserLinks() } returns emptyMap<String, String>().right()
+
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val webhooks = RecordingWebhookEmitter()
+            val items =
+                mutableListOf(
+                    canonicalReq(
+                        "f-preexisting-failed",
+                        status = CanonicalRequestStatus.FAILED,
+                        title = "Already Failed",
+                        requestedAtMs = 1_000L,
+                    ),
+                    canonicalReq(
+                        "f-will-fail",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Dune: Part Two",
+                        year = 2024,
+                        is4k = true,
+                        requestedAtMs = 2_000L,
+                    ),
+                    canonicalReq("f-no-reason", status = CanonicalRequestStatus.QUEUED, title = "Blade Runner", requestedAtMs = 3_000L),
+                    canonicalReq(
+                        "f-retry-cycle",
+                        status = CanonicalRequestStatus.DOWNLOADING,
+                        title = "Andor",
+                        mediaType = CanonicalRequestMediaType.TV,
+                        seasons = listOf(2),
+                        requestedAtMs = 4_000L,
+                    ),
+                )
+            val seerr =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                    pages = mapOf(null to CanonicalPage(items = items).right()),
+                )
+            var nowMs = 10_000L
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(seerr)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    clock = { nowMs },
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+
+            // 1. Baseline sync suppresses everything (including preexisting failed)
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+
+            // 2. Existing requests transition to FAILED; preexisting failed stays silent
+            items[1] = items[1].copy(status = CanonicalRequestStatus.FAILED, outcomeReason = "Indexer returned 500")
+            items[2] = items[2].copy(status = CanonicalRequestStatus.FAILED, outcomeReason = "   ")
+            nowMs = 20_000L
+            svc.syncAll().shouldBeRight()
+
+            webhooks.events shouldHaveSize 2
+            val failedWebhooks = webhooks.events.map { it as WebhookEvent.MediaRequestFailed }
+            val duneWebhook = failedWebhooks.single { it.externalRequestId == "f-will-fail" }
+            duneWebhook.outcomeReason shouldBe "Indexer returned 500"
+            duneWebhook.serverId shouldBe null
+            val brWebhook = failedWebhooks.single { it.externalRequestId == "f-no-reason" }
+            brWebhook.outcomeReason shouldBe null
+
+            notifications shouldHaveSize 4
+            notifications.map { it.targetAccountId }.toSet() shouldBe setOf("admin-1", "admin-2")
+            val duneNotif = notifications.first { it.targetAccountId == "admin-1" && it.title.contains("Dune") }
+            duneNotif.kind shouldBe UserNotificationKind.MEDIA_REQUEST_FAILED
+            duneNotif.severity shouldBe UserNotificationSeverity.WARNING
+            duneNotif.title shouldBe "Request failed: Dune: Part Two (2024) · 4K"
+            duneNotif.detail shouldBe "Requested by Unknown requester · Main Seerr · Indexer returned 500"
+            duneNotif.actionHref shouldBe "/requests?request=${duneWebhook.requestId}"
+            duneNotif.actionLabel shouldBe "Review"
+            duneNotif.dedupeKey shouldBe "media-request-failed:${duneWebhook.requestId}"
+            duneNotif.channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+
+            val brNotif = notifications.first { it.targetAccountId == "admin-1" && it.title.contains("Blade Runner") }
+            brNotif.detail shouldBe "Requested by Unknown requester · Main Seerr"
+
+            // 3. Re-sync unchanged failed state emits nothing
+            notifications.clear()
+            webhooks.clear()
+            nowMs = 30_000L
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+
+            // 4. Burst of 4 brand-new failed requests coalesces admin warning notification and skips MEDIA_REQUEST_RECEIVED spam
+            for (i in 1..4) {
+                items +=
+                    canonicalReq(
+                        externalId = "f-burst-$i",
+                        status = CanonicalRequestStatus.FAILED,
+                        title = "Failed Movie $i",
+                        outcomeReason = "Disk full",
+                        requestedAtMs = 40_000L + i,
+                    )
+            }
+            nowMs = 45_000L
+            svc.syncAll().shouldBeRight()
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestCreated>() shouldHaveSize 4
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>() shouldHaveSize 4
+            notifications.none { it.kind == UserNotificationKind.MEDIA_REQUEST_RECEIVED } shouldBe true
+            val burstAdmin1 = notifications.single { it.targetAccountId == "admin-1" }
+            burstAdmin1.kind shouldBe UserNotificationKind.MEDIA_REQUEST_FAILED
+            burstAdmin1.severity shouldBe UserNotificationSeverity.WARNING
+            burstAdmin1.title shouldBe "4 media requests failed"
+            burstAdmin1.detail shouldBe "Failed Movie 4, Failed Movie 3, Failed Movie 2 and 1 more"
+            burstAdmin1.actionHref shouldBe "/requests"
+            burstAdmin1.actionLabel shouldBe "Review"
+
+            // 5. Retry -> QUEUED -> FAILED transitions notify again; throwing emitters never fail syncAll
+            notifications.clear()
+            webhooks.clear()
+            items[3] = items[3].copy(status = CanonicalRequestStatus.QUEUED)
+            nowMs = 50_000L
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            items[3] = items[3].copy(status = CanonicalRequestStatus.FAILED, outcomeReason = "Second failure")
+            nowMs = 55_000L
+            svc.syncAll().shouldBeRight()
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>() shouldHaveSize 1
+            notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED } shouldHaveSize 2
+
+            // Throwing emitters on failed/available transitions must never abort syncAll()
+            val throwingSvc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(seerr)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    userNotificationEmitter = UserNotificationEmitter { error("sse down") },
+                    webhookEmitter = WebhookEmitter { error("webhook down") },
+                )
+            items += canonicalReq("f-throw", status = CanonicalRequestStatus.FAILED, title = "Boom", requestedAtMs = 60_000L)
+            throwingSvc.syncAll().shouldBeRight()
+        }
+
+        test("delivers available notifications strictly to requester active non-unclaimed account with per-viewer coalescing") {
+            val (mediaGraph, _, _) = buildBaseMocks()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val users =
+                listOf(
+                    UserRecord("u-alice", "srv-silo", "ext-alice", "alice", displayName = "Alice", createdAtMs = 1L, updatedAtMs = 1L),
+                    UserRecord("u-bob", "srv-silo", "ext-bob", "bob", displayName = "Bob", createdAtMs = 1L, updatedAtMs = 1L),
+                    UserRecord("u-admin", "srv-silo", "ext-admin", "admin1", displayName = "Admin One", createdAtMs = 1L, updatedAtMs = 1L),
+                    UserRecord("u-disabled", "srv-silo", "ext-dis", "dis", displayName = "Disabled", createdAtMs = 1L, updatedAtMs = 1L),
+                    UserRecord("u-unclaimed", "srv-silo", "ext-unc", "unc", displayName = "Unclaimed", createdAtMs = 1L, updatedAtMs = 1L),
+                )
+            val accounts =
+                notificationTestAccounts() +
+                    listOf(
+                        AuthAccountRecord(
+                            id = "user-2",
+                            username = "bob",
+                            usernameNormalized = "bob",
+                            passwordHash = "h",
+                            role = "USER",
+                            displayName = "Bob",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                        AuthAccountRecord(
+                            id = "user-disabled",
+                            username = "dis",
+                            usernameNormalized = "dis",
+                            passwordHash = "h",
+                            role = "USER",
+                            disabled = true,
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                        AuthAccountRecord(
+                            id = "user-unclaimed",
+                            username = "unc",
+                            usernameNormalized = "unc",
+                            passwordHash = "h",
+                            role = "USER",
+                            authProvider = "UNCLAIMED",
+                            createdAtMs = 1L,
+                            updatedAtMs = 1L,
+                        ),
+                    )
+            coEvery { userRepo.findAll() } returns users.right()
+            coEvery { accountRepo.findAll() } returns accounts.right()
+            coEvery { accountRepo.findAllMediaUserLinks() } returns
+                mapOf(
+                    "u-alice" to "user-1",
+                    "u-bob" to "user-2",
+                    "u-admin" to "admin-1",
+                    "u-disabled" to "user-disabled",
+                    "u-unclaimed" to "user-unclaimed",
+                ).right()
+
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val webhooks = RecordingWebhookEmitter()
+            val items =
+                mutableListOf(
+                    canonicalReq(
+                        "a-alice",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                        title = "Arrival",
+                        year = 2016,
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "a-admin-self",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                        title = "Admin Pick",
+                        requester = CanonicalActorRef(externalUserId = "ext-admin"),
+                    ),
+                    canonicalReq(
+                        "a-disabled",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Disabled User Movie",
+                        requester = CanonicalActorRef(externalUserId = "ext-dis"),
+                    ),
+                    canonicalReq(
+                        "a-unclaimed",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Unclaimed User Movie",
+                        requester = CanonicalActorRef(externalUserId = "ext-unc"),
+                    ),
+                    canonicalReq(
+                        "a-unlinked",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Unlinked Movie",
+                        requester = CanonicalActorRef(displayName = "External Guest"),
+                    ),
+                    canonicalReq(
+                        "a-declined-avail",
+                        status = CanonicalRequestStatus.DECLINED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        title = "Declined But Available",
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "a-cancelled-avail",
+                        status = CanonicalRequestStatus.CANCELLED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        title = "Cancelled But Available",
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "a-failed-avail",
+                        status = CanonicalRequestStatus.FAILED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        title = "Failed But Available",
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                )
+            val silo =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                    pages = mapOf(null to CanonicalPage(items = items).right()),
+                )
+            var nowMs = 1_000L
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(silo)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    clock = { nowMs },
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+
+            // 1. Baseline sync suppresses all notifications
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+
+            // 2. Alice's becomes AVAILABLE via mediaStatus while APPROVED; admin's/disabled/unclaimed/unlinked become COMPLETED
+            items[0] = items[0].copy(mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE)
+            items[1] = items[1].copy(status = CanonicalRequestStatus.COMPLETED)
+            items[2] = items[2].copy(status = CanonicalRequestStatus.COMPLETED)
+            items[3] = items[3].copy(status = CanonicalRequestStatus.COMPLETED)
+            items[4] = items[4].copy(status = CanonicalRequestStatus.COMPLETED)
+            nowMs = 2_000L
+            svc.syncAll().shouldBeRight()
+
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestAvailable>() shouldHaveSize 5
+            // ONLY Alice and Admin One receive their own notifications — never admin-2, disabled, unclaimed, or bob
+            notifications shouldHaveSize 2
+            val aliceWebhook =
+                webhooks.events
+                    .filterIsInstance<WebhookEvent.MediaRequestAvailable>()
+                    .single { it.externalRequestId == "a-alice" }
+            val aliceNotif = notifications.single { it.targetAccountId == "user-1" }
+            aliceNotif.kind shouldBe UserNotificationKind.MEDIA_REQUEST_AVAILABLE
+            aliceNotif.severity shouldBe UserNotificationSeverity.SUCCESS
+            aliceNotif.title shouldBe "Now available: Arrival (2016)"
+            aliceNotif.detail shouldBe "Ready to watch · Home Silo"
+            aliceNotif.actionHref shouldBe "/profile"
+            aliceNotif.actionLabel shouldBe "View"
+            aliceNotif.dedupeKey shouldBe "media-request-available:${aliceWebhook.requestId}"
+            aliceNotif.channels shouldBe NotificationChannel.IN_APP_AND_PUSH
+
+            val adminSelfNotif = notifications.single { it.targetAccountId == "admin-1" }
+            adminSelfNotif.title shouldBe "Now available: Admin Pick"
+            adminSelfNotif.actionHref shouldBe "/profile"
+
+            // 3. Re-sync where Alice's request moves APPROVED -> COMPLETED while already AVAILABLE does NOT re-notify
+            notifications.clear()
+            webhooks.clear()
+            items[0] = items[0].copy(status = CanonicalRequestStatus.COMPLETED, mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE)
+            nowMs = 3_000L
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+
+            // 4. Per-viewer burst coalescing (>3 for Alice; 2 for Bob) and brand-new available skips admin toast
+            for (i in 1..4) {
+                items +=
+                    canonicalReq(
+                        externalId = "a-alice-burst-$i",
+                        status = CanonicalRequestStatus.COMPLETED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        title = "Alice Ready $i",
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                        requestedAtMs = 4_000L + i,
+                    )
+            }
+            for (i in 1..2) {
+                items +=
+                    canonicalReq(
+                        externalId = "a-bob-single-$i",
+                        status = CanonicalRequestStatus.COMPLETED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        title = "Bob Ready $i",
+                        requester = CanonicalActorRef(externalUserId = "ext-bob"),
+                        requestedAtMs = 4_010L + i,
+                    )
+            }
+            nowMs = 5_000L
+            svc.syncAll().shouldBeRight()
+
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestCreated>() shouldHaveSize 6
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestAvailable>() shouldHaveSize 6
+            notifications.none { it.kind == UserNotificationKind.MEDIA_REQUEST_RECEIVED } shouldBe true
+            notifications.none { it.targetAccountId == "admin-1" || it.targetAccountId == "admin-2" } shouldBe true
+
+            val aliceBurst = notifications.single { it.targetAccountId == "user-1" }
+            aliceBurst.title shouldBe "4 requested titles are ready to watch"
+            aliceBurst.detail shouldBe "Alice Ready 4, Alice Ready 3, Alice Ready 2 and 1 more"
+            aliceBurst.actionHref shouldBe "/profile"
+            aliceBurst.actionLabel shouldBe "View"
+
+            val bobNotifs = notifications.filter { it.targetAccountId == "user-2" }
+            bobNotifs shouldHaveSize 2
+            bobNotifs.all { it.actionHref == "/profile" } shouldBe true
+        }
+
+        test("handles mirror deduplication and baseline suppression for failed and available transitions") {
+            val (mediaGraph, _, _) = buildBaseMocks()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val users =
+                listOf(
+                    UserRecord("u-alice", "srv-silo", "ext-alice", "alice", displayName = "Alice", createdAtMs = 1L, updatedAtMs = 1L),
+                )
+            coEvery { userRepo.findAll() } returns users.right()
+            coEvery { accountRepo.findAll() } returns notificationTestAccounts().right()
+            coEvery { accountRepo.findAllMediaUserLinks() } returns mapOf("u-alice" to "user-1").right()
+
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val webhooks = RecordingWebhookEmitter()
+            val siloItems = mutableListOf<CanonicalMediaRequest>()
+            val seerrItems = mutableListOf<CanonicalMediaRequest>()
+            val silo =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                    pages = mapOf(null to CanonicalPage(items = siloItems).right()),
+                )
+            val seerr =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                    pages = mapOf(null to CanonicalPage(items = seerrItems).right()),
+                )
+            var nowMs = 1_000L
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(silo, seerr)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    clock = { nowMs },
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+
+            // 1. Baseline sync establishes initial watermark for both sources
+            svc.syncAll().shouldBeRight()
+
+            // 2. Staggered mirror: Seerr fails first, Silo mirrors it later already FAILED -> only ONE failure notification & webhook
+            seerrItems +=
+                canonicalReq(
+                    "50",
+                    status = CanonicalRequestStatus.FAILED,
+                    title = "Mirrored Fail",
+                    tmdbId = 500L,
+                    outcomeReason = "Usenet 404",
+                )
+            nowMs = 2_000L
+            svc.syncAll().shouldBeRight()
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>() shouldHaveSize 1
+            notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED } shouldHaveSize 2
+
+            siloItems +=
+                canonicalReq(
+                    "silo-50",
+                    status = CanonicalRequestStatus.FAILED,
+                    title = "Mirrored Fail",
+                    tmdbId = 500L,
+                    mirrorRefs = listOf(CanonicalMirrorRef("seerr", "50")),
+                )
+            nowMs = 3_000L
+            svc.syncAll().shouldBeRight()
+            webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>() shouldHaveSize 1
+            notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED } shouldHaveSize 2
+
+            // 3. Same-sync mirror transitioning to FAILED inherits outcomeReason from partner, and AVAILABLE inherits miruAccountId
+            siloItems +=
+                canonicalReq(
+                    "silo-60",
+                    status = CanonicalRequestStatus.APPROVED,
+                    title = "Partner Reason",
+                    tmdbId = 600L,
+                    mirrorRefs = listOf(CanonicalMirrorRef("seerr", "60")),
+                )
+            seerrItems +=
+                canonicalReq(
+                    "60",
+                    status = CanonicalRequestStatus.APPROVED,
+                    title = "Partner Reason",
+                    tmdbId = 600L,
+                    outcomeReason = "From Seerr partner",
+                )
+            siloItems +=
+                canonicalReq(
+                    "silo-70",
+                    status = CanonicalRequestStatus.APPROVED,
+                    title = "Partner Account",
+                    tmdbId = 700L,
+                    mirrorRefs = listOf(CanonicalMirrorRef("seerr", "70")),
+                )
+            seerrItems +=
+                canonicalReq(
+                    "70",
+                    status = CanonicalRequestStatus.APPROVED,
+                    title = "Partner Account",
+                    tmdbId = 700L,
+                    requester = CanonicalActorRef(plexId = "ext-alice"),
+                )
+            nowMs = 4_000L
+            svc.syncAll().shouldBeRight()
+            notifications.clear()
+            webhooks.clear()
+
+            siloItems[1] = siloItems[1].copy(status = CanonicalRequestStatus.FAILED)
+            siloItems[2] =
+                siloItems[2].copy(
+                    status = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                )
+            nowMs = 5_000L
+            svc.syncAll().shouldBeRight()
+
+            val partnerFailWebhook = webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>().single()
+            partnerFailWebhook.outcomeReason shouldBe "From Seerr partner"
+            notifications
+                .first { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED && it.targetAccountId == "admin-1" }
+                .detail shouldBe "Requested by Unknown requester · Home Silo · From Seerr partner"
+
+            val alicePartnerAvail = notifications.single { it.kind == UserNotificationKind.MEDIA_REQUEST_AVAILABLE }
+            alicePartnerAvail.targetAccountId shouldBe "user-1"
+            alicePartnerAvail.title shouldBe "Now available: Partner Account"
+
+            // 4. COUNTS_ONLY -> FULL transition suppresses failed/available notifications even for preexisting cached rows
+            repo
+                .upsertSourceStatus(
+                    MediaRequestSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        requestsEnabled = true,
+                        accessMode = CanonicalAccessMode.COUNTS_ONLY,
+                        lastSyncedAtMs = 5_000L,
+                    ),
+                ).shouldBeRight()
+            notifications.clear()
+            webhooks.clear()
+            siloItems += canonicalReq("silo-80", status = CanonicalRequestStatus.FAILED, title = "Counts Only Fail", tmdbId = 800L)
+            siloItems +=
+                canonicalReq(
+                    "silo-90",
+                    status = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                    title = "Counts Only Avail",
+                    tmdbId = 900L,
+                    requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                )
+            nowMs = 6_000L
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+        }
+
+        test("baseline partner sync suppresses failed and available notifications for non-baseline mirrored request") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            coEvery { accountRepo.findAll() } returns listOf(notificationTestAccounts().first()).right()
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val webhooks = RecordingWebhookEmitter()
+            val siloItems = mutableListOf<CanonicalMediaRequest>()
+            val seerrItems = mutableListOf<CanonicalMediaRequest>()
+            val silo =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                    pages = mapOf(null to CanonicalPage(items = siloItems).right()),
+                )
+            val seerr =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                    pages = mapOf(null to CanonicalPage(items = seerrItems).right()),
+                )
+            val svcSiloOnly =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(silo)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+            svcSiloOnly.syncAll().shouldBeRight()
+            siloItems +=
+                canonicalReq(
+                    "silo-base-1",
+                    status = CanonicalRequestStatus.APPROVED,
+                    title = "Mirrored Baseline",
+                    tmdbId = 1234L,
+                    mirrorRefs = listOf(CanonicalMirrorRef("seerr", "99")),
+                )
+            svcSiloOnly.syncAll().shouldBeRight()
+            notifications.clear()
+            webhooks.clear()
+
+            // First time Seerr runs (baseline), mirroring silo-base-1 which becomes FAILED on the same run
+            siloItems[0] = siloItems[0].copy(status = CanonicalRequestStatus.FAILED)
+            seerrItems += canonicalReq("99", status = CanonicalRequestStatus.FAILED, title = "Mirrored Baseline", tmdbId = 1234L)
+            val svcBoth =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(silo, seerr)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+            svcBoth.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+        }
+
+        test("detects partner-first transitions symmetrically, preserves paused primary displayName, and enforces terminal guards") {
+            val (mediaGraph, _, _) = buildBaseMocks()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val users =
+                listOf(
+                    UserRecord("u-alice", "srv-silo", "ext-alice", "alice", displayName = "Alice", createdAtMs = 1L, updatedAtMs = 1L),
+                )
+            coEvery { userRepo.findAll() } returns users.right()
+            coEvery { accountRepo.findAll() } returns notificationTestAccounts().right()
+            coEvery { accountRepo.findAllMediaUserLinks() } returns mapOf("u-alice" to "user-1").right()
+
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val webhooks = RecordingWebhookEmitter()
+            val siloItems = mutableListOf<CanonicalMediaRequest>()
+            val seerrItems = mutableListOf<CanonicalMediaRequest>()
+            val silo =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Living Room Silo", serverId = "srv-silo"),
+                    pages = mapOf(null to CanonicalPage(items = siloItems).right()),
+                )
+            val seerr =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                    pages = mapOf(null to CanonicalPage(items = seerrItems).right()),
+                )
+            var nowMs = 1_000L
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(providers = listOf(silo, seerr)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    clock = { nowMs },
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                    webhookEmitter = webhooks,
+                )
+
+            // 1. Baseline empty sync + initial mirrored APPROVED/PENDING pairs
+            svc.syncAll().shouldBeRight()
+            siloItems +=
+                listOf(
+                    canonicalReq(
+                        "silo-avail",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Partner First Avail",
+                        tmdbId = 2001L,
+                        mirrorRefs = listOf(CanonicalMirrorRef("seerr", "10")),
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "silo-fail",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Partner First Fail",
+                        tmdbId = 2002L,
+                        mirrorRefs = listOf(CanonicalMirrorRef("seerr", "20")),
+                    ),
+                    canonicalReq(
+                        "silo-declined",
+                        status = CanonicalRequestStatus.DECLINED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Primary Declined",
+                        tmdbId = 2003L,
+                        mirrorRefs = listOf(CanonicalMirrorRef("seerr", "30")),
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "silo-failed-term",
+                        status = CanonicalRequestStatus.FAILED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Primary Failed",
+                        tmdbId = 2004L,
+                        mirrorRefs = listOf(CanonicalMirrorRef("seerr", "40")),
+                        requester = CanonicalActorRef(externalUserId = "ext-alice"),
+                    ),
+                )
+            seerrItems +=
+                listOf(
+                    canonicalReq(
+                        "10",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Partner First Avail",
+                        tmdbId = 2001L,
+                        requester = CanonicalActorRef(plexId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "20",
+                        status = CanonicalRequestStatus.APPROVED,
+                        title = "Partner First Fail",
+                        tmdbId = 2002L,
+                    ),
+                    canonicalReq(
+                        "30",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Primary Declined",
+                        tmdbId = 2003L,
+                        requester = CanonicalActorRef(plexId = "ext-alice"),
+                    ),
+                    canonicalReq(
+                        "40",
+                        status = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        title = "Primary Failed",
+                        tmdbId = 2004L,
+                        requester = CanonicalActorRef(plexId = "ext-alice"),
+                    ),
+                )
+            nowMs = 2_000L
+            svc.syncAll().shouldBeRight()
+            notifications.clear()
+            webhooks.clear()
+
+            // 2. Pause Silo (primary) while Seerr (partner) transitions avail, failed, and terminal-guarded pairs
+            repo
+                .upsertSourceSettings(
+                    MediaRequestSourceSettingsRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        syncEnabled = false,
+                        updatedAtMs = 2_500L,
+                    ),
+                ).shouldBeRight()
+            seerrItems[0] =
+                seerrItems[0].copy(
+                    status = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                )
+            seerrItems[1] =
+                seerrItems[1].copy(
+                    status = CanonicalRequestStatus.FAILED,
+                    outcomeReason = "Partner indexer 503",
+                )
+            seerrItems[2] = seerrItems[2].copy(mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE)
+            seerrItems[3] = seerrItems[3].copy(mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE)
+            nowMs = 3_000L
+            svc.syncAll().shouldBeRight()
+
+            val availWebhook = webhooks.events.filterIsInstance<WebhookEvent.MediaRequestAvailable>().single()
+            availWebhook.requestStatus shouldBe CanonicalRequestStatus.COMPLETED.wireValue
+            availWebhook.sourceDisplayName shouldBe "Living Room Silo"
+            val aliceAvail = notifications.single { it.kind == UserNotificationKind.MEDIA_REQUEST_AVAILABLE }
+            aliceAvail.targetAccountId shouldBe "user-1"
+            aliceAvail.detail shouldBe "Ready to watch · Living Room Silo"
+            aliceAvail.actionHref shouldBe "/profile"
+
+            val failWebhook = webhooks.events.filterIsInstance<WebhookEvent.MediaRequestFailed>().single()
+            failWebhook.requestStatus shouldBe CanonicalRequestStatus.FAILED.wireValue
+            failWebhook.outcomeReason shouldBe "Partner indexer 503"
+            failWebhook.sourceDisplayName shouldBe "Living Room Silo"
+            val adminFail =
+                notifications.first { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED && it.targetAccountId == "admin-1" }
+            adminFail.detail shouldBe "Requested by Unknown requester · Living Room Silo · Partner indexer 503"
+
+            // Terminal guards: primary DECLINED / FAILED suppress partner AVAILABLE notifications
+            notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_AVAILABLE } shouldHaveSize 1
+            notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED } shouldHaveSize 2
+
+            // 3. Unpause Silo and catch primary up to COMPLETED/AVAILABLE and FAILED -> zero duplicate emissions
+            repo
+                .upsertSourceSettings(
+                    MediaRequestSourceSettingsRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        syncEnabled = true,
+                        updatedAtMs = 3_500L,
+                    ),
+                ).shouldBeRight()
+            notifications.clear()
+            webhooks.clear()
+            siloItems[0] =
+                siloItems[0].copy(
+                    status = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                )
+            siloItems[1] = siloItems[1].copy(status = CanonicalRequestStatus.FAILED)
+            nowMs = 4_000L
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+            webhooks.events shouldHaveSize 0
+        }
     })
 
 private fun notificationTestAccounts(): List<AuthAccountRecord> =
@@ -2044,6 +2816,7 @@ private fun canonicalReq(
     tmdbId: Long? = null,
     mirrorRefs: List<CanonicalMirrorRef> = emptyList(),
     requester: CanonicalActorRef? = null,
+    outcomeReason: String? = null,
     requestedAtMs: Long = 1_000L,
 ): CanonicalMediaRequest =
     CanonicalMediaRequest(
@@ -2058,5 +2831,6 @@ private fun canonicalReq(
         externalIds = CanonicalExternalIds(tmdbId = tmdbId),
         mirrorRefs = mirrorRefs,
         requester = requester,
+        outcomeReason = outcomeReason,
         requestedAtMs = requestedAtMs,
     )

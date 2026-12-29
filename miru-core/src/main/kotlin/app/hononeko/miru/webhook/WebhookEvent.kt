@@ -11,6 +11,7 @@ import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.event.StopReason
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -914,24 +915,131 @@ sealed interface WebhookEvent {
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject =
             buildJsonObject {
-                put("requestId", requestId)
-                put("externalRequestId", externalRequestId)
-                put("sourceType", sourceType)
-                put("sourceDisplayName", sourceDisplayName)
-                put("mediaType", mediaType)
-                put("title", title)
-                year?.let { put("year", it) }
-                put("is4k", is4k)
-                if (seasons.isNotEmpty()) {
-                    put("seasons", JsonArray(seasons.map { JsonPrimitive(it) }))
-                }
-                put("requestStatus", requestStatus)
+                putMediaRequestFields(
+                    requestId = requestId,
+                    externalRequestId = externalRequestId,
+                    sourceType = sourceType,
+                    sourceDisplayName = sourceDisplayName,
+                    mediaType = mediaType,
+                    title = title,
+                    year = year,
+                    is4k = is4k,
+                    seasons = seasons,
+                    requestStatus = requestStatus,
+                    requesterName = requesterName,
+                )
                 put("needsApproval", needsApproval)
-                put("requesterName", requesterName)
+            }
+    }
+
+    data class MediaRequestFailed(
+        val requestId: String,
+        val externalRequestId: String,
+        val sourceType: String,
+        val sourceDisplayName: String,
+        override val serverId: String? = null,
+        val mediaType: String,
+        val title: String,
+        val year: Int? = null,
+        val is4k: Boolean = false,
+        val seasons: List<Int> = emptyList(),
+        val requestStatus: String,
+        val requesterName: String,
+        val outcomeReason: String? = null,
+        override val userId: String? = null,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.MEDIA_REQUEST_FAILED
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = requestId
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                putMediaRequestFields(
+                    requestId = requestId,
+                    externalRequestId = externalRequestId,
+                    sourceType = sourceType,
+                    sourceDisplayName = sourceDisplayName,
+                    mediaType = mediaType,
+                    title = title,
+                    year = year,
+                    is4k = is4k,
+                    seasons = seasons,
+                    requestStatus = requestStatus,
+                    requesterName = requesterName,
+                )
+                outcomeReason?.trim()?.takeIf(String::isNotEmpty)?.let { put("outcomeReason", it) }
+            }
+    }
+
+    data class MediaRequestAvailable(
+        val requestId: String,
+        val externalRequestId: String,
+        val sourceType: String,
+        val sourceDisplayName: String,
+        override val serverId: String? = null,
+        val mediaType: String,
+        val title: String,
+        val year: Int? = null,
+        val is4k: Boolean = false,
+        val seasons: List<Int> = emptyList(),
+        val requestStatus: String,
+        val requesterName: String,
+        override val userId: String? = null,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.MEDIA_REQUEST_AVAILABLE
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = requestId
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                putMediaRequestFields(
+                    requestId = requestId,
+                    externalRequestId = externalRequestId,
+                    sourceType = sourceType,
+                    sourceDisplayName = sourceDisplayName,
+                    mediaType = mediaType,
+                    title = title,
+                    year = year,
+                    is4k = is4k,
+                    seasons = seasons,
+                    requestStatus = requestStatus,
+                    requesterName = requesterName,
+                )
             }
     }
 
     companion object {
         const val DEFAULT_SERVER_COOLDOWN_SCOPE = "media_server"
     }
+}
+
+@Suppress("LongParameterList")
+private fun JsonObjectBuilder.putMediaRequestFields(
+    requestId: String,
+    externalRequestId: String,
+    sourceType: String,
+    sourceDisplayName: String,
+    mediaType: String,
+    title: String,
+    year: Int?,
+    is4k: Boolean,
+    seasons: List<Int>,
+    requestStatus: String,
+    requesterName: String,
+) {
+    put("requestId", requestId)
+    put("externalRequestId", externalRequestId)
+    put("sourceType", sourceType)
+    put("sourceDisplayName", sourceDisplayName)
+    put("mediaType", mediaType)
+    put("title", title)
+    year?.let { put("year", it) }
+    put("is4k", is4k)
+    if (seasons.isNotEmpty()) {
+        put("seasons", JsonArray(seasons.map { JsonPrimitive(it) }))
+    }
+    put("requestStatus", requestStatus)
+    put("requesterName", requesterName)
 }

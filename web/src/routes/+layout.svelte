@@ -75,6 +75,8 @@
 				);
 				return;
 			case 'media_request_received':
+			case 'media_request_failed':
+			case 'media_request_available':
 				void invalidateMiruQueries(
 					'admin:requests',
 					'libraries:zombie-requests',

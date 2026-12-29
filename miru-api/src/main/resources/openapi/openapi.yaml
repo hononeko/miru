@@ -552,6 +552,192 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/auth/me/notifications/preferences:
+    get:
+      tags: [Auth]
+      operationId: getAccountNotificationPreferences
+      summary: Get role-scoped notification preferences, effective delivery modes, and policy ceilings for the caller
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Notification preferences for the authenticated account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountNotificationPreferencesResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Auth]
+      operationId: updateAccountNotificationPreferences
+      summary: Update per-topic notification preference overrides for the caller (null clears an override)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAccountNotificationPreferencesRequest'
+      responses:
+        '200':
+          description: Updated notification preferences for the authenticated account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountNotificationPreferencesResponse'
+        '400':
+          description: Unknown topic, unsupported mode, or empty update request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Requested delivery mode exceeds the current server policy ceiling
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/auth/me/notifications/preferences/reset:
+    post:
+      tags: [Auth]
+      operationId: resetAccountNotificationPreferences
+      summary: Clear all per-topic notification preference overrides for the caller
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Reset notification preferences inheriting server policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountNotificationPreferencesResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/notifications/policy:
+    get:
+      tags: [Admin]
+      operationId: getAdminNotificationPolicy
+      summary: Get instance-wide notification policy, Web Push status, and active capability gates
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Instance-wide notification issuance policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminNotificationPolicyResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Admin role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Admin]
+      operationId: updateAdminNotificationPolicy
+      summary: Update instance-wide Web Push toggle and/or per-topic notification delivery ceilings
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAdminNotificationPolicyRequest'
+      responses:
+        '200':
+          description: Updated instance-wide notification issuance policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminNotificationPolicyResponse'
+        '400':
+          description: Unknown topic, unsupported mode, or empty policy update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Admin role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
+  /api/v1/admin/notifications/policy/reset:
+    post:
+      tags: [Admin]
+      operationId: resetAdminNotificationPolicy
+      summary: Reset instance-wide Web Push toggle and all topic notification policy overrides to defaults
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Default instance-wide notification issuance policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminNotificationPolicyResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Admin role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/auth/me/push-subscriptions:
     get:
       tags: [Auth]
@@ -11474,6 +11660,199 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WebPushSubscriptionDto'
+        disabledReason:
+          allOf:
+            - $ref: '#/components/schemas/WebPushDisabledReason'
+          nullable: true
+    NotificationDeliveryMode:
+      type: string
+      enum: [off, in_app, in_app_and_push]
+    NotificationCategory:
+      type: string
+      enum: [imports, libraries, tasks, backups, requests, issues]
+    NotificationTopicGroup:
+      type: string
+      enum: [alerts, actions]
+    NotificationAudience:
+      type: string
+      enum: [admin, all_users]
+    NotificationCapabilityGate:
+      type: string
+      enum: [none, media_requests, reported_issues, sqlite_backups]
+    WebPushDisabledReason:
+      type: string
+      enum: [env_disabled, encryption_key_missing, admin_policy_disabled]
+    NotificationTopic:
+      type: string
+      enum:
+        - media_requests_pending
+        - media_requests_auto_approved
+        - media_requests_failed
+        - media_requests_available
+        - media_issues_reported
+        - scheduled_tasks_failed
+        - backups_failed
+        - imports_and_reconcile
+        - library_sync
+        - backups_completed
+        - scheduled_tasks_completed
+    AdminNotificationWebPushStatusDto:
+      type: object
+      required: [envEnabled, encryptionKeyConfigured, policyEnabled, effectiveEnabled]
+      properties:
+        envEnabled:
+          type: boolean
+        encryptionKeyConfigured:
+          type: boolean
+        policyEnabled:
+          type: boolean
+        effectiveEnabled:
+          type: boolean
+        disabledReason:
+          allOf:
+            - $ref: '#/components/schemas/WebPushDisabledReason'
+          nullable: true
+        subject:
+          type: string
+          nullable: true
+    AdminNotificationTopicPolicyDto:
+      type: object
+      required:
+        - topic
+        - category
+        - group
+        - audience
+        - supportedModes
+        - defaultMode
+        - policyMode
+        - customized
+        - capabilityGate
+        - featureActive
+      properties:
+        topic:
+          $ref: '#/components/schemas/NotificationTopic'
+        category:
+          $ref: '#/components/schemas/NotificationCategory'
+        group:
+          $ref: '#/components/schemas/NotificationTopicGroup'
+        audience:
+          $ref: '#/components/schemas/NotificationAudience'
+        supportedModes:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationDeliveryMode'
+        defaultMode:
+          $ref: '#/components/schemas/NotificationDeliveryMode'
+        policyMode:
+          $ref: '#/components/schemas/NotificationDeliveryMode'
+        customized:
+          type: boolean
+        capabilityGate:
+          $ref: '#/components/schemas/NotificationCapabilityGate'
+        featureActive:
+          type: boolean
+    AdminNotificationPolicyResponse:
+      type: object
+      required: [webPush, hasCustomizations, topics]
+      properties:
+        webPush:
+          $ref: '#/components/schemas/AdminNotificationWebPushStatusDto'
+        hasCustomizations:
+          type: boolean
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminNotificationTopicPolicyDto'
+    UpdateAdminNotificationPolicyRequest:
+      type: object
+      properties:
+        webPushEnabled:
+          type: boolean
+          nullable: true
+        topics:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: '#/components/schemas/NotificationDeliveryMode'
+    AccountNotificationTopicPreferenceDto:
+      type: object
+      required:
+        - topic
+        - category
+        - group
+        - audience
+        - supportedModes
+        - policyMode
+        - effectiveMode
+        - clampedByPolicy
+        - disabledByPolicy
+        - capabilityGate
+        - featureActive
+      properties:
+        topic:
+          $ref: '#/components/schemas/NotificationTopic'
+        category:
+          $ref: '#/components/schemas/NotificationCategory'
+        group:
+          $ref: '#/components/schemas/NotificationTopicGroup'
+        audience:
+          $ref: '#/components/schemas/NotificationAudience'
+        supportedModes:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationDeliveryMode'
+        policyMode:
+          $ref: '#/components/schemas/NotificationDeliveryMode'
+        savedMode:
+          allOf:
+            - $ref: '#/components/schemas/NotificationDeliveryMode'
+          nullable: true
+        effectiveMode:
+          $ref: '#/components/schemas/NotificationDeliveryMode'
+        clampedByPolicy:
+          type: boolean
+        disabledByPolicy:
+          type: boolean
+        capabilityGate:
+          $ref: '#/components/schemas/NotificationCapabilityGate'
+        featureActive:
+          type: boolean
+    AccountNotificationPreferencesResponse:
+      type: object
+      required: [webPushAvailable, webPushPolicyEnabled, hasCustomizations, topics]
+      properties:
+        webPushAvailable:
+          type: boolean
+        webPushPolicyEnabled:
+          type: boolean
+        webPushDisabledReason:
+          allOf:
+            - $ref: '#/components/schemas/WebPushDisabledReason'
+          nullable: true
+        hasCustomizations:
+          type: boolean
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountNotificationTopicPreferenceDto'
+    UpdateAccountNotificationPreferencesRequest:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: object
+          additionalProperties:
+            allOf:
+              - $ref: '#/components/schemas/NotificationDeliveryMode'
+            nullable: true
     SessionStoppedEventDto:
       type: object
       required: [timestampMs, serverId, sessionKey, ratingKey, userId, reason, mergedIntoHistory, stream]

@@ -14,6 +14,7 @@ data class ScheduledJobDefinition(
     val defaultEnabled: Boolean = true,
     val supportsManualRun: Boolean = true,
     val defaultRunOnStartup: Boolean = false,
+    val notifyAdminsOnAutomatedFailure: Boolean = true,
     val action: suspend () -> Either<MiruError, String> = { Either.Right("") },
     val triggeredAction: (suspend (ScheduledJobTriggerType) -> Either<MiruError, String>)? = null,
 ) {

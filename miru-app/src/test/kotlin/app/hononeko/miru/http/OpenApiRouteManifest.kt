@@ -39,8 +39,15 @@ import app.hononeko.miru.importer.port.TautulliImportJobResponse
 import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.importer.port.TautulliUploadChunkResponse
 import app.hononeko.miru.importer.port.TracearrImportJobResponse
+import app.hononeko.miru.notification.NotificationAudience
+import app.hononeko.miru.notification.NotificationCapabilityGate
+import app.hononeko.miru.notification.NotificationCategory
 import app.hononeko.miru.notification.NotificationChannel
+import app.hononeko.miru.notification.NotificationDeliveryMode
+import app.hononeko.miru.notification.NotificationTopic
+import app.hononeko.miru.notification.NotificationTopicGroup
 import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.notification.WebPushDisabledReason
 import app.hononeko.miru.persistence.model.RequestFunnelRange
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.WebhookEventType
@@ -97,6 +104,20 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindSystemAndAuthRoutes()
     bind("DELETE", "/api/v1/auth/me/avatar", jsonGet<PrincipalResponse>())
     bind("GET", "/api/v1/auth/me/preferences", jsonGet<UserPreferencesResponse>())
     bind("PUT", "/api/v1/auth/me/preferences", jsonRoute<UpdateUserPreferencesRequest, UserPreferencesResponse>())
+    bind("GET", "/api/v1/auth/me/notifications/preferences", jsonGet<AccountNotificationPreferencesResponse>())
+    bind(
+        "PUT",
+        "/api/v1/auth/me/notifications/preferences",
+        jsonRoute<UpdateAccountNotificationPreferencesRequest, AccountNotificationPreferencesResponse>(),
+    )
+    bind("POST", "/api/v1/auth/me/notifications/preferences/reset", jsonGet<AccountNotificationPreferencesResponse>())
+    bind("GET", "/api/v1/admin/notifications/policy", jsonGet<AdminNotificationPolicyResponse>())
+    bind(
+        "PUT",
+        "/api/v1/admin/notifications/policy",
+        jsonRoute<UpdateAdminNotificationPolicyRequest, AdminNotificationPolicyResponse>(),
+    )
+    bind("POST", "/api/v1/admin/notifications/policy/reset", jsonGet<AdminNotificationPolicyResponse>())
     bind("GET", "/api/v1/auth/me/push-subscriptions", jsonGet<WebPushConfigResponse>())
     bind("POST", "/api/v1/auth/me/push-subscriptions", jsonRoute<SubscribeWebPushRequest, WebPushSubscriptionDto>())
     bind("POST", "/api/v1/auth/me/push-subscriptions/unsubscribe", jsonReqOnly<UnsubscribeWebPushRequest>())
@@ -315,6 +336,13 @@ internal fun buildWireValueEnumsManifest(): Map<String, Set<String>> =
         "StatsGranularity" to StatsGranularity.entries.map { it.code }.toSet(),
         "UserNotificationSeverity" to UserNotificationSeverity.entries.map { it.wireValue }.toSet(),
         "UserNotificationChannel" to NotificationChannel.entries.map { it.wireValue }.toSet(),
+        "NotificationDeliveryMode" to NotificationDeliveryMode.entries.map { it.wireValue }.toSet(),
+        "NotificationCategory" to NotificationCategory.entries.map { it.wireValue }.toSet(),
+        "NotificationTopicGroup" to NotificationTopicGroup.entries.map { it.wireValue }.toSet(),
+        "NotificationAudience" to NotificationAudience.entries.map { it.wireValue }.toSet(),
+        "NotificationCapabilityGate" to NotificationCapabilityGate.entries.map { it.wireValue }.toSet(),
+        "WebPushDisabledReason" to WebPushDisabledReason.entries.map { it.wireValue }.toSet(),
+        "NotificationTopic" to NotificationTopic.entries.map { it.wireValue }.toSet(),
         "RequestFunnelRange" to RequestFunnelRange.entries.map { it.wireValue }.toSet(),
         "RequestFunnelRequesterSort" to RequestFunnelRequesterSort.entries.map { it.wireValue }.toSet(),
         "MediaRequestQueueSort" to MediaRequestQueueSort.entries.map { it.wireValue }.toSet(),

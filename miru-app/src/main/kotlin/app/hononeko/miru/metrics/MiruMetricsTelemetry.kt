@@ -7,6 +7,7 @@ import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.artwork.ImageTranscodeFailureReason
 import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.notification.NotificationRoutingMetricsListener
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
 import io.micrometer.core.instrument.Timer
 import io.micrometer.prometheusmetrics.PrometheusConfig
@@ -80,4 +81,7 @@ class MiruMetricsTelemetry(
         }
 
     fun backupMetricsListener(): BackupMetricsListener = MiruBackupMetricsListener(systemAndBackupBinder)
+
+    fun notificationRoutingMetricsListener(): NotificationRoutingMetricsListener =
+        NotificationRoutingMetricsListener(systemAndBackupBinder::recordNotificationRouted)
 }

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.notification.NotificationTopic
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.notification.UserNotificationKind
@@ -24,6 +25,7 @@ private val mediaRequestNotificationsLogger = LoggerFactory.getLogger("app.honon
 internal const val MEDIA_REQUEST_BURST_COALESCE_THRESHOLD = 3
 private const val BURST_TITLE_PREVIEW_LIMIT = 3
 private const val UNKNOWN_REQUESTER_LABEL = "Unknown requester"
+private const val REQUESTS_INLINE_SCOPE = "requests:queue"
 
 private val SKIPPED_NOTIFICATION_STATUSES =
     setOf(
@@ -84,12 +86,18 @@ internal data class SyncRequestChangeTracker(
 
 internal data class SyncRequestNotificationPlan(
     val createdForWebhook: List<DeduplicatedMediaRequest> = emptyList(),
-    val createdForAdminInApp: List<DeduplicatedMediaRequest> = emptyList(),
+    val pendingForAdminInApp: List<DeduplicatedMediaRequest> = emptyList(),
+    val autoApprovedForAdminInApp: List<DeduplicatedMediaRequest> = emptyList(),
     val failed: List<DeduplicatedMediaRequest> = emptyList(),
     val available: List<DeduplicatedMediaRequest> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = createdForWebhook.isEmpty() && createdForAdminInApp.isEmpty() && failed.isEmpty() && available.isEmpty()
+        get() =
+            createdForWebhook.isEmpty() &&
+                pendingForAdminInApp.isEmpty() &&
+                autoApprovedForAdminInApp.isEmpty() &&
+                failed.isEmpty() &&
+                available.isEmpty()
 }
 
 internal class MediaRequestActorContext(
@@ -176,7 +184,8 @@ internal fun selectRequestNotifications(
     if (tracker.nonBaselineSyncedIds.isEmpty()) return SyncRequestNotificationPlan()
 
     val createdForWebhook = mutableListOf<DeduplicatedMediaRequest>()
-    val createdForAdminInApp = mutableListOf<DeduplicatedMediaRequest>()
+    val pendingForAdminInApp = mutableListOf<DeduplicatedMediaRequest>()
+    val autoApprovedForAdminInApp = mutableListOf<DeduplicatedMediaRequest>()
     val failed = mutableListOf<DeduplicatedMediaRequest>()
     val available = mutableListOf<DeduplicatedMediaRequest>()
 
@@ -200,7 +209,11 @@ internal fun selectRequestNotifications(
             createdForWebhook += dedup
         }
         if (newlyCreated && !newlyFailed && !newlyAvailable) {
-            createdForAdminInApp += dedup
+            if (dedup.merged.requestStatus == CanonicalRequestStatus.PENDING) {
+                pendingForAdminInApp += dedup
+            } else {
+                autoApprovedForAdminInApp += dedup
+            }
         }
         if (newlyFailed) {
             failed += dedup
@@ -212,7 +225,8 @@ internal fun selectRequestNotifications(
 
     return SyncRequestNotificationPlan(
         createdForWebhook = createdForWebhook,
-        createdForAdminInApp = createdForAdminInApp,
+        pendingForAdminInApp = pendingForAdminInApp,
+        autoApprovedForAdminInApp = autoApprovedForAdminInApp,
         failed = failed,
         available = available,
     )
@@ -251,12 +265,20 @@ internal fun dispatchMediaRequestNotifications(
     }
 
     dispatchAdminNotifications(
-        items = plan.createdForAdminInApp,
+        items = plan.pendingForAdminInApp,
         adminAccountIds = actorContext.adminAccountIds,
         nowMs = nowMs,
         userNotificationEmitter = userNotificationEmitter,
         singleSpec = { buildCreatedNotificationSpec(it, sourceDisplayNames, actorContext) },
-        burstSpec = ::buildCreatedBurstNotificationSpec,
+        burstSpec = ::buildPendingBurstNotificationSpec,
+    )
+    dispatchAdminNotifications(
+        items = plan.autoApprovedForAdminInApp,
+        adminAccountIds = actorContext.adminAccountIds,
+        nowMs = nowMs,
+        userNotificationEmitter = userNotificationEmitter,
+        singleSpec = { buildCreatedNotificationSpec(it, sourceDisplayNames, actorContext) },
+        burstSpec = ::buildAutoApprovedBurstNotificationSpec,
     )
     dispatchAdminNotifications(
         items = plan.failed,
@@ -360,10 +382,12 @@ private fun emitNotificationSafely(
 
 private data class RequestNotificationSpec(
     val kind: UserNotificationKind,
+    val topic: NotificationTopic,
     val severity: UserNotificationSeverity,
     val title: String,
     val detail: String,
     val dedupeKey: String,
+    val inlineScope: String? = null,
     val actionHref: String,
     val actionLabel: String,
 ) {
@@ -374,10 +398,12 @@ private data class RequestNotificationSpec(
         UserNotification(
             targetAccountId = accountId,
             kind = kind,
+            topic = topic,
             severity = severity,
             title = title,
             detail = detail,
             dedupeKey = dedupeKey,
+            inlineScope = inlineScope,
             actionHref = actionHref,
             actionLabel = actionLabel,
             createdAtMs = createdAtMs,
@@ -496,33 +522,49 @@ private fun buildCreatedNotificationSpec(
         }
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+        topic =
+            if (needsApproval) {
+                NotificationTopic.MEDIA_REQUESTS_PENDING
+            } else {
+                NotificationTopic.MEDIA_REQUESTS_AUTO_APPROVED
+            },
         severity = UserNotificationSeverity.INFO,
         title = if (needsApproval) "New request: $displayTitle" else "Media requested: $displayTitle",
         detail = detail,
         dedupeKey = "media-request:${primary.id}",
+        inlineScope = REQUESTS_INLINE_SCOPE,
         actionHref = "/requests?request=${primary.id}",
         actionLabel = if (needsApproval) "Review" else "View",
     )
 }
 
-private fun buildCreatedBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
+private fun buildPendingBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
     val count = notifiable.size
-    val pendingCount = notifiable.count { it.merged.requestStatus == CanonicalRequestStatus.PENDING }
-    val titlesSummary = formatTitlesSummary(notifiable)
-    val detail =
-        if (pendingCount > 0) {
-            "$pendingCount awaiting approval · $titlesSummary"
-        } else {
-            titlesSummary
-        }
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+        topic = NotificationTopic.MEDIA_REQUESTS_PENDING,
+        severity = UserNotificationSeverity.INFO,
+        title = "$count new media requests awaiting approval",
+        detail = "$count awaiting approval · ${formatTitlesSummary(notifiable)}",
+        dedupeKey = "media-request-pending:batch:${notifiable.first().primary.id}:$count",
+        inlineScope = REQUESTS_INLINE_SCOPE,
+        actionHref = "/requests",
+        actionLabel = "Review",
+    )
+}
+
+private fun buildAutoApprovedBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
+    val count = notifiable.size
+    return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+        topic = NotificationTopic.MEDIA_REQUESTS_AUTO_APPROVED,
         severity = UserNotificationSeverity.INFO,
         title = "$count new media requests",
-        detail = detail,
-        dedupeKey = "media-request:batch:${notifiable.first().primary.id}:$count",
+        detail = formatTitlesSummary(notifiable),
+        dedupeKey = "media-request-auto:batch:${notifiable.first().primary.id}:$count",
+        inlineScope = REQUESTS_INLINE_SCOPE,
         actionHref = "/requests",
-        actionLabel = if (pendingCount > 0) "Review" else "View",
+        actionLabel = "View",
     )
 }
 
@@ -550,10 +592,12 @@ private fun buildFailedNotificationSpec(
         }
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_FAILED,
+        topic = NotificationTopic.MEDIA_REQUESTS_FAILED,
         severity = UserNotificationSeverity.WARNING,
         title = "Request failed: $displayTitle",
         detail = detail,
         dedupeKey = "media-request-failed:${primary.id}",
+        inlineScope = REQUESTS_INLINE_SCOPE,
         actionHref = "/requests?request=${primary.id}",
         actionLabel = "Review",
     )
@@ -563,10 +607,12 @@ private fun buildFailedBurstNotificationSpec(failed: List<DeduplicatedMediaReque
     val count = failed.size
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_FAILED,
+        topic = NotificationTopic.MEDIA_REQUESTS_FAILED,
         severity = UserNotificationSeverity.WARNING,
         title = "$count media requests failed",
         detail = formatTitlesSummary(failed),
         dedupeKey = "media-request-failed:batch:${failed.first().primary.id}:$count",
+        inlineScope = REQUESTS_INLINE_SCOPE,
         actionHref = "/requests",
         actionLabel = "Review",
     )
@@ -582,10 +628,12 @@ private fun buildAvailableNotificationSpec(
     val displayTitle = formatRequestDisplayTitle(merged)
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_AVAILABLE,
+        topic = NotificationTopic.MEDIA_REQUESTS_AVAILABLE,
         severity = UserNotificationSeverity.SUCCESS,
         title = "Now available: $displayTitle",
         detail = "Ready to watch · $sourceDisplayName",
         dedupeKey = "media-request-available:${primary.id}",
+        inlineScope = null,
         actionHref = "/profile",
         actionLabel = "View",
     )
@@ -595,10 +643,12 @@ private fun buildAvailableBurstNotificationSpec(available: List<DeduplicatedMedi
     val count = available.size
     return RequestNotificationSpec(
         kind = UserNotificationKind.MEDIA_REQUEST_AVAILABLE,
+        topic = NotificationTopic.MEDIA_REQUESTS_AVAILABLE,
         severity = UserNotificationSeverity.SUCCESS,
         title = "$count requested titles are ready to watch",
         detail = formatTitlesSummary(available),
         dedupeKey = "media-request-available:batch:${available.first().primary.id}:$count",
+        inlineScope = null,
         actionHref = "/profile",
         actionLabel = "View",
     )

@@ -13,6 +13,7 @@ import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.service.ResolvedWebPushTarget
 import app.hononeko.miru.service.WebPushDeliveryBundle
 import app.hononeko.miru.service.WebPushService
+import app.hononeko.miru.service.toConflictMessage
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -143,7 +144,7 @@ class WebPushDispatcher(
     override fun start() {
         synchronized(lifecycleLock) {
             if (collectorJob?.isActive == true || workerJob?.isActive == true) return
-            if (!webPushService.isAvailable) return
+            if (!webPushService.isEnvironmentAvailable) return
 
             val channel = Channel<UserNotification>(capacity = queueCapacity, onBufferOverflow = BufferOverflow.DROP_OLDEST)
             queue = channel
@@ -203,8 +204,9 @@ class WebPushDispatcher(
         endpoint: String? = null,
     ): Either<MiruError, WebPushTestDeliveryResult> =
         either {
-            ensure(webPushService.isAvailable) {
-                MiruError.Conflict("Web Push notifications are disabled on this Miru instance")
+            val disabledReason = webPushService.disabledReason()
+            ensure(disabledReason == null) {
+                MiruError.Conflict(disabledReason.toConflictMessage())
             }
             val accountId =
                 principal.interactiveAccountIdOrNull()
@@ -235,7 +237,7 @@ class WebPushDispatcher(
                             severity = UserNotificationSeverity.INFO.wireValue,
                             title = "Miru Web Push active",
                             detail = "Background notifications will arrive here even when Miru is closed.",
-                            actionHref = "/settings#preferences",
+                            actionHref = "/settings#notifications",
                             createdAtMs = nowMs,
                             forceVisible = true,
                         ),

@@ -1680,13 +1680,36 @@ class MediaRequestServicesTest :
             }
             svc.syncAll().shouldBeRight()
             webhooks.events shouldHaveSize 5
-            notifications shouldHaveSize 1
-            notifications.single().let { n ->
-                n.title shouldBe "5 new media requests"
-                n.detail shouldBe "2 awaiting approval · Movie 5, Movie 4, Movie 3 and 2 more"
-                n.actionHref shouldBe "/requests"
-                n.actionLabel shouldBe "Review"
+            notifications shouldHaveSize 5
+            val pendingNotifs =
+                notifications.filter { it.topic == app.hononeko.miru.notification.NotificationTopic.MEDIA_REQUESTS_PENDING }
+            val autoNotifs =
+                notifications.filter { it.topic == app.hononeko.miru.notification.NotificationTopic.MEDIA_REQUESTS_AUTO_APPROVED }
+            pendingNotifs shouldHaveSize 2
+            autoNotifs shouldHaveSize 3
+            pendingNotifs.all { it.inlineScope == "requests:queue" && it.actionLabel == "Review" } shouldBe true
+            autoNotifs.all { it.inlineScope == "requests:queue" && it.actionLabel == "View" } shouldBe true
+
+            // Separate bursts (>3 pending + >3 auto-approved) coalesce independently with distinct dedupeKey prefixes
+            notifications.clear()
+            for (i in 1..4) {
+                items +=
+                    canonicalReq("p-burst-$i", status = CanonicalRequestStatus.PENDING, title = "Pending $i", requestedAtMs = 1_500L + i)
+                items +=
+                    canonicalReq("a-burst-$i", status = CanonicalRequestStatus.APPROVED, title = "Auto $i", requestedAtMs = 1_600L + i)
             }
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 2
+            val pendingBurst =
+                notifications.single { it.topic == app.hononeko.miru.notification.NotificationTopic.MEDIA_REQUESTS_PENDING }
+            val autoBurst =
+                notifications.single { it.topic == app.hononeko.miru.notification.NotificationTopic.MEDIA_REQUESTS_AUTO_APPROVED }
+            pendingBurst.title shouldBe "4 new media requests awaiting approval"
+            pendingBurst.inlineScope shouldBe "requests:queue"
+            pendingBurst.dedupeKey.orEmpty().startsWith("media-request-pending:batch:") shouldBe true
+            autoBurst.title shouldBe "4 new media requests"
+            autoBurst.inlineScope shouldBe "requests:queue"
+            autoBurst.dedupeKey.orEmpty().startsWith("media-request-auto:batch:") shouldBe true
 
             // Throwing emitters must never fail syncAll()
             val throwingSvc =

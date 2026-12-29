@@ -917,6 +917,7 @@ class PostgresRepositoryIntegrationTest :
         include(transactionRunnerContractSpec { requireHandle() })
         include(mediaRequestContractSpec { requireHandle() })
         include(reportedIssueContractSpec { requireHandle() })
+        include(notificationPolicyContractSpec { requireHandle() })
     })
 
 private suspend fun seedBenchmarkTopology(

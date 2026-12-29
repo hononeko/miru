@@ -7,6 +7,7 @@ import app.hononeko.miru.auth.TokenCrypto
 import app.hononeko.miru.config.WebPushConfig
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.notification.WebPushDisabledReason
 import app.hononeko.miru.notification.engine.WebPushCrypto
 import app.hononeko.miru.notification.WebPushUrlSafety
 import app.hononeko.miru.notification.interactiveAccountIdOrNull
@@ -51,6 +52,7 @@ data class WebPushAccountConfig(
     val enabled: Boolean,
     val vapidPublicKey: String?,
     val subscriptions: List<WebPushSubscriptionSummary>,
+    val disabledReason: WebPushDisabledReason? = null,
 )
 
 data class ResolvedWebPushTarget(
@@ -102,6 +104,7 @@ class WebPushService(
     private val encryptionKey: String?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val isWebPushPolicyEnabled: suspend () -> Either<MiruError, Boolean> = { Either.Right(true) },
 ) {
     private data class CachedVapidKeys(
         val publicKey: String,
@@ -113,8 +116,39 @@ class WebPushService(
     @Volatile
     private var cachedVapidKeys: CachedVapidKeys? = null
 
+    val isEnvEnabled: Boolean
+        get() = config.enabled
+
+    val isEncryptionKeyConfigured: Boolean
+        get() = CredentialCrypto.isValidKey(encryptionKey)
+
+    val subject: String
+        get() = config.subject
+
+    val isEnvironmentAvailable: Boolean
+        get() = isEnvEnabled && isEncryptionKeyConfigured
+
     val isAvailable: Boolean
-        get() = config.enabled && CredentialCrypto.isValidKey(encryptionKey)
+        get() = isEnvironmentAvailable
+
+    suspend fun disabledReason(): WebPushDisabledReason? =
+        when {
+            !config.enabled -> WebPushDisabledReason.ENV_DISABLED
+            !CredentialCrypto.isValidKey(encryptionKey) -> WebPushDisabledReason.ENCRYPTION_KEY_MISSING
+            else ->
+                isWebPushPolicyEnabled().fold(
+                    ifLeft = { err ->
+                        logger.warn(
+                            "Failed to read notification policy for Web Push availability; failing closed: {}",
+                            err.message,
+                        )
+                        WebPushDisabledReason.ADMIN_POLICY_DISABLED
+                    },
+                    ifRight = { enabled ->
+                        if (enabled) null else WebPushDisabledReason.ADMIN_POLICY_DISABLED
+                    },
+                )
+        }
 
     fun invalidateCache() {
         cachedVapidKeys = null
@@ -122,7 +156,7 @@ class WebPushService(
 
     suspend fun ensureVapidProvisioned(): Either<MiruError, Unit> =
         either {
-            if (!isAvailable) return@either
+            if (!isEnvironmentAvailable) return@either
             val unused = getOrProvisionVapidKeys().bind()
             check(unused.publicKey.isNotEmpty())
         }
@@ -133,11 +167,24 @@ class WebPushService(
     ): Either<MiruError, WebPushAccountConfig> =
         either {
             val accountId = principal.interactiveAccountIdOrNull()
-            if (!isAvailable || accountId == null) {
-                return@either WebPushAccountConfig(
+                ?: return@either WebPushAccountConfig(
                     enabled = false,
                     vapidPublicKey = null,
                     subscriptions = emptyList(),
+                    disabledReason = disabledReason(),
+                )
+            val subscriptions =
+                repository
+                    .listSubscriptionsForAccount(accountId)
+                    .bind()
+                    .map { it.toSummary() }
+            val reason = disabledReason()
+            if (reason != null) {
+                return@either WebPushAccountConfig(
+                    enabled = false,
+                    vapidPublicKey = null,
+                    subscriptions = subscriptions,
+                    disabledReason = reason,
                 )
             }
             val vapid =
@@ -148,18 +195,15 @@ class WebPushService(
                         ?: return@either WebPushAccountConfig(
                             enabled = false,
                             vapidPublicKey = null,
-                            subscriptions = emptyList(),
+                            subscriptions = subscriptions,
+                            disabledReason = null,
                         )
                 }
-            val subscriptions =
-                repository
-                    .listSubscriptionsForAccount(accountId)
-                    .bind()
-                    .map { it.toSummary() }
             WebPushAccountConfig(
                 enabled = true,
                 vapidPublicKey = vapid.publicKey,
                 subscriptions = subscriptions,
+                disabledReason = null,
             )
         }
 
@@ -171,8 +215,9 @@ class WebPushService(
         userAgent: String? = null,
     ): Either<MiruError, WebPushSubscriptionSummary> =
         either {
-            ensure(isAvailable) {
-                MiruError.Conflict("Web Push notifications are disabled on this Miru instance")
+            val reason = disabledReason()
+            ensure(reason == null) {
+                MiruError.Conflict(reason.toConflictMessage())
             }
             val accountId =
                 principal.interactiveAccountIdOrNull()
@@ -269,7 +314,7 @@ class WebPushService(
      */
     suspend fun resolveDeliveryBundle(accountId: String): Either<MiruError, WebPushDeliveryBundle?> =
         either {
-            if (!isAvailable) return@either null
+            if (disabledReason() != null) return@either null
             val records = repository.listSubscriptionsForAccount(accountId).bind()
             if (records.isEmpty()) return@either null
 
@@ -445,6 +490,17 @@ private fun subscriptionKeysAadId(
     accountId: String,
     endpointHash: String,
 ): String = "$accountId:$endpointHash"
+
+fun WebPushDisabledReason?.toConflictMessage(): String =
+    when (this) {
+        WebPushDisabledReason.ENV_DISABLED ->
+            "Web Push notifications are disabled via WEB_PUSH_ENABLED=false"
+        WebPushDisabledReason.ENCRYPTION_KEY_MISSING ->
+            "Web Push notifications require MIRU_ENCRYPTION_KEY to be configured"
+        WebPushDisabledReason.ADMIN_POLICY_DISABLED ->
+            "Web Push notifications are disabled by server notification policy"
+        null -> "Web Push notifications are disabled on this Miru instance"
+    }
 
 private fun WebPushSubscriptionRecord.toSummary(): WebPushSubscriptionSummary =
     WebPushSubscriptionSummary(

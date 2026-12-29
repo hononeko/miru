@@ -11,6 +11,7 @@ import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.service.WebPushAccountConfig
 import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebPushSubscriptionSummary
+import app.hononeko.miru.service.toConflictMessage
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -75,6 +76,7 @@ data class WebPushConfigResponse(
     val enabled: Boolean,
     val vapidPublicKey: String? = null,
     val subscriptions: List<WebPushSubscriptionDto> = emptyList(),
+    val disabledReason: String? = null,
 )
 
 fun Route.webPushRoutes(
@@ -153,7 +155,7 @@ fun Route.webPushRoutes(
                                 ).bind()
                             val dispatcher =
                                 webPushDispatcher
-                                    ?: raise(MiruError.Conflict("Web Push delivery is disabled on this Miru instance"))
+                                    ?: raise(MiruError.Conflict(webPushService.disabledReason().toConflictMessage()))
                             dispatcher.sendTestPush(principal, request.endpoint).bind().toDto()
                         }
                     call.respondEither(result)
@@ -181,6 +183,7 @@ private fun WebPushAccountConfig.toDto(): WebPushConfigResponse =
         enabled = enabled,
         vapidPublicKey = vapidPublicKey,
         subscriptions = subscriptions.map { it.toDto() },
+        disabledReason = disabledReason?.wireValue,
     )
 
 private fun WebPushSubscriptionSummary.toDto(): WebPushSubscriptionDto =

@@ -1,5 +1,7 @@
 package app.hononeko.miru.metrics
 
+import app.hononeko.miru.notification.NotificationRoutingOutcome
+import app.hononeko.miru.notification.NotificationTopic
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
@@ -124,5 +126,21 @@ class SystemAndBackupMetricsBinder(
         if (count > 0) {
             backupS3PrunedCounter.increment(count.toDouble())
         }
+    }
+
+    fun recordNotificationRouted(
+        topic: NotificationTopic,
+        outcome: NotificationRoutingOutcome,
+    ) {
+        Counter
+            .builder(MiruMetricNames.METRIC_USER_NOTIFICATIONS_ROUTED_TOTAL)
+            .description("Total interactive user notifications routed by semantic topic and outcome")
+            .tags(
+                MiruMetricNames.TAG_TOPIC,
+                topic.wireValue,
+                MiruMetricNames.TAG_OUTCOME,
+                outcome.wireValue,
+            ).register(registry)
+            .increment()
     }
 }

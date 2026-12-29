@@ -52,11 +52,13 @@ class ScheduledJobService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val runRetentionCount: Int = ScheduledJobRepository.DEFAULT_RUN_RETENTION,
+    private val onAutomatedJobFailed: (suspend (ScheduledJobDefinition, ScheduledJobRunRecord) -> Unit)? = null,
 ) : RealtimeLifecycle {
     private val logger = LoggerFactory.getLogger(ScheduledJobService::class.java)
     private val definitionsById: LinkedHashMap<String, ScheduledJobDefinition> = LinkedHashMap()
     private val jobMutexes: Map<String, Mutex>
     private val runningJobs: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val alertedFailedJobIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val rescheduleSignal = Channel<Unit>(Channel.CONFLATED)
     private val lifecycleLock = Any()
     private var loopJob: Job? = null
@@ -88,6 +90,7 @@ class ScheduledJobService(
     override suspend fun stop() {
         val current = synchronized(lifecycleLock) { loopJob.also { loopJob = null } }
         current?.cancelAndJoin()
+        alertedFailedJobIds.clear()
     }
 
     fun jobDisplayName(jobId: String): String = definitionsById[jobId]?.name ?: jobId
@@ -358,85 +361,123 @@ class ScheduledJobService(
             logger.warn("Failed to record start of job '{}': {}", definition.id, error.message)
         }
 
-        try {
-            val outcome =
-                try {
-                    definition.execute(triggerType)
-                } catch (e: CancellationException) {
-                    val cancelledAtMs = clock()
-                    val cancelledRun =
-                        initialRun.copy(
-                            finishedAtMs = cancelledAtMs,
-                            durationMs = (cancelledAtMs - startedAtMs).coerceAtLeast(0L),
-                            status = ScheduledJobRunStatus.CANCELLED,
-                            errorDetail = "Cancelled",
+        var notifyRun: ScheduledJobRunRecord? = null
+        val completedRun =
+            try {
+                val outcome =
+                    try {
+                        definition.execute(triggerType)
+                    } catch (e: CancellationException) {
+                        val cancelledAtMs = clock()
+                        val cancelledRun =
+                            initialRun.copy(
+                                finishedAtMs = cancelledAtMs,
+                                durationMs = (cancelledAtMs - startedAtMs).coerceAtLeast(0L),
+                                status = ScheduledJobRunStatus.CANCELLED,
+                                errorDetail = "Cancelled",
+                            )
+                        withContext(NonCancellable) {
+                            persistCompletion(definition, cancelledRun)
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        logger.warn("Unhandled exception while running scheduled job '{}'", definition.id, e)
+                        Either.Left(
+                            MiruError.InternalError(
+                                message = sanitizeJobErrorDetail(e.message, fallback = e::class.simpleName ?: "Unexpected error"),
+                                cause = e,
+                            ),
                         )
-                    withContext(NonCancellable) {
-                        persistCompletion(definition, cancelledRun)
                     }
-                    throw e
-                } catch (e: Exception) {
-                    logger.warn("Unhandled exception while running scheduled job '{}'", definition.id, e)
-                    Either.Left(
-                        MiruError.InternalError(
-                            message = sanitizeJobErrorDetail(e.message, fallback = e::class.simpleName ?: "Unexpected error"),
-                            cause = e,
-                        ),
-                    )
-                }
 
-            val finishedAtMs = clock()
-            val durationMs = (finishedAtMs - startedAtMs).coerceAtLeast(0L)
-            val completedRun =
-                outcome.fold(
-                    ifLeft = { error ->
-                        val sanitizedError = sanitizeJobErrorDetail(error.message)
-                        logger.warn(
-                            "Scheduled job '{}' failed ({}) {}",
-                            definition.id,
-                            sanitizedError,
-                            kv("durationMs", durationMs),
-                        )
-                        initialRun.copy(
-                            finishedAtMs = finishedAtMs,
-                            durationMs = durationMs,
-                            status = ScheduledJobRunStatus.FAILED,
-                            summary = null,
-                            errorDetail = sanitizedError,
-                        )
-                    },
-                    ifRight = { summary ->
-                        logger.info(
-                            "Scheduled job '{}' succeeded: {} {}",
-                            definition.id,
-                            summary,
-                            kv("durationMs", durationMs),
-                        )
-                        initialRun.copy(
-                            finishedAtMs = finishedAtMs,
-                            durationMs = durationMs,
-                            status = ScheduledJobRunStatus.SUCCEEDED,
-                            summary = summary,
-                            errorDetail = null,
-                        )
-                    },
+                val finishedAtMs = clock()
+                val durationMs = (finishedAtMs - startedAtMs).coerceAtLeast(0L)
+                val finishedRun =
+                    outcome.fold(
+                        ifLeft = { error ->
+                            val sanitizedError = sanitizeJobErrorDetail(error.message)
+                            logger.warn(
+                                "Scheduled job '{}' failed ({}) {}",
+                                definition.id,
+                                sanitizedError,
+                                kv("durationMs", durationMs),
+                            )
+                            initialRun.copy(
+                                finishedAtMs = finishedAtMs,
+                                durationMs = durationMs,
+                                status = ScheduledJobRunStatus.FAILED,
+                                summary = null,
+                                errorDetail = sanitizedError,
+                            )
+                        },
+                        ifRight = { summary ->
+                            logger.info(
+                                "Scheduled job '{}' succeeded: {} {}",
+                                definition.id,
+                                summary,
+                                kv("durationMs", durationMs),
+                            )
+                            initialRun.copy(
+                                finishedAtMs = finishedAtMs,
+                                durationMs = durationMs,
+                                status = ScheduledJobRunStatus.SUCCEEDED,
+                                summary = summary,
+                                errorDetail = null,
+                            )
+                        },
+                    )
+                if (persistCompletion(definition, finishedRun)) {
+                    notifyRun = finishedRun
+                }
+                finishedRun
+            } finally {
+                runningJobs.remove(definition.id)
+                mutex.unlock()
+            }
+        notifyAutomatedFailureIfNeeded(definition, notifyRun)
+        return Either.Right(completedRun)
+    }
+
+    private suspend fun notifyAutomatedFailureIfNeeded(
+        definition: ScheduledJobDefinition,
+        failedRun: ScheduledJobRunRecord?,
+    ) {
+        val callback = onAutomatedJobFailed ?: return
+        if (failedRun == null) return
+        Either
+            .catch { callback(definition, failedRun) }
+            .onLeft { err ->
+                logger.warn(
+                    "Failed to dispatch automated failure notification for job '{}': {}",
+                    definition.id,
+                    err.message,
                 )
-            persistCompletion(definition, completedRun)
-            return Either.Right(completedRun)
-        } finally {
-            runningJobs.remove(definition.id)
-            mutex.unlock()
-        }
+            }
     }
 
     private suspend fun persistCompletion(
         definition: ScheduledJobDefinition,
         completedRun: ScheduledJobRunRecord,
-    ) {
+    ): Boolean {
         repository.updateRun(completedRun).onLeft { error ->
             logger.warn("Failed to update run '{}' for job '{}': {}", completedRun.id, definition.id, error.message)
         }
-        val existing = repository.findJobById(definition.id).getOrNull()
+        val existingResult = repository.findJobById(definition.id)
+        val existing = existingResult.getOrNull()
+        val previousStatus = existing?.lastStatus
+        val shouldNotifyAutomatedFailure =
+            when {
+                completedRun.status == ScheduledJobRunStatus.SUCCEEDED -> {
+                    alertedFailedJobIds.remove(definition.id)
+                    false
+                }
+                completedRun.status == ScheduledJobRunStatus.FAILED &&
+                    completedRun.triggerType != ScheduledJobTriggerType.MANUAL &&
+                    definition.notifyAdminsOnAutomatedFailure -> {
+                    previousStatus != ScheduledJobRunStatus.FAILED && alertedFailedJobIds.add(definition.id)
+                }
+                else -> false
+            }
         val nowMs = completedRun.finishedAtMs ?: clock()
         val enabled = existing?.enabled ?: definition.defaultEnabled
         val effectiveCron = existing?.cronExpression?.takeIf { it.isNotBlank() } ?: definition.defaultCron
@@ -467,6 +508,7 @@ class ScheduledJobService(
         repository.pruneRunsForJob(definition.id, keepLatest = runRetentionCount).onLeft { error ->
             logger.warn("Failed to prune runs for job '{}': {}", definition.id, error.message)
         }
+        return shouldNotifyAutomatedFailure
     }
 
     private fun toView(

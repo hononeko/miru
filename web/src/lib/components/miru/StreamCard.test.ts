@@ -615,6 +615,152 @@ describe('StreamCard layout with a long server name', () => {
 		});
 	});
 
+	it('restores state slot width when bouncing playing -> buffering -> playing within the 120ms outro window', async () => {
+		const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+		const originalRO = globalThis.ResizeObserver;
+		const observers = new Map<Element, ResizeObserverCallback>();
+
+		globalThis.ResizeObserver = class MockResizeObserver {
+			private cb: ResizeObserverCallback;
+			constructor(cb: ResizeObserverCallback) {
+				this.cb = cb;
+			}
+			observe(target: Element) {
+				observers.set(target, this.cb);
+			}
+			unobserve(target: Element) {
+				observers.delete(target);
+			}
+			disconnect() {
+				for (const [el, cb] of observers) {
+					if (cb === this.cb) observers.delete(el);
+				}
+			}
+		} as unknown as typeof ResizeObserver;
+
+		Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+			configurable: true,
+			get() {
+				const el = this as HTMLElement;
+				if (el.dataset.testid !== 'stream-state-badge') return 0;
+				const text = el.textContent ?? '';
+				if (el.dataset.streamState === 'buffering' || text.includes('Buffering')) return 98;
+				if (el.dataset.streamState === 'playing' || text.includes('Playing')) return 72;
+				return 0;
+			}
+		});
+
+		delete document.documentElement.dataset.motion;
+
+		try {
+			const { rerender, container } = render(StreamCard, { props: { stream: makeStream('playing') } });
+			const stateSlot = container.querySelector('[data-testid="stream-state-slot"]') as HTMLElement;
+			const playingEl = container.querySelector('[data-testid="stream-state-badge"]') as HTMLElement;
+			expect(playingEl.dataset.streamState).toBe('playing');
+			expect(stateSlot.style.width).toBe('72px');
+
+			// Switch to wider buffering badge (starts 120ms outro on playingEl)
+			await rerender({ stream: makeStream('buffering') });
+			const bufferingEl = container.querySelector('[data-stream-state="buffering"]') as HTMLElement;
+			expect(bufferingEl).toBeTruthy();
+			expect(container.querySelectorAll('[data-testid="stream-state-badge"]')).toHaveLength(2);
+			expect(stateSlot.style.width).toBe('98px');
+
+			// Bounce back to playing before the 120ms outro completes so Svelte resumes playingEl in place
+			await rerender({ stream: makeStream('playing') });
+			expect(container.querySelector('[data-stream-state="playing"]')).toBe(playingEl);
+			expect(stateSlot.style.width).toBe('72px');
+
+			// An outroing buffering badge firing ResizeObserver must not overwrite the active playing width
+			observers.get(bufferingEl)?.([], {} as ResizeObserver);
+			expect(stateSlot.style.width).toBe('72px');
+
+			// After buffering finishes exiting, playingEl and 72px width remain intact
+			await waitFor(() => {
+				expect(container.querySelectorAll('[data-testid="stream-state-badge"]')).toHaveLength(1);
+			});
+			expect(container.querySelector('[data-testid="stream-state-badge"]')).toBe(playingEl);
+			expect(stateSlot.style.width).toBe('72px');
+			expect(observers.has(bufferingEl)).toBe(false);
+		} finally {
+			if (originalOffsetWidth) {
+				Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
+			} else {
+				delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+			}
+			globalThis.ResizeObserver = originalRO;
+		}
+	});
+
+	it('updates state slot width via ResizeObserver on paused duration changes and recovers from 0px hidden mount', async () => {
+		const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+		const originalRO = globalThis.ResizeObserver;
+		const observers = new Map<Element, ResizeObserverCallback>();
+		let currentPausedWidth = 0;
+
+		globalThis.ResizeObserver = class MockResizeObserver {
+			private cb: ResizeObserverCallback;
+			constructor(cb: ResizeObserverCallback) {
+				this.cb = cb;
+			}
+			observe(target: Element) {
+				observers.set(target, this.cb);
+			}
+			unobserve(target: Element) {
+				observers.delete(target);
+			}
+			disconnect() {
+				for (const [el, cb] of observers) {
+					if (cb === this.cb) observers.delete(el);
+				}
+			}
+		} as unknown as typeof ResizeObserver;
+
+		Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+			configurable: true,
+			get() {
+				const el = this as HTMLElement;
+				if (el.dataset.testid !== 'stream-state-badge') return 0;
+				return currentPausedWidth;
+			}
+		});
+
+		try {
+			const { rerender, container } = render(StreamCard, {
+				props: { stream: { ...makeStream('paused'), pausedDurationSec: 0, currentPausedDurationSec: 0 } }
+			});
+			const stateSlot = container.querySelector('[data-testid="stream-state-slot"]') as HTMLElement;
+			const pausedEl = container.querySelector('[data-testid="stream-state-badge"]') as HTMLElement;
+			expect(pausedEl.dataset.streamState).toBe('paused');
+			// Initial hidden-tab 0px measurement leaves width unset instead of collapsing to 0px
+			expect(stateSlot.style.width).toBe('');
+
+			// Tab becomes visible: ResizeObserver measures initial "Paused" width
+			currentPausedWidth = 64;
+			observers.get(pausedEl)?.([], {} as ResizeObserver);
+			await tick();
+			expect(stateSlot.style.width).toBe('64px');
+
+			// Duration tick keeps the same paused badge node and expands slot via ResizeObserver
+			await rerender({
+				stream: { ...makeStream('paused'), pausedDurationSec: 60, currentPausedDurationSec: 60 }
+			});
+			expect(container.querySelector('[data-testid="stream-state-badge"]')).toBe(pausedEl);
+			expect(pausedEl.textContent?.trim()).toBe('Paused · 1m');
+			currentPausedWidth = 102;
+			observers.get(pausedEl)?.([], {} as ResizeObserver);
+			await tick();
+			expect(stateSlot.style.width).toBe('102px');
+		} finally {
+			if (originalOffsetWidth) {
+				Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth);
+			} else {
+				delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+			}
+			globalThis.ResizeObserver = originalRO;
+		}
+	});
+
 	it('restarts the paused badge counter from 0 on a subsequent pause using currentPausedDurationSec', async () => {
 		const { rerender, container } = render(StreamCard, {
 			props: {

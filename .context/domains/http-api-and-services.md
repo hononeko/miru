@@ -76,7 +76,7 @@ Exact paths for route modules: `miru-api/src/main/kotlin/app/hononeko/miru/http/
   `/api/v1` (see `docs/compatibility.md`), verified 1:1 against Ktor's mounted `RoutingRoot` and every
   `kotlinx.serialization` `SerialDescriptor`, wire-value enum, SSE event DTO, and path parameter by
   `miru-app/src/test/kotlin/app/hononeko/miru/http/OpenApiRouteParityTest.kt` (`OpenApiSchemaParityValidator.kt`,
-  `OpenApiRouteManifest.kt`, test-only `snakeyaml-engine-kmp`). Frontend types are generated from it (`cd web && bun run api:gen`).
+  `OpenApiRouteManifest.kt`, test-only `org.snakeyaml:snakeyaml-engine`). Frontend types are generated from it (`cd web && bun run api:gen`).
   `SystemRoutes.kt` caches `/api/v1/openapi.yaml` bytes once at route registration.
 - **SSE & compression:** `/api/v1/streams/events` validates optional `serverId` pre-upgrade (`400`/`404` Problem Details), sends initial `snapshot` (with notification cursor `id:`), then shared pre-encoded
   `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`), scope-memoized `ServerStatusFrames`

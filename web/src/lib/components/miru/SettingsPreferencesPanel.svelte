@@ -141,9 +141,15 @@
 	async function handleSendTestBrowserNotification() {
 		browserNotifFeedback = null;
 		const sent = await browserNotificationsStore.sendTest();
-		browserNotifFeedback = sent
-			? 'Sent a test notification to this browser.'
-			: 'Could not display a browser notification right now.';
+		if (sent) {
+			browserNotifFeedback =
+				browserNotificationsStore.lastTestVia === 'web_push'
+					? 'Sent a test Web Push notification via Miru.'
+					: 'Sent a test notification to this browser.';
+		} else {
+			browserNotifFeedback =
+				browserNotificationsStore.lastTestError ?? 'Could not display a browser notification right now.';
+		}
 	}
 
 	function registerPaletteButton(node: HTMLButtonElement, id: PaletteId) {
@@ -1054,11 +1060,12 @@
 						<button
 							type="button"
 							data-testid="settings-browser-notifications-test"
+							disabled={browserNotificationsStore.sendingTest}
 							onclick={() => void handleSendTestBrowserNotification()}
-							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-8"
+							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-8"
 						>
 							<Bell class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
-							Send test
+							{browserNotificationsStore.sendingTest ? 'Sending…' : 'Send test'}
 						</button>
 					</div>
 				{/if}

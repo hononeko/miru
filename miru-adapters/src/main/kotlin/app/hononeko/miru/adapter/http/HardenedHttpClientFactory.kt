@@ -103,7 +103,8 @@ class PinnedHostDns(
     private val provider: String = "http",
 ) : Dns {
     val normalizedExpectedHost: String = OutboundUrlSafety.normalizeHost(expectedHost)
-    val pinnedAddresses: List<InetAddress> = pinnedAddresses.toList()
+    val pinnedAddresses: List<InetAddress> =
+        pinnedAddresses.partition { it is Inet4Address }.let { (ipv4, other) -> ipv4 + other }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val normalizedRequestHost = OutboundUrlSafety.normalizeHost(hostname)

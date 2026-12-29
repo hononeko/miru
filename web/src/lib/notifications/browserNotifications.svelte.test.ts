@@ -150,6 +150,7 @@ describe('BrowserNotificationsController', () => {
 		expect(MockNotification.instances[0].title).toBe('Import complete');
 		expect(MockNotification.instances[0].options?.tag).toBe('n-2');
 		expect(MockNotification.instances[0].options?.icon).toBe('/icon-192.png');
+		expect(MockNotification.instances[0].options?.badge).toBe('/badge-96.png');
 
 		// Clicking focuses and navigates via SPA callback.
 		MockNotification.instances[0].onclick?.();
@@ -467,6 +468,108 @@ describe('BrowserNotificationsController', () => {
 			expect(raceCtrl.enabled).toBe(false);
 			expect(raceCtrl.pushSubscribed).toBe(false);
 			raceCtrl.reset();
+
+			// Real server-side test push when pushSubscribed is true
+			const sendTestPushMock = vi.fn(
+				async (): Promise<{
+					attempted: number;
+					delivered: number;
+					failed: number;
+					pruned: number;
+					lastError?: string | null;
+				}> => ({
+					attempted: 1,
+					delivered: 1,
+					failed: 0,
+					pruned: 0,
+					lastError: null
+				})
+			);
+			const testPushEndpoint = 'https://fcm.googleapis.com/fcm/send/test-push-device';
+			const testPushDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(testPushEndpoint));
+			const testPushHash = Array.from(new Uint8Array(testPushDigest), (b) => b.toString(16).padStart(2, '0')).join('');
+			const testUnsub = vi.fn(async () => true);
+			currentSub = {
+				endpoint: testPushEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: testUnsub
+			} as unknown as PushSubscription;
+			const testTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidB64,
+					subscriptions: [
+						{
+							id: 'sub-test',
+							endpointHash: testPushHash,
+							userAgent: 'Chrome',
+							createdAtMs: 1_000,
+							updatedAtMs: 1_000,
+							lastSuccessAtMs: null
+						}
+					]
+				})),
+				sendTestPush: sendTestPushMock
+			});
+			const testCtrl = new BrowserNotificationsController({ webPushApi: testTransport });
+			testCtrl.bindAccount('acc-test-push');
+			await vi.waitFor(() => expect(testCtrl.pushSubscribed).toBe(true));
+
+			expect(await testCtrl.sendTest()).toBe(true);
+			expect(testCtrl.lastTestVia).toBe('web_push');
+			expect(testCtrl.lastTestError).toBeNull();
+			expect(sendTestPushMock).toHaveBeenCalledWith(testPushEndpoint);
+
+			// Pruned/expired test push clears pushSubscribed and exposes server error detail
+			sendTestPushMock.mockResolvedValueOnce({
+				attempted: 1,
+				delivered: 0,
+				failed: 0,
+				pruned: 1,
+				lastError: 'Subscription expired on push relay (HTTP 410)'
+			});
+			expect(await testCtrl.sendTest()).toBe(false);
+			expect(testCtrl.pushSubscribed).toBe(false);
+			expect(testCtrl.lastTestError).toContain('HTTP 410');
+			expect(testUnsub).toHaveBeenCalledTimes(1);
+
+			// Missing local PushSubscription fails cleanly without fanning out {} to other devices
+			testCtrl.pushSubscribed = true;
+			sendTestPushMock.mockClear();
+			currentSub = null;
+			expect(await testCtrl.sendTest()).toBe(false);
+			expect(sendTestPushMock).not.toHaveBeenCalled();
+			expect(testCtrl.pushSubscribed).toBe(false);
+			expect(testCtrl.lastTestError).toContain('no longer has an active Web Push subscription');
+
+			// 404 ProblemDetails clears pushSubscribed and 429 surfaces server detail
+			currentSub = {
+				endpoint: testPushEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: testUnsub
+			} as unknown as PushSubscription;
+			const structuredTransport = createFakeWebPushTransport({
+				getConfig: testTransport.getConfig,
+				sendTestPush: vi
+					.fn()
+					.mockResolvedValueOnce({ data: null, status: 429, errorDetail: 'Too many outbound probe requests' })
+					.mockResolvedValueOnce({ data: null, status: 404, errorDetail: 'Not found' })
+			});
+			const structuredCtrl = new BrowserNotificationsController({ webPushApi: structuredTransport });
+			structuredCtrl.bindAccount('acc-test-structured');
+			await vi.waitFor(() => expect(structuredCtrl.pushSubscribed).toBe(true));
+
+			expect(await structuredCtrl.sendTest()).toBe(false);
+			expect(structuredCtrl.pushSubscribed).toBe(true);
+			expect(structuredCtrl.lastTestError).toBe('Too many outbound probe requests');
+
+			expect(await structuredCtrl.sendTest()).toBe(false);
+			expect(structuredCtrl.pushSubscribed).toBe(false);
+			expect(structuredCtrl.lastTestError).toContain('no longer registered for Web Push');
+			structuredCtrl.reset();
+			testCtrl.reset();
 		} finally {
 			if (originalPushManager === undefined) {
 				delete (window as unknown as Record<string, unknown>).PushManager;

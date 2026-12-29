@@ -1,8 +1,13 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.requireAuth
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.notification.engine.WebPushDispatcher
+import app.hononeko.miru.notification.engine.WebPushTestDeliveryResult
+import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.service.WebPushAccountConfig
 import app.hononeko.miru.service.WebPushService
 import app.hononeko.miru.service.WebPushSubscriptionSummary
@@ -20,6 +25,8 @@ import kotlinx.serialization.Serializable
 
 private const val WEB_PUSH_LEADER_ONLY_DETAIL =
     "Web Push subscription updates are only accepted by the active leader instance."
+private const val WEB_PUSH_TEST_RATE_LIMIT_SCOPE = "web_push_test"
+private const val WEB_PUSH_TEST_MAX_PER_WINDOW = 6
 
 @Serializable
 data class WebPushSubscriptionKeysDto(
@@ -37,6 +44,20 @@ data class SubscribeWebPushRequest(
 @Serializable
 data class UnsubscribeWebPushRequest(
     val endpoint: String,
+)
+
+@Serializable
+data class TestWebPushRequest(
+    val endpoint: String? = null,
+)
+
+@Serializable
+data class TestWebPushResponse(
+    val attempted: Int,
+    val delivered: Int,
+    val failed: Int,
+    val pruned: Int,
+    val lastError: String? = null,
 )
 
 @Serializable
@@ -58,6 +79,8 @@ data class WebPushConfigResponse(
 
 fun Route.webPushRoutes(
     webPushService: WebPushService,
+    webPushDispatcher: WebPushDispatcher? = null,
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAuth {
@@ -110,6 +133,32 @@ fun Route.webPushRoutes(
                     )
                 }
 
+                post("/test") {
+                    val request = call.receive<TestWebPushRequest>()
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            val accountId =
+                                principal.interactiveAccountIdOrNull()
+                                    ?: raise(
+                                        MiruError.Forbidden(
+                                            "Web Push test notifications are only available to interactive user sessions",
+                                        ),
+                                    )
+                            probeRateLimiter
+                                .checkAndRecord(
+                                    scope = WEB_PUSH_TEST_RATE_LIMIT_SCOPE,
+                                    accountId = accountId,
+                                    maxRequestsOverride = WEB_PUSH_TEST_MAX_PER_WINDOW,
+                                ).bind()
+                            val dispatcher =
+                                webPushDispatcher
+                                    ?: raise(MiruError.Conflict("Web Push delivery is disabled on this Miru instance"))
+                            dispatcher.sendTestPush(principal, request.endpoint).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
+
                 delete("/{id}") {
                     val subscriptionId = call.parameters["id"].orEmpty()
                     val result =
@@ -142,4 +191,13 @@ private fun WebPushSubscriptionSummary.toDto(): WebPushSubscriptionDto =
         createdAtMs = createdAtMs,
         updatedAtMs = updatedAtMs,
         lastSuccessAtMs = lastSuccessAtMs,
+    )
+
+private fun WebPushTestDeliveryResult.toDto(): TestWebPushResponse =
+    TestWebPushResponse(
+        attempted = attempted,
+        delivered = delivered,
+        failed = failed,
+        pruned = pruned,
+        lastError = lastError,
     )

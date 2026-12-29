@@ -238,6 +238,8 @@ class SharedMediaServerHttpEngineTest :
             (pinA == PinnedHostDns("example.com", listOf(v4), OutboundIpPolicy.ALLOW_PRIVATE_AND_LOOPBACK)) shouldBe false
 
             pinA.lookup("example.com") shouldContainExactly listOf(v4)
+            PinnedHostDns("example.com", listOf(v6, v4), OutboundIpPolicy.PUBLIC_ONLY)
+                .lookup("example.com") shouldContainExactly listOf(v4, v6)
             shouldThrow<BlockedOutboundHostException> { pinA.lookup("other.com") }
             shouldThrow<BlockedOutboundHostException> {
                 PinnedHostDns("example.com", emptyList(), OutboundIpPolicy.PUBLIC_ONLY).lookup("example.com")

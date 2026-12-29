@@ -17,9 +17,11 @@ import app.hononeko.miru.config.WebPushConfig
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.notification.UserNotificationBus
-import app.hononeko.miru.notification.engine.WebPushCrypto
-import app.hononeko.miru.notification.engine.WebPushHttpRequest
 import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
+import app.hononeko.miru.notification.engine.WebPushCrypto
+import app.hononeko.miru.notification.engine.WebPushDispatcher
+import app.hononeko.miru.notification.engine.WebPushHttpRequest
+import app.hononeko.miru.notification.engine.WebPushHttpResponse
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
@@ -35,6 +37,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -49,7 +52,17 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.io.IOException
+import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
@@ -119,19 +132,32 @@ class WebPushRoutesTest :
             val p256dh = WebPushCrypto.generateVapidKeyPair().publicKeyBase64Url
             val authSecret = base64Url.encodeToString(ByteArray(16) { (it + 3).toByte() })
 
-            testApplication {
-                application {
-                    miruModule(
-                        config = config,
-                        serverOptions = HttpServerOptions(manageRealtimeLifecycle = false),
-                        auth = AuthRouteDeps(authService = authService),
-                        streaming =
-                            StreamingRouteDeps(
-                                userNotificationBus = UserNotificationBus(),
-                                webPushService = webPushService,
-                            ),
-                    )
-                }
+            val bus = UserNotificationBus()
+            val dispatcherScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val webPushDispatcher =
+                WebPushDispatcher(
+                    notificationBus = bus,
+                    webPushService = webPushService,
+                    poster = { _, _ -> WebPushHttpResponse(201) },
+                    scope = dispatcherScope,
+                    dnsResolver = { arrayOf(InetAddress.getByName("93.184.216.34")) },
+                )
+
+            try {
+                testApplication {
+                    application {
+                        miruModule(
+                            config = config,
+                            serverOptions = HttpServerOptions(manageRealtimeLifecycle = false),
+                            auth = AuthRouteDeps(authService = authService),
+                            streaming =
+                                StreamingRouteDeps(
+                                    userNotificationBus = bus,
+                                    webPushService = webPushService,
+                                    webPushDispatcher = webPushDispatcher,
+                                ),
+                        )
+                    }
 
                 // Unauthenticated callers are rejected
                 client.get("/api/v1/auth/me/push-subscriptions").status shouldBe HttpStatusCode.Unauthorized
@@ -241,11 +267,114 @@ class WebPushRoutesTest :
                 listAfter.subscriptions shouldHaveSize 1
                 listAfter.subscriptions.single().id shouldBe sub2.id
 
+                // Test push endpoint delivers to the active subscription and rejects API keys
+                val apiTestRes =
+                    client.post("/api/v1/auth/me/push-subscriptions/test") {
+                        header("X-Api-Key", createdApiKey.rawKey)
+                        contentType(ContentType.Application.Json)
+                        setBody(MiruJson.encodeToString(TestWebPushRequest()))
+                    }
+                apiTestRes.status shouldBe HttpStatusCode.Forbidden
+
+                val testPushRes =
+                    client.post("/api/v1/auth/me/push-subscriptions/test") {
+                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            MiruJson.encodeToString(
+                                TestWebPushRequest(endpoint = "https://fcm.googleapis.com/fcm/send/demo-token-2"),
+                            ),
+                        )
+                    }
+                testPushRes.status shouldBe HttpStatusCode.OK
+                val parsedTest = MiruJson.decodeFromString<TestWebPushResponse>(testPushRes.bodyAsText())
+                parsedTest.attempted shouldBe 1
+                parsedTest.delivered shouldBe 1
+                parsedTest.failed shouldBe 0
+                parsedTest.pruned shouldBe 0
+
+                // Per-account rate limit blocks outbound test push spam with 429 Too Many Requests
+                repeat(5) {
+                    client
+                        .post("/api/v1/auth/me/push-subscriptions/test") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    TestWebPushRequest(endpoint = "https://fcm.googleapis.com/fcm/send/demo-token-2"),
+                                ),
+                            )
+                        }.status shouldBe HttpStatusCode.OK
+                }
+                val rateLimitedRes =
+                    client.post("/api/v1/auth/me/push-subscriptions/test") {
+                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            MiruJson.encodeToString(
+                                TestWebPushRequest(endpoint = "https://fcm.googleapis.com/fcm/send/demo-token-2"),
+                            ),
+                        )
+                    }
+                rateLimitedRes.status shouldBe HttpStatusCode.TooManyRequests
+
                 val deleteByIdRes =
                     client.delete("/api/v1/auth/me/push-subscriptions/${sub2.id}") {
                         cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                     }
                 deleteByIdRes.status shouldBe HttpStatusCode.NoContent
+                }
+            } finally {
+                dispatcherScope.cancel()
+            }
+        }
+
+        test("OkHttpWebPushHttpPoster prioritizes IPv4 while preserving IPv6 fallback and sanitizes error snippets") {
+            val v6a = InetAddress.getByName("2001:4860:4802:36::39")
+            val v6b = InetAddress.getByName("2001:4860:4802:38::39")
+            val v6c = InetAddress.getByName("2001:4860:4802:36::37")
+            val v6d = InetAddress.getByName("2001:4860:4802:38::37")
+            val v4a = InetAddress.getByName("216.239.36.57")
+            val v4b = InetAddress.getByName("216.239.38.55")
+            val v4c = InetAddress.getByName("216.239.38.57")
+
+            // Dual-stack: IPv4 comes first even when 3+ IPv6 records precede it, and 1 IPv6 fallback is kept
+            OkHttpWebPushHttpPoster.selectBoundedAddresses(listOf(v6a, v6b, v6c, v4a)) shouldContainExactly
+                listOf(v4a, v6a, v6b)
+            OkHttpWebPushHttpPoster.selectBoundedAddresses(listOf(v6a, v6b, v4a, v4b, v4c)) shouldContainExactly
+                listOf(v4a, v4b, v6a)
+            // Single-family IPv6-only keeps up to 3 IPv6 addresses
+            OkHttpWebPushHttpPoster.selectBoundedAddresses(listOf(v6a, v6b, v6c, v6d)) shouldContainExactly
+                listOf(v6a, v6b, v6c)
+
+            val rawErrorBody =
+                """{"error":""" + "\n  " + """"VapidPkHashMismatch"""" + "\t}"
+            val mockBaseClient =
+                OkHttpClient
+                    .Builder()
+                    .addInterceptor { chain ->
+                        Response
+                            .Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_2)
+                            .code(403)
+                            .message("Forbidden")
+                            .body(rawErrorBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }.build()
+
+            OkHttpWebPushHttpPoster(baseClient = mockBaseClient).use { poster ->
+                val res =
+                    poster.post(
+                        WebPushHttpRequest(
+                            endpointUrl = "https://fcm.googleapis.com/fcm/send/test",
+                            encryptedBody = byteArrayOf(1, 2, 3),
+                            authorizationHeader = "vapid t=a.b.c, k=d",
+                        ),
+                        pinnedAddresses = listOf(v6a, v6b, v6c, v4a),
+                    )
+                res.statusCode shouldBe 403
+                res.errorBodySnippet shouldBe """{"error": "VapidPkHashMismatch" }"""
             }
         }
 

@@ -655,6 +655,63 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/auth/me/push-subscriptions/test:
+    post:
+      tags: [Auth]
+      operationId: sendTestWebPush
+      summary: Send a real encrypted VAPID test push notification to the current device or account subscriptions
+      security:
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestWebPushRequest'
+      responses:
+        '200':
+          description: Test Web Push delivery summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestWebPushResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: No matching Web Push subscription found for current account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Web Push is disabled on this Miru instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded for test Web Push notifications
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is currently standing by as a follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/auth/me/push-subscriptions/{id}:
     delete:
       tags: [Auth]
@@ -11358,6 +11415,31 @@ components:
       properties:
         endpoint:
           type: string
+    TestWebPushRequest:
+      type: object
+      properties:
+        endpoint:
+          type: string
+          nullable: true
+    TestWebPushResponse:
+      type: object
+      required: [attempted, delivered, failed, pruned]
+      properties:
+        attempted:
+          type: integer
+          format: int32
+        delivered:
+          type: integer
+          format: int32
+        failed:
+          type: integer
+          format: int32
+        pruned:
+          type: integer
+          format: int32
+        lastError:
+          type: string
+          nullable: true
     WebPushSubscriptionDto:
       type: object
       required: [id, endpointHash, createdAtMs, updatedAtMs]

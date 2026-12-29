@@ -23,6 +23,7 @@ import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.notification.UserNotificationBus
+import app.hononeko.miru.notification.engine.WebPushDispatcher
 import app.hononeko.miru.resolveAppVersion
 import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
@@ -131,6 +132,7 @@ data class StreamingRouteDeps(
     val sessionEvents: SharedFlow<SessionEvent>? = null,
     val userNotificationBus: UserNotificationBus? = null,
     val webPushService: WebPushService? = null,
+    val webPushDispatcher: WebPushDispatcher? = null,
     val analyticsServices: AnalyticsServices? = null,
     val tautulliCompatService: TautulliCompatService? = null,
 )

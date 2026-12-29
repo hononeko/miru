@@ -525,4 +525,98 @@ class WebPushCryptoAndDispatcherTest :
                 scope.cancel()
             }
         }
+
+        test("WebPushDispatcher.sendTestPush delivers forceVisible test payloads, scopes by endpoint, and reports failures/pruning") {
+            val repo = InMemoryWebPushRepository()
+            val nowMs = 1_700_000_100_000L
+            val service =
+                WebPushService(
+                    repository = repo,
+                    config = WebPushConfig(enabled = true),
+                    encryptionKey = TestCredentials.encryptionKey(),
+                    clock = { nowMs },
+                )
+            val user =
+                MiruPrincipal(
+                    accountId = "acc-test-push",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    authSource = AuthSource.SESSION_COOKIE,
+                )
+            val apiCaller = user.copy(authSource = AuthSource.API_KEY)
+            val subscriberPair = WebPushCrypto.generateEcKeyPair()
+            val p256dh = base64Url.encodeToString(WebPushCrypto.encodeUncompressedPublicKey(subscriberPair.public as ECPublicKey))
+            val authSecret = ByteArray(16) { (it + 9).toByte() }
+            val authB64 = base64Url.encodeToString(authSecret)
+
+            val okEndpoint = "https://fcm.googleapis.com/fcm/send/ok-device"
+            val rejectEndpoint = "https://fcm.googleapis.com/fcm/send/reject-device"
+            val goneEndpoint = "https://fcm.googleapis.com/fcm/send/gone-device"
+            val errEndpoint = "https://fcm.googleapis.com/fcm/send/error-device"
+
+            val sentRequests = CopyOnWriteArrayList<WebPushHttpRequest>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val dispatcher =
+                WebPushDispatcher(
+                    notificationBus = UserNotificationBus(clock = { nowMs }),
+                    webPushService = service,
+                    poster = { req, _ ->
+                        sentRequests += req
+                        when (req.endpointUrl) {
+                            okEndpoint -> WebPushHttpResponse(201)
+                            rejectEndpoint -> WebPushHttpResponse(403, errorBodySnippet = "VapidPkHashMismatch")
+                            goneEndpoint -> WebPushHttpResponse(410, errorBodySnippet = "Unregistered")
+                            else -> throw java.io.IOException("connect timed out")
+                        }
+                    },
+                    scope = scope,
+                    dnsResolver = { arrayOf(InetAddress.getByName("93.184.216.34")) },
+                    clock = { nowMs },
+                )
+
+            try {
+                // API key sessions forbidden; unsubscribed interactive account returns NotFound
+                dispatcher.sendTestPush(apiCaller).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+                dispatcher.sendTestPush(user).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                service.subscribe(user, okEndpoint, p256dh, authB64).shouldBeRight()
+                service.subscribe(user, rejectEndpoint, p256dh, authB64).shouldBeRight()
+                service.subscribe(user, goneEndpoint, p256dh, authB64).shouldBeRight()
+                service.subscribe(user, errEndpoint, p256dh, authB64).shouldBeRight()
+
+                // Targeting a single device delivers only to that endpoint with forceVisible = true
+                val singleResult = dispatcher.sendTestPush(user, okEndpoint).shouldBeRight()
+                singleResult.attempted shouldBe 1
+                singleResult.delivered shouldBe 1
+                singleResult.failed shouldBe 0
+                singleResult.pruned shouldBe 0
+                singleResult.lastError shouldBe null
+                sentRequests shouldHaveSize 1
+
+                val decrypted =
+                    WebPushCrypto
+                        .decryptPayloadForTest(sentRequests.single().encryptedBody, subscriberPair, authSecret)
+                        .shouldBeRight()
+                val json = MiruJson.decodeFromString<JsonObject>(String(decrypted, Charsets.UTF_8))
+                json["kind"]?.jsonPrimitive?.content shouldBe "web_push_test"
+                json["forceVisible"]?.jsonPrimitive?.content shouldBe "true"
+
+                // Unknown endpoint returns NotFound
+                dispatcher
+                    .sendTestPush(user, "https://fcm.googleapis.com/fcm/send/other")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.NotFound>()
+
+                // Fan-out across all subscriptions reports delivered, failed, and pruned counts cleanly
+                val allResult = dispatcher.sendTestPush(user).shouldBeRight()
+                allResult.attempted shouldBe 4
+                allResult.delivered shouldBe 1
+                allResult.failed shouldBe 2
+                allResult.pruned shouldBe 1
+                allResult.lastError shouldNotBe null
+            } finally {
+                dispatcher.stop()
+                scope.cancel()
+            }
+        }
     })

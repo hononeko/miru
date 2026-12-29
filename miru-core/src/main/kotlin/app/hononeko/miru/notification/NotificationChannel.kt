@@ -122,7 +122,10 @@ object NotificationCatalog {
                     defaultChannels = NotificationChannel.IN_APP_ONLY,
                 )
 
-            UserNotificationKind.MEDIA_REQUEST_RECEIVED ->
+            UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+            UserNotificationKind.MEDIA_REQUEST_FAILED,
+            UserNotificationKind.MEDIA_REQUEST_AVAILABLE,
+            ->
                 NotificationKindDescriptor(
                     kind = kind,
                     category = NotificationCategory.REQUESTS,

@@ -180,6 +180,16 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 				key: 'media_request.created',
 				label: 'Media Request Created',
 				description: 'A new media request arrives from Silo or Seerr (deduplicated across mirrored sources)'
+			},
+			{
+				key: 'media_request.failed',
+				label: 'Media Request Failed',
+				description: 'A media request fails during processing or download on Silo or Seerr'
+			},
+			{
+				key: 'media_request.available',
+				label: 'Media Request Available',
+				description: 'A requested movie or show becomes available to watch'
 			}
 		]
 	},

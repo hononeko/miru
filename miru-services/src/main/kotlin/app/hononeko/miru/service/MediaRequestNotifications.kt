@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.isUnclaimed
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -30,13 +31,21 @@ private val SKIPPED_NOTIFICATION_STATUSES =
         CanonicalRequestStatus.CANCELLED,
     )
 
-internal data class SyncNewRequestTracker(
-    val preSyncRecordIds: Set<String>,
-    val baselineNewIds: MutableSet<String> = LinkedHashSet(),
+private val UNAVAILABLE_TERMINAL_STATUSES =
+    setOf(
+        CanonicalRequestStatus.DECLINED,
+        CanonicalRequestStatus.CANCELLED,
+        CanonicalRequestStatus.FAILED,
+    )
+
+internal data class SyncRequestChangeTracker(
+    val preSyncRecordsById: Map<String, MediaRequestCacheRecord>,
+    val baselineRecordIds: MutableSet<String> = LinkedHashSet(),
+    val nonBaselineSyncedIds: MutableSet<String> = LinkedHashSet(),
     val nonBaselineNewIds: MutableSet<String> = LinkedHashSet(),
     val sourceDisplayNames: MutableMap<Pair<String, String>, String> = LinkedHashMap(),
 ) {
-    fun recordNewIds(
+    fun recordSyncedSource(
         sourceType: String,
         sourceInstanceId: String,
         displayName: String,
@@ -46,18 +55,33 @@ internal data class SyncNewRequestTracker(
     ) {
         val key = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId
         sourceDisplayNames[key] = displayName
-        val target = if (isBaseline) baselineNewIds else nonBaselineNewIds
         for (record in records) {
-            if (record.externalRequestId !in existingByExternalId) {
-                target += record.id
+            if (isBaseline) {
+                baselineRecordIds += record.id
+            } else {
+                nonBaselineSyncedIds += record.id
+                if (record.externalRequestId !in existingByExternalId) {
+                    nonBaselineNewIds += record.id
+                }
             }
         }
     }
 }
 
+internal data class SyncRequestNotificationPlan(
+    val createdForWebhook: List<DeduplicatedMediaRequest> = emptyList(),
+    val createdForAdminInApp: List<DeduplicatedMediaRequest> = emptyList(),
+    val failed: List<DeduplicatedMediaRequest> = emptyList(),
+    val available: List<DeduplicatedMediaRequest> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = createdForWebhook.isEmpty() && createdForAdminInApp.isEmpty() && failed.isEmpty() && available.isEmpty()
+}
+
 internal class MediaRequestActorContext(
     val lookup: CanonicalActorIdentityLookup,
     val adminAccountIds: List<String>,
+    val activeAccountIds: Set<String>,
     private val accountDisplayNamesById: Map<String, String>,
     private val accountUsernamesById: Map<String, String>,
     private val userShownNamesById: Map<String, String>,
@@ -77,14 +101,16 @@ internal class MediaRequestActorContext(
             mediaUserToAccount: Map<String, String>,
             accounts: List<AuthAccountRecord>,
         ): MediaRequestActorContext {
+            val activeAccounts =
+                accounts.filter { account ->
+                    !account.disabled && !account.isUnclaimed()
+                }
+            val activeAccountIds = activeAccounts.mapTo(LinkedHashSet()) { it.id }
             val adminAccountIds =
-                accounts
+                activeAccounts
                     .asSequence()
-                    .filter { account ->
-                        account.role.equals(MiruRole.ADMIN.name, ignoreCase = true) &&
-                            !account.disabled &&
-                            !account.isUnclaimed()
-                    }.map { it.id }
+                    .filter { it.role.equals(MiruRole.ADMIN.name, ignoreCase = true) }
+                    .map { it.id }
                     .distinct()
                     .toList()
             val accountDisplayNames =
@@ -119,6 +145,7 @@ internal class MediaRequestActorContext(
                         accounts = accounts,
                     ),
                 adminAccountIds = adminAccountIds,
+                activeAccountIds = activeAccountIds,
                 accountDisplayNamesById = accountDisplayNames,
                 accountUsernamesById = accountUsernames,
                 userShownNamesById = userShownNames,
@@ -128,77 +155,198 @@ internal class MediaRequestActorContext(
     }
 }
 
-internal fun selectNewNotifiableRequests(
+internal fun selectRequestNotifications(
     allRecordsAfterSync: List<MediaRequestCacheRecord>,
-    tracker: SyncNewRequestTracker,
-): List<DeduplicatedMediaRequest> {
-    if (tracker.nonBaselineNewIds.isEmpty()) return emptyList()
-    return MediaRequestDeduplicator
-        .deduplicate(allRecordsAfterSync)
-        .filter { dedup ->
-            val allIds = buildList(1 + dedup.mirroredPartners.size) {
-                add(dedup.primary.id)
-                for (partner in dedup.mirroredPartners) {
-                    add(partner.id)
-                }
-            }
-            allIds.none { it in tracker.preSyncRecordIds } &&
-                allIds.none { it in tracker.baselineNewIds } &&
-                allIds.any { it in tracker.nonBaselineNewIds } &&
-                dedup.merged.requestStatus !in SKIPPED_NOTIFICATION_STATUSES
+    tracker: SyncRequestChangeTracker,
+): SyncRequestNotificationPlan {
+    if (tracker.nonBaselineSyncedIds.isEmpty()) return SyncRequestNotificationPlan()
+
+    val createdForWebhook = mutableListOf<DeduplicatedMediaRequest>()
+    val createdForAdminInApp = mutableListOf<DeduplicatedMediaRequest>()
+    val failed = mutableListOf<DeduplicatedMediaRequest>()
+    val available = mutableListOf<DeduplicatedMediaRequest>()
+
+    for (dedup in MediaRequestDeduplicator.deduplicate(allRecordsAfterSync)) {
+        val allIds = dedup.allRecordIds()
+        if (allIds.any { it in tracker.baselineRecordIds } || allIds.none { it in tracker.nonBaselineSyncedIds }) {
+            continue
         }
+
+        val preSyncMembers = allIds.mapNotNull { tracker.preSyncRecordsById[it] }
+        val isNewLogical = preSyncMembers.isEmpty() && allIds.any { it in tracker.nonBaselineNewIds }
+        val wasAlreadyFailed = preSyncMembers.any { it.requestStatus == CanonicalRequestStatus.FAILED }
+        val wasAlreadyAvailable = preSyncMembers.any { it.isAvailableState() }
+        val merged = dedup.merged
+
+        val newlyCreated = isNewLogical && merged.requestStatus !in SKIPPED_NOTIFICATION_STATUSES
+        val newlyFailed = merged.requestStatus == CanonicalRequestStatus.FAILED && !wasAlreadyFailed
+        val newlyAvailable = merged.isAvailableState() && !wasAlreadyAvailable
+
+        if (newlyCreated) {
+            createdForWebhook += dedup
+        }
+        if (newlyCreated && !newlyFailed && !newlyAvailable) {
+            createdForAdminInApp += dedup
+        }
+        if (newlyFailed) {
+            failed += dedup
+        }
+        if (newlyAvailable) {
+            available += dedup
+        }
+    }
+
+    return SyncRequestNotificationPlan(
+        createdForWebhook = createdForWebhook,
+        createdForAdminInApp = createdForAdminInApp,
+        failed = failed,
+        available = available,
+    )
 }
 
-internal fun dispatchNewMediaRequestNotifications(
-    notifiable: List<DeduplicatedMediaRequest>,
+internal fun dispatchMediaRequestNotifications(
+    plan: SyncRequestNotificationPlan,
     sourceDisplayNames: Map<Pair<String, String>, String>,
     actorContext: MediaRequestActorContext,
     nowMs: Long,
     userNotificationEmitter: UserNotificationEmitter,
     webhookEmitter: WebhookEmitter,
 ) {
-    if (notifiable.isEmpty()) return
+    if (plan.isEmpty) return
 
-    for (dedup in notifiable) {
-        val event = buildWebhookEvent(dedup, sourceDisplayNames, actorContext, nowMs)
-        Either
-            .catch { webhookEmitter.emit(event) }
-            .onLeft { err ->
-                mediaRequestNotificationsLogger.warn(
-                    "Failed to emit media_request.created webhook for request '{}': {}",
-                    dedup.primary.id,
-                    err.message,
-                )
-            }
+    for (dedup in plan.createdForWebhook) {
+        emitWebhookSafely(
+            webhookEmitter = webhookEmitter,
+            event = buildCreatedWebhookEvent(dedup, sourceDisplayNames, actorContext, nowMs),
+            requestId = dedup.primary.id,
+        )
+    }
+    for (dedup in plan.failed) {
+        emitWebhookSafely(
+            webhookEmitter = webhookEmitter,
+            event = buildFailedWebhookEvent(dedup, sourceDisplayNames, actorContext, nowMs),
+            requestId = dedup.primary.id,
+        )
+    }
+    for (dedup in plan.available) {
+        emitWebhookSafely(
+            webhookEmitter = webhookEmitter,
+            event = buildAvailableWebhookEvent(dedup, sourceDisplayNames, actorContext, nowMs),
+            requestId = dedup.primary.id,
+        )
     }
 
-    if (actorContext.adminAccountIds.isEmpty()) return
+    dispatchAdminNotifications(
+        items = plan.createdForAdminInApp,
+        adminAccountIds = actorContext.adminAccountIds,
+        nowMs = nowMs,
+        userNotificationEmitter = userNotificationEmitter,
+        singleSpec = { buildCreatedNotificationSpec(it, sourceDisplayNames, actorContext) },
+        burstSpec = ::buildCreatedBurstNotificationSpec,
+    )
+    dispatchAdminNotifications(
+        items = plan.failed,
+        adminAccountIds = actorContext.adminAccountIds,
+        nowMs = nowMs,
+        userNotificationEmitter = userNotificationEmitter,
+        singleSpec = { buildFailedNotificationSpec(it, sourceDisplayNames, actorContext) },
+        burstSpec = ::buildFailedBurstNotificationSpec,
+    )
+    dispatchAvailableViewerNotifications(
+        items = plan.available,
+        sourceDisplayNames = sourceDisplayNames,
+        activeAccountIds = actorContext.activeAccountIds,
+        nowMs = nowMs,
+        userNotificationEmitter = userNotificationEmitter,
+    )
+}
 
-    val notifications =
-        if (notifiable.size <= MEDIA_REQUEST_BURST_COALESCE_THRESHOLD) {
-            notifiable.flatMap { dedup ->
-                val spec = buildSingleNotificationSpec(dedup, sourceDisplayNames, actorContext)
-                actorContext.adminAccountIds.map { adminId -> spec.toNotification(adminId, nowMs) }
-            }
+private fun dispatchAdminNotifications(
+    items: List<DeduplicatedMediaRequest>,
+    adminAccountIds: List<String>,
+    nowMs: Long,
+    userNotificationEmitter: UserNotificationEmitter,
+    singleSpec: (DeduplicatedMediaRequest) -> RequestNotificationSpec,
+    burstSpec: (List<DeduplicatedMediaRequest>) -> RequestNotificationSpec,
+) {
+    if (items.isEmpty() || adminAccountIds.isEmpty()) return
+    val specs =
+        if (items.size <= MEDIA_REQUEST_BURST_COALESCE_THRESHOLD) {
+            items.map(singleSpec)
         } else {
-            val spec = buildBurstNotificationSpec(notifiable)
-            actorContext.adminAccountIds.map { adminId -> spec.toNotification(adminId, nowMs) }
+            listOf(burstSpec(items))
         }
-
-    for (notification in notifications) {
-        Either
-            .catch { userNotificationEmitter.emit(notification) }
-            .onLeft { err ->
-                mediaRequestNotificationsLogger.warn(
-                    "Failed to emit MEDIA_REQUEST_RECEIVED notification for account '{}': {}",
-                    notification.targetAccountId,
-                    err.message,
-                )
-            }
+    for (spec in specs) {
+        for (adminId in adminAccountIds) {
+            emitNotificationSafely(userNotificationEmitter, spec.toNotification(adminId, nowMs))
+        }
     }
 }
 
+private fun dispatchAvailableViewerNotifications(
+    items: List<DeduplicatedMediaRequest>,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+    activeAccountIds: Set<String>,
+    nowMs: Long,
+    userNotificationEmitter: UserNotificationEmitter,
+) {
+    if (items.isEmpty() || activeAccountIds.isEmpty()) return
+    val byAccount =
+        items.mapNotNull { dedup ->
+            val targetAccountId = dedup.merged.miruAccountId?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            if (targetAccountId !in activeAccountIds) return@mapNotNull null
+            targetAccountId to dedup
+        }.groupBy(keySelector = { it.first }, valueTransform = { it.second })
+
+    for ((accountId, accountItems) in byAccount) {
+        val specs =
+            if (accountItems.size <= MEDIA_REQUEST_BURST_COALESCE_THRESHOLD) {
+                accountItems.map { buildAvailableNotificationSpec(it, sourceDisplayNames) }
+            } else {
+                listOf(buildAvailableBurstNotificationSpec(accountItems))
+            }
+        for (spec in specs) {
+            emitNotificationSafely(userNotificationEmitter, spec.toNotification(accountId, nowMs))
+        }
+    }
+}
+
+private fun emitWebhookSafely(
+    webhookEmitter: WebhookEmitter,
+    event: WebhookEvent,
+    requestId: String,
+) {
+    Either
+        .catch { webhookEmitter.emit(event) }
+        .onLeft { err ->
+            mediaRequestNotificationsLogger.warn(
+                "Failed to emit {} webhook for request '{}': {}",
+                event.eventType.eventKey,
+                requestId,
+                err.message,
+            )
+        }
+}
+
+private fun emitNotificationSafely(
+    userNotificationEmitter: UserNotificationEmitter,
+    notification: UserNotification,
+) {
+    Either
+        .catch { userNotificationEmitter.emit(notification) }
+        .onLeft { err ->
+            mediaRequestNotificationsLogger.warn(
+                "Failed to emit {} notification for account '{}': {}",
+                notification.kind,
+                notification.targetAccountId,
+                err.message,
+            )
+        }
+}
+
 private data class RequestNotificationSpec(
+    val kind: UserNotificationKind,
+    val severity: UserNotificationSeverity,
     val title: String,
     val detail: String,
     val dedupeKey: String,
@@ -211,8 +359,8 @@ private data class RequestNotificationSpec(
     ): UserNotification =
         UserNotification(
             targetAccountId = accountId,
-            kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
-            severity = UserNotificationSeverity.INFO,
+            kind = kind,
+            severity = severity,
             title = title,
             detail = detail,
             dedupeKey = dedupeKey,
@@ -222,7 +370,7 @@ private data class RequestNotificationSpec(
         )
 }
 
-private fun buildWebhookEvent(
+private fun buildCreatedWebhookEvent(
     dedup: DeduplicatedMediaRequest,
     sourceDisplayNames: Map<Pair<String, String>, String>,
     actorContext: MediaRequestActorContext,
@@ -231,32 +379,81 @@ private fun buildWebhookEvent(
     val primary = dedup.primary
     val merged = dedup.merged
     val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
-    val sourceDisplayName =
-        sourceDisplayNames[normalizedSourceType to primary.sourceInstanceId]
-            ?: fallbackSourceDisplayName(normalizedSourceType)
-    val effectiveServerId = primary.serverId ?: dedup.mirroredPartners.firstNotNullOfOrNull { it.serverId }
-    val rawTitle = merged.title?.trim()?.takeIf(String::isNotEmpty) ?: fallbackTitle(merged)
-    val needsApproval = merged.requestStatus == CanonicalRequestStatus.PENDING
     return WebhookEvent.MediaRequestCreated(
         requestId = primary.id,
         externalRequestId = primary.externalRequestId,
         sourceType = normalizedSourceType,
-        sourceDisplayName = sourceDisplayName,
-        serverId = effectiveServerId,
+        sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames),
+        serverId = resolveServerId(dedup),
         mediaType = merged.mediaType.wireValue,
-        title = rawTitle,
+        title = resolveRawTitle(merged),
         year = merged.year,
         is4k = merged.is4k,
         seasons = merged.seasons,
         requestStatus = merged.requestStatus.wireValue,
-        needsApproval = needsApproval,
+        needsApproval = merged.requestStatus == CanonicalRequestStatus.PENDING,
         requesterName = actorContext.resolveRequesterName(merged),
         userId = merged.miruUserId,
         timestampMs = nowMs,
     )
 }
 
-private fun buildSingleNotificationSpec(
+private fun buildFailedWebhookEvent(
+    dedup: DeduplicatedMediaRequest,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+    actorContext: MediaRequestActorContext,
+    nowMs: Long,
+): WebhookEvent.MediaRequestFailed {
+    val primary = dedup.primary
+    val merged = dedup.merged
+    val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
+    return WebhookEvent.MediaRequestFailed(
+        requestId = primary.id,
+        externalRequestId = primary.externalRequestId,
+        sourceType = normalizedSourceType,
+        sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames),
+        serverId = resolveServerId(dedup),
+        mediaType = merged.mediaType.wireValue,
+        title = resolveRawTitle(merged),
+        year = merged.year,
+        is4k = merged.is4k,
+        seasons = merged.seasons,
+        requestStatus = merged.requestStatus.wireValue,
+        requesterName = actorContext.resolveRequesterName(merged),
+        outcomeReason = resolveOutcomeReason(dedup),
+        userId = merged.miruUserId,
+        timestampMs = nowMs,
+    )
+}
+
+private fun buildAvailableWebhookEvent(
+    dedup: DeduplicatedMediaRequest,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+    actorContext: MediaRequestActorContext,
+    nowMs: Long,
+): WebhookEvent.MediaRequestAvailable {
+    val primary = dedup.primary
+    val merged = dedup.merged
+    val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
+    return WebhookEvent.MediaRequestAvailable(
+        requestId = primary.id,
+        externalRequestId = primary.externalRequestId,
+        sourceType = normalizedSourceType,
+        sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames),
+        serverId = resolveServerId(dedup),
+        mediaType = merged.mediaType.wireValue,
+        title = resolveRawTitle(merged),
+        year = merged.year,
+        is4k = merged.is4k,
+        seasons = merged.seasons,
+        requestStatus = merged.requestStatus.wireValue,
+        requesterName = actorContext.resolveRequesterName(merged),
+        userId = merged.miruUserId,
+        timestampMs = nowMs,
+    )
+}
+
+private fun buildCreatedNotificationSpec(
     dedup: DeduplicatedMediaRequest,
     sourceDisplayNames: Map<Pair<String, String>, String>,
     actorContext: MediaRequestActorContext,
@@ -264,10 +461,7 @@ private fun buildSingleNotificationSpec(
     val primary = dedup.primary
     val merged = dedup.merged
     val needsApproval = merged.requestStatus == CanonicalRequestStatus.PENDING
-    val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
-    val sourceDisplayName =
-        sourceDisplayNames[normalizedSourceType to primary.sourceInstanceId]
-            ?: fallbackSourceDisplayName(normalizedSourceType)
+    val sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames)
     val displayTitle = formatRequestDisplayTitle(merged)
     val requester = actorContext.resolveRequesterName(merged)
     val detail =
@@ -281,6 +475,8 @@ private fun buildSingleNotificationSpec(
             }
         }
     return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+        severity = UserNotificationSeverity.INFO,
         title = if (needsApproval) "New request: $displayTitle" else "Media requested: $displayTitle",
         detail = detail,
         dedupeKey = "media-request:${primary.id}",
@@ -289,15 +485,10 @@ private fun buildSingleNotificationSpec(
     )
 }
 
-private fun buildBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
+private fun buildCreatedBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
     val count = notifiable.size
     val pendingCount = notifiable.count { it.merged.requestStatus == CanonicalRequestStatus.PENDING }
-    val preview =
-        notifiable
-            .take(BURST_TITLE_PREVIEW_LIMIT)
-            .joinToString(", ") { formatRequestDisplayTitle(it.merged) }
-    val remainder = count - BURST_TITLE_PREVIEW_LIMIT
-    val titlesSummary = if (remainder > 0) "$preview and $remainder more" else preview
+    val titlesSummary = formatTitlesSummary(notifiable)
     val detail =
         if (pendingCount > 0) {
             "$pendingCount awaiting approval · $titlesSummary"
@@ -305,6 +496,8 @@ private fun buildBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest
             titlesSummary
         }
     return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_RECEIVED,
+        severity = UserNotificationSeverity.INFO,
         title = "$count new media requests",
         detail = detail,
         dedupeKey = "media-request:batch:${notifiable.first().primary.id}:$count",
@@ -313,8 +506,126 @@ private fun buildBurstNotificationSpec(notifiable: List<DeduplicatedMediaRequest
     )
 }
 
+private fun buildFailedNotificationSpec(
+    dedup: DeduplicatedMediaRequest,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+    actorContext: MediaRequestActorContext,
+): RequestNotificationSpec {
+    val primary = dedup.primary
+    val merged = dedup.merged
+    val sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames)
+    val displayTitle = formatRequestDisplayTitle(merged)
+    val requester = actorContext.resolveRequesterName(merged)
+    val reason = resolveOutcomeReason(dedup)
+    val detail =
+        buildString {
+            append("Requested by ")
+            append(requester)
+            append(" · ")
+            append(sourceDisplayName)
+            if (reason != null) {
+                append(" · ")
+                append(reason)
+            }
+        }
+    return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_FAILED,
+        severity = UserNotificationSeverity.WARNING,
+        title = "Request failed: $displayTitle",
+        detail = detail,
+        dedupeKey = "media-request-failed:${primary.id}",
+        actionHref = "/requests?request=${primary.id}",
+        actionLabel = "Review",
+    )
+}
+
+private fun buildFailedBurstNotificationSpec(failed: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
+    val count = failed.size
+    return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_FAILED,
+        severity = UserNotificationSeverity.WARNING,
+        title = "$count media requests failed",
+        detail = formatTitlesSummary(failed),
+        dedupeKey = "media-request-failed:batch:${failed.first().primary.id}:$count",
+        actionHref = "/requests",
+        actionLabel = "Review",
+    )
+}
+
+private fun buildAvailableNotificationSpec(
+    dedup: DeduplicatedMediaRequest,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+): RequestNotificationSpec {
+    val primary = dedup.primary
+    val merged = dedup.merged
+    val sourceDisplayName = resolveSourceDisplayName(primary, sourceDisplayNames)
+    val displayTitle = formatRequestDisplayTitle(merged)
+    return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_AVAILABLE,
+        severity = UserNotificationSeverity.SUCCESS,
+        title = "Now available: $displayTitle",
+        detail = "Ready to watch · $sourceDisplayName",
+        dedupeKey = "media-request-available:${primary.id}",
+        actionHref = "/profile",
+        actionLabel = "View",
+    )
+}
+
+private fun buildAvailableBurstNotificationSpec(available: List<DeduplicatedMediaRequest>): RequestNotificationSpec {
+    val count = available.size
+    return RequestNotificationSpec(
+        kind = UserNotificationKind.MEDIA_REQUEST_AVAILABLE,
+        severity = UserNotificationSeverity.SUCCESS,
+        title = "$count requested titles are ready to watch",
+        detail = formatTitlesSummary(available),
+        dedupeKey = "media-request-available:batch:${available.first().primary.id}:$count",
+        actionHref = "/profile",
+        actionLabel = "View",
+    )
+}
+
+private fun DeduplicatedMediaRequest.allRecordIds(): List<String> =
+    buildList(1 + mirroredPartners.size) {
+        add(primary.id)
+        for (partner in mirroredPartners) {
+            add(partner.id)
+        }
+    }
+
+private fun MediaRequestCacheRecord.isAvailableState(): Boolean =
+    requestStatus !in UNAVAILABLE_TERMINAL_STATUSES &&
+        (requestStatus == CanonicalRequestStatus.COMPLETED || mediaStatus == CanonicalMediaAvailabilityStatus.AVAILABLE)
+
+private fun resolveSourceDisplayName(
+    primary: MediaRequestCacheRecord,
+    sourceDisplayNames: Map<Pair<String, String>, String>,
+): String {
+    val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
+    return sourceDisplayNames[normalizedSourceType to primary.sourceInstanceId]
+        ?: fallbackSourceDisplayName(normalizedSourceType)
+}
+
+private fun resolveServerId(dedup: DeduplicatedMediaRequest): String? =
+    dedup.primary.serverId ?: dedup.mirroredPartners.firstNotNullOfOrNull { it.serverId }
+
+private fun resolveRawTitle(merged: MediaRequestCacheRecord): String =
+    merged.title?.trim()?.takeIf(String::isNotEmpty) ?: fallbackTitle(merged)
+
+private fun resolveOutcomeReason(dedup: DeduplicatedMediaRequest): String? =
+    dedup.primary.detail.outcomeReason?.trim()?.takeIf(String::isNotEmpty)
+        ?: dedup.mirroredPartners.firstNotNullOfOrNull { it.detail.outcomeReason?.trim()?.takeIf(String::isNotEmpty) }
+
+private fun formatTitlesSummary(items: List<DeduplicatedMediaRequest>): String {
+    val preview =
+        items
+            .take(BURST_TITLE_PREVIEW_LIMIT)
+            .joinToString(", ") { formatRequestDisplayTitle(it.merged) }
+    val remainder = items.size - BURST_TITLE_PREVIEW_LIMIT
+    return if (remainder > 0) "$preview and $remainder more" else preview
+}
+
 private fun formatRequestDisplayTitle(record: MediaRequestCacheRecord): String {
-    val base = record.title?.trim()?.takeIf(String::isNotEmpty) ?: fallbackTitle(record)
+    val base = resolveRawTitle(record)
     return buildString {
         append(base)
         record.year?.let { append(" ($it)") }

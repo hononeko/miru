@@ -452,6 +452,29 @@ describe('Root layout auth redirect preservation', () => {
 		expect(readRouteCache(funnelKey)).toBeNull();
 		expect(readRouteCache(funnelRequestersKey)).toBeNull();
 		expect(readRouteCache(funnelMeKey)).toBeNull();
+
+		for (const kind of ['media_request_failed', 'media_request_available']) {
+			writeRouteCache(reqSummaryKey, { needsApproval: 1 });
+			writeRouteCache(reqListKey, { items: [] });
+			writeRouteCache(zombieKey, { items: [] });
+			writeRouteCache(funnelKey, { total: 2 });
+			writeRouteCache(funnelRequestersKey, { requesters: [] });
+			writeRouteCache(funnelMeKey, { requests: [] });
+
+			capturedInvalidator!({
+				id: `n-${kind}`,
+				kind,
+				title: `Event ${kind}`,
+				createdAtMs: Date.now()
+			});
+
+			expect(readRouteCache(reqSummaryKey)).toBeNull();
+			expect(readRouteCache(reqListKey)).toBeNull();
+			expect(readRouteCache(zombieKey)).toBeNull();
+			expect(readRouteCache(funnelKey)).toBeNull();
+			expect(readRouteCache(funnelRequestersKey)).toBeNull();
+			expect(readRouteCache(funnelMeKey)).toBeNull();
+		}
 	});
 
 	it('re-binds streamsStore with the full principal scope key when role or links change on the same account', async () => {

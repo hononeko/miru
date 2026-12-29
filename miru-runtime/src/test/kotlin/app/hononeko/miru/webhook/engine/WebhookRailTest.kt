@@ -630,6 +630,78 @@ class WebhookRailTest :
             seerrMatches.single().payload.details["title"]?.jsonPrimitive?.content shouldBe "Dune: Part Two"
             sink.deliveries shouldHaveSize 3
         }
+
+        test("routes media_request.failed and media_request.available by serverId scope and enforces per-request cooldown") {
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers = mapOf("srv-silo" to defaultTestServer.copy(id = "srv-silo", name = "Home Silo")),
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val lifecycleEvents = listOf(WebhookEventType.MEDIA_REQUEST_FAILED, WebhookEventType.MEDIA_REQUEST_AVAILABLE)
+            val allTarget =
+                testWebhookTarget(
+                    id = "wh-all",
+                    events = lifecycleEvents,
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.ALL,
+                )
+            val siloTarget =
+                testWebhookTarget(
+                    id = "wh-silo",
+                    events = lifecycleEvents,
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-silo"),
+                )
+            val (rail, sink) = createInMemoryWebhookRail(listOf(allTarget, siloTarget), resolver = resolver)
+
+            val failedEvent =
+                WebhookEvent.MediaRequestFailed(
+                    requestId = "req-fail-1",
+                    externalRequestId = "ext-fail-1",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "movie",
+                    title = "Arrival",
+                    year = 2016,
+                    is4k = true,
+                    requestStatus = "failed",
+                    requesterName = "Alice",
+                    outcomeReason = "No 4K release found",
+                    userId = "u-1",
+                    timestampMs = 20_000L,
+                )
+            val availableEvent =
+                WebhookEvent.MediaRequestAvailable(
+                    requestId = "req-avail-1",
+                    externalRequestId = "ext-avail-1",
+                    sourceType = "seerr",
+                    sourceDisplayName = "Main Seerr",
+                    serverId = null,
+                    mediaType = "movie",
+                    title = "Dune: Part Two",
+                    year = 2024,
+                    is4k = false,
+                    requestStatus = "completed",
+                    requesterName = "Bob",
+                    userId = null,
+                    timestampMs = 20_500L,
+                )
+
+            val failedMatches = rail.process(failedEvent)
+            failedMatches.map { it.target.id } shouldBe listOf("wh-all", "wh-silo")
+            failedMatches.first().payload.details["outcomeReason"]?.jsonPrimitive?.content shouldBe "No 4K release found"
+            // Duplicate failed event within cooldown is suppressed
+            rail.process(failedEvent.copy(timestampMs = 25_000L)).shouldBeEmpty()
+            // Distinct event type on same requestId is not blocked by failed cooldown
+            val availMatches = rail.process(availableEvent)
+            availMatches.map { it.target.id } shouldBe listOf("wh-all")
+            availMatches.single().payload.server shouldBe null
+            availMatches.single().payload.user shouldBe null
+            rail.process(availableEvent.copy(timestampMs = 25_500L)).shouldBeEmpty()
+            sink.deliveries shouldHaveSize 3
+        }
     })
 
 private fun sw4kSession() =

@@ -100,6 +100,12 @@ enum class WebhookEventType(
 
     @SerialName("media_request.created")
     MEDIA_REQUEST_CREATED("media_request.created"),
+
+    @SerialName("media_request.failed")
+    MEDIA_REQUEST_FAILED("media_request.failed"),
+
+    @SerialName("media_request.available")
+    MEDIA_REQUEST_AVAILABLE("media_request.available"),
     ;
 
     companion object {

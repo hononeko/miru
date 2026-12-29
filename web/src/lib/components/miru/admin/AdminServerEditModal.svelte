@@ -132,6 +132,7 @@
 					'admin:bundles',
 					'admin:integrations:requests-config',
 					'admin:requests:',
+					'admin:issues:',
 					'libraries:',
 					'history:',
 					'live:recent:'

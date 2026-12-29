@@ -599,11 +599,11 @@
 						<div class="flex min-w-0 flex-1 items-start gap-2.5 leading-relaxed text-fg-secondary">
 							<PauseCircle class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
 							<span class="text-pretty">
-								Issue reporting is paused or disabled on <span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>. Showing cached issues.
+								Issue reporting is paused or disabled on <span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>.
 							</span>
 						</div>
 						<a
-							href="/admin?section=integrations"
+							href={sourceSettingsHref(src)}
 							class="inline-flex min-h-11 shrink-0 items-center self-start pl-[26px] font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:self-auto sm:pl-0"
 						>
 							Manage in Admin

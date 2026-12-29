@@ -376,6 +376,8 @@ describe('Issues page', () => {
 		expect(plays.textContent).toContain('HW Transcode');
 		expect(plays.textContent).toContain('Matched session');
 		expect(plays.textContent).toContain('HEVC → H264');
+		const playHistoryLink = within(plays).getByRole('link', { name: /^History$/i });
+		expect(playHistoryLink.getAttribute('href')).toBe('/history?q=Half+Loop&userId=u-alice&serverId=srv-1');
 
 		const activity = within(dialog).getByTestId('issue-activity-section');
 		expect(activity.textContent).toContain('Internal');
@@ -386,6 +388,122 @@ describe('Issues page', () => {
 		expect(siloLink.getAttribute('href')).toBe('https://silo.example.test/admin/issues/42');
 		expect(siloLink.getAttribute('rel')).toBe('noopener noreferrer');
 		expect(within(dialog).queryByRole('link', { name: /Open in Seerr/i })).toBeNull();
+	});
+
+	it('renders mirrored issues with colliding report/activity IDs and duplicate diagnostic strings without crashing', async () => {
+		const item = makeItem({
+			id: 'iss-mirrored',
+			mirroredSources: [
+				{
+					sourceType: 'seerr',
+					sourceInstanceId: 'seerr',
+					displayName: 'Seerr',
+					externalIssueId: '1',
+					externalUrl: 'https://seerr.example.test/issues/1'
+				}
+			]
+		});
+		const detail: ReportedIssueDetailResponse = {
+			...makeDetail(item),
+			reports: [
+				{
+					id: '1',
+					reporterDisplayName: 'Alice',
+					description: 'Silo report with id 1',
+					playbackContext: {
+						playMethod: 'transcode',
+						adaptationReasons: ['subtitle_burn_in', 'subtitle_burn_in']
+					},
+					createdAtMs: 1_700_000_000_000
+				},
+				{
+					id: '1',
+					reporterDisplayName: 'Alice (Seerr)',
+					description: 'Seerr report sharing id 1',
+					playbackContext: {
+						playMethod: 'direct_play',
+						adaptationReasons: []
+					},
+					createdAtMs: 1_700_000_000_000
+				}
+			],
+			activity: [
+				{
+					id: '1',
+					kind: 'comment',
+					authorName: 'Alice',
+					body: 'Silo comment with id 1',
+					createdAtMs: 1_700_000_010_000
+				},
+				{
+					id: '1',
+					kind: 'comment',
+					authorName: 'Admin',
+					body: 'Seerr comment sharing id 1',
+					createdAtMs: 1_700_000_010_000
+				}
+			],
+			files: [
+				{
+					fileId: '',
+					filePath: '/media/tv/Show/ep.mkv',
+					hdr: false,
+					present: true
+				},
+				{
+					fileId: '',
+					filePath: '/media/tv/Show/ep.mkv',
+					hdr: false,
+					present: false
+				}
+			],
+			folderPaths: ['/media/tv/Show', '/media/tv/Show']
+		};
+		const list: ReportedIssueListResponse = {
+			items: [item],
+			totalCount: 1,
+			page: 1,
+			pageSize: 25,
+			counts: { openCount: 1, resolvedCount: 0, dismissedCount: 0, totalCount: 1 },
+			sources: [
+				makeSource({
+					reportingEnabled: false,
+					accessMode: 'DISABLED'
+				})
+			],
+			unconfiguredSources: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}') {
+				return { data: detail, error: undefined, response: new Response(null, { status: 200 }) };
+			}
+			return { data: list, error: undefined, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		reactivePageState.url.href = 'http://localhost/issues?issue=iss-mirrored';
+		window.history.replaceState({}, '', '/issues?issue=iss-mirrored');
+
+		render(IssuesPage);
+
+		const disabled = await screen.findByTestId('issues-disabled-callout');
+		expect(disabled.textContent).toContain('Issue reporting is paused or disabled on Home Silo.');
+		expect(disabled.textContent).not.toContain('Showing cached issues.');
+		expect(within(disabled).getByRole('link', { name: 'Manage in Admin' }).getAttribute('href')).toBe(
+			'/admin#servers'
+		);
+
+		const dialog = await screen.findByRole('dialog');
+		const reports = await within(dialog).findByTestId('issue-reports-section');
+		expect(reports.textContent).toContain('Silo report with id 1');
+		expect(reports.textContent).toContain('Seerr report sharing id 1');
+
+		const activity = within(dialog).getByTestId('issue-activity-section');
+		expect(activity.textContent).toContain('Silo comment with id 1');
+		expect(activity.textContent).toContain('Seerr comment sharing id 1');
+
+		const diagnostics = within(dialog).getByTestId('issue-diagnostics-section');
+		expect(diagnostics.textContent).toContain('/media/tv/Show');
+		expect(diagnostics.textContent).toContain('Missing');
 	});
 
 	it('updates query params on status tab change and debounced search', async () => {

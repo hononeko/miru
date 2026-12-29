@@ -130,7 +130,7 @@
 				</div>
 			{/if}
 
-			{#each diagnosticReports as report (report.id)}
+			{#each diagnosticReports as report, idx (`${report.id}:${report.createdAtMs}:${idx}`)}
 				{@const ctx = report.playbackContext}
 				{@const obs = report.clientObservations}
 				{@const playMethod = formatIssuePlayMethod(ctx?.playMethod)}
@@ -205,7 +205,7 @@
 					{#if ctx && ctx.adaptationReasons.length > 0}
 						<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
 							<span class="text-fg-muted">Transcode reasons:</span>
-							{#each ctx.adaptationReasons as reason (reason)}
+							{#each ctx.adaptationReasons as reason, idx (`${reason}:${idx}`)}
 								<Tag tone="neutral">{formatAdaptationReason(reason)}</Tag>
 							{/each}
 						</div>
@@ -219,7 +219,7 @@
 						Media {files.length === 1 ? 'file' : 'files'}
 					</span>
 					<ul class="flex flex-col gap-2">
-						{#each files as file (file.fileId)}
+						{#each files as file, idx (`${file.fileId}:${file.filePath}:${idx}`)}
 							{@const fileTech = buildFileTechSummary(file)}
 							<li class="flex flex-col gap-0.5">
 								<div class="flex flex-wrap items-center gap-1.5">
@@ -257,7 +257,7 @@
 						{folderPaths.length === 1 ? 'Folder path' : 'Folder paths'}
 					</span>
 					<ul class="flex flex-col gap-1">
-						{#each folderPaths as folder (folder)}
+						{#each folderPaths as folder, idx (`${folder}:${idx}`)}
 							<li class="font-mono break-all text-fg-secondary">{folder}</li>
 						{/each}
 					</ul>

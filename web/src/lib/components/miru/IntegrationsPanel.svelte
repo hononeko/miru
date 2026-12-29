@@ -135,6 +135,7 @@
 			}
 			void invalidateMiruQueries(
 				'admin:requests:',
+				'admin:issues:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -387,6 +388,7 @@
 			seerrQuery.setData(saved);
 			void invalidateMiruQueries(
 				'admin:requests:',
+				'admin:issues:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',
@@ -428,6 +430,7 @@
 			const refreshed = await seerrQuery.refetch();
 			void invalidateMiruQueries(
 				'admin:requests:',
+				'admin:issues:',
 				'libraries:zombie-requests:',
 				'stats:request-funnel:',
 				'stats:request-funnel-requesters:',

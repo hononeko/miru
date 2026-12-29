@@ -81,7 +81,8 @@
 					'admin:bundles',
 					'admin:audit:',
 					'admin:integrations:requests-config',
-					'admin:requests:'
+					'admin:requests:',
+					'admin:issues:'
 				)
 			]);
 		} catch (err) {
@@ -124,7 +125,8 @@
 					'admin:bundles',
 					'admin:audit:',
 					'admin:integrations:requests-config',
-					'admin:requests:'
+					'admin:requests:',
+					'admin:issues:'
 				)
 			]);
 		} catch (err) {

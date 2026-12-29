@@ -120,6 +120,7 @@
 	function playHistoryHref(play: ReportedIssueCorrelatedPlayDto): string {
 		const params = new URLSearchParams();
 		params.set('q', play.title);
+		if (play.userId) params.set('userId', play.userId);
 		if (play.serverId) params.set('serverId', play.serverId);
 		return `/history?${params.toString()}`;
 	}
@@ -357,7 +358,7 @@
 							Reports <span class="font-mono font-normal text-fg-muted tabular-nums">({detail.reports.length})</span>
 						</h3>
 						<ul class="divide-y divide-border/70 rounded-xl border border-border bg-elevated/40 text-xs">
-							{#each detail.reports as report (report.id)}
+							{#each detail.reports as report, idx (`${report.id}:${report.createdAtMs}:${idx}`)}
 								<li class="flex flex-col gap-1 px-3.5 py-2.5">
 									<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
 										<span class="font-heading font-semibold text-fg-primary">
@@ -386,7 +387,7 @@
 							Activity &amp; Comments
 						</h3>
 						<ol class="flex flex-col gap-2.5 border-l border-border pl-3.5">
-							{#each detail.activity as entry (entry.id)}
+							{#each detail.activity as entry, idx (`${entry.id}:${entry.createdAtMs}:${idx}`)}
 								{@const roleLabel = formatIssueAuthorRole(entry.authorRole)}
 								{@const isInternal = entry.audience?.trim().toLowerCase() === 'internal' || entry.audience?.trim().toLowerCase() === 'private'}
 								<li class="relative flex flex-col gap-0.5 text-xs">

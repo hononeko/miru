@@ -165,6 +165,47 @@ class SeerrCanonicalRequestProvider(
                 .toCanonicalTitleInfo()
         }
 
+    override suspend fun fetchMediaTitleInfoBatch(
+        items: List<Pair<CanonicalRequestMediaType, Long>>,
+    ): Map<Pair<CanonicalRequestMediaType, Long>, Either<MiruError, CanonicalMediaTitleInfo?>> {
+        val uniqueItems = items.distinct()
+        if (uniqueItems.isEmpty()) return emptyMap()
+        val results = LinkedHashMap<Pair<CanonicalRequestMediaType, Long>, Either<MiruError, CanonicalMediaTitleInfo?>>(uniqueItems.size)
+        val validItems = mutableListOf<Pair<CanonicalRequestMediaType, Long>>()
+        for (item in uniqueItems) {
+            if (item.second <= 0L) {
+                results[item] = Either.Right(null)
+            } else {
+                validItems += item
+            }
+        }
+        if (validItems.isEmpty()) return results
+        ensureEnabled().onLeft { err ->
+            validItems.forEach { results[it] = Either.Left(err) }
+            return results
+        }
+        val creds =
+            credentialsResolver().fold(
+                ifLeft = { err ->
+                    validItems.forEach { results[it] = Either.Left(err) }
+                    return results
+                },
+                ifRight = { it },
+            )
+        val rawResults =
+            client.fetchMediaDetailsBatch(
+                baseUrl = creds.baseUrl,
+                apiKey = creds.apiKey,
+                items = validItems,
+            )
+        for (item in validItems) {
+            results[item] =
+                rawResults[item]?.map { dto -> dto.toCanonicalTitleInfo() }
+                    ?: Either.Right(null)
+        }
+        return results
+    }
+
     override fun buildDeepLinkUrl(
         externalRequestId: String?,
         mediaType: CanonicalRequestMediaType?,

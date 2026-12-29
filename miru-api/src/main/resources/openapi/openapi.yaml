@@ -5089,6 +5089,104 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/requests/{id}/poster:
+    get:
+      tags: [Admin, Artwork]
+      operationId: getMediaRequestPoster
+      summary: Proxy a cached TMDB poster image for a media request (admin only)
+      description: >-
+        Serves validated external request posters (such as Seerr requests not yet present in a connected
+        media library) under Miru's same-origin CSP. Supports `Accept: image/webp` negotiation (`Vary: Accept`),
+        TMDB size snapping (`w185`, `w342`, `w500`) from optional `w`, strong `ETag` revalidation
+        (`304 Not Modified`), and private immutable caching when `?v=` is supplied.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: w
+          in: query
+          required: false
+          description: Optional requested width in pixels (1-2000), snapped to TMDB sizes w185, w342, or w500
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+        - name: v
+          in: query
+          required: false
+          description: Optional content revision tag enabling long-lived immutable browser caching
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,32}$'
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Proxied request poster image bytes
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+            Vary:
+              schema:
+                type: string
+            X-Content-Type-Options:
+              schema:
+                type: string
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Poster matches If-None-Match ETag
+        '400':
+          description: Invalid request id, width, or version parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media request or poster not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream image CDN error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/requests/{id}/approve:
     post:
       tags: [Admin, System]

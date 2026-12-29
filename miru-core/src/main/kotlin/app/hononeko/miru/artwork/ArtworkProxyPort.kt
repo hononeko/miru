@@ -13,6 +13,18 @@ enum class ArtworkKind(
 }
 
 /**
+ * Port for proxying validated external media request posters (e.g. TMDB image CDN) under Miru's
+ * same-origin CSP with SSRF protection, dimension bucketing, and tiered caching.
+ */
+interface RequestPosterProxy {
+    suspend fun getExternalPoster(
+        posterPath: String,
+        width: Int? = null,
+        preferredFormat: ImageOutputFormat? = null,
+    ): Either<MiruError, CachedArtwork>
+}
+
+/**
  * Port for proxying media artwork and user avatars with RBAC, SSRF, and caching protections.
  */
 interface ArtworkProxy {

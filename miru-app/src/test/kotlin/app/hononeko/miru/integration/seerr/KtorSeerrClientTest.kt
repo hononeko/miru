@@ -388,4 +388,36 @@ class KtorSeerrClientTest :
             testRes.ok shouldBe true
             testRes.version shouldBe null
         }
+
+        test("fetchMediaDetails parses >64 KiB TMDB payloads including title, year, and posterPath") {
+            val apiKey = TestCredentials.apiKey(prefix = "seerr", seed = "seerr-media-details-large")
+            val padding = "x".repeat(160 * 1024)
+            val largePayload =
+                """{"title":"The Odyssey","releaseDate":"2026-07-17","posterPath":"/odysseyPoster_1.jpg","overview":"$padding"}"""
+            val client =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine {
+                            respond(
+                                content = largePayload,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    },
+                    validateSsrfDns = false,
+                )
+
+            val details =
+                client
+                    .fetchMediaDetails(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = apiKey,
+                        mediaType = app.hononeko.miru.canonical.CanonicalRequestMediaType.MOVIE,
+                        tmdbId = 1170608L,
+                    ).shouldBeRight()
+            details.title shouldBe "The Odyssey"
+            details.releaseDate shouldBe "2026-07-17"
+            details.posterPath shouldBe "/odysseyPoster_1.jpg"
+        }
     })

@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.model
 
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import java.util.Locale
 
 /**
@@ -21,6 +22,15 @@ data class DeduplicatedMediaRequest(
             if (mirroredPartners.isEmpty()) return primary
             var acc = primary
             for (partner in mirroredPartners) {
+                val mergedPosterPath =
+                    normalizeTmdbPosterPath(acc.detail.posterPath)
+                        ?: normalizeTmdbPosterPath(partner.detail.posterPath)
+                val mergedDetail =
+                    if (mergedPosterPath != acc.detail.posterPath) {
+                        acc.detail.copy(posterPath = mergedPosterPath)
+                    } else {
+                        acc.detail
+                    }
                 acc =
                     acc.copy(
                         title = acc.title ?: partner.title,
@@ -36,6 +46,7 @@ data class DeduplicatedMediaRequest(
                         miruUserId = acc.miruUserId ?: partner.miruUserId,
                         miruAccountId = acc.miruAccountId ?: partner.miruAccountId,
                         requesterDisplayName = acc.requesterDisplayName ?: partner.requesterDisplayName,
+                        detail = mergedDetail,
                         availableAtMs = acc.availableAtMs ?: partner.availableAtMs,
                         approvedAtMs = acc.approvedAtMs ?: partner.approvedAtMs,
                         updatedAtMs =

@@ -33,7 +33,8 @@ export function quantizeArtworkWidth(requested: number): ArtworkWidthBucket {
 	return ARTWORK_WIDTH_BUCKETS[ARTWORK_WIDTH_BUCKETS.length - 1];
 }
 
-const SAFE_API_IMAGE_PATH_RE = /^\/api\/v1\/(?:media|users|auth\/accounts)\//;
+const SAFE_API_IMAGE_PATH_RE = /^\/api\/v1\/(?:media\/|users\/|auth\/accounts\/|admin\/requests\/[^/?#]+\/poster(?:[?#]|$))/;
+const REQUEST_POSTER_PATH_RE = /^\/api\/v1\/admin\/requests\/[^/?#]+\/poster(?:[?#]|$)/;
 // eslint-disable-next-line no-control-regex
 const UNSAFE_IMAGE_URL_CHAR_RE = /[\u0000-\u001f\u007f\s\\]/;
 
@@ -65,12 +66,16 @@ export function buildProxiedImageUrl(
 	} = {}
 ): string | null {
 	if (!isSafeApiImageUrl(src)) return null;
-	if (!src.startsWith('/api/v1/media/')) return src;
+	const isMediaPath = src.startsWith('/api/v1/media/');
+	const isRequestPosterPath = REQUEST_POSTER_PATH_RE.test(src);
+	if (!isMediaPath && !isRequestPosterPath) return src;
 
 	let url = src;
-	const sid = options.serverId?.trim();
-	if (sid && !SERVER_ID_PARAM_RE.test(url)) {
-		url = appendQueryParam(url, 'serverId', sid);
+	if (isMediaPath) {
+		const sid = options.serverId?.trim();
+		if (sid && !SERVER_ID_PARAM_RE.test(url)) {
+			url = appendQueryParam(url, 'serverId', sid);
+		}
 	}
 	if (options.quantizeWidth && !EXPLICIT_DIMENSION_PARAM_RE.test(url)) {
 		const targetWidth = quantizeArtworkWidth(options.width ?? DEFAULT_POSTER_WIDTH);
@@ -81,7 +86,8 @@ export function buildProxiedImageUrl(
 
 /**
  * Builds a DPR-aware `srcset` string strictly from canonical server width buckets for
- * `/api/v1/media/*` URLs that do not already encode explicit `w=` or `h=` parameters.
+ * `/api/v1/media/*` and `/api/v1/admin/requests/{id}/poster` URLs that do not already encode
+ * explicit `w=` or `h=` parameters.
  */
 export function buildMediaArtworkSrcSet(
 	src: string | null | undefined,
@@ -90,13 +96,18 @@ export function buildMediaArtworkSrcSet(
 		buckets?: readonly ArtworkWidthBucket[];
 	} = {}
 ): string | undefined {
-	if (!isSafeApiImageUrl(src) || !src.startsWith('/api/v1/media/')) return undefined;
+	if (!isSafeApiImageUrl(src)) return undefined;
+	const isMediaPath = src.startsWith('/api/v1/media/');
+	const isRequestPosterPath = REQUEST_POSTER_PATH_RE.test(src);
+	if (!isMediaPath && !isRequestPosterPath) return undefined;
 	if (EXPLICIT_DIMENSION_PARAM_RE.test(src)) return undefined;
 
 	let baseUrl = src;
-	const sid = options.serverId?.trim();
-	if (sid && !SERVER_ID_PARAM_RE.test(baseUrl)) {
-		baseUrl = appendQueryParam(baseUrl, 'serverId', sid);
+	if (isMediaPath) {
+		const sid = options.serverId?.trim();
+		if (sid && !SERVER_ID_PARAM_RE.test(baseUrl)) {
+			baseUrl = appendQueryParam(baseUrl, 'serverId', sid);
+		}
 	}
 
 	const buckets = options.buckets ?? POSTER_SRCSET_BUCKETS;

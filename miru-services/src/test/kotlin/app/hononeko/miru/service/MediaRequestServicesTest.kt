@@ -890,10 +890,15 @@ class MediaRequestServicesTest :
                         ),
                     titleLookupHandler = { _, tmdbId ->
                         titleLookupCalls += 1
-                        if (tmdbId == 1170608L) {
-                            CanonicalMediaTitleInfo(title = "The Odyssey", year = 2026).right()
-                        } else {
-                            null.right()
+                        when (tmdbId) {
+                            1170608L -> CanonicalMediaTitleInfo(title = "The Odyssey", year = 2026, posterPath = "/odyssey.jpg").right()
+                            1300968L ->
+                                CanonicalMediaTitleInfo(
+                                    title = "Sunrise on the Reaping",
+                                    year = 2026,
+                                    posterPath = "/sunrise.jpg",
+                                ).right()
+                            else -> null.right()
                         }
                     },
                 )
@@ -908,12 +913,12 @@ class MediaRequestServicesTest :
                     authAccountRepository = accountRepo,
                 )
             syncService.syncAll().shouldBeRight()
-            // Only TMDB 1170608 needed an upstream lookup; 1300968 was filled from Silo's cached row
-            titleLookupCalls shouldBe 1
+            // Both un-added TMDB IDs lacked posters, so each gets enriched once (1300968 still reuses Silo title)
+            titleLookupCalls shouldBe 2
 
-            // Second sync reuses persisted titles with zero additional lookups
+            // Second sync reuses persisted titles and posterPaths with zero additional lookups
             syncService.syncAll().shouldBeRight()
-            titleLookupCalls shouldBe 1
+            titleLookupCalls shouldBe 2
 
             val queryService =
                 MediaRequestQueryService(
@@ -1243,5 +1248,235 @@ class MediaRequestServicesTest :
                 .applyDecision(admin, "seerr-legacy-1", CanonicalRequestDecisionKind.APPROVE)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
+        }
+
+        test("poster metadata backfills for titled and untitled items, persists across resyncs, and APPROVED+AVAILABLE maps to DONE") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val serverRepo = mockk<MediaServerRepository>()
+            coEvery { serverRepo.resolveOptionalServerId(any()) } returns null.right()
+            val repo = InMemoryMediaRequestRepository()
+
+            val lookupIds = mutableListOf<Long>()
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Seerr"),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            CanonicalMediaRequest(
+                                                externalId = "201",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = null,
+                                                year = null,
+                                                externalIds = CanonicalExternalIds(tmdbId = 1170608L),
+                                                requestedAtMs = 5_000L,
+                                            ),
+                                            CanonicalMediaRequest(
+                                                externalId = "202",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Already Titled",
+                                                year = 2025,
+                                                externalIds = CanonicalExternalIds(tmdbId = 123456L),
+                                                requestedAtMs = 4_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                    titleLookupHandler = { _, tmdbId ->
+                        lookupIds += tmdbId
+                        when (tmdbId) {
+                            1170608L -> CanonicalMediaTitleInfo("The Odyssey", 2026, "/odyssey.jpg").right()
+                            123456L -> CanonicalMediaTitleInfo("Already Titled", 2025, "/titled.png").right()
+                            else -> null.right()
+                        }
+                    },
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+            val syncService =
+                MediaRequestSyncService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+
+            syncService.syncAll().shouldBeRight()
+            lookupIds shouldContainExactlyInAnyOrder listOf(1170608L, 123456L)
+
+            // Second sync skips lookups because both title and posterPath are cached
+            syncService.syncAll().shouldBeRight()
+            lookupIds shouldHaveSize 2
+
+            // Seed a legacy pre-fix cached row with APPROVED + AVAILABLE
+            repo.upsertOne(
+                MediaRequestCacheRecord(
+                    id = "legacy-approved-avail",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr",
+                    externalRequestId = "299",
+                    requestStatus = CanonicalRequestStatus.APPROVED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
+                    title = "Legacy Available",
+                    tmdbId = 777L,
+                    detail = app.hononeko.miru.persistence.model.MediaRequestDetailPayload(posterPath = "/legacy.jpg"),
+                    requestedAtMs = 6_000L,
+                    syncedAtMs = 7_000L,
+                ),
+            ).shouldBeRight()
+
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+
+            val doneList = queryService.listRequests(admin, viewRaw = "done").shouldBeRight()
+            doneList.items.map { it.id } shouldBe listOf("legacy-approved-avail")
+            doneList.items.single().queueView shouldBe app.hononeko.miru.requests.CanonicalRequestQueueView.DONE
+            doneList.items.single().availableDecisions shouldBe emptySet()
+
+            val inProgressList = queryService.listRequests(admin, viewRaw = "in_progress").shouldBeRight()
+            inProgressList.counts.done shouldBe 1
+            inProgressList.counts.inProgress shouldBe 2
+            val odyssey = inProgressList.items.first { it.externalRequestId == "201" }
+            odyssey.title shouldBe "The Odyssey"
+            odyssey.thumbUrl shouldBe
+                app.hononeko.miru.domain.buildRequestPosterUrl(odyssey.id, "/odyssey.jpg")
+            odyssey.liveServerId shouldBe null
+
+            val titled = inProgressList.items.first { it.externalRequestId == "202" }
+            titled.thumbUrl shouldBe
+                app.hononeko.miru.domain.buildRequestPosterUrl(titled.id, "/titled.png")
+
+            queryService.resolvePosterPath(admin, odyssey.id).shouldBeRight() shouldBe "/odyssey.jpg"
+            queryService.resolvePosterPath(viewer, odyssey.id).shouldBeLeft()
+            queryService
+                .resolvePosterPath(admin, "   ")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Deduplicated mirrored partner fallback: Silo primary without poster inherits Seerr partner's posterPath
+            repo.upsertBatch(
+                listOf(
+                    MediaRequestCacheRecord(
+                        id = "silo-mirror-no-poster",
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        externalRequestId = "silo-777",
+                        requestStatus = CanonicalRequestStatus.PENDING,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        title = "Legacy Available",
+                        tmdbId = 777L,
+                        mirroredProviderHint = "seerr",
+                        mirroredExternalId = "299",
+                        requestedAtMs = 6_000L,
+                        syncedAtMs = 7_000L,
+                    ),
+                ),
+            ).shouldBeRight()
+            queryService.resolvePosterPath(admin, "silo-mirror-no-poster").shouldBeRight() shouldBe "/legacy.jpg"
+        }
+
+        test("metadata enrichment prioritizes untitled items, cools down 404 and null-poster lookups, and retries transient errors") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val repo = InMemoryMediaRequestRepository()
+            var nowMs = 100_000L
+            val cooldownMs = 6L * 60L * 60L * 1_000L
+
+            val lookupLog = mutableListOf<Long>()
+            val responses = mutableMapOf<Long, Either<MiruError, CanonicalMediaTitleInfo?>>()
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Seerr"),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            // Titled-but-posterless item appears FIRST in queue
+                                            CanonicalMediaRequest(
+                                                externalId = "r-titled-no-poster",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Already Titled No Poster",
+                                                externalIds = CanonicalExternalIds(tmdbId = 10L),
+                                                requestedAtMs = 5_000L,
+                                            ),
+                                            // Untitled item appears AFTER titled item, must still get priority
+                                            CanonicalMediaRequest(
+                                                externalId = "r-untitled",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = null,
+                                                externalIds = CanonicalExternalIds(tmdbId = 20L),
+                                                requestedAtMs = 4_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                    titleLookupHandler = { _, tmdbId ->
+                        lookupLog += tmdbId
+                        responses[tmdbId] ?: null.right()
+                    },
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+
+            // 1. Tight budget of 1 selects untitled item (20) ahead of titled-but-posterless item (10)
+            val prioritizedSync =
+                MediaRequestSyncService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    clock = { nowMs },
+                    maxTitleFallbackLookups = 1,
+                    metadataCooldownMs = cooldownMs,
+                )
+            responses[20L] = MiruError.UpstreamUnavailable("seerr", "502 bad gateway").left()
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L)
+
+            // 2. Transient UpstreamUnavailable is NOT cooled down -> retried on next sync!
+            responses[20L] = CanonicalMediaTitleInfo("Recovered Title", 2026, "/recovered.jpg").right()
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L, 20L)
+            repo.findByExternalKey("seerr", "int-seerr", "r-untitled").shouldBeRight()?.title shouldBe "Recovered Title"
+
+            // 3. Item returning null posterPath enters cooldown; skipped within TTL and retried after TTL expires
+            responses[10L] = CanonicalMediaTitleInfo("Already Titled No Poster", 2025, null).right()
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L, 20L, 10L)
+
+            nowMs += cooldownMs - 1_000L
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L, 20L, 10L)
+
+            nowMs += 2_000L
+            responses[10L] = MiruError.NotFound("Seerr movie", "10").left()
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L, 20L, 10L, 10L)
+
+            // 4. 404 NotFound also enters cooldown and is skipped until TTL passes again
+            nowMs += 10_000L
+            prioritizedSync.syncAll().shouldBeRight()
+            lookupLog shouldBe listOf(20L, 20L, 10L, 10L)
         }
     })

@@ -272,11 +272,35 @@ class MediaRequestDeduplicatorTest :
         }
 
         test("MediaRequestJsonCodec round-trips seasons, decisions, and detail payload safely") {
-            val detail = MediaRequestDetailPayload(outcomeReason = "No 4K release yet")
+            val detail = MediaRequestDetailPayload(outcomeReason = "No 4K release yet", posterPath = "/odyssey_1.jpg")
             val encoded = MediaRequestJsonCodec.encodeDetail(detail)
-            MediaRequestJsonCodec.decodeDetail(encoded).outcomeReason shouldBe "No 4K release yet"
+            val decoded = MediaRequestJsonCodec.decodeDetail(encoded)
+            decoded.outcomeReason shouldBe "No 4K release yet"
+            decoded.posterPath shouldBe "/odyssey_1.jpg"
+            MediaRequestJsonCodec.decodeDetail("""{"posterPath":"/../evil.jpg"}""").posterPath shouldBe null
             MediaRequestJsonCodec.decodeDetail("not-json") shouldBe MediaRequestDetailPayload.EMPTY
             MediaRequestJsonCodec.decodeSeasons(MediaRequestJsonCodec.encodeSeasons(listOf(1, 2, 2, -1))) shouldBe listOf(1, 2)
             MediaRequestJsonCodec.decodeDecisions("bad-json").shouldBeEmpty()
+        }
+
+        test("merged inherits valid posterPath from mirrored partner") {
+            val primary =
+                sampleRecord(
+                    id = "silo-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    externalRequestId = "silo-1",
+                    tmdbId = 1170608L,
+                )
+            val partner =
+                sampleRecord(
+                    id = "seerr-4",
+                    sourceType = "seerr",
+                    sourceInstanceId = "ext-seerr",
+                    externalRequestId = "4",
+                    tmdbId = 1170608L,
+                ).copy(detail = MediaRequestDetailPayload(posterPath = "/odyssey.jpg"))
+            val merged = DeduplicatedMediaRequest(primary = primary, mirroredPartners = listOf(partner)).merged
+            merged.detail.posterPath shouldBe "/odyssey.jpg"
         }
     })

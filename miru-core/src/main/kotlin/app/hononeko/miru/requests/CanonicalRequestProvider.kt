@@ -35,13 +35,24 @@ interface CanonicalRequestProvider {
         emptyList<CanonicalRequestEvent>().right()
 
     /**
-     * Optional best-effort title/year lookup for providers whose request list payload omits titles
-     * (e.g. Seerr `/api/v1/request`) when a requested title is not yet in Miru's `media_entities`.
+     * Optional best-effort title/year/poster lookup for providers whose request list payload omits
+     * metadata (e.g. Seerr `/api/v1/request`) when a requested title is not yet in Miru's `media_entities`.
      */
     suspend fun fetchMediaTitleInfo(
         mediaType: CanonicalRequestMediaType,
         tmdbId: Long,
     ): Either<MiruError, CanonicalMediaTitleInfo?> = null.right()
+
+    /**
+     * Batch variant of [fetchMediaTitleInfo] allowing providers to reuse a single credential
+     * resolution and HTTP client across all lookups in one sync pass.
+     */
+    suspend fun fetchMediaTitleInfoBatch(
+        items: List<Pair<CanonicalRequestMediaType, Long>>,
+    ): Map<Pair<CanonicalRequestMediaType, Long>, Either<MiruError, CanonicalMediaTitleInfo?>> =
+        items.distinct().associateWith { (mediaType, tmdbId) ->
+            fetchMediaTitleInfo(mediaType, tmdbId)
+        }
 
     /**
      * Builds a validated browser-reachable deep-link URL using [CanonicalSourceRef.validatedExternalBaseUrl],

@@ -4,6 +4,7 @@ import app.hononeko.miru.canonical.CanonicalActorRef
 import app.hononeko.miru.canonical.CanonicalExternalIds
 import app.hononeko.miru.canonical.CanonicalMediaType
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
+import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueCategory
 import app.hononeko.miru.issues.CanonicalIssueStatus
@@ -80,6 +81,7 @@ internal data class SeerrMediaDetailsDto(
     val originalName: String? = null,
     val releaseDate: String? = null,
     val firstAirDate: String? = null,
+    val posterPath: String? = null,
 )
 
 private const val SEERR_YEAR_PREFIX_LENGTH = 4
@@ -97,7 +99,11 @@ internal fun SeerrMediaDetailsDto.toCanonicalTitleInfo(): CanonicalMediaTitleInf
             ?.take(SEERR_YEAR_PREFIX_LENGTH)
             ?.toIntOrNull()
             ?.takeIf { it > 0 }
-    return CanonicalMediaTitleInfo(title = resolvedTitle, year = resolvedYear)
+    return CanonicalMediaTitleInfo(
+        title = resolvedTitle,
+        year = resolvedYear,
+        posterPath = normalizeTmdbPosterPath(posterPath),
+    )
 }
 
 private const val SEERR_REQ_PENDING = 1
@@ -124,11 +130,20 @@ internal fun SeerrRequestDto.toCanonicalMediaRequest(): CanonicalMediaRequest? {
             ?: CanonicalRequestMediaType.parse(media?.mediaType)
             ?: return null
 
-    val canonicalStatus = mapCanonicalSeerrRequestStatus(status)
     val effectiveMediaStatus =
         mapCanonicalSeerrMediaStatus(
             if (is4k) (media?.status4k ?: 1) else (media?.status ?: 1),
         )
+    val rawStatus = mapCanonicalSeerrRequestStatus(status)
+    val canonicalStatus =
+        if (
+            rawStatus == CanonicalRequestStatus.APPROVED &&
+            effectiveMediaStatus == CanonicalMediaAvailabilityStatus.AVAILABLE
+        ) {
+            CanonicalRequestStatus.COMPLETED
+        } else {
+            rawStatus
+        }
     val requestedAtMs =
         parseSeerrTimestampMs(createdAt)
             ?: parseSeerrTimestampMs(updatedAt)

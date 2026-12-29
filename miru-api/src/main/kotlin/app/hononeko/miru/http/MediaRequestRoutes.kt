@@ -1,7 +1,10 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.RequestPosterProxy
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
@@ -12,6 +15,7 @@ import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestTriageService
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
@@ -32,6 +36,7 @@ fun Route.mediaRequestRoutes(
     syncService: MediaRequestSyncService,
     configService: MediaRequestConfigService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    requestPosterProxy: RequestPosterProxy? = null,
 ) {
     requireAdmin {
         route("/api/v1/admin/requests") {
@@ -103,63 +108,122 @@ fun Route.mediaRequestRoutes(
                 call.respondEither(result)
             }
 
+            get("/{id}/poster") {
+                call.handleRequestPoster(queryService = queryService, requestPosterProxy = requestPosterProxy)
+            }
+
             leaderOnly(
                 leadershipState = leadershipState,
                 detail = REQUESTS_LEADER_ONLY_DETAIL,
             ) {
-                if (configService != null) {
-                    put("/config/{sourceType}/{sourceInstanceId}") {
-                        call.response.header(HttpHeaders.CacheControl, "no-store")
-                        val result =
-                            either {
-                                val principal = call.requireMiruPrincipal().bind()
-                                principal.requireAdmin().bind()
-                                val sourceType = call.parameters["sourceType"].orEmpty()
-                                val sourceInstanceId = call.parameters["sourceInstanceId"].orEmpty()
-                                val request = call.receive<UpdateMediaRequestSourceConfigRequest>()
-                                configService
-                                    .updateSourceConfig(
-                                        principal = principal,
-                                        sourceType = sourceType,
-                                        sourceInstanceId = sourceInstanceId,
-                                        syncEnabled = request.syncEnabled,
-                                        allowTriage = request.allowTriage,
-                                        showExternalUrlToViewers = request.showExternalUrlToViewers,
-                                    ).bind()
-                                    .toDto()
-                            }
-                        call.respondEither(result)
-                    }
-                }
-
-                post("/sync") {
-                    call.response.header(HttpHeaders.CacheControl, "no-store")
-                    val result =
-                        either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            syncService.syncAll().bind().toResponse()
-                        }
-                    call.respondEither(result)
-                }
-
-                post("/{id}/approve") {
-                    call.handleDecision(triageService, CanonicalRequestDecisionKind.APPROVE, acceptsBody = false)
-                }
-
-                post("/{id}/decline") {
-                    call.handleDecision(triageService, CanonicalRequestDecisionKind.DECLINE, acceptsBody = true)
-                }
-
-                post("/{id}/retry") {
-                    call.handleDecision(triageService, CanonicalRequestDecisionKind.RETRY, acceptsBody = false)
-                }
-
-                post("/{id}/cancel") {
-                    call.handleDecision(triageService, CanonicalRequestDecisionKind.CANCEL, acceptsBody = true)
-                }
+                registerMediaRequestLeaderRoutes(
+                    triageService = triageService,
+                    syncService = syncService,
+                    configService = configService,
+                )
             }
         }
     }
+}
+
+private fun Route.registerMediaRequestLeaderRoutes(
+    triageService: MediaRequestTriageService,
+    syncService: MediaRequestSyncService,
+    configService: MediaRequestConfigService?,
+) {
+    if (configService != null) {
+        put("/config/{sourceType}/{sourceInstanceId}") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val sourceType = call.parameters["sourceType"].orEmpty()
+                    val sourceInstanceId = call.parameters["sourceInstanceId"].orEmpty()
+                    val request = call.receive<UpdateMediaRequestSourceConfigRequest>()
+                    configService
+                        .updateSourceConfig(
+                            principal = principal,
+                            sourceType = sourceType,
+                            sourceInstanceId = sourceInstanceId,
+                            syncEnabled = request.syncEnabled,
+                            allowTriage = request.allowTriage,
+                            showExternalUrlToViewers = request.showExternalUrlToViewers,
+                        ).bind()
+                        .toDto()
+                }
+            call.respondEither(result)
+        }
+    }
+
+    post("/sync") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val result =
+            either {
+                call.requireMiruPrincipal().bind().requireAdmin().bind()
+                syncService.syncAll().bind().toResponse()
+            }
+        call.respondEither(result)
+    }
+
+    post("/{id}/approve") {
+        call.handleDecision(triageService, CanonicalRequestDecisionKind.APPROVE, acceptsBody = false)
+    }
+
+    post("/{id}/decline") {
+        call.handleDecision(triageService, CanonicalRequestDecisionKind.DECLINE, acceptsBody = true)
+    }
+
+    post("/{id}/retry") {
+        call.handleDecision(triageService, CanonicalRequestDecisionKind.RETRY, acceptsBody = false)
+    }
+
+    post("/{id}/cancel") {
+        call.handleDecision(triageService, CanonicalRequestDecisionKind.CANCEL, acceptsBody = true)
+    }
+}
+
+private suspend fun ApplicationCall.handleRequestPoster(
+    queryService: MediaRequestQueryService,
+    requestPosterProxy: RequestPosterProxy?,
+) {
+    val id = parameters["id"].orEmpty()
+    val widthRaw = request.queryParameters["w"]
+    val version = request.queryParameters["v"]?.trim()?.takeIf { it.isNotEmpty() }
+    val preferredFormat = ImageOutputFormat.negotiate(request.headers[HttpHeaders.Accept])
+    val result =
+        either {
+            val principal = requireMiruPrincipal().bind()
+            principal.requireAdmin().bind()
+            val width = parseOptionalArtworkWidth(widthRaw).bind()
+            if (version != null) {
+                ensure(ARTWORK_VERSION_QUERY_REGEX.matches(version)) {
+                    MiruError.ValidationError(
+                        message = "Invalid artwork version parameter",
+                        fieldErrors = mapOf("v" to "must match ^[A-Za-z0-9_-]{1,32}$"),
+                    )
+                }
+            }
+            val posterPath =
+                queryService.resolvePosterPath(principal, id).bind()
+                    ?: raise(MiruError.NotFound("Request poster", id))
+            val proxy =
+                requestPosterProxy
+                    ?: raise(
+                        MiruError.UpstreamUnavailable(
+                            provider = "tmdb_image",
+                            message = "Request poster proxy is not configured",
+                            reason = UpstreamFailureReason.NOT_CONFIGURED,
+                        ),
+                    )
+            proxy
+                .getExternalPoster(
+                    posterPath = posterPath,
+                    width = width,
+                    preferredFormat = preferredFormat,
+                ).bind()
+        }
+    respondArtworkEither(result, versioned = version != null)
 }
 
 private suspend fun ApplicationCall.handleDecision(

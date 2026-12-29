@@ -224,6 +224,7 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("GET", "/api/v1/admin/requests/summary", jsonGet<MediaRequestSummaryResponse>())
     bind("POST", "/api/v1/admin/requests/sync", jsonGet<MediaRequestSyncResponse>())
     bind("GET", "/api/v1/admin/requests/{id}", jsonGet<MediaRequestDetailResponse>())
+    bind("GET", "/api/v1/admin/requests/{id}/poster", RouteContract.Binary)
     bind("POST", "/api/v1/admin/requests/{id}/approve", jsonGet<MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/decline", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/retry", jsonGet<MediaRequestItemDto>())

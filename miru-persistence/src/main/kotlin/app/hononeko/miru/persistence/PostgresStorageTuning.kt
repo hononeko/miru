@@ -36,10 +36,13 @@ internal object PostgresStorageTuning {
         "SELECT " +
             "EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'), " +
             "EXISTS (" +
-            "SELECT 1 FROM pg_indexes " +
-            "WHERE schemaname = ANY (current_schemas(false)) " +
-            "AND tablename = 'history_media_dim' " +
-            "AND indexname = '$SEARCH_TRGM_INDEX_NAME'" +
+            "SELECT 1 FROM pg_class c " +
+            "JOIN pg_index i ON i.indexrelid = c.oid " +
+            "JOIN pg_class t ON t.oid = i.indrelid " +
+            "WHERE pg_table_is_visible(t.oid) " +
+            "AND t.relname = 'history_media_dim' " +
+            "AND c.relname = '$SEARCH_TRGM_INDEX_NAME' " +
+            "AND i.indisvalid = true" +
             ")"
 
     private const val CREATE_BRIN_INDEX_SQL =
@@ -332,7 +335,8 @@ internal object PostgresStorageTuning {
                     "PostgreSQL pg_trgm extension is missing; {} was not created and history substring search " +
                         "will fall back to sequential ILIKE scans. Remediation: enable pg_trgm " +
                         "('CREATE EXTENSION IF NOT EXISTS pg_trgm;') and create {} concurrently on " +
-                        "history_media_dim using gin_trgm_ops on LOWER(title), LOWER(parent_title), " +
+                        "history_media_dim using gin_trgm_ops (schema-qualified as <schema>.gin_trgm_ops if " +
+                        "pg_trgm is installed in a non-default schema) on LOWER(title), LOWER(parent_title), " +
                         "and LOWER(grandparent_title).",
                     SEARCH_TRGM_INDEX_NAME,
                     SEARCH_TRGM_INDEX_NAME,
@@ -343,11 +347,14 @@ internal object PostgresStorageTuning {
                 )
             HistorySearchTrgmStatus.INDEX_MISSING ->
                 logger.warn(
-                    "PostgreSQL pg_trgm extension is installed, but {} is missing on history_media_dim; " +
-                        "history substring search will fall back to sequential ILIKE scans. Remediation: " +
+                    "PostgreSQL pg_trgm extension is installed, but a valid {} is missing on history_media_dim; " +
+                        "history substring search will fall back to sequential ILIKE scans. Remediation: if an " +
+                        "invalid index exists, run 'DROP INDEX CONCURRENTLY IF EXISTS {};', then " +
                         "CREATE INDEX CONCURRENTLY IF NOT EXISTS {} ON history_media_dim USING gin " +
                         "(LOWER(title) gin_trgm_ops, LOWER(parent_title) gin_trgm_ops, " +
-                        "LOWER(grandparent_title) gin_trgm_ops).",
+                        "LOWER(grandparent_title) gin_trgm_ops) (schema-qualify <schema>.gin_trgm_ops if " +
+                        "pg_trgm is installed in a non-default schema).",
+                    SEARCH_TRGM_INDEX_NAME,
                     SEARCH_TRGM_INDEX_NAME,
                     SEARCH_TRGM_INDEX_NAME,
                     kv("pg_trgm_extension", true),

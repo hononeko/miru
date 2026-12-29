@@ -6,6 +6,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.isSparseUpgradeRowUpdated
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -13,15 +14,23 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryUpgrade
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
+import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
+import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.rollup.StatsQueryScope
 import app.hononeko.miru.persistence.rollup.StatsRollupDeltaBatch
 import app.hononeko.miru.persistence.rollup.beginOrResumeRollupRebuildInTransaction
 import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
 import app.hononeko.miru.persistence.rollup.processRollupRebuildChunkInTransaction
+import app.hononeko.miru.persistence.rollup.queryDailyPlaybackRollup
+import app.hononeko.miru.persistence.rollup.queryMostRewatched
+import app.hononeko.miru.persistence.rollup.queryTopMediaRollup
 import app.hononeko.miru.persistence.table.StatsRollupStateTable
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.nulls.shouldBeNull
@@ -30,6 +39,8 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.sql.Connection
+import java.sql.Statement
+import java.time.Instant
 import java.time.LocalDate
 
 class StatsRollupSupportDeltaSpecTest :
@@ -529,6 +540,285 @@ class StatsRollupSupportDeltaSpecTest :
                     state[StatsRollupStateTable.rebuildTargetVersion].shouldBeNull()
                     state[StatsRollupStateTable.historyRowCount] shouldBe 4L
                     state[StatsRollupStateTable.historyMaxStoppedAtMs] shouldBe duringRebuild.stoppedAtMs
+                }
+            } finally {
+                handle.close()
+            }
+        }
+
+        test("isSparseUpgradeRowUpdated accepts exact positive counts, skips zero, and rejects SUCCESS_NO_INFO") {
+            isSparseUpgradeRowUpdated(1, "play-1") shouldBe true
+            isSparseUpgradeRowUpdated(0, "play-2") shouldBe false
+            shouldThrow<IllegalStateException> {
+                isSparseUpgradeRowUpdated(Statement.SUCCESS_NO_INFO, "play-3")
+            }
+        }
+
+        test("applyRollupDeltas handles interleaved mixed-sign runs and skips deletes for missing rows") {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle.database, handle.readDatabase)
+                val userRepo = ExposedUserRepository(handle.database, handle.readDatabase)
+                val writeRepo = ExposedPlaybackWriteRepository(handle.database, handle.readDatabase)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-mix",
+                            slug = "srv-mix",
+                            name = "Mix Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://localhost:32400",
+                            machineId = "mach-mix",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-mix",
+                            serverId = "srv-mix",
+                            externalUserId = "ext-mix",
+                            username = "dana",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val day1 = Instant.parse("2026-06-01T23:50:00Z").toEpochMilli()
+                val day2 = Instant.parse("2026-06-02T00:10:00Z").toEpochMilli()
+                val day3 = Instant.parse("2026-06-03T00:10:00Z").toEpochMilli()
+                val basePlay =
+                    PlaybackHistoryRecord(
+                        id = "mix-1",
+                        serverId = "srv-mix",
+                        userId = "u-mix",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-mix-1",
+                                mediaType = "movie",
+                                title = "Blade Runner 2049",
+                                year = 2017,
+                                durationMs = 9_000_000L,
+                                librarySectionKey = "1",
+                            ),
+                        viewOffsetMs = 9_000_000L,
+                        watchedDurationSec = 1_200,
+                        completionPercent = 90.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = day2 - 1_200_000L,
+                        stoppedAtMs = day2,
+                    )
+                writeRepo.insert(basePlay).shouldBeRight()
+
+                // Interleaved deltas along composite PK: day1 (+1), day2 (-1, zero-pruned), day3 (+1), plus missing day0 (-1)
+                transaction(handle.database) {
+                    val batch = StatsRollupDeltaBatch()
+                    batch.addRecord(basePlay.copy(stoppedAtMs = day1 - 86_400_000L), sign = -1)
+                    batch.addRecord(basePlay.copy(stoppedAtMs = day1), sign = 1)
+                    batch.addRecord(basePlay, sign = -1)
+                    batch.addRecord(basePlay.copy(stoppedAtMs = day3, watchedDurationSec = 1_500), sign = 1)
+                    batch.applyToDatabase(insertOnly = false)
+                }
+
+                val remainingDays =
+                    transaction(handle.database) {
+                        val jdbc = connection.connection as Connection
+                        jdbc.createStatement().use { st ->
+                            st.executeQuery("SELECT utc_day, play_count FROM daily_playback_rollups ORDER BY utc_day").use { rs ->
+                                buildList {
+                                    while (rs.next()) add(rs.getLong(1) to rs.getLong(2))
+                                }
+                            }
+                        }
+                    }
+                remainingDays shouldBe
+                    listOf(
+                        rollupUtcDay(day1) to 1L,
+                        rollupUtcDay(day3) to 1L,
+                    )
+            } finally {
+                handle.close()
+            }
+        }
+
+        test(
+            "V82 rollup queries fall back to live playback_history when rollup_version is stale or rebuild is active, " +
+                "and canResumeRollupRebuild rejects missing daily tables",
+        ) {
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle.database, handle.readDatabase)
+                val userRepo = ExposedUserRepository(handle.database, handle.readDatabase)
+                val writeRepo = ExposedPlaybackWriteRepository(handle.database, handle.readDatabase)
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-fb",
+                            slug = "srv-fb",
+                            name = "Fallback Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://localhost:32400",
+                            machineId = "mach-fb",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-fb",
+                            serverId = "srv-fb",
+                            externalUserId = "ext-fb",
+                            username = "eve",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val day1Ms = Instant.parse("2026-07-05T12:00:00Z").toEpochMilli()
+                val day2Ms = Instant.parse("2026-07-06T12:00:00Z").toEpochMilli()
+                val movie1 =
+                    PlaybackHistoryRecord(
+                        id = "fb-1",
+                        serverId = "srv-fb",
+                        userId = "u-fb",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-fb-m1",
+                                mediaType = "movie",
+                                title = "Heat",
+                                year = 1995,
+                                durationMs = 10_000_000L,
+                                librarySectionKey = "1",
+                            ),
+                        viewOffsetMs = 10_000_000L,
+                        watchedDurationSec = 10_000,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = day1Ms - 10_000_000L,
+                        stoppedAtMs = day1Ms,
+                    )
+                val movie2 = movie1.copy(id = "fb-2", startedAtMs = day2Ms - 10_000_000L, stoppedAtMs = day2Ms)
+                val liveTvPlay =
+                    movie1.copy(
+                        id = "fb-3",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-fb-live",
+                                mediaType = "live_tv",
+                                title = "Evening News",
+                                grandparentTitle = "BBC One",
+                                durationMs = 0L,
+                            ),
+                        watchedDurationSec = 1_800,
+                        completionPercent = 0.0,
+                        isWatched = false,
+                        startedAtMs = day2Ms + 10_000L,
+                        stoppedAtMs = day2Ms + 1_810_000L,
+                    )
+                writeRepo.insert(movie1).shouldBeRight()
+                writeRepo.insert(movie2).shouldBeRight()
+                writeRepo.insert(liveTvPlay).shouldBeRight()
+
+                val scope =
+                    StatsQueryScope(
+                        serverId = "srv-fb",
+                        userIds = null,
+                        fromMs = Instant.parse("2026-07-04T00:00:00Z").toEpochMilli(),
+                        toMs = Instant.parse("2026-07-07T23:59:59Z").toEpochMilli(),
+                    )
+                val personalScope = scope.copy(userIds = setOf("u-fb"))
+
+                fun assertLiveFallbackMatches() {
+                    transaction(handle.database) {
+                        val daily = queryDailyPlaybackRollup(this, scope, includePerDayUsers = true, includeDailyBuckets = true)
+                        daily.decisions.sumOf { it.playCount } shouldBe 3L
+                        daily.decisions.sumOf { it.watchDurationSec } shouldBe 21_800L
+                        daily.completionExcludedPlays shouldBe 1L
+                        daily.dailyBuckets.size shouldBe 2
+
+                        val overviewTop = queryTopMediaRollup(this, scope, TopMediaSortMetric.PLAYS, limit = 5)
+                        overviewTop.uniqueMoviesCount shouldBe 1
+                        overviewTop.topMovies.single().playCount shouldBe 2L
+                        overviewTop.uniqueChannelsCount shouldBe 1
+
+                        val wrappedPersonal =
+                            queryTopMediaRollup(
+                                tx = this,
+                                scope = personalScope,
+                                movieMetric = TopMediaSortMetric.PLAYS,
+                                limit = 5,
+                                rankingStrategy = TopMediaRankingStrategy.WRAPPED,
+                            )
+                        wrappedPersonal.topMovies.single().playCount shouldBe 2L
+
+                        val wrappedServerWide =
+                            queryTopMediaRollup(
+                                tx = this,
+                                scope = scope,
+                                movieMetric = TopMediaSortMetric.PLAYS,
+                                limit = 5,
+                                rankingStrategy = TopMediaRankingStrategy.WRAPPED,
+                            )
+                        wrappedServerWide.topMovies.single().playCount shouldBe 2L
+
+                        val rewatched = queryMostRewatched(this, scope, TopMediaSortMetric.PLAYS, limit = 5)
+                        rewatched.single().rewatchCount shouldBe 1L
+                    }
+                }
+
+                // Case 1: Stale rollup_version (< STATS_ROLLUP_VERSION) with empty V82 daily tables
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { st ->
+                        st.executeUpdate("DELETE FROM daily_decision_rollups")
+                        st.executeUpdate("DELETE FROM daily_media_rollups")
+                        st.executeUpdate("DELETE FROM server_daily_media_rollups")
+                        st.executeUpdate("UPDATE stats_rollup_state SET rollup_version = ${STATS_ROLLUP_VERSION - 1} WHERE id = 1")
+                    }
+                }
+                assertLiveFallbackMatches()
+
+                // Case 2: Active rebuild (rebuild_target_version != null) with ALL rollup tables emptied
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { st ->
+                        st.executeUpdate("DELETE FROM daily_playback_rollups")
+                        st.executeUpdate("DELETE FROM monthly_decision_rollups")
+                        st.executeUpdate("DELETE FROM monthly_media_rollups")
+                        st.executeUpdate("DELETE FROM server_monthly_media_rollups")
+                        st.executeUpdate("DELETE FROM yearly_media_rollups")
+                        st.executeUpdate(
+                            "UPDATE stats_rollup_state SET rollup_version = 0, rebuild_target_version = $STATS_ROLLUP_VERSION WHERE id = 1",
+                        )
+                    }
+                }
+                assertLiveFallbackMatches()
+
+                // Case 3: canResumeRollupRebuild must restart fresh when any V82 daily table is missing/corrupted
+                for (tableToClear in listOf("daily_decision_rollups", "daily_media_rollups", "server_daily_media_rollups")) {
+                    handle.dataSource.connection.use { conn ->
+                        conn.createStatement().use { st ->
+                            st.executeUpdate("UPDATE stats_rollup_state SET rollup_version = 0 WHERE id = 1")
+                        }
+                    }
+                    transaction(handle.database) {
+                        beginOrResumeRollupRebuildInTransaction(day2Ms + 2_000_000L) shouldBe RebuildStartAction.StartedFresh
+                        processRollupRebuildChunkInTransaction(chunkSize = 1, nowMs = day2Ms + 2_000_000L)
+                    }
+                    handle.dataSource.connection.use { conn ->
+                        conn.createStatement().use { st ->
+                            st.executeUpdate("DELETE FROM $tableToClear")
+                        }
+                    }
+                    transaction(handle.database) {
+                        beginOrResumeRollupRebuildInTransaction(day2Ms + 3_000_000L) shouldBe RebuildStartAction.StartedFresh
+                    }
                 }
             } finally {
                 handle.close()

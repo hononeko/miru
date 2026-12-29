@@ -576,7 +576,33 @@ internal fun <T : Table, K : Comparable<K>, V> applyRollupDeltas(
     insertOnly: Boolean,
 ) {
     if (source.isEmpty()) return
-    val (positive, nonPositive) = partitionSortedDeltas(source, spec.isZero) { spec.playCountDelta(it) > 0L }
+    val sorted = collectSortedNonZeroDeltas(source, spec.isZero)
+    if (sorted.isEmpty()) return
+    // Partition into maximal contiguous same-sign runs strictly along ascending composite-PK order.
+    // Pure-positive imports execute as a single batch; mixed-sign merges never lock positive keys
+    // ahead of smaller non-positive keys, preventing PostgreSQL AB-BA row-lock deadlocks.
+    var idx = 0
+    while (idx < sorted.size) {
+        val isPositive = spec.playCountDelta(sorted[idx].second) > 0L
+        var end = idx + 1
+        while (end < sorted.size && (spec.playCountDelta(sorted[end].second) > 0L) == isPositive) {
+            end++
+        }
+        val run = sorted.subList(idx, end)
+        if (isPositive) {
+            applyPositiveBatches(spec, run, insertOnly)
+        } else {
+            applyNonPositiveBatches(spec, run)
+        }
+        idx = end
+    }
+}
+
+private fun <T : Table, K : Comparable<K>, V> applyPositiveBatches(
+    spec: RollupTableDeltaSpec<T, K, V>,
+    positive: List<Pair<K, V>>,
+    insertOnly: Boolean,
+) {
     for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
         if (insertOnly) {
             spec.table.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
@@ -593,33 +619,39 @@ internal fun <T : Table, K : Comparable<K>, V> applyRollupDeltas(
             }
         }
     }
-    applyNonPositiveBatches(spec, nonPositive)
 }
 
 private fun <T : Table, K : Comparable<K>, V> applyNonPositiveBatches(
     spec: RollupTableDeltaSpec<T, K, V>,
     nonPositive: List<Pair<K, V>>,
 ) {
-    if (nonPositive.isEmpty()) return
     val tx = TransactionManager.current()
     val jdbc = tx.connection.connection as Connection
     val dialect = SqlDialectOps.forDatabase(tx.db)
 
+    // Only delete keys whose UPDATE actually matched a row (or returned unknown count), avoiding
+    // out-of-order lock probes on keys that did not exist during the ascending-PK UPDATE pass.
+    val toDelete = ArrayList<K>()
     jdbc.prepareStatement(spec.nonPositiveUpdateSql).use { stmt ->
         for (chunk in nonPositive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
             for ((key, delta) in chunk) {
                 spec.bindNonPositiveUpdate(stmt, dialect, key, delta)
                 stmt.addBatch()
             }
-            stmt.executeBatch()
+            val counts = stmt.executeBatch()
+            for ((i, entry) in chunk.withIndex()) {
+                val (key, delta) = entry
+                if (spec.playCountDelta(delta) < 0L && counts[i] != 0) {
+                    toDelete += key
+                }
+            }
         }
     }
 
-    val toDelete = nonPositive.filter { spec.playCountDelta(it.second) < 0L }
     if (toDelete.isEmpty()) return
     jdbc.prepareStatement(spec.deleteZeroSql).use { stmt ->
         for (chunk in toDelete.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
-            for ((key, _) in chunk) {
+            for (key in chunk) {
                 spec.bindPkParams(stmt, dialect, 1, key)
                 stmt.addBatch()
             }
@@ -628,20 +660,16 @@ private fun <T : Table, K : Comparable<K>, V> applyNonPositiveBatches(
     }
 }
 
-private fun <K : Comparable<K>, V> partitionSortedDeltas(
+private fun <K : Comparable<K>, V> collectSortedNonZeroDeltas(
     source: Map<K, V>,
     isZero: (V) -> Boolean,
-    isPositive: (V) -> Boolean,
-): Pair<ArrayList<Pair<K, V>>, ArrayList<Pair<K, V>>> {
-    val positive = ArrayList<Pair<K, V>>(source.size)
-    val nonPositive = ArrayList<Pair<K, V>>()
+): ArrayList<Pair<K, V>> {
+    val entries = ArrayList<Pair<K, V>>(source.size)
     for ((key, delta) in source) {
-        if (isZero(delta)) continue
-        if (isPositive(delta)) positive += key to delta else nonPositive += key to delta
+        if (!isZero(delta)) entries += key to delta
     }
-    if (positive.size > 1) positive.sortBy { it.first }
-    if (nonPositive.size > 1) nonPositive.sortBy { it.first }
-    return positive to nonPositive
+    if (entries.size > 1) entries.sortBy { it.first }
+    return entries
 }
 
 internal fun pkWhereClause(keys: Array<Column<*>>): String = keys.joinToString(" AND ") { "${it.name} = ?" }

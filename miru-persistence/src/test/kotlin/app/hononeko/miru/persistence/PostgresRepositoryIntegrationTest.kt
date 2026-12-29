@@ -19,13 +19,19 @@ import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.exposed.mergeDuplicateEntities
+import app.hononeko.miru.persistence.rollup.StatsRollupDeltaBatch
 import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
 import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsInTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import org.flywaydb.core.Flyway
+import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import java.sql.Connection
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.analytics.service.StatsOverviewService
@@ -230,6 +236,18 @@ class PostgresRepositoryIntegrationTest :
             assertHotIndexQueryPlans(
                 SharedPostgresContainer.createDatabaseConfig("miru_pg_hot_plans", maxPoolSize = 2),
             )
+        }
+
+        test("V83 drops stale _v83 index stubs on Flyway retry instead of renaming them over canonical indexes") {
+            assertPostgresV83DropsStaleStubIndexes()
+        }
+
+        test("concurrent PG rollup deltas shifting keys in opposite directions stay deadlock-free") {
+            assertConcurrentOppositeDirectionRollupShiftsDeadlockFree()
+        }
+
+        test("concurrent PG MediaGraphMerger repoints interleaved rollup PKs without deadlocking") {
+            assertConcurrentEntityMergeAndRollupWritesDeadlockFree()
         }
 
         test("surfaces missing pg_trgm index and extension via startup WARN log and readiness detail without failing readiness") {
@@ -1179,4 +1197,349 @@ private fun appendBenchmarkPlayCopyRow(
         .append(mediaDimId).append('\t')
         .append(stoppedAtMs - watchedSec * 1_000L).append('\t')
         .append(stoppedAtMs).append('\n')
+}
+
+private fun assertPostgresV83DropsStaleStubIndexes() {
+    val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_v83_retry", maxPoolSize = 2)
+    val flywayConfig =
+        Flyway
+            .configure()
+            .dataSource(cfg.url, cfg.user, cfg.password)
+            .locations("classpath:db/migration/postgres")
+            .javaMigrations(
+                BackfillHistoryDimensionsMigration(),
+                BackfillMediaGraphMigration(),
+                ReconcileMediaGraphMigration(),
+            )
+            .validateMigrationNaming(true)
+            .target("82")
+    flywayConfig
+        .getConfigurationExtension(PostgreSQLConfigurationExtension::class.java)
+        ?.isTransactionalLock = false
+    flywayConfig.load().migrate()
+
+    java.sql.DriverManager.getConnection(cfg.url, cfg.user, cfg.password).use { conn ->
+        conn.createStatement().use { stmt ->
+            stmt.execute("CREATE INDEX idx_playback_history_stopped_dims_v83 ON playback_history (id)")
+        }
+    }
+
+    DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { migrated ->
+        indexColumns(migrated, "idx_playback_history_stopped_dims") shouldBe
+            listOf(
+                "stopped_at_ms ASC",
+                "server_id ASC",
+                "user_id ASC",
+                "device_dim_id ASC",
+                "stream_profile_dim_id ASC",
+                "watched_duration_sec ASC",
+            )
+        migrated.dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt
+                    .executeQuery(
+                        "SELECT COUNT(*) FROM pg_class c " +
+                            "JOIN pg_index i ON i.indexrelid = c.oid " +
+                            "JOIN pg_class t ON t.oid = i.indrelid " +
+                            "WHERE pg_table_is_visible(t.oid) " +
+                            "AND (c.relname LIKE '%\\_v83' ESCAPE '\\' " +
+                            "OR (c.relname = 'idx_playback_history_stopped_dims' AND NOT i.indisvalid))",
+                    ).use { rs ->
+                        rs.next() shouldBe true
+                        rs.getInt(1) shouldBe 0
+                    }
+            }
+        }
+    }
+}
+
+private suspend fun runOppositeShiftWorkers(
+    dlHandle: DatabaseHandle,
+    recK1: PlaybackHistoryRecord,
+    recK2: PlaybackHistoryRecord,
+    iterations: Int,
+) {
+    val startGate = CountDownLatch(1)
+    coroutineScope {
+        val workers =
+            (0 until 8).map { worker ->
+                async(Dispatchers.IO) {
+                    startGate.await()
+                    val forward = worker % 2 == 0
+                    repeat(iterations) {
+                        transaction(dlHandle.database) {
+                            val batch = StatsRollupDeltaBatch()
+                            if (forward) {
+                                batch.addRecord(recK1, sign = -1)
+                                batch.addRecord(recK2, sign = 1)
+                            } else {
+                                batch.addRecord(recK2, sign = -1)
+                                batch.addRecord(recK1, sign = 1)
+                            }
+                            batch.applyToDatabase(insertOnly = false)
+                        }
+                    }
+                }
+            }
+        startGate.countDown()
+        workers.awaitAll()
+    }
+}
+
+private suspend fun assertConcurrentOppositeDirectionRollupShiftsDeadlockFree() {
+    val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_rollup_abba_deadlock", maxPoolSize = 8)
+    DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { dlHandle ->
+        val servers = ExposedMediaServerRepository(dlHandle)
+        val users = ExposedUserRepository(dlHandle)
+        servers
+            .upsert(
+                MediaServerRecord(
+                    id = "dl-srv",
+                    name = "Deadlock Test",
+                    serverType = "PLEX",
+                    machineId = "dl-mach",
+                    baseUrl = "http://dl.local:32400",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        users
+            .upsert(
+                UserRecord(
+                    id = "dl-u1",
+                    serverId = "dl-srv",
+                    externalUserId = "ext-dl-1",
+                    username = "dluser",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+
+        val k1Time = Instant.parse("2026-08-01T23:55:00Z").toEpochMilli()
+        val k2Time = Instant.parse("2026-08-02T00:05:00Z").toEpochMilli()
+        val recK1 =
+            PlaybackHistoryRecord(
+                id = "dl-play-1",
+                serverId = "dl-srv",
+                userId = "dl-u1",
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "dl-rk",
+                        mediaType = "movie",
+                        title = "Shift Movie",
+                        year = 2025,
+                        durationMs = 3_600_000L,
+                    ),
+                viewOffsetMs = 1_800_000L,
+                watchedDurationSec = 1_800,
+                completionPercent = 50.0,
+                isWatched = false,
+                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                startedAtMs = k1Time - 1_800_000L,
+                stoppedAtMs = k1Time,
+            )
+        val recK2 =
+            recK1.copy(
+                id = "dl-play-2",
+                streamTech = StreamTechRecord(streamDecision = "transcode", hwTranscode = true),
+                startedAtMs = k2Time - 1_800_000L,
+                stoppedAtMs = k2Time,
+            )
+
+        // Phase 1: Seed 200 per key (> 4 workers * 40 shifts) so no key hits zero -> assert exact sum invariant + zero 40P01.
+        transaction(dlHandle.database) {
+            val seed = StatsRollupDeltaBatch()
+            repeat(200) {
+                seed.addRecord(recK1, sign = 1)
+                seed.addRecord(recK2, sign = 1)
+            }
+            seed.applyToDatabase(insertOnly = false)
+        }
+        runOppositeShiftWorkers(dlHandle, recK1, recK2, iterations = 40)
+        val totalPlays =
+            dlHandle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SELECT COALESCE(SUM(play_count), 0) FROM daily_playback_rollups").use { rs ->
+                        rs.next() shouldBe true
+                        rs.getLong(1)
+                    }
+                }
+            }
+        totalPlays shouldBe 400L
+
+        // Phase 2: Reset to low counts (2 per key) so concurrent zero-delete cleanup and re-insert races also assert zero 40P01.
+        dlHandle.dataSource.connection.use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.executeUpdate("UPDATE daily_playback_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE daily_decision_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE daily_media_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE server_daily_media_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE hourly_playback_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE server_hourly_playback_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE monthly_decision_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE monthly_dimension_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE monthly_media_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE server_monthly_media_rollups SET play_count = 2")
+                stmt.executeUpdate("UPDATE yearly_media_rollups SET play_count = 2")
+            }
+        }
+        runOppositeShiftWorkers(dlHandle, recK1, recK2, iterations = 15)
+    }
+}
+
+private suspend fun runConcurrentMergerRace(
+    mergeHandle: DatabaseHandle,
+    k1: PlaybackHistoryRecord,
+    k2: PlaybackHistoryRecord,
+    k3: PlaybackHistoryRecord,
+    k4: PlaybackHistoryRecord,
+) {
+    val startGate = CountDownLatch(1)
+    coroutineScope {
+        val writers =
+            (0 until 4).map { worker ->
+                async(Dispatchers.IO) {
+                    startGate.await()
+                    repeat(25) {
+                        transaction(mergeHandle.database) {
+                            val batch = StatsRollupDeltaBatch()
+                            if (worker % 2 == 0) {
+                                batch.addRecord(k4, sign = 1, mediaEntityId = 10L)
+                                batch.addRecord(k2, sign = 1, mediaEntityId = 30L)
+                                batch.addRecord(k1, sign = 1, mediaEntityId = 10L)
+                                batch.addRecord(k3, sign = 1, mediaEntityId = 30L)
+                            } else {
+                                batch.addRecord(k1, sign = 1, mediaEntityId = 10L)
+                                batch.addRecord(k3, sign = 1, mediaEntityId = 30L)
+                                batch.addRecord(k4.copy(watchedDurationSec = 1_900), sign = 1, mediaEntityId = 10L)
+                                batch.addRecord(k4, sign = -1)
+                            }
+                            batch.applyToDatabase(insertOnly = false)
+                        }
+                    }
+                }
+            }
+        val merger =
+            async(Dispatchers.IO) {
+                startGate.await()
+                transaction(mergeHandle.database) {
+                    val conn = TransactionManager.current().connection.connection as Connection
+                    mergeDuplicateEntities(
+                        conn = conn,
+                        dialect = SqlDialectOps.POSTGRES,
+                        hasGuidsTable = true,
+                        rawMergeMap = mapOf(20L to 10L, 40L to 30L),
+                        nowMs = 2_000L,
+                        hasMediaRequestsTable = true,
+                    ) shouldBe setOf(10L, 30L)
+                }
+            }
+        startGate.countDown()
+        (writers + merger).awaitAll()
+    }
+}
+
+private suspend fun assertConcurrentEntityMergeAndRollupWritesDeadlockFree() {
+    val cfg = SharedPostgresContainer.createDatabaseConfig("miru_pg_merger_deadlock", maxPoolSize = 8)
+    DatabaseFactory.createAndMigrate(cfg).shouldBeRight().use { mergeHandle ->
+        val servers = ExposedMediaServerRepository(mergeHandle)
+        val users = ExposedUserRepository(mergeHandle)
+        servers
+            .upsert(
+                MediaServerRecord(
+                    id = "mg-srv",
+                    name = "Merger Test",
+                    serverType = "PLEX",
+                    machineId = "mg-mach",
+                    baseUrl = "http://mg.local:32400",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        users
+            .upsert(
+                UserRecord(
+                    id = "mg-u1",
+                    serverId = "mg-srv",
+                    externalUserId = "ext-mg-1",
+                    username = "mguser",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+
+        mergeHandle.dataSource.connection.use { conn ->
+            conn.createStatement().use { st ->
+                st.execute(
+                    """
+                    INSERT INTO media_entities
+                      (id, media_type, provider_guid, canonical_key, title, norm_title, year, last_synced_at_ms)
+                    VALUES
+                      (10, 'movie', 'tmdb://1001', 'mov:10', 'Alpha', 'alpha', 2024, 100),
+                      (20, 'movie', 'imdb://tt1001', 'mov:20', 'Alpha', 'alpha', 2024, 100),
+                      (30, 'movie', 'tmdb://1002', 'mov:30', 'Beta', 'beta', 2024, 100),
+                      (40, 'movie', 'imdb://tt1002', 'mov:40', 'Beta', 'beta', 2024, 100)
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val basePlay =
+            PlaybackHistoryRecord(
+                id = "mg-play",
+                serverId = "mg-srv",
+                userId = "mg-u1",
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "mg-rk-a",
+                        mediaType = "movie",
+                        title = "Alpha",
+                        year = 2024,
+                        durationMs = 3_600_000L,
+                    ),
+                viewOffsetMs = 1_800_000L,
+                watchedDurationSec = 1_800,
+                completionPercent = 50.0,
+                isWatched = false,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                startedAtMs = 0L,
+                stoppedAtMs = 0L,
+            )
+        // Interleaved composite PKs: entity 20 holds K1 (Jun) & K4 (Sep); entity 40 holds K2 (Jul) & K3 (Aug).
+        val k1 = basePlay.copy(stoppedAtMs = Instant.parse("2026-06-15T12:00:00Z").toEpochMilli())
+        val k2 =
+            basePlay.copy(
+                media = basePlay.media.copy(ratingKey = "mg-rk-b", title = "Beta"),
+                stoppedAtMs = Instant.parse("2026-07-15T12:00:00Z").toEpochMilli(),
+            )
+        val k3 = k2.copy(stoppedAtMs = Instant.parse("2026-08-15T12:00:00Z").toEpochMilli())
+        val k4 = k1.copy(stoppedAtMs = Instant.parse("2026-09-15T12:00:00Z").toEpochMilli())
+
+        transaction(mergeHandle.database) {
+            val seed = StatsRollupDeltaBatch()
+            seed.addRecord(k1, sign = 1, mediaEntityId = 20L)
+            seed.addRecord(k2, sign = 1, mediaEntityId = 40L)
+            seed.addRecord(k3, sign = 1, mediaEntityId = 40L)
+            seed.addRecord(k4, sign = 1, mediaEntityId = 20L)
+            seed.applyToDatabase(insertOnly = false)
+        }
+
+        runConcurrentMergerRace(mergeHandle, k1, k2, k3, k4)
+        assertNoStaleMergedEntityRollupRefs(mergeHandle)
+    }
+}
+
+private fun assertNoStaleMergedEntityRollupRefs(mergeHandle: DatabaseHandle) {
+    mergeHandle.dataSource.connection.use { conn ->
+        conn.createStatement().use { stmt ->
+            for (tbl in listOf("monthly_media_rollups", "server_monthly_media_rollups", "yearly_media_rollups")) {
+                stmt.executeQuery("SELECT COUNT(*) FROM $tbl WHERE media_entity_id IN (20, 40)").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getInt(1) shouldBe 0
+                }
+            }
+        }
+    }
 }

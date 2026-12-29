@@ -59,6 +59,16 @@ import app.hononeko.miru.persistence.repository.meetsMinPlayDuration
 
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
 
+internal fun isSparseUpgradeRowUpdated(
+    updateCount: Int,
+    rowId: String,
+): Boolean {
+    check(updateCount != Statement.SUCCESS_NO_INFO) {
+        "JDBC driver returned SUCCESS_NO_INFO for sparse upgrade batch row '$rowId'; refusing to risk double-applying rollup deltas"
+    }
+    return updateCount > 0
+}
+
 /**
  * Exposed implementation of [PlaybackWriteRepository] maintaining atomic write-through dimensions,
  * Canonical Media Graph links, and stats rollup deltas inside each write transaction.
@@ -875,8 +885,7 @@ class ExposedPlaybackWriteRepository(
                 }
                 val counts = stmt.executeBatch()
                 for ((idx, item) in chunk.withIndex()) {
-                    val updated = counts[idx]
-                    if (updated > 0 || updated == Statement.SUCCESS_NO_INFO) {
+                    if (isSparseUpgradeRowUpdated(counts[idx], item.existing.record.id)) {
                         rollupMerges +=
                             RollupMergeEntry(
                                 previous =

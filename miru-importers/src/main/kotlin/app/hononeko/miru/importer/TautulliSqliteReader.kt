@@ -25,7 +25,8 @@ internal const val MAX_TAUTULLI_USERS = 10_000
 internal const val MAX_TAUTULLI_FIELD_LENGTH = 4_096
 private val VIRTUAL_TABLE_SQL_REGEX = Regex("""^\s*create\s+virtual\s+table\b""", RegexOption.IGNORE_CASE)
 private val WITHOUT_ROWID_REGEX = Regex("""\bwithout\s+rowid\b""", RegexOption.IGNORE_CASE)
-private val PRIMARY_KEY_DESC_REGEX = Regex("""\bprimary\s+key\s+desc\b""", RegexOption.IGNORE_CASE)
+private val PRIMARY_KEY_DESC_REGEX =
+    Regex("""\bprimary\s+key\s*(?:desc\b|\(\s*["`\[]?id["`\]]?\s+desc\b)""", RegexOption.IGNORE_CASE)
 private val REQUIRED_TABLES =
     listOf(
         "users",
@@ -476,19 +477,21 @@ internal class TautulliSqliteSession(
                 """.trimIndent()
             }
             // Sort only narrow (group_key, id) keys inside a materialized CTE instead of sorting
-            // all 54 joined text columns across session_history, metadata, and media_info.
+            // all 54 joined text columns across session_history, metadata, and media_info, while
+            // keeping an explicit outer ORDER BY so SQL guarantees final stream order.
             return """
                 WITH ordered_ids AS MATERIALIZED (
-                    SELECT sh.id AS sort_id
+                    SELECT sh.id AS sort_id,
+                           CASE WHEN CAST(sh.reference_id AS INTEGER) > 0
+                               THEN CAST(sh.reference_id AS INTEGER) ELSE sh.id END AS group_key
                     FROM session_history sh
-                    ORDER BY CASE WHEN CAST(sh.reference_id AS INTEGER) > 0
-                        THEN CAST(sh.reference_id AS INTEGER) ELSE sh.id END ASC, sh.id ASC
                 )
                 SELECT $selectList
                 FROM ordered_ids o
                 CROSS JOIN session_history sh ON sh.id = o.sort_id
                 $joinMetadata
                 $joinMediaInfo
+                ORDER BY o.group_key ASC, o.sort_id ASC
             """.trimIndent()
         }
         val orderClause =

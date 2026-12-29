@@ -242,6 +242,7 @@ internal fun mergeDuplicateEntities(
 
     repointEntityReferences(
         conn = conn,
+        dialect = dialect,
         hasGuidsTable = hasGuidsTable,
         hasMediaRequestsTable = hasMediaRequestsTable,
         mergeMap = mergeMap,
@@ -291,37 +292,42 @@ private fun loadMergeEntityMeta(
     return result
 }
 
+private val MEDIA_ROLLUP_REPOINT_SPECS =
+    listOf(
+        "monthly_media_rollups" to "r.utc_month, r.server_id, r.user_id, r.media_type, r.media_key",
+        "server_monthly_media_rollups" to "r.utc_month, r.server_id, r.media_type, r.media_key",
+        "yearly_media_rollups" to "r.utc_year, r.server_id, r.media_type, r.media_key",
+    )
+
 private fun repointEntityReferences(
     conn: Connection,
+    dialect: SqlDialectOps,
     hasGuidsTable: Boolean,
     hasMediaRequestsTable: Boolean,
     mergeMap: Map<Long, Long>,
 ) {
-    val simpleStatements =
+    val preRollupStatements =
         buildList {
             if (hasGuidsTable) {
                 add("UPDATE media_entity_guids SET entity_id = ? WHERE entity_id = ?")
             }
             add("UPDATE media_entity_keys SET entity_id = ? WHERE entity_id = ?")
             add("UPDATE history_media_dim SET media_entity_id = ? WHERE media_entity_id = ?")
-            add("UPDATE monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
-            add("UPDATE server_monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
-            add("UPDATE yearly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
-            if (hasMediaRequestsTable) {
-                add("UPDATE media_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?")
-            }
         }
-    for (sql in simpleStatements) {
-        for (chunk in mergeMap.entries.chunked(MERGER_CHUNK_SIZE)) {
-            conn.prepareStatement(sql).use { stmt ->
-                for ((dupId, survivorId) in chunk) {
-                    stmt.setLong(1, survivorId)
-                    stmt.setLong(2, dupId)
-                    stmt.addBatch()
-                }
-                stmt.executeBatch()
-            }
+    for (sql in preRollupStatements) {
+        executeRepointBatch(conn, sql, mergeMap)
+    }
+
+    for ((tableName, pkOrderColumns) in MEDIA_ROLLUP_REPOINT_SPECS) {
+        if (dialect.isPostgres) {
+            repointMediaRollupTablePostgres(conn, tableName, pkOrderColumns, mergeMap)
+        } else {
+            executeRepointBatch(conn, "UPDATE $tableName SET media_entity_id = ? WHERE media_entity_id = ?", mergeMap)
         }
+    }
+
+    if (hasMediaRequestsTable) {
+        executeRepointBatch(conn, "UPDATE media_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?", mergeMap)
     }
     val parentSql = "UPDATE media_entities SET parent_entity_id = ? WHERE parent_entity_id = ? AND id != ?"
     for (chunk in mergeMap.entries.chunked(MERGER_CHUNK_SIZE)) {
@@ -334,6 +340,67 @@ private fun repointEntityReferences(
             }
             stmt.executeBatch()
         }
+    }
+}
+
+private fun executeRepointBatch(
+    conn: Connection,
+    sql: String,
+    mergeMap: Map<Long, Long>,
+) {
+    for (chunk in mergeMap.entries.chunked(MERGER_CHUNK_SIZE)) {
+        conn.prepareStatement(sql).use { stmt ->
+            for ((dupId, survivorId) in chunk) {
+                stmt.setLong(1, survivorId)
+                stmt.setLong(2, dupId)
+                stmt.addBatch()
+            }
+            stmt.executeBatch()
+        }
+    }
+}
+
+/**
+ * Acquires row locks strictly in ascending composite-PK order before updating `media_entity_id`
+ * so concurrent entity merges and rollup write-throughs cannot AB-BA deadlock on PostgreSQL.
+ */
+private fun repointMediaRollupTablePostgres(
+    conn: Connection,
+    tableName: String,
+    pkOrderColumns: String,
+    mergeMap: Map<Long, Long>,
+) {
+    val entries = mergeMap.entries.toList()
+    val dupIds = Array(entries.size) { entries[it].key }
+    val survivorIds = Array(entries.size) { entries[it].value }
+    val sql =
+        """
+        WITH targets(dup_id, survivor_id) AS (
+            SELECT * FROM UNNEST(?::bigint[], ?::bigint[])
+        ),
+        locked AS (
+            SELECT r.ctid, t.survivor_id
+            FROM $tableName r
+            JOIN targets t ON t.dup_id = r.media_entity_id
+            ORDER BY $pkOrderColumns
+            FOR UPDATE OF r
+        )
+        UPDATE $tableName r
+        SET media_entity_id = locked.survivor_id
+        FROM locked
+        WHERE r.ctid = locked.ctid
+        """.trimIndent()
+    val dupArray = conn.createArrayOf("bigint", dupIds)
+    val survivorArray = conn.createArrayOf("bigint", survivorIds)
+    try {
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setArray(1, dupArray)
+            stmt.setArray(2, survivorArray)
+            stmt.executeUpdate()
+        }
+    } finally {
+        dupArray.free()
+        survivorArray.free()
     }
 }
 

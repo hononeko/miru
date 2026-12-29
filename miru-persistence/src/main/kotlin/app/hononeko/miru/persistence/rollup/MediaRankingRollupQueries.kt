@@ -40,15 +40,16 @@ internal fun queryTopMediaRollup(
 
     val jdbc = tx.connection.connection as Connection
     val dialect = SqlDialectOps.forConnection(jdbc)
+    val rollupsReady = isRollupStateReady(jdbc)
     val ranked =
         when (rankingStrategy) {
             TopMediaRankingStrategy.OVERVIEW ->
-                queryTopMediaOverview(jdbc, dialect, scope, split, movieMetric, showMetric, limit, watchedThresholdPercent)
+                queryTopMediaOverview(jdbc, dialect, scope, split, movieMetric, showMetric, limit, watchedThresholdPercent, rollupsReady)
             TopMediaRankingStrategy.WRAPPED ->
                 if (scope.userIds != null) {
-                    queryTopMediaWrappedPersonal(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
+                    queryTopMediaWrappedPersonal(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent, rollupsReady)
                 } else {
-                    queryTopMediaWrappedServerWide(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
+                    queryTopMediaWrappedServerWide(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent, rollupsReady)
                 }
         }
 
@@ -80,6 +81,7 @@ private data class RankedTopMediaOutcome(
     val channelComparator: Comparator<Pair<RankedMediaKey, TopMediaRollupCandidate>> = showComparator,
 )
 
+@Suppress("LongParameterList")
 private fun queryTopMediaOverview(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -89,9 +91,11 @@ private fun queryTopMediaOverview(
     showMetric: TopMediaSortMetric,
     limit: Int,
     watchedThresholdPercent: Int,
+    rollupsReady: Boolean,
 ): RankedTopMediaOutcome {
     val canUseYearlyRollup =
-        scope.userIds == null &&
+        rollupsReady &&
+            scope.userIds == null &&
             limit > 0 &&
             split.isFullMonthsOnly &&
             (split.fullFromMonth == null || Math.floorMod(split.fullFromMonth, MONTHS_PER_YEAR) == 0) &&
@@ -110,7 +114,7 @@ private fun queryTopMediaOverview(
                 limit = limit,
                 watchedThresholdPercent = watchedThresholdPercent,
             )
-        } else if (split.isFullMonthsOnly && limit > 0) {
+        } else if (rollupsReady && split.isFullMonthsOnly && limit > 0) {
             queryMonthlyRollupsRankedSql(
                 jdbc = jdbc,
                 dialect = dialect,
@@ -127,11 +131,15 @@ private fun queryTopMediaOverview(
             val movieTotals = HashMap<String, LongArray>()
             val showTotals = HashMap<String, LongArray>()
             val channelTotals = HashMap<String, LongArray>()
-            if (split.hasFullMonths) {
-                foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals, channelTotals)
-            }
-            for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-                foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals, channelTotals)
+            if (!rollupsReady) {
+                foldPartialMonthlyMediaSql(jdbc, dialect, scope, scope.fromMs, scope.toMs, movieTotals, showTotals, channelTotals)
+            } else {
+                if (split.hasFullMonths) {
+                    foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals, channelTotals)
+                }
+                for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+                    foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals, channelTotals)
+                }
             }
             RankedMediaRollupResult(
                 uniqueMoviesCount = movieTotals.size,
@@ -155,6 +163,7 @@ private fun queryTopMediaOverview(
     )
 }
 
+@Suppress("LongParameterList")
 private fun queryTopMediaWrappedPersonal(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -163,14 +172,19 @@ private fun queryTopMediaWrappedPersonal(
     showMetric: TopMediaSortMetric,
     limit: Int,
     watchedThresholdPercent: Int,
+    rollupsReady: Boolean,
 ): RankedTopMediaOutcome {
     val movieTotals = HashMap<String, LongArray>()
     val showTotals = HashMap<String, LongArray>()
-    if (split.hasFullMonths) {
-        foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals)
-    }
-    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals)
+    if (!rollupsReady) {
+        foldPartialMonthlyMediaSql(jdbc, dialect, scope, scope.fromMs, scope.toMs, movieTotals, showTotals)
+    } else {
+        if (split.hasFullMonths) {
+            foldFullMonthlyMediaSql(jdbc, dialect, scope, split, movieTotals, showTotals)
+        }
+        for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+            foldPartialMediaViaDailyRollups(jdbc, dialect, scope, partial, movieTotals, showTotals)
+        }
     }
 
     val allMovies =
@@ -221,6 +235,7 @@ private fun queryTopMediaWrappedPersonal(
     )
 }
 
+@Suppress("LongParameterList")
 private fun queryTopMediaWrappedServerWide(
     jdbc: Connection,
     dialect: SqlDialectOps,
@@ -229,8 +244,9 @@ private fun queryTopMediaWrappedServerWide(
     showMetric: TopMediaSortMetric,
     limit: Int,
     watchedThresholdPercent: Int,
+    rollupsReady: Boolean,
 ): RankedTopMediaOutcome {
-    if (split.isFullMonthsOnly && limit > 0) {
+    if (rollupsReady && split.isFullMonthsOnly && limit > 0) {
         return queryTopMediaWrappedServerWideFullMonthsSql(jdbc, dialect, scope, split, showMetric, limit, watchedThresholdPercent)
     }
 
@@ -238,11 +254,33 @@ private fun queryTopMediaWrappedServerWide(
     val showByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
     val distinctMovieViewers = HashSet<String>()
 
-    if (split.hasFullMonths) {
-        foldFullMonthlyMediaByViewerSql(jdbc, dialect, scope, split, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
-    }
-    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
-        foldPartialMonthlyMediaByViewerSql(jdbc, dialect, scope, partial, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
+    if (!rollupsReady) {
+        foldPartialMonthlyMediaByViewerSql(
+            jdbc,
+            dialect,
+            scope,
+            scope.fromMs,
+            scope.toMs,
+            movieByKeyAndViewer,
+            showByKeyAndViewer,
+            distinctMovieViewers,
+        )
+    } else {
+        if (split.hasFullMonths) {
+            foldFullMonthlyMediaByViewerSql(jdbc, dialect, scope, split, movieByKeyAndViewer, showByKeyAndViewer, distinctMovieViewers)
+        }
+        for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+            foldPartialMonthlyMediaByViewerSql(
+                jdbc,
+                dialect,
+                scope,
+                partial.fromMs,
+                partial.toMs,
+                movieByKeyAndViewer,
+                showByKeyAndViewer,
+                distinctMovieViewers,
+            )
+        }
     }
 
     val allMovies =
@@ -866,7 +904,7 @@ private fun foldPartialMediaViaDailyRollups(
         foldFullDailyMediaSql(jdbc, dialect, scope, daySplit, movieTotals, showTotals, channelTotals)
     }
     for (dayPartial in listOfNotNull(daySplit.partialStart, daySplit.partialEnd)) {
-        foldPartialMonthlyMediaSql(jdbc, dialect, scope, dayPartial, movieTotals, showTotals, channelTotals)
+        foldPartialMonthlyMediaSql(jdbc, dialect, scope, dayPartial.fromMs, dayPartial.toMs, movieTotals, showTotals, channelTotals)
     }
 }
 
@@ -914,11 +952,13 @@ private fun foldFullDailyMediaSql(
     }
 }
 
+@Suppress("LongParameterList")
 private fun foldPartialMonthlyMediaSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
     scope: StatsQueryScope,
-    partial: TimeRange,
+    fromMs: Long?,
+    toMs: Long?,
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
     channelTotals: MutableMap<String, LongArray>? = null,
@@ -934,7 +974,7 @@ private fun foldPartialMonthlyMediaSql(
     val where =
         buildWhere(dialect) {
             andRaw(mediaFilter)
-            andHistoryScope(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
+            andHistoryScope(scope.copy(fromMs = fromMs, toMs = toMs), prefix = SqlColumnPrefix.P)
         }
     val query =
         buildSql(dialect) {
@@ -1026,16 +1066,18 @@ private fun foldFullMonthlyMediaByViewerSql(
     }
 }
 
+@Suppress("LongParameterList")
 private fun foldPartialMonthlyMediaByViewerSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
     scope: StatsQueryScope,
-    partial: TimeRange,
+    fromMs: Long?,
+    toMs: Long?,
     movieByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     showByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     distinctMovieViewers: MutableSet<String>,
 ) {
-    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = fromMs, toMs = toMs), SqlColumnPrefix.P, dialect)
     val query =
         buildSql(dialect) {
             append(

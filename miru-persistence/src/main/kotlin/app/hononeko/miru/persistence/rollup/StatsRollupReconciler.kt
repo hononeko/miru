@@ -250,13 +250,21 @@ private fun canResumeRollupRebuild(state: ResultRow): Boolean {
             ?.get(PlaybackHistoryTable.stoppedAtMs)
     if (latestStoppedAtMs != state[StatsRollupStateTable.rebuildMaxStoppedAtMs]) return false
 
+    val processedRows = state[StatsRollupStateTable.rebuildProcessedRows]
+    val sumWatchedSec = state[StatsRollupStateTable.rebuildSumWatchedSec]
+    val sumCompletionBp = state[StatsRollupStateTable.rebuildSumCompletionBp]
+
     val decPlays = MonthlyDecisionRollupsTable.playCount.sum()
     val decWatched = MonthlyDecisionRollupsTable.watchDurationSec.sum()
     val decBp = MonthlyDecisionRollupsTable.completionPercentBp.sum()
     val decRow = MonthlyDecisionRollupsTable.select(decPlays, decWatched, decBp).single()
-    return (decRow[decPlays] ?: 0L) == state[StatsRollupStateTable.rebuildProcessedRows] &&
-        (decRow[decWatched] ?: 0L) == state[StatsRollupStateTable.rebuildSumWatchedSec] &&
-        (decRow[decBp] ?: 0L) == state[StatsRollupStateTable.rebuildSumCompletionBp]
+    val monthlyMatches =
+        (decRow[decPlays] ?: 0L) == processedRows &&
+            (decRow[decWatched] ?: 0L) == sumWatchedSec &&
+            (decRow[decBp] ?: 0L) == sumCompletionBp
+    if (!monthlyMatches) return false
+    if (!areDailyDecisionRollupsInSync(processedRows, sumWatchedSec, sumCompletionBp)) return false
+    return areDailyMediaRollupTablesInSync()
 }
 
 private data class RollupChunkMetrics(

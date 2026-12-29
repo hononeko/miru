@@ -1,3 +1,4 @@
+import Bell from '@lucide/svelte/icons/bell';
 import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 import DatabaseBackup from '@lucide/svelte/icons/database-backup';
 import KeyRound from '@lucide/svelte/icons/key-round';
@@ -11,6 +12,7 @@ export type AdminSectionId =
 	| 'servers'
 	| 'api-keys'
 	| 'guardrails'
+	| 'notifications'
 	| 'webhooks'
 	| 'integrations'
 	| 'tasks'
@@ -29,6 +31,7 @@ export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
 	{ id: 'servers', href: '/admin#servers', label: 'Servers', icon: Server },
 	{ id: 'api-keys', href: '/admin#api-keys', label: 'API Keys', icon: KeyRound },
 	{ id: 'guardrails', href: '/admin#guardrails', label: 'Guardrails', icon: ShieldAlert },
+	{ id: 'notifications', href: '/admin#notifications', label: 'Notifications', icon: Bell },
 	{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
 	{
 		id: 'integrations',

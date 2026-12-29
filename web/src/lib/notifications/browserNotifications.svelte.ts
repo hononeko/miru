@@ -1,5 +1,11 @@
 import { api } from '$api/client';
-import type { SubscribeWebPushRequest, TestWebPushResponse, WebPushConfigResponse } from '$api/types';
+import type {
+	SubscribeWebPushRequest,
+	TestWebPushResponse,
+	WebPushConfigResponse,
+	WebPushDisabledReason,
+	WebPushSubscriptionDto
+} from '$api/types';
 
 export type BrowserNotificationPermissionState = NotificationPermission | 'unsupported';
 
@@ -18,11 +24,29 @@ export interface WebPushTestApiResult {
 	errorDetail?: string | null;
 }
 
+export interface WebPushMutationResult {
+	ok: boolean;
+	status: number;
+	errorDetail?: string | null;
+}
+
 export interface WebPushApiTransport {
 	getConfig: () => Promise<WebPushConfigResponse | null>;
 	subscribe: (body: SubscribeWebPushRequest) => Promise<boolean>;
 	unsubscribe: (endpoint: string) => Promise<boolean>;
+	deleteSubscription?: (id: string) => Promise<WebPushMutationResult>;
 	sendTestPush?: (endpoint?: string) => Promise<TestWebPushResponse | WebPushTestApiResult | null>;
+}
+
+function extractProblemDetail(error: unknown): string | null {
+	const problem = error as { detail?: unknown; title?: unknown } | undefined;
+	if (typeof problem?.detail === 'string' && problem.detail.trim()) {
+		return problem.detail.trim();
+	}
+	if (typeof problem?.title === 'string' && problem.title.trim()) {
+		return problem.title.trim();
+	}
+	return null;
 }
 
 const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
@@ -40,21 +64,24 @@ const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
 		});
 		return res.response.ok;
 	},
+	async deleteSubscription(id) {
+		const res = await api.DELETE('/api/v1/auth/me/push-subscriptions/{id}', {
+			params: { path: { id } }
+		});
+		return {
+			ok: res.response.ok,
+			status: res.response.status,
+			errorDetail: extractProblemDetail(res.error)
+		};
+	},
 	async sendTestPush(endpoint) {
 		const res = await api.POST('/api/v1/auth/me/push-subscriptions/test', {
 			body: endpoint ? { endpoint } : {}
 		});
-		const problem = res.error as { detail?: unknown; title?: unknown } | undefined;
-		const errorDetail =
-			typeof problem?.detail === 'string' && problem.detail.trim()
-				? problem.detail.trim()
-				: typeof problem?.title === 'string' && problem.title.trim()
-					? problem.title.trim()
-					: null;
 		return {
 			data: res.data ?? null,
 			status: res.response.status,
-			errorDetail
+			errorDetail: extractProblemDetail(res.error)
 		};
 	}
 };
@@ -225,6 +252,9 @@ export class BrowserNotificationsController {
 	pushSupported = $state(isPushManagerSupported());
 	serverPushEnabled = $state(false);
 	pushSubscribed = $state(false);
+	disabledReason = $state<WebPushDisabledReason | null>(null);
+	subscriptions = $state<WebPushSubscriptionDto[]>([]);
+	currentEndpointHash = $state<string | null>(null);
 	isIosNonStandalone = $state(detectIosNonStandalone());
 	sendingTest = $state(false);
 	lastTestVia = $state<'web_push' | 'local' | null>(null);
@@ -239,6 +269,8 @@ export class BrowserNotificationsController {
 	private vapidPublicKey: string | null = null;
 	private syncSeq = 0;
 	private opSeq = 0;
+	private inFlightSyncAccountId: string | null = null;
+	private inFlightSyncPromise: Promise<void> | null = null;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -266,6 +298,8 @@ export class BrowserNotificationsController {
 		if (changed) {
 			this.syncSeq++;
 			this.opSeq++;
+			this.inFlightSyncAccountId = null;
+			this.inFlightSyncPromise = null;
 			this.clearOpenNotifications();
 		}
 		this.accountId = normalized;
@@ -278,6 +312,9 @@ export class BrowserNotificationsController {
 			this.serverPushEnabled = false;
 			this.vapidPublicKey = null;
 			this.pushSubscribed = false;
+			this.disabledReason = null;
+			this.subscriptions = [];
+			this.currentEndpointHash = null;
 		}
 		if (normalized) {
 			this.attachLifecycle();
@@ -298,6 +335,65 @@ export class BrowserNotificationsController {
 		return next;
 	}
 
+	/** Re-syncs server Web Push availability and registered devices without auto-subscribing. */
+	async refreshServerConfig(): Promise<void> {
+		if (!this.accountId) return;
+		if (this.inFlightSyncPromise && this.inFlightSyncAccountId === this.accountId) {
+			await this.inFlightSyncPromise;
+			return;
+		}
+		await this.syncServerPushConfig(this.accountId, { autoSubscribe: false });
+	}
+
+	/**
+	 * Deletes a registered Web Push device subscription by ID. When removing the active browser's
+	 * subscription, also unsubscribes locally and clears the device opt-in state.
+	 */
+	async removeSubscription(subscriptionId: string): Promise<WebPushMutationResult> {
+		if (!this.webPushApi.deleteSubscription) {
+			return {
+				ok: false,
+				status: 500,
+				errorDetail: 'Push device removal is not available in this session.'
+			};
+		}
+		const expectedAccountId = this.accountId;
+		const target = this.subscriptions.find((s) => s.id === subscriptionId) ?? null;
+		let result: WebPushMutationResult;
+		try {
+			result = await this.webPushApi.deleteSubscription(subscriptionId);
+		} catch {
+			return {
+				ok: false,
+				status: 0,
+				errorDetail: 'Failed to reach the Miru server to remove this device.'
+			};
+		}
+		if (!result.ok || this.accountId !== expectedAccountId) {
+			return result;
+		}
+		this.subscriptions = this.subscriptions.filter((s) => s.id !== subscriptionId);
+		const removedCurrentDevice = Boolean(
+			target && this.currentEndpointHash && target.endpointHash === this.currentEndpointHash
+		);
+		if (removedCurrentDevice) {
+			this.syncSeq++;
+			this.opSeq++;
+			this.inFlightSyncAccountId = null;
+			this.inFlightSyncPromise = null;
+			this.pushSubscribed = false;
+			this.currentEndpointHash = null;
+			this.enabled = false;
+			writeOptInForAccount(this.accountId, false);
+			if (this.pushSupported) {
+				const reg = await this.getActiveServiceWorkerRegistration();
+				const existing = await reg?.pushManager?.getSubscription().catch(() => null);
+				await existing?.unsubscribe().catch(() => false);
+			}
+		}
+		return result;
+	}
+
 	/**
 	 * Enables or disables background OS notifications (and Web Push when supported by both the
 	 * browser and server). Must be called inside a direct user gesture when permission is `'default'`.
@@ -307,6 +403,8 @@ export class BrowserNotificationsController {
 		if (!next) {
 			this.syncSeq++;
 			this.opSeq++;
+			this.inFlightSyncAccountId = null;
+			this.inFlightSyncPromise = null;
 			this.enabled = false;
 			writeOptInForAccount(this.accountId, false);
 			await this.unsubscribeWebPush();
@@ -356,6 +454,8 @@ export class BrowserNotificationsController {
 	async unsubscribeOnSignOut(): Promise<void> {
 		this.syncSeq++;
 		this.opSeq++;
+		this.inFlightSyncAccountId = null;
+		this.inFlightSyncPromise = null;
 		if (!this.accountId || !this.pushSupported) return;
 		await Promise.race([
 			this.unsubscribeWebPush(),
@@ -410,6 +510,7 @@ export class BrowserNotificationsController {
 				const existing = await reg?.pushManager?.getSubscription().catch(() => null);
 				if (!existing?.endpoint) {
 					this.pushSubscribed = false;
+					this.currentEndpointHash = null;
 					this.lastTestError =
 						'This browser no longer has an active Web Push subscription; toggle notifications off and back on.';
 					return false;
@@ -425,12 +526,16 @@ export class BrowserNotificationsController {
 				}
 				if (normalized.status === 404) {
 					this.pushSubscribed = false;
+					const hash = (await sha256Hex(existing.endpoint)) ?? this.currentEndpointHash;
+					this.pruneLocalSubscriptionByHash(hash);
 					this.lastTestError =
 						'This device is no longer registered for Web Push on Miru; toggle notifications off and back on.';
 					return false;
 				}
 				if (result && result.pruned > 0) {
 					this.pushSubscribed = false;
+					const hash = (await sha256Hex(existing.endpoint)) ?? this.currentEndpointHash;
+					this.pruneLocalSubscriptionByHash(hash);
 					await existing.unsubscribe().catch(() => false);
 				}
 				this.lastTestError =
@@ -450,8 +555,8 @@ export class BrowserNotificationsController {
 		return this.dispatchOsNotification({
 			id: 'miru-test-notification',
 			title: 'Miru background notifications active',
-			detail: 'Completed background tasks will appear here when Miru is in a hidden tab.',
-			actionHref: '/settings#preferences'
+			detail: 'Alerts will appear here when Miru is in a hidden tab.',
+			actionHref: '/settings#notifications'
 		});
 	}
 
@@ -494,6 +599,8 @@ export class BrowserNotificationsController {
 	reset(): void {
 		this.syncSeq++;
 		this.opSeq++;
+		this.inFlightSyncAccountId = null;
+		this.inFlightSyncPromise = null;
 		this.clearOpenNotifications();
 		this.detachLifecycle();
 		this.accountId = null;
@@ -502,6 +609,9 @@ export class BrowserNotificationsController {
 		this.serverPushEnabled = false;
 		this.vapidPublicKey = null;
 		this.pushSubscribed = false;
+		this.disabledReason = null;
+		this.subscriptions = [];
+		this.currentEndpointHash = null;
 		this.sendingTest = false;
 		this.lastTestVia = null;
 		this.lastTestError = null;
@@ -510,63 +620,101 @@ export class BrowserNotificationsController {
 		this.claimedNotificationWinners.clear();
 	}
 
-	private async syncServerPushConfig(
+	private pruneLocalSubscriptionByHash(hash: string | null): void {
+		if (!hash) return;
+		this.subscriptions = this.subscriptions.filter((s) => s.endpointHash !== hash);
+		if (this.currentEndpointHash === hash) {
+			this.currentEndpointHash = null;
+		}
+	}
+
+	private syncServerPushConfig(
 		expectedAccountId: string,
 		options: { autoSubscribe?: boolean } = {}
 	): Promise<void> {
 		const autoSubscribe = options.autoSubscribe ?? true;
 		const seq = ++this.syncSeq;
-		try {
-			const config = await this.webPushApi.getConfig();
-			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
-			this.serverPushEnabled = Boolean(config?.enabled && config?.vapidPublicKey);
-			this.vapidPublicKey = this.serverPushEnabled ? (config?.vapidPublicKey ?? null) : null;
+		const run = (async () => {
+			try {
+				const config = await this.webPushApi.getConfig();
+				if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+				this.disabledReason = config?.disabledReason ?? null;
+				this.subscriptions = Array.isArray(config?.subscriptions) ? [...config.subscriptions] : [];
+				this.serverPushEnabled = Boolean(config?.enabled && config?.vapidPublicKey);
+				this.vapidPublicKey = this.serverPushEnabled ? (config?.vapidPublicKey ?? null) : null;
 
-			if (!this.pushSupported) {
-				this.pushSubscribed = false;
-				return;
-			}
-			const reg = await this.getActiveServiceWorkerRegistration();
-			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
-			const existing = await reg?.pushManager?.getSubscription().catch(() => null);
-			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
-
-			const serverHashes = new Set((config?.subscriptions ?? []).map((s) => s.endpointHash));
-			const existingHash = existing ? await sha256Hex(existing.endpoint) : null;
-			if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
-			const existingRegisteredOnServer =
-				Boolean(existing && existingHash && serverHashes.has(existingHash)) &&
-				Boolean(this.vapidPublicKey && existing && sameApplicationServerKey(existing, this.vapidPublicKey));
-
-			// Hydrate opt-in if this device's active PushSubscription is already registered for this
-			// account on the server (e.g. after iOS Safari clears localStorage while keeping PushSubscription).
-			if (!this.enabled && existingRegisteredOnServer && this.permission === 'granted' && this.serverPushEnabled) {
-				this.enabled = true;
-				writeOptInForAccount(expectedAccountId, true);
-			}
-
-			if (this.active && this.serverPushEnabled && this.vapidPublicKey) {
-				if (existingRegisteredOnServer) {
-					this.pushSubscribed = true;
-				} else if (autoSubscribe) {
-					await this.ensureWebPushSubscription();
+				if (!this.pushSupported) {
+					this.pushSubscribed = false;
+					this.currentEndpointHash = null;
+					return;
 				}
-			} else {
-				this.pushSubscribed = false;
-				// If this browser holds a PushSubscription not registered to the active account
-				// (e.g., left behind after another user's session expired on a shared browser),
-				// unsubscribe it locally so the previous account's pushes cannot leak to this user.
-				if (existing && !existingRegisteredOnServer && !this.enabled) {
-					await existing.unsubscribe().catch(() => false);
+				const reg = await this.getActiveServiceWorkerRegistration();
+				if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+				const existing = await reg?.pushManager?.getSubscription().catch(() => null);
+				if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+
+				const serverHashes = new Set(this.subscriptions.map((s) => s.endpointHash));
+				const existingHash = existing ? await sha256Hex(existing.endpoint) : null;
+				if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+				this.currentEndpointHash = existingHash;
+				const existingHashRegisteredOnServer = Boolean(
+					existing && existingHash && serverHashes.has(existingHash)
+				);
+				const existingMatchesVapidKey = Boolean(
+					this.vapidPublicKey && existing && sameApplicationServerKey(existing, this.vapidPublicKey)
+				);
+				const existingRegisteredOnServer = existingHashRegisteredOnServer && existingMatchesVapidKey;
+
+				// Hydrate opt-in if this device's active PushSubscription is already registered for this
+				// account on the server (e.g. after iOS Safari clears localStorage while keeping PushSubscription).
+				if (
+					!this.enabled &&
+					existingRegisteredOnServer &&
+					this.permission === 'granted' &&
+					this.serverPushEnabled
+				) {
+					this.enabled = true;
+					writeOptInForAccount(expectedAccountId, true);
+				}
+
+				if (this.active && this.serverPushEnabled && this.vapidPublicKey) {
+					if (existingRegisteredOnServer) {
+						this.pushSubscribed = true;
+					} else if (autoSubscribe) {
+						await this.ensureWebPushSubscription();
+					}
+				} else {
+					this.pushSubscribed = false;
+					// Never auto-unsubscribe a PushSubscription registered to the active account on the
+					// server or while Web Push is paused by admin policy (so re-enabling preserves devices).
+					if (
+						existing &&
+						!existingHashRegisteredOnServer &&
+						config?.disabledReason !== 'admin_policy_disabled' &&
+						!this.enabled &&
+						Boolean(config?.enabled)
+					) {
+						await existing.unsubscribe().catch(() => false);
+						this.currentEndpointHash = null;
+					}
+				}
+			} catch {
+				if (seq === this.syncSeq) {
+					this.serverPushEnabled = false;
+					this.vapidPublicKey = null;
+					this.pushSubscribed = false;
+					this.disabledReason = null;
+				}
+			} finally {
+				if (seq === this.syncSeq && this.inFlightSyncAccountId === expectedAccountId) {
+					this.inFlightSyncAccountId = null;
+					this.inFlightSyncPromise = null;
 				}
 			}
-		} catch {
-			if (seq === this.syncSeq) {
-				this.serverPushEnabled = false;
-				this.vapidPublicKey = null;
-				this.pushSubscribed = false;
-			}
-		}
+		})();
+		this.inFlightSyncAccountId = expectedAccountId;
+		this.inFlightSyncPromise = run;
+		return run;
 	}
 
 	private async ensureWebPushSubscription(): Promise<boolean> {
@@ -633,6 +781,12 @@ export class BrowserNotificationsController {
 				return false;
 			}
 			this.pushSubscribed = ok;
+			if (ok) {
+				const hash = await sha256Hex(subscription.endpoint);
+				if (!isCancelled()) {
+					this.currentEndpointHash = hash;
+				}
+			}
 			return ok;
 		} catch {
 			this.pushSubscribed = false;
@@ -648,8 +802,10 @@ export class BrowserNotificationsController {
 		try {
 			const existing = await reg.pushManager.getSubscription();
 			if (!existing) return;
+			const hash = await sha256Hex(existing.endpoint);
 			await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
 			await existing.unsubscribe().catch(() => false);
+			this.pruneLocalSubscriptionByHash(hash);
 		} catch {
 			// Best-effort cleanup
 		}

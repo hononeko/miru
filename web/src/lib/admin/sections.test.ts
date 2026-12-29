@@ -12,6 +12,7 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'servers',
 			'api-keys',
 			'guardrails',
+			'notifications',
 			'webhooks',
 			'integrations',
 			'tasks',
@@ -27,6 +28,7 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'servers',
 			'api-keys',
 			'guardrails',
+			'notifications',
 			'webhooks',
 			'tasks',
 			'backups',
@@ -38,6 +40,7 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'servers',
 			'api-keys',
 			'guardrails',
+			'notifications',
 			'webhooks',
 			'integrations',
 			'tasks',
@@ -53,6 +56,7 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'servers',
 			'api-keys',
 			'guardrails',
+			'notifications',
 			'webhooks',
 			'integrations',
 			'tasks',
@@ -63,6 +67,7 @@ describe('shared ADMIN_SECTIONS registry', () => {
 
 	it('parses and resolves active sections from query params, hashes, and liveHash', () => {
 		expect(parseAdminSection('  BACKUPS ')).toBe('backups');
+		expect(parseAdminSection('notifications')).toBe('notifications');
 		expect(parseAdminSection('integrations')).toBe('integrations');
 		expect(parseAdminSection('accounts')).toBeNull();
 		expect(parseAdminSection(null)).toBeNull();

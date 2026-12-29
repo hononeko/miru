@@ -5,6 +5,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.port.DbWritePriorityContext
 import app.hononeko.miru.persistence.port.WritePriority
+import app.hononeko.miru.persistence.model.ScheduledJobRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
@@ -13,7 +14,9 @@ import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
+import kotlin.time.Duration.Companion.seconds
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -526,6 +529,119 @@ class ScheduledJobServiceTest :
                 val run = service.triggerManualRun("bg_manual_job").shouldBeRight()
                 run.status shouldBe ScheduledJobRunStatus.SUCCEEDED
                 observedPriority shouldBe WritePriority.BACKGROUND
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
+        test(
+            "automated failure guard alerts once on healthy-to-failed transition, unlocks first, " +
+                "ignores manual/opted-out, and resets on recovery",
+        ) {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                var shouldFail = true
+                var optOutShouldFail = true
+                val alerts = mutableListOf<String>()
+                var isRunningDuringCallback: Boolean? = null
+                lateinit var service: ScheduledJobService
+                val failingDef =
+                    ScheduledJobDefinition(
+                        id = "flaky_sync",
+                        name = "Flaky Sync",
+                        description = "Fails intermittently",
+                        category = "sync",
+                        defaultCron = "* * * * *",
+                        defaultRunOnStartup = true,
+                        action = {
+                            if (shouldFail) MiruError.InternalError("upstream 500").left() else "recovered".right()
+                        },
+                    )
+                val optedOutDef =
+                    ScheduledJobDefinition(
+                        id = "best_effort_check",
+                        name = "Best Effort Check",
+                        description = "Should never alert",
+                        category = "maintenance",
+                        defaultCron = "* * * * *",
+                        defaultRunOnStartup = true,
+                        notifyAdminsOnAutomatedFailure = false,
+                        action = {
+                            if (optOutShouldFail) MiruError.InternalError("github timeout").left() else "ok".right()
+                        },
+                    )
+                val currentTime = Instant.parse("2026-06-01T10:00:00Z").toEpochMilli()
+                service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions = listOf(failingDef, optedOutDef),
+                        scope = scope,
+                        clock = { currentTime },
+                        onAutomatedJobFailed = { def, run ->
+                            isRunningDuringCallback = service.listJobs().shouldBeRight().single { it.id == def.id }.isRunning
+                            alerts += "${def.id}:${run.id}"
+                            if (alerts.size == 1) {
+                                error("emitter hiccup must not break scheduler")
+                            }
+                        },
+                    )
+
+                // Manual failure never fires onAutomatedJobFailed
+                service.triggerManualRun("flaky_sync").shouldBeRight().status shouldBe ScheduledJobRunStatus.FAILED
+                alerts shouldBe emptyList()
+
+                // Reset lastStatus to SUCCEEDED so next automated (STARTUP) run is a healthy -> failed transition
+                repo.upsertJob(
+                    ScheduledJobRecord(
+                        jobId = "flaky_sync",
+                        enabled = true,
+                        lastStatus = ScheduledJobRunStatus.SUCCEEDED,
+                        nextRunAtMs = currentTime + 60_000L,
+                        updatedAtMs = currentTime,
+                    ),
+                ).shouldBeRight()
+                service.start()
+                eventually(5.seconds) {
+                    alerts shouldHaveSize 1
+                    isRunningDuringCallback shouldBe false
+                    val optedOutRuns = service.listRuns("best_effort_check", limit = 10).shouldBeRight()
+                    optedOutRuns.count { it.status == ScheduledJobRunStatus.FAILED } shouldBe 1
+                }
+                service.stop()
+
+                // Simulated restart with lastStatus == FAILED stays quiet on another automated failure
+                val restarted =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions = listOf(failingDef),
+                        scope = scope,
+                        clock = { currentTime },
+                        onAutomatedJobFailed = { def, run -> alerts += "${def.id}:${run.id}" },
+                    )
+                restarted.start()
+                eventually(5.seconds) {
+                    val failedCount =
+                        restarted
+                            .listRuns("flaky_sync", limit = 10)
+                            .shouldBeRight()
+                            .count { it.status == ScheduledJobRunStatus.FAILED }
+                    failedCount shouldBe 3
+                }
+                restarted.stop()
+                alerts shouldHaveSize 1
+
+                // Recovery clears transition guard; subsequent automated failure alerts again
+                shouldFail = false
+                restarted.triggerManualRun("flaky_sync").shouldBeRight().status shouldBe ScheduledJobRunStatus.SUCCEEDED
+                shouldFail = true
+                restarted.start()
+                eventually(5.seconds) {
+                    alerts shouldHaveSize 2
+                }
+                restarted.stop()
+                optOutShouldFail = false
             } finally {
                 scope.cancel()
                 cleanup()

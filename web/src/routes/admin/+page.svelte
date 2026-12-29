@@ -4,6 +4,7 @@
 	const loadGuardrailsPanel = () => import('$components/miru/admin/AdminGuardrailsPanel.svelte');
 	const loadImportRouterPanel = () =>
 		import('$components/miru/admin/AdminImportRouterPanel.svelte');
+	const loadNotificationsPanel = () => import('$components/miru/AdminNotificationsPanel.svelte');
 	const loadWebhooksPanel = () => import('$components/miru/WebhooksPanel.svelte');
 	const loadScheduledTasksPanel = () => import('$components/miru/ScheduledTasksPanel.svelte');
 	const loadBackupsPanel = () => import('$components/miru/BackupsPanel.svelte');
@@ -89,6 +90,7 @@
 	let serversMounted = $state(initialSection === 'servers');
 	let apiKeysMounted = $state(initialSection === 'api-keys');
 	let guardrailsMounted = $state(initialSection === 'guardrails');
+	let notificationsMounted = $state(initialSection === 'notifications');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let integrationsMounted = $state(
 		initialSection === 'integrations' &&
@@ -107,6 +109,7 @@
 	const apiKeysPanel = createLazyComponent(loadApiKeysPanel);
 	const guardrailsPanel = createLazyComponent(loadGuardrailsPanel);
 	const importRouterPanel = createLazyComponent(loadImportRouterPanel);
+	const notificationsPanel = createLazyComponent(loadNotificationsPanel);
 	const webhooksPanel = createLazyComponent(loadWebhooksPanel);
 	const integrationsPanel = createLazyComponent(loadIntegrationsPanel);
 	const scheduledTasksPanel = createLazyComponent(loadScheduledTasksPanel);
@@ -261,6 +264,8 @@
 			apiKeysMounted = true;
 		} else if (activeSection === 'guardrails') {
 			guardrailsMounted = true;
+		} else if (activeSection === 'notifications') {
+			notificationsMounted = true;
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
 		} else if (activeSection === 'integrations') {
@@ -306,6 +311,10 @@
 
 	$effect(() => {
 		if (integrationsMounted) void integrationsPanel.load();
+	});
+
+	$effect(() => {
+		if (notificationsMounted) void notificationsPanel.load();
 	});
 
 	$effect(() => {
@@ -367,6 +376,8 @@
 			apiKeysMounted = true;
 		} else if (section === 'guardrails') {
 			guardrailsMounted = true;
+		} else if (section === 'notifications') {
+			notificationsMounted = true;
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
 		} else if (section === 'integrations') {
@@ -466,8 +477,8 @@
 	<PageHeader
 		title="Admin"
 		subtitle={hasIntegrationsTab
-			? 'Manage media servers, API keys, guardrails, webhooks, integrations, tasks, backups, and imports'
-			: 'Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports'}
+			? 'Manage media servers, API keys, guardrails, notifications, webhooks, integrations, tasks, backups, and imports'
+			: 'Manage media servers, API keys, guardrails, notifications, webhooks, tasks, backups, and imports'}
 	/>
 
 	{#if adminConsoleQuery.error}
@@ -675,6 +686,39 @@
 				</div>
 			</div>
 		{/if}
+	{/if}
+
+	{#if notificationsMounted}
+		<div
+			role={isMobile.current ? undefined : 'tabpanel'}
+			id="admin-panel-notifications"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-notifications'}
+			hidden={activeSection !== 'notifications'}
+			class={activeSection === 'notifications'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			{#if notificationsPanel.Component}
+				{@const AdminNotificationsPanel = notificationsPanel.Component}
+				<AdminNotificationsPanel />
+			{:else if notificationsPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Notifications"
+					error={notificationsPanel.error}
+					onretry={() => void notificationsPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Notification Policy…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
+		</div>
 	{/if}
 
 	{#if webhooksMounted}

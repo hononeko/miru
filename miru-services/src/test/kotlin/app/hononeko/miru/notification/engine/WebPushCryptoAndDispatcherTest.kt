@@ -600,6 +600,7 @@ class WebPushCryptoAndDispatcherTest :
                 val json = MiruJson.decodeFromString<JsonObject>(String(decrypted, Charsets.UTF_8))
                 json["kind"]?.jsonPrimitive?.content shouldBe "web_push_test"
                 json["forceVisible"]?.jsonPrimitive?.content shouldBe "true"
+                json["actionHref"]?.jsonPrimitive?.content shouldBe "/settings#notifications"
 
                 // Unknown endpoint returns NotFound
                 dispatcher

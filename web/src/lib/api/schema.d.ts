@@ -279,6 +279,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/me/notifications/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get role-scoped notification preferences, effective delivery modes, and policy ceilings for the caller */
+        get: operations["getAccountNotificationPreferences"];
+        /** Update per-topic notification preference overrides for the caller (null clears an override) */
+        put: operations["updateAccountNotificationPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me/notifications/preferences/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clear all per-topic notification preference overrides for the caller */
+        post: operations["resetAccountNotificationPreferences"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/notifications/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get instance-wide notification policy, Web Push status, and active capability gates */
+        get: operations["getAdminNotificationPolicy"];
+        /** Update instance-wide Web Push toggle and/or per-topic notification delivery ceilings */
+        put: operations["updateAdminNotificationPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/notifications/policy/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset instance-wide Web Push toggle and all topic notification policy overrides to defaults */
+        post: operations["resetAdminNotificationPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/me/push-subscriptions": {
         parameters: {
             query?: never;
@@ -3429,6 +3499,82 @@ export interface components {
             enabled: boolean;
             vapidPublicKey?: string | null;
             subscriptions: components["schemas"]["WebPushSubscriptionDto"][];
+            disabledReason?: components["schemas"]["WebPushDisabledReason"] | null;
+        };
+        /** @enum {string} */
+        NotificationDeliveryMode: "off" | "in_app" | "in_app_and_push";
+        /** @enum {string} */
+        NotificationCategory: "imports" | "libraries" | "tasks" | "backups" | "requests" | "issues";
+        /** @enum {string} */
+        NotificationTopicGroup: "alerts" | "actions";
+        /** @enum {string} */
+        NotificationAudience: "admin" | "all_users";
+        /** @enum {string} */
+        NotificationCapabilityGate: "none" | "media_requests" | "reported_issues" | "sqlite_backups";
+        /** @enum {string} */
+        WebPushDisabledReason: "env_disabled" | "encryption_key_missing" | "admin_policy_disabled";
+        /** @enum {string} */
+        NotificationTopic: "media_requests_pending" | "media_requests_auto_approved" | "media_requests_failed" | "media_requests_available" | "media_issues_reported" | "scheduled_tasks_failed" | "backups_failed" | "imports_and_reconcile" | "library_sync" | "backups_completed" | "scheduled_tasks_completed";
+        AdminNotificationWebPushStatusDto: {
+            envEnabled: boolean;
+            encryptionKeyConfigured: boolean;
+            policyEnabled: boolean;
+            effectiveEnabled: boolean;
+            disabledReason?: components["schemas"]["WebPushDisabledReason"] | null;
+            subject?: string | null;
+        };
+        AdminNotificationTopicPolicyDto: {
+            topic: components["schemas"]["NotificationTopic"];
+            category: components["schemas"]["NotificationCategory"];
+            group: components["schemas"]["NotificationTopicGroup"];
+            audience: components["schemas"]["NotificationAudience"];
+            supportedModes: components["schemas"]["NotificationDeliveryMode"][];
+            defaultMode: components["schemas"]["NotificationDeliveryMode"];
+            policyMode: components["schemas"]["NotificationDeliveryMode"];
+            customized: boolean;
+            capabilityGate: components["schemas"]["NotificationCapabilityGate"];
+            featureActive: boolean;
+        };
+        AdminNotificationPolicyResponse: {
+            webPush: components["schemas"]["AdminNotificationWebPushStatusDto"];
+            hasCustomizations: boolean;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            topics: components["schemas"]["AdminNotificationTopicPolicyDto"][];
+        };
+        UpdateAdminNotificationPolicyRequest: {
+            webPushEnabled?: boolean | null;
+            topics?: {
+                [key: string]: components["schemas"]["NotificationDeliveryMode"];
+            } | null;
+        };
+        AccountNotificationTopicPreferenceDto: {
+            topic: components["schemas"]["NotificationTopic"];
+            category: components["schemas"]["NotificationCategory"];
+            group: components["schemas"]["NotificationTopicGroup"];
+            audience: components["schemas"]["NotificationAudience"];
+            supportedModes: components["schemas"]["NotificationDeliveryMode"][];
+            policyMode: components["schemas"]["NotificationDeliveryMode"];
+            savedMode?: components["schemas"]["NotificationDeliveryMode"] | null;
+            effectiveMode: components["schemas"]["NotificationDeliveryMode"];
+            clampedByPolicy: boolean;
+            disabledByPolicy: boolean;
+            capabilityGate: components["schemas"]["NotificationCapabilityGate"];
+            featureActive: boolean;
+        };
+        AccountNotificationPreferencesResponse: {
+            webPushAvailable: boolean;
+            webPushPolicyEnabled: boolean;
+            webPushDisabledReason?: components["schemas"]["WebPushDisabledReason"] | null;
+            hasCustomizations: boolean;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            topics: components["schemas"]["AccountNotificationTopicPreferenceDto"][];
+        };
+        UpdateAccountNotificationPreferencesRequest: {
+            topics: {
+                [key: string]: components["schemas"]["NotificationDeliveryMode"] | null;
+            };
         };
         SessionStoppedEventDto: {
             /** Format: int64 */
@@ -8124,6 +8270,244 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getAccountNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Notification preferences for the authenticated account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountNotificationPreferencesResponse"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateAccountNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAccountNotificationPreferencesRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated notification preferences for the authenticated account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountNotificationPreferencesResponse"];
+                };
+            };
+            /** @description Unknown topic, unsupported mode, or empty update request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Requested delivery mode exceeds the current server policy ceiling */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    resetAccountNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reset notification preferences inheriting server policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountNotificationPreferencesResponse"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getAdminNotificationPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Instance-wide notification issuance policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminNotificationPolicyResponse"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateAdminNotificationPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAdminNotificationPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated instance-wide notification issuance policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminNotificationPolicyResponse"];
+                };
+            };
+            /** @description Unknown topic, unsupported mode, or empty policy update */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    resetAdminNotificationPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Default instance-wide notification issuance policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminNotificationPolicyResponse"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Admin role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getWebPushConfig: {

@@ -43,6 +43,7 @@ import app.hononeko.miru.http.mediaRequestAnalyticsRoutes
 import app.hononeko.miru.http.mediaRequestRoutes
 import app.hononeko.miru.http.reportedIssueRoutes
 import app.hononeko.miru.http.metricsRoutes
+import app.hononeko.miru.http.notificationRoutes
 import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.payloadTooLargeErrorForCall
 import app.hononeko.miru.http.plexOAuthRoutes
@@ -63,7 +64,6 @@ import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.leadership.MutableLeadershipState
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
-import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.oidc.client.OidcClient
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -418,7 +418,7 @@ internal fun createServerRuntime(
                     webhookEmitter = platformRuntime.webhookBundle.rail,
                     onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
                     adapterResolver = mediaInfra.mediaServerRegistry,
-                    userNotificationEmitter = coreRuntime.userNotificationBus,
+                    userNotificationEmitter = coreRuntime.userNotificationEmitter,
                 )
             cleanup.registerBundle(importRuntime)
 
@@ -595,8 +595,11 @@ internal fun Application.installProductionMiruModule(
                 streamControlService = coreRuntime.streamControlService,
                 sessionEvents = mediaServerRegistry.sessionEvents,
                 userNotificationBus = coreRuntime.userNotificationBus,
+                userNotificationEmitter = coreRuntime.userNotificationEmitter,
                 webPushService = coreRuntime.webPushService,
                 webPushDispatcher = coreRuntime.webPushDispatcher,
+                notificationPolicyService = coreRuntime.notificationPolicyService,
+                accountNotificationPreferencesService = coreRuntime.accountNotificationPreferencesService,
                 analyticsServices = analyticsRuntime.services,
                 tautulliCompatService = coreRuntime.tautulliCompatService,
             ),
@@ -870,6 +873,15 @@ private fun Routing.registerAuthenticatedRoutes(
             leadershipState = leadershipState,
         )
     }
+    val policyService = streaming.notificationPolicyService
+    val preferencesService = streaming.accountNotificationPreferencesService
+    if (policyService != null && preferencesService != null) {
+        notificationRoutes(
+            notificationPolicyService = policyService,
+            accountNotificationPreferencesService = preferencesService,
+            leadershipState = leadershipState,
+        )
+    }
     registerMediaAndStreamingRoutes(
         config = config,
         appVersion = appVersion,
@@ -932,7 +944,7 @@ private fun Routing.registerMediaAndStreamingRoutes(
             libraryQueryService = it,
             librarySyncTrigger = media.librarySyncTrigger,
             leadershipState = leadershipState,
-            userNotificationEmitter = streaming.userNotificationBus ?: UserNotificationEmitter.Noop,
+            userNotificationEmitter = streaming.userNotificationEmitter,
         )
     }
     media.libraryBundleService?.let {
@@ -958,7 +970,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     integrations: IntegrationRouteDeps,
     leadershipState: LeadershipState,
 ) {
-    val notificationEmitter = streaming.userNotificationBus ?: UserNotificationEmitter.Noop
+    val notificationEmitter = streaming.userNotificationEmitter
     operations.webhookService?.let { webhookRoutes(webhookService = it, leadershipState = leadershipState) }
     if (importRuntime.hasAnyRoutes) {
         adminImportRoutes(

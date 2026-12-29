@@ -1,6 +1,6 @@
 # ADR-007: Admin Notification Policy, User Notification Preferences & Delivery Parity
 
-> **Status:** Proposed  
+> **Status:** Implemented  
 > **Date:** 2026-12-29  
 > **Scope:** Interactive notification policy, per-account preferences, enforcement pipeline, and UX parity across `:miru-core` (`notification/`, `persistence/model/`, `persistence/repository/`, `scheduler/`), `:miru-runtime` (`scheduler/engine/`), `:miru-services` (`notification/engine/`, `service/`), `:miru-persistence` (`persistence/table/`, `persistence/exposed/`, Flyway SQLite & PostgreSQL migrations), `:miru-api` (`http/NotificationRoutes`, `http/NotificationDtos`, `http/WebPushRoutes`, `openapi.yaml`), `:miru-app` (`runtime/`, `Application.kt`, `scheduler/builtin/`, `metrics/`), and `web/` (`/settings#notifications`, `/admin#notifications`, `/requests`)  
 > **Related Work:** `MRU-372` (Admin Notification Policy, User Notification Preferences & Delivery Parity), `MRU-322` (VAPID Web Push), `MRU-323` (Built-in notification channels & `NotificationCatalog`), `MRU-368` (Failed & available media request notifications), `MRU-296` (Reported issues notifications), `MRU-267` (External native notification channels on `WebhookRail`), [`ADR-006`](adr-006-inbound-webhook-receiver.md), [`docs/security.md`](../security.md), [`docs/compatibility.md`](../compatibility.md)

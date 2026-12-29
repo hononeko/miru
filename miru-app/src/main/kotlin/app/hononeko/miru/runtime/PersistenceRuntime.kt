@@ -16,18 +16,22 @@ import app.hononeko.miru.analytics.service.accountViewerScopeKey
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.repository.AccountNotificationPreferencesRepository
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.CachingAccountNotificationPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.CachingNotificationPolicyRepository
 import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
+import app.hononeko.miru.persistence.exposed.ExposedAccountNotificationPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
@@ -43,6 +47,7 @@ import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedReportedIssueRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedNotificationPolicyRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
@@ -62,6 +67,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.NotificationPolicyRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
@@ -106,6 +112,9 @@ internal class PersistenceRuntime(
     val apiKeyRepository: ApiKeyRepository,
     val userPreferencesRepository: UserPreferencesRepository,
     val webPushRepository: WebPushRepository = ExposedWebPushRepository(databaseHandle),
+    val notificationPolicyRepository: NotificationPolicyRepository = ExposedNotificationPolicyRepository(databaseHandle),
+    val accountNotificationPreferencesRepository: AccountNotificationPreferencesRepository =
+        ExposedAccountNotificationPreferencesRepository(databaseHandle),
     val wrappedSnapshotRepository: WrappedSnapshotRepository,
     val personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
     val activeSessionRepository: ExposedActiveSessionRepository,
@@ -129,6 +138,8 @@ internal class PersistenceRuntime(
     private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
     private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
+    private val cachingNotificationPolicyRepository: CachingNotificationPolicyRepository? = null,
+    private val cachingAccountNotificationPreferencesRepository: CachingAccountNotificationPreferencesRepository? = null,
     private val authCacheInvalidationBus: AuthCacheInvalidationBus? = null,
     private val reconcileOnLeaderTakeover: Boolean = false,
     private val onRollupsRebuilt: () -> Unit = {},
@@ -239,6 +250,8 @@ internal class PersistenceRuntime(
         cachingLibraryBundleRepository.invalidateCache()
         cachingAccountLinksRepository.invalidateCache()
         cachingUserPreferencesRepository.invalidateCache()
+        cachingNotificationPolicyRepository?.invalidateCache()
+        cachingAccountNotificationPreferencesRepository?.invalidateCache()
         guardrailRuleRepository.invalidateCache()
         webhookTargetRepository.invalidateCache()
     }
@@ -340,6 +353,16 @@ internal fun createPersistenceRuntime(
             // PUT /api/v1/auth/me/preferences is leaderOnly, so leader caching stays coherent in HA.
             isCacheActive = isLeader,
         )
+    val cachingNotificationPolicyRepository =
+        CachingNotificationPolicyRepository(
+            delegate = ExposedNotificationPolicyRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
+    val cachingAccountNotificationPreferencesRepository =
+        CachingAccountNotificationPreferencesRepository(
+            delegate = ExposedAccountNotificationPreferencesRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
     val guardrailRuleRepository =
         CachingGuardrailRuleRepository(
             delegate = ExposedGuardrailRuleRepository(databaseHandle),
@@ -369,6 +392,8 @@ internal fun createPersistenceRuntime(
         apiKeyRepository = ExposedApiKeyRepository(databaseHandle, authInvalidationChannel = authInvalidationChannel),
         userPreferencesRepository = cachingUserPreferencesRepository,
         webPushRepository = ExposedWebPushRepository(databaseHandle),
+        notificationPolicyRepository = cachingNotificationPolicyRepository,
+        accountNotificationPreferencesRepository = cachingAccountNotificationPreferencesRepository,
         wrappedSnapshotRepository = wrappedSnapshotRepository,
         personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
         activeSessionRepository = ExposedActiveSessionRepository(databaseHandle),
@@ -392,6 +417,8 @@ internal fun createPersistenceRuntime(
         cachingLibraryBundleRepository = cachingLibraryBundleRepository,
         cachingAccountLinksRepository = cachingAccountLinksRepository,
         cachingUserPreferencesRepository = cachingUserPreferencesRepository,
+        cachingNotificationPolicyRepository = cachingNotificationPolicyRepository,
+        cachingAccountNotificationPreferencesRepository = cachingAccountNotificationPreferencesRepository,
         authCacheInvalidationBus = authCacheInvalidationBus,
         reconcileOnLeaderTakeover = reconcileOnLeaderTakeover,
         onRollupsRebuilt = { statsCache.invalidateAll() },

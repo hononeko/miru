@@ -179,8 +179,10 @@ class ApplicationShutdownTest :
                     )
                 val runtime = createServerRuntime(appConfig = config, appVersion = "test", databaseHandle = handle).shouldBeRight()
                 val names = buildAllShutdownTasks(runtime.bundles).map { it.name }
+                runtime.coreRuntime.leaderLifecycles.first().name shouldBe "notification-policy-router"
                 names shouldContainExactlyInAnyOrder
                     listOf(
+                        "notification-policy-router",
                         "realtime-pipeline",
                         "stream-guardrail-runner",
                         "webhook-sources",

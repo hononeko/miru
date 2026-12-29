@@ -198,6 +198,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "23 */6 * * *",
                     supportsManualRun = true,
                     defaultRunOnStartup = true,
+                    notifyAdminsOnAutomatedFailure = false,
                     triggeredAction = { triggerType ->
                         releaseCheckService.refreshUpdateStatus(force = triggerType == ScheduledJobTriggerType.MANUAL)
                     },
@@ -216,6 +217,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = versionTelemetryService.defaultCronExpression(),
                     supportsManualRun = true,
                     defaultRunOnStartup = false,
+                    notifyAdminsOnAutomatedFailure = false,
                     triggeredAction = { triggerType ->
                         versionTelemetryService.reportVersion(force = triggerType == ScheduledJobTriggerType.MANUAL)
                     },

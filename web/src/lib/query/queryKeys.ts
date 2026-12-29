@@ -216,5 +216,7 @@ export const queryKeys = {
 	adminRequestDetail: (id: string) => `admin:requests:detail:${id}`,
 	adminIssuesSummary: () => 'admin:issues:summary',
 	adminIssuesList: (filterSig: string) => `admin:issues:list:${filterSig}`,
-	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`
+	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`,
+	adminNotificationsPolicy: () => 'admin:notifications:policy',
+	accountNotificationPreferences: () => 'account:notifications:preferences'
 } as const;

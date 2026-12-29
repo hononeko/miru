@@ -47,6 +47,7 @@ import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
 import app.hononeko.miru.persistence.exposed.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.exposed.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -495,6 +496,7 @@ internal fun createSyncServices(
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
     extraScheduledJobs: List<ScheduledJobDefinition> = emptyList(),
+    onAutomatedJobFailed: (suspend (ScheduledJobDefinition, ScheduledJobRunRecord) -> Unit)? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     require(sessionCleanupServiceOverride == null || onExpiredSessionsCleaned == null) {
@@ -597,6 +599,7 @@ internal fun createSyncServices(
                         extraJobDefinitions = extraScheduledJobs,
                     ),
                 scope = scheduledJobScope,
+                onAutomatedJobFailed = onAutomatedJobFailed,
             )
         } else {
             null

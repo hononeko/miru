@@ -26,16 +26,19 @@ import app.hononeko.miru.createTautulliCompatService
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.UserNotificationBus
+import app.hononeko.miru.notification.UserNotificationEmitter
+import app.hononeko.miru.notification.engine.PolicyEnforcingNotificationEmitter
 import app.hononeko.miru.notification.engine.WebPushDispatcher
-import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
+import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
+import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
@@ -51,6 +54,7 @@ import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
+import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.StreamControlService
@@ -113,8 +117,13 @@ internal class CoreRuntime(
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
     val userNotificationBus: UserNotificationBus = UserNotificationBus(),
+    val userNotificationEmitter: UserNotificationEmitter = userNotificationBus,
+    private val notificationRouterLifecycle: PolicyEnforcingNotificationEmitter? = null,
+    private val notificationRouterScope: CoroutineScope? = null,
     val webPushService: WebPushService? = null,
     val webPushDispatcher: WebPushDispatcher? = null,
+    val notificationPolicyService: NotificationPolicyService? = null,
+    val accountNotificationPreferencesService: AccountNotificationPreferencesService? = null,
     private val webPushPosterCloseable: AutoCloseable? = null,
     private val webPushScope: CoroutineScope? = null,
     private val mediaRequestSyncTriggerScope: CoroutineScope? = null,
@@ -148,6 +157,10 @@ internal class CoreRuntime(
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
         buildList {
+            // Register notification-policy-router FIRST so it consumes before any producer starts.
+            notificationRouterLifecycle?.let { router ->
+                add(leaderManagedLifecycle("notification-policy-router", start = router::start, stop = router::stop))
+            }
             syncServices.streamGuardrailRunner?.let { runner ->
                 add(leaderManagedLifecycle("stream-guardrail-runner", start = runner::start, stop = runner::stop))
             }
@@ -181,6 +194,7 @@ internal class CoreRuntime(
             }
             syncServices.guardrailScope?.let { scope -> add { scope.cancel() } }
             syncServices.scheduledJobScope?.let { scope -> add { scope.cancel() } }
+            notificationRouterScope?.let { scope -> add { scope.cancel() } }
             webPushScope?.let { scope -> add { scope.cancel() } }
             mediaRequestSyncTriggerScope?.let { scope -> add { scope.cancel() } }
             metricsRuntime?.scope?.let { scope -> add { scope.cancel() } }
@@ -348,7 +362,7 @@ private fun buildCoreRuntime(
         val liveActiveSessionRepository = mediaInfrastructure.liveActiveSessionRepository
         val webhookBundle = platformRuntime.webhookBundle
         val artworkCache = platformRuntime.artworkCache
-        val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, cleanup)
+        val notifications = createCoreNotificationComponents(appConfig, persistenceRuntime, metricsTelemetry, cleanup)
         val canonicalRequestSourceRegistry =
             CompositeCanonicalRequestSourceRegistry(
                 mediaServerRegistry = mediaServerRegistry,
@@ -370,7 +384,7 @@ private fun buildCoreRuntime(
                 authAccountRepository = persistenceRuntime.accountRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
                 onSyncCompleted = { analyticsRuntime.invalidateCaches() },
-                userNotificationEmitter = webPush.bus,
+                userNotificationEmitter = notifications.emitter,
                 webhookEmitter = webhookBundle.rail,
             )
         val mediaRequestQueryService =
@@ -438,7 +452,7 @@ private fun buildCoreRuntime(
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
-                userNotificationEmitter = webPush.bus,
+                userNotificationEmitter = notifications.emitter,
                 webhookEmitter = webhookBundle.rail,
             )
         val reportedIssueQueryService =
@@ -518,7 +532,20 @@ private fun buildCoreRuntime(
                 mediaRequestSyncService = mediaRequestSyncService,
                 reportedIssueSyncService = reportedIssueSyncService,
                 metricsTelemetry = metricsTelemetry,
+                onAutomatedJobFailed =
+                    createAutomatedJobFailureNotifier(
+                        authAccountRepository = persistenceRuntime.accountRepository,
+                        userNotificationEmitter = notifications.emitter,
+                    ),
                 cleanup = cleanup,
+            )
+        val (notificationPolicyService, accountNotificationPreferencesService) =
+            createNotificationAdminAndPreferenceServices(
+                persistenceRuntime = persistenceRuntime,
+                canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
+                canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
+                isSqliteBackupsSupported = operations.databaseBackupService.isSupported,
+                webPushService = notifications.webPushService,
             )
         val mediaServerManagementService =
             createMediaServerManagementService(
@@ -556,11 +583,16 @@ private fun buildCoreRuntime(
             databaseBackupService = operations.databaseBackupService,
             syncServices = operations.syncServices,
             metricsRuntime = operations.metricsRuntime,
-            userNotificationBus = webPush.bus,
-            webPushService = webPush.service,
-            webPushDispatcher = webPush.dispatcher,
-            webPushPosterCloseable = webPush.posterCloseable,
-            webPushScope = webPush.scope,
+            userNotificationBus = notifications.bus,
+            userNotificationEmitter = notifications.emitter,
+            notificationRouterLifecycle = notifications.emitter,
+            notificationRouterScope = notifications.routerScope,
+            webPushService = notifications.webPushService,
+            webPushDispatcher = notifications.webPushDispatcher,
+            notificationPolicyService = notificationPolicyService,
+            accountNotificationPreferencesService = accountNotificationPreferencesService,
+            webPushPosterCloseable = notifications.webPushPosterCloseable,
+            webPushScope = notifications.webPushScope,
             mediaRequestSyncTriggerScope = mediaRequestSyncTriggerScope,
             canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
@@ -579,53 +611,6 @@ private fun buildCoreRuntime(
     }
 }
 
-private data class CoreWebPushComponents(
-    val bus: UserNotificationBus,
-    val service: WebPushService,
-    val dispatcher: WebPushDispatcher?,
-    val posterCloseable: AutoCloseable?,
-    val scope: CoroutineScope?,
-)
-
-private fun createCoreWebPushComponents(
-    appConfig: AppConfig,
-    persistenceRuntime: PersistenceRuntime,
-    cleanup: StartupCleanupStack,
-): CoreWebPushComponents {
-    val bus = UserNotificationBus()
-    val service =
-        WebPushService(
-            repository = persistenceRuntime.webPushRepository,
-            config = appConfig.webPush,
-            encryptionKey = appConfig.security.encryptionKey,
-        )
-    val scope =
-        if (service.isAvailable) {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("web-push-dispatcher"))
-                .also { cleanup.registerScope("web-push-scope", it) }
-        } else {
-            null
-        }
-    val ownedPoster =
-        if (scope != null) {
-            OkHttpWebPushHttpPoster().also { cleanup.registerCloseable("web-push-http-poster", it) }
-        } else {
-            null
-        }
-    val dispatcher =
-        if (scope != null && ownedPoster != null) {
-            WebPushDispatcher(
-                notificationBus = bus,
-                webPushService = service,
-                poster = ownedPoster,
-                scope = scope,
-            )
-        } else {
-            null
-        }
-    return CoreWebPushComponents(bus = bus, service = service, dispatcher = dispatcher, posterCloseable = ownedPoster, scope = scope)
-}
-
 @Suppress("LongParameterList")
 private fun createCoreOperationsBundle(
     appConfig: AppConfig,
@@ -641,6 +626,7 @@ private fun createCoreOperationsBundle(
     mediaRequestSyncService: MediaRequestSyncService,
     reportedIssueSyncService: ReportedIssueSyncService,
     metricsTelemetry: MiruMetricsTelemetry?,
+    onAutomatedJobFailed: (suspend (ScheduledJobDefinition, ScheduledJobRunRecord) -> Unit)? = null,
     cleanup: StartupCleanupStack,
 ): CoreOperationsBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
@@ -677,6 +663,7 @@ private fun createCoreOperationsBundle(
             databaseBackupService = databaseBackupService,
             mediaRequestSyncService = mediaRequestSyncService,
             reportedIssueSyncService = reportedIssueSyncService,
+            onAutomatedJobFailed = onAutomatedJobFailed,
         )
     cleanup.registerScope("library-collector-scope", syncServices.libraryCollectorScope)
     cleanup.registerScope("media-user-sync-scope", syncServices.userSyncScope)
@@ -864,6 +851,7 @@ private fun createCoreSyncServices(
     databaseBackupService: DatabaseBackupService,
     mediaRequestSyncService: MediaRequestSyncService,
     reportedIssueSyncService: ReportedIssueSyncService,
+    onAutomatedJobFailed: (suspend (ScheduledJobDefinition, ScheduledJobRunRecord) -> Unit)? = null,
 ): SyncServices =
     createSyncServices(
         mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
@@ -912,6 +900,7 @@ private fun createCoreSyncServices(
         excludedSectionsProvider = mediaInfrastructure.excludedSectionsProvider,
         sessionCleanupScopeOverride = authRuntime.sessionCleanupScope,
         sessionCleanupServiceOverride = authRuntime.sessionCleanupService,
+        onAutomatedJobFailed = onAutomatedJobFailed,
         extraScheduledJobs =
             listOf(
                 createMediaRequestsSyncJobDefinition(mediaRequestSyncService),

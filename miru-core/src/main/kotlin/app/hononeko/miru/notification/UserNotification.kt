@@ -63,6 +63,7 @@ data class UserNotification(
     val actionLabel: String? = null,
     val createdAtMs: Long,
     val channels: Set<NotificationChannel> = NotificationCatalog.defaultChannelsFor(kind),
+    val topic: NotificationTopic = NotificationCatalog.defaultTopicFor(kind),
 ) {
     val deliversInApp: Boolean
         get() = NotificationChannel.IN_APP in channels
@@ -141,7 +142,7 @@ internal fun sanitizeNotificationHref(raw: String?): String? {
     return trimmed
 }
 
-internal fun UserNotification.sanitized(assignedId: String): UserNotification? {
+fun UserNotification.sanitized(assignedId: String): UserNotification? {
     val accountId = targetAccountId.trim().takeIf { it.isNotEmpty() } ?: return null
     val cleanTitle = sanitizeNotificationText(title, MAX_TITLE_LENGTH) ?: return null
     if (channels.isEmpty()) return null

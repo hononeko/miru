@@ -173,4 +173,81 @@ describe('Toaster', () => {
 			expect(viewport.dataset.miruToasterOpen).toBe('false');
 		});
 	});
+
+	it('renders compact save capsules with Undo action, in-place repulse updates, and dismiss button', async () => {
+		const onUndo = vi.fn();
+		render(Toaster);
+
+		toastsStore.push({
+			variant: 'compact',
+			tone: 'success',
+			title: 'Saved',
+			dedupeKey: 'settings:preferences:appearance',
+			action: { label: 'Undo', icon: 'undo', onclick: onUndo },
+			durationMs: null,
+			notifyInBackground: false
+		});
+
+		const toast = await screen.findByTestId('miru-toast');
+		expect(toast.dataset.toastVariant).toBe('compact');
+		expect(toast.dataset.toastKey).toBe('settings:preferences:appearance');
+		expect(toast.dataset.toastUpdates).toBe('1');
+		expect(screen.getByTestId('toast-announcer-polite').textContent).toBe('Saved. Actions available.');
+
+		// Second identical save updates in place, increments updateCount, and re-keys live-region span.
+		const firstSpan = screen.getByTestId('toast-announcer-polite').querySelector('span');
+		toastsStore.push({
+			variant: 'compact',
+			tone: 'success',
+			title: 'Saved',
+			dedupeKey: 'settings:preferences:appearance',
+			action: { label: 'Undo', icon: 'undo', onclick: onUndo },
+			durationMs: null,
+			notifyInBackground: false
+		});
+
+		await vi.waitFor(() => {
+			const updated = screen.getByTestId('miru-toast');
+			expect(updated).toBe(toast);
+			expect(updated.dataset.toastUpdates).toBe('2');
+			expect(screen.getByTestId('toast-announcer-polite').querySelector('span')).not.toBe(firstSpan);
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		expect(onUndo).toHaveBeenCalledTimes(1);
+		expect(toastsStore.items).toHaveLength(0);
+	});
+
+	it('restores keyboard focus to the prior trigger when dismissing the last toast via Escape', async () => {
+		const trigger = document.createElement('button');
+		trigger.type = 'button';
+		trigger.textContent = 'Save setting';
+		document.body.appendChild(trigger);
+
+		try {
+			render(Toaster);
+			trigger.focus();
+
+			toastsStore.push({
+				variant: 'compact',
+				tone: 'success',
+				title: 'Policy saved',
+				durationMs: null,
+				notifyInBackground: false
+			});
+
+			const toast = await screen.findByTestId('miru-toast');
+			const dismissBtn = screen.getByRole('button', { name: 'Dismiss notification: Policy saved' });
+			await fireEvent.focusIn(toast, { relatedTarget: trigger });
+			dismissBtn.focus();
+
+			await fireEvent.keyDown(dismissBtn, { key: 'Escape' });
+			await vi.waitFor(() => {
+				expect(toastsStore.items).toHaveLength(0);
+				expect(document.activeElement).toBe(trigger);
+			});
+		} finally {
+			trigger.remove();
+		}
+	});
 });

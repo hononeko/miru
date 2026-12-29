@@ -188,14 +188,22 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 
 		// Change Theme to Light in Appearance & Motion -> applies and saves immediately
 		await appearanceSection.getByRole('radiogroup', { name: 'Mode' }).getByRole('radio', { name: 'Light' }).click();
-		await expect(appearanceSection.getByRole('status')).toContainText('Saved');
+		const appearanceToast = page.locator(
+			'[data-testid="miru-toast"][data-toast-key="settings:preferences:appearance"]'
+		);
+		await expect(appearanceToast).toHaveAttribute('data-toast-variant', 'compact');
+		await expect(appearanceToast).toContainText('Saved');
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
 
 		// Update Time Format to 12-hour in Display & Analytics (instant-save) and verify both preferences persist across reload without clobbering
 		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
-		await expect(prefsSection.getByRole('status')).toContainText('Saved');
+		const displayToast = page.locator(
+			'[data-testid="miru-toast"][data-toast-key="settings:preferences:display"]'
+		);
+		await expect(displayToast).toHaveAttribute('data-toast-variant', 'compact');
+		await expect(displayToast).toContainText('Saved');
 
 		await page.reload();
 		await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();

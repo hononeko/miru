@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beforeNavigate, goto } from '$app/navigation';
 import { api } from '$api/client';
 import type { PrincipalResponse } from '$api/types';
+import Toaster from '$components/ui/Toaster.svelte';
 import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
@@ -10,6 +11,7 @@ import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import { themeStore } from '$stores/theme.svelte';
+import { toastsStore } from '$stores/toasts.svelte';
 import { testPassword, testWeakPassword } from '$testing/testCredentials';
 import SettingsPage from './+page.svelte';
 
@@ -167,7 +169,7 @@ describe('Settings page (/settings)', () => {
 		expect(within(screen.getByTestId('page-header')).getByRole('link', { name: /Server & system settings/i }).getAttribute('href')).toBe('/admin');
 	});
 
-	it('instant-saves Appearance & Motion with inline Saved feedback and rolls back with alert on error', async () => {
+	it('instant-saves Appearance & Motion with unified compact toast feedback and rolls back with error toast on failure', async () => {
 		const putSpy = vi
 			.spyOn(api, 'PUT')
 			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) =>
@@ -180,25 +182,28 @@ describe('Settings page (/settings)', () => {
 			} as never);
 
 		render(SettingsPage);
+		render(Toaster);
 
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
 		expect(appearance.textContent).toContain('System (full)');
 
-		// Change Color Theme -> saves immediately and shows inline Saved badge with confirmation pulse
+		// Change Color Theme -> saves immediately and pushes compact Saved toast
 		await fireEvent.click(within(appearance).getByRole('radio', { name: 'Light' }));
-		let firstSavedBadge: HTMLElement | null = null;
+		let firstToast: HTMLElement | null = null;
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ theme: 'light' })
 			});
-			const badge = within(appearance).getByTestId('appearance-saved-badge');
-			expect(badge.textContent).toContain('Saved');
-			expect(badge.className).toContain('animate-save-pulse');
-			firstSavedBadge = badge;
+			const toast = screen.getByTestId('miru-toast');
+			expect(toast.dataset.toastVariant).toBe('compact');
+			expect(toast.dataset.toastKey).toBe('settings:preferences:appearance');
+			expect(toast.dataset.toastUpdates).toBe('1');
+			expect(toast.textContent).toContain('Saved');
+			firstToast = toast;
 		});
 		expect(preferencesStore.prefs.theme).toBe('light');
 
-		// Change Animations (accessible name matches visible label verbatim) -> applies data-motion, keeps Saved badge without intermediary "Saving…" flash, replays pulse on consecutive save, shows paused cue on Smooth live progress, and saves immediately
+		// Change Animations -> applies data-motion, updates toast in place (updateCount = 2), shows paused cue, and saves immediately
 		const animationsGroup = within(appearance).getByRole('radiogroup', { name: 'Animations' });
 		await fireEvent.click(within(animationsGroup).getByRole('radio', { name: 'Reduced' }));
 		expect(within(appearance).queryByText('Saving…')).toBeNull();
@@ -206,19 +211,21 @@ describe('Settings page (/settings)', () => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ theme: 'light', motionPreference: 'reduced' })
 			});
-			const nextSavedBadge = within(appearance).getByTestId('appearance-saved-badge');
-			expect(nextSavedBadge).not.toBe(firstSavedBadge);
-			expect(nextSavedBadge.className).toContain('animate-save-repulse');
+			const nextToast = screen.getByTestId('miru-toast');
+			expect(nextToast).toBe(firstToast);
+			expect(nextToast.dataset.toastUpdates).toBe('2');
 		});
 		expect(document.documentElement.dataset.motion).toBe('reduced');
 		expect(within(appearance).getByText('Paused in reduced motion')).toBeTruthy();
 
-		// Toggle Smooth live progress via its clickable text label with server failure -> rolls back switch and displays alert
+		// Toggle Smooth live progress with server failure -> rolls back switch and replaces toast with sticky error toast
 		const smoothSwitch = within(appearance).getByRole('switch', { name: 'Smooth live progress' });
 		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
 		await fireEvent.click(within(appearance).getByText('Smooth live progress'));
 		await waitFor(() => {
-			expect(within(appearance).getByRole('alert').textContent).toContain('Database busy');
+			const errorToast = screen.getByTestId('miru-toast');
+			expect(errorToast.dataset.toastTone).toBe('error');
+			expect(errorToast.textContent).toContain('Database busy');
 		});
 		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
 		expect(preferencesStore.prefs.smoothLiveProgress).toBe(true);
@@ -237,6 +244,7 @@ describe('Settings page (/settings)', () => {
 			})) as never);
 
 		render(SettingsPage);
+		render(Toaster);
 
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
 		expect(appearance.textContent).toContain('System (full)');
@@ -249,15 +257,16 @@ describe('Settings page (/settings)', () => {
 		expect(within(display).queryByRole('button', { name: 'Save Preferences' })).toBeNull();
 		expect(within(display).queryByText('Unsaved changes')).toBeNull();
 
-		// Edit all Display & Analytics fields -> each persists immediately and updates Preview + inline Saved pill
+		// Edit all Display & Analytics fields -> each persists immediately and updates Preview + compact Saved toast
 		await fireEvent.click(within(display).getByRole('radio', { name: '12-hour' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ timeFormat: '12h' })
 			});
-			const badge = within(display).getByTestId('display-saved-badge');
-			expect(badge.textContent).toContain('Saved');
-			expect(badge.className).toContain('animate-save-pulse');
+			const toast = screen.getByTestId('miru-toast');
+			expect(toast.dataset.toastVariant).toBe('compact');
+			expect(toast.dataset.toastKey).toBe('settings:preferences:display');
+			expect(toast.textContent).toContain('Saved');
 		});
 		expect(screen.queryByRole('tab', { name: /Preferences.*unsaved changes/i })).toBeNull();
 
@@ -322,14 +331,18 @@ describe('Settings page (/settings)', () => {
 		await waitFor(() => expect(preferencesStore.prefs.showDashboardHighlights).toBe(true));
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 
-		// Server error rolls back the changed Display & Analytics field and shows an inline alert
+		// Server error rolls back the changed Display & Analytics field and surfaces sticky error toast
 		putSpy.mockResolvedValueOnce({
 			error: { title: 'Unavailable', detail: 'Database busy', status: 503 },
 			response: new Response(null, { status: 503 })
 		} as never);
 		await fireEvent.click(within(display).getByRole('radio', { name: '7d' }));
 		await waitFor(() => {
-			expect(within(display).getByRole('alert').textContent).toContain('Database busy');
+			const errorToast = screen
+				.getAllByTestId('miru-toast')
+				.find((el) => el.dataset.toastKey === 'settings:preferences:display');
+			expect(errorToast?.dataset.toastTone).toBe('error');
+			expect(errorToast?.textContent).toContain('Database busy');
 		});
 		expect(within(display).getByRole('radio', { name: '90d' }).getAttribute('aria-checked')).toBe('true');
 		expect(preferencesStore.prefs.defaultStatsRange).toBe('90d');
@@ -788,9 +801,9 @@ describe('Settings page (/settings)', () => {
 				ok({ ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() })) as never);
 
 		render(SettingsPage);
+		render(Toaster);
 
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
-		expect(within(appearance).getByRole('radiogroup', { name: 'Mode' })).toBeTruthy();
 
 		const paletteGroup = within(appearance).getByRole('radiogroup', { name: 'Color palette' });
 		const radios = within(paletteGroup).getAllByRole('radio');
@@ -816,30 +829,26 @@ describe('Settings page (/settings)', () => {
 		expect(preview.textContent).not.toContain('Primary');
 		expect(within(appearance).getByTestId('active-palette-summary').textContent).not.toMatch(/\((dark|light)\)$/i);
 
-		// 1. Click OLED Cobalt -> persists, updates summary, exposes Reset to default and inline Undo
+		// 1. Click OLED Cobalt -> persists, updates summary, exposes Reset to default and unified compact Undo toast
 		const oledRadio = paletteGroup.querySelector('[data-palette-option="oled-cobalt"]') as HTMLButtonElement;
 		await fireEvent.click(oledRadio);
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ palette: 'oled-cobalt' })
 			});
-			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
 		});
-		const savedBadgeWithUndo = within(appearance).getByTestId('appearance-saved-badge');
-		const undoBtn = within(appearance).getByRole('button', { name: 'Undo' });
-		const toastCapsule = savedBadgeWithUndo.parentElement!;
-		expect(toastCapsule.className).toContain('p-1');
-		expect(toastCapsule.className).not.toContain('pr-2');
-		expect(savedBadgeWithUndo.className).toContain('h-11');
-		expect(savedBadgeWithUndo.className).toContain('sm:h-8');
-		expect(undoBtn.className).toContain('h-11');
-		expect(undoBtn.className).toContain('sm:h-8');
+		const savedToastWithUndo = screen.getByTestId('miru-toast');
+		expect(savedToastWithUndo.dataset.toastVariant).toBe('compact');
+		expect(savedToastWithUndo.dataset.toastKey).toBe('settings:preferences:appearance');
+		expect(savedToastWithUndo.textContent).toContain('Saved');
+		expect(within(savedToastWithUndo).getByRole('button', { name: 'Undo' })).toBeTruthy();
 		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
 		expect(within(appearance).getByTestId('active-palette-summary').textContent).toContain('OLED Cobalt');
 		expect(within(appearance).getByRole('button', { name: 'Reset to default' })).toBeTruthy();
 
 		// 2. Click Undo -> reverts back to Hononeko
-		await fireEvent.click(within(appearance).getByRole('button', { name: 'Undo' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
 		await waitFor(() => {
 			expect(preferencesStore.prefs.palette).toBe('hononeko');
 		});
@@ -854,7 +863,7 @@ describe('Settings page (/settings)', () => {
 		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
 		await waitFor(() => {
 			expect(preferencesStore.prefs.palette).toBe('oled-cobalt');
-			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
+			expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
 		});
 		expect(putSpy.mock.calls.length).toBe(callsBeforeArrows + 1);
 
@@ -864,22 +873,28 @@ describe('Settings page (/settings)', () => {
 			expect(preferencesStore.prefs.palette).toBe('hononeko');
 		});
 
-		// 5. Failed palette PUT reverts visibly, names reverted palette, and offers working Retry
+		// 5. Failed palette PUT reverts visibly, names reverted palette, and offers working Retry in unified error toast
 		const nordRadio = paletteGroup.querySelector('[data-palette-option="nord"]') as HTMLButtonElement;
 		await fireEvent.click(nordRadio);
 		await waitFor(() => {
-			const alert = within(appearance).getByRole('alert');
-			expect(alert.textContent).toContain("Couldn't save palette — reverted to Hononeko.");
-			expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+			const errorToast = screen.getByTestId('miru-toast');
+			expect(errorToast.dataset.toastTone).toBe('error');
+			expect(errorToast.textContent).toContain('Couldn’t save palette');
+			expect(errorToast.textContent).toContain('Reverted to Hononeko.');
+			expect(within(errorToast).getByRole('button', { name: 'Retry' })).toBeTruthy();
 		});
 		expect(preferencesStore.prefs.palette).toBe('hononeko');
 		expect(document.documentElement.dataset.palette).toBeUndefined();
 
-		await fireEvent.click(within(appearance).getByRole('button', { name: 'Retry' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		await waitFor(() => {
 			expect(preferencesStore.prefs.palette).toBe('nord');
+			const retrySuccessToast = screen.getByTestId('miru-toast');
+			expect(retrySuccessToast.dataset.toastTone).toBe('success');
+			expect(retrySuccessToast.dataset.toastVariant).toBe('compact');
 		});
 		expect(document.documentElement.dataset.palette).toBe('nord');
+		expect(toastsStore.items.some((t) => t.tone === 'error')).toBe(false);
 	});
 
 	it('preserves unrelated routeCache entries when editing display name while invalidating user queries', async () => {

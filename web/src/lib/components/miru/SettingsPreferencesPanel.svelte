@@ -97,32 +97,37 @@
 		? `Auto (Browser — ${detectedBrowserTimeZone})`
 		: 'Auto (Browser)';
 
-	// Appearance & Motion (instant-save, viewport-anchored toast feedback)
-	let appearanceStatus = $state<'idle' | 'saved'>('idle');
-	let appearanceSavedPulse = $state(0);
-	let appearanceError = $state<string | null>(null);
-	let paletteUndoFrom = $state<PaletteId | null>(null);
+	const APPEARANCE_TOAST_KEY = 'settings:preferences:appearance';
+	const DISPLAY_TOAST_KEY = 'settings:preferences:display';
+
+	// Appearance & Motion (instant-save via unified Toaster)
+	let activePaletteUndoFrom = $state<PaletteId | null>(null);
 	let paletteBurstOrigin = $state<PaletteId | null>(null);
 	let pendingKeyboardPalette = $state<PaletteId | null>(null);
 	let failedPaletteRetry = $state<PaletteId | null>(null);
 	let appearanceSeq = 0;
-	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
 	let paletteDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let modeControlEl: HTMLDivElement | undefined = $state();
 	const paletteButtonRefs = new Map<PaletteId, HTMLButtonElement>();
 
-	// Display & Analytics (instant-save with live preview)
-	let displayStatus = $state<'idle' | 'saved'>('idle');
-	let displaySavedPulse = $state(0);
-	let displayError = $state<string | null>(null);
+	// Display & Analytics (instant-save with live preview via unified Toaster)
 	let displaySeq = 0;
-	let displaySavedTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewSampleMs = $state(Date.now());
 
 	$effect(() => {
 		if (!active) return;
 		return toastsStore.registerInlineScope('settings:preferences');
 	});
+
+	function currentActivePaletteUndo(): PaletteId | null {
+		if (!activePaletteUndoFrom) return null;
+		return toastsStore.hasActiveDedupeKey(
+			APPEARANCE_TOAST_KEY,
+			(item) => item.tone === 'success' && item.action?.label === 'Undo'
+		)
+			? activePaletteUndoFrom
+			: null;
+	}
 
 	function registerPaletteButton(node: HTMLButtonElement, id: PaletteId) {
 		paletteButtonRefs.set(id, node);
@@ -135,17 +140,6 @@
 		};
 	}
 
-	function clearSavedTimer(which: 'appearance' | 'display') {
-		if (which === 'appearance' && appearanceSavedTimer !== null) {
-			clearTimeout(appearanceSavedTimer);
-			appearanceSavedTimer = null;
-		}
-		if (which === 'display' && displaySavedTimer !== null) {
-			clearTimeout(displaySavedTimer);
-			displaySavedTimer = null;
-		}
-	}
-
 	function clearPaletteDebounce() {
 		if (paletteDebounceTimer !== null) {
 			clearTimeout(paletteDebounceTimer);
@@ -154,9 +148,16 @@
 	}
 
 	onDestroy(() => {
-		clearSavedTimer('appearance');
-		clearSavedTimer('display');
 		clearPaletteDebounce();
+		if (
+			toastsStore.hasActiveDedupeKey(
+				APPEARANCE_TOAST_KEY,
+				(item) => item.tone === 'error' || item.action !== null
+			)
+		) {
+			toastsStore.dismissByDedupeKey(APPEARANCE_TOAST_KEY);
+		}
+		toastsStore.dismissByDedupeKey(DISPLAY_TOAST_KEY, { onlyErrors: true });
 	});
 
 	async function updateAppearancePref(
@@ -172,8 +173,6 @@
 		pendingKeyboardPalette = null;
 		const seq = ++appearanceSeq;
 		const previousPalette = paletteBurstOrigin ?? preferencesStore.prefs.palette;
-		clearSavedTimer('appearance');
-		appearanceError = null;
 		failedPaletteRetry = null;
 		const nextUndoFrom =
 			patch.palette !== undefined
@@ -188,25 +187,28 @@
 			await preferencesStore.updateImmediate(patch);
 			if (seq !== appearanceSeq) return;
 			paletteBurstOrigin = null;
-			paletteUndoFrom = nextUndoFrom;
-			appearanceSavedPulse = appearanceStatus === 'saved' ? appearanceSavedPulse + 1 : 1;
-			appearanceStatus = 'saved';
-			appearanceSavedTimer = setTimeout(
-				() => {
-					if (seq === appearanceSeq) {
-						appearanceStatus = 'idle';
-						appearanceSavedPulse = 0;
-						paletteUndoFrom = null;
-					}
-				},
-				nextUndoFrom ? 5000 : 2500
-			);
+			activePaletteUndoFrom = nextUndoFrom;
+			toastsStore.push({
+				variant: 'compact',
+				tone: 'success',
+				title: 'Saved',
+				dedupeKey: APPEARANCE_TOAST_KEY,
+				notifyInBackground: false,
+				...(nextUndoFrom
+					? {
+							action: {
+								label: 'Undo',
+								icon: 'undo',
+								onclick: () =>
+									void updateAppearancePref({ palette: nextUndoFrom }, { offerUndoFrom: null })
+							}
+						}
+					: {})
+			});
 		} catch (err) {
 			if (seq !== appearanceSeq) return;
 			paletteBurstOrigin = null;
-			appearanceStatus = 'idle';
-			appearanceSavedPulse = 0;
-			paletteUndoFrom = null;
+			activePaletteUndoFrom = null;
 			const detail =
 				err instanceof MiruApiError
 					? err.detail
@@ -214,11 +216,33 @@
 						? err.message
 						: 'Failed to save appearance preference.';
 			if (patch.palette !== undefined) {
+				const retryTarget = patch.palette;
 				const revertedName = PALETTE_BY_ID[preferencesStore.prefs.palette]?.name ?? 'Hononeko';
-				failedPaletteRetry = patch.palette;
-				appearanceError = `Couldn't save palette — reverted to ${revertedName}. (${detail})`;
+				failedPaletteRetry = retryTarget;
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t save palette',
+					detail: `Reverted to ${revertedName}. ${detail}`,
+					dedupeKey: APPEARANCE_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false,
+					action: {
+						label: 'Retry',
+						icon: 'retry',
+						onclick: () => void updateAppearancePref({ palette: retryTarget })
+					}
+				});
 			} else {
-				appearanceError = detail;
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t save preference',
+					detail,
+					dedupeKey: APPEARANCE_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false
+				});
 			}
 		}
 	}
@@ -242,7 +266,7 @@
 		if (opts?.debounceMs && opts.debounceMs > 0) {
 			// Preserve the pre-burst palette across rapid Arrow-key traversal so Undo returns to the starting palette
 			if (paletteBurstOrigin === null) {
-				paletteBurstOrigin = paletteUndoFrom ?? preferencesStore.prefs.palette;
+				paletteBurstOrigin = currentActivePaletteUndo() ?? preferencesStore.prefs.palette;
 			}
 			pendingKeyboardPalette = next;
 			themeStore.setPalette(next);
@@ -258,7 +282,7 @@
 		}
 
 		// Direct click/tap persists immediately while keeping an active Undo origin if user clicks again mid-burst
-		const origin = paletteBurstOrigin ?? paletteUndoFrom ?? preferencesStore.prefs.palette;
+		const origin = paletteBurstOrigin ?? currentActivePaletteUndo() ?? preferencesStore.prefs.palette;
 		void updateAppearancePref({ palette: next }, { offerUndoFrom: origin !== next ? origin : null });
 	}
 
@@ -292,8 +316,6 @@
 
 	async function updateDisplayPref(patch: ImmediatePreferencesPatch) {
 		const seq = ++displaySeq;
-		clearSavedTimer('display');
-		displayError = null;
 		previewSampleMs = Date.now();
 		const wasDashboardHighlightsDisabled =
 			patch.showDashboardHighlights === true && !preferencesStore.prefs.showDashboardHighlights;
@@ -303,24 +325,30 @@
 				clearDismissedHighlightsWindowKey();
 			}
 			if (seq !== displaySeq) return;
-			displaySavedPulse = displayStatus === 'saved' ? displaySavedPulse + 1 : 1;
-			displayStatus = 'saved';
-			displaySavedTimer = setTimeout(() => {
-				if (seq === displaySeq) {
-					displayStatus = 'idle';
-					displaySavedPulse = 0;
-				}
-			}, 2500);
+			toastsStore.push({
+				variant: 'compact',
+				tone: 'success',
+				title: 'Saved',
+				dedupeKey: DISPLAY_TOAST_KEY,
+				notifyInBackground: false
+			});
 		} catch (err) {
 			if (seq !== displaySeq) return;
-			displayStatus = 'idle';
-			displaySavedPulse = 0;
-			displayError =
+			const detail =
 				err instanceof MiruApiError
 					? err.detail
 					: err instanceof Error
 						? err.message
 						: 'Failed to save display preference.';
+			toastsStore.push({
+				variant: 'default',
+				tone: 'error',
+				title: 'Couldn’t save display preference',
+				detail,
+				dedupeKey: DISPLAY_TOAST_KEY,
+				durationMs: null,
+				notifyInBackground: false
+			});
 		}
 	}
 
@@ -400,37 +428,6 @@
 	);
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
-
-{#snippet savedToastCapsule(testId: string, pulseCount: number, undoTarget: PaletteId | null)}
-	<div
-		class="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 p-1 shadow-xl backdrop-blur-md"
-	>
-		{#key pulseCount}
-			<span
-				role="status"
-				data-testid={testId}
-				class={cn(
-					'inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success-soft pl-2.5 pr-3 font-heading text-xs font-semibold text-success',
-					undoTarget ? 'h-11 sm:h-8' : 'h-8',
-					pulseCount > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-				)}
-			>
-				<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
-				<span>Saved</span>
-			</span>
-		{/key}
-		{#if undoTarget}
-			<button
-				type="button"
-				onclick={() => void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
-				class="inline-flex h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-elevated pl-2.5 pr-3 font-heading text-xs font-semibold text-fg-primary transition-[background-color,color,transform,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle hover:text-accent-hi active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8"
-			>
-				<RotateCcw class="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-				<span>Undo</span>
-			</button>
-		{/if}
-	</div>
-{/snippet}
 
 {#snippet paletteTile(palette: PaletteDefinition)}
 	{@const selected = effectivePaletteId === palette.id}
@@ -638,40 +635,6 @@
 							{/each}
 						</div>
 					</div>
-				</div>
-
-				<!-- Viewport-anchored Appearance instant-save & error feedback (DOM-adjacent to palette radiogroup for 1-Tab Undo/Retry) -->
-				<div
-					aria-live="polite"
-					aria-atomic="true"
-					class={cn(
-						'fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
-						appearanceStatus === 'idle' && !appearanceError && 'pointer-events-none'
-					)}
-				>
-					{#if appearanceError}
-						<div
-							role="alert"
-							class={cn(
-								'flex flex-wrap items-center gap-2.5 rounded-xl border border-danger/50 bg-danger-soft text-xs text-danger shadow-xl',
-								failedPaletteRetry ? 'py-2 pr-2 pl-3.5' : 'px-3.5 py-2.5'
-							)}
-						>
-							<span class="min-w-0 flex-1">{appearanceError}</span>
-							{#if failedPaletteRetry}
-								{@const retryTarget = failedPaletteRetry}
-								<button
-									type="button"
-									onclick={() => void updateAppearancePref({ palette: retryTarget })}
-									class="inline-flex h-11 shrink-0 cursor-pointer items-center rounded-lg border border-danger/40 bg-surface px-3 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-8 sm:px-2.5"
-								>
-									Retry
-								</button>
-							{/if}
-						</div>
-					{:else if appearanceStatus === 'saved'}
-						{@render savedToastCapsule('appearance-saved-badge', appearanceSavedPulse, paletteUndoFrom)}
-					{/if}
 				</div>
 
 				<!-- Flat Raised Telemetry Preview Row (zero live glow, zero nested border) -->
@@ -976,30 +939,6 @@
 					View shortcuts
 				</button>
 			</div>
-		</div>
-
-		<!-- Viewport-anchored Display instant-save & error feedback -->
-		<div
-			aria-live="polite"
-			aria-atomic="true"
-			class={cn(
-				'fixed right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6',
-				appearanceStatus === 'saved' || appearanceError
-					? 'bottom-[calc(9.5rem+env(safe-area-inset-bottom,0px))] md:bottom-20'
-					: 'bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] md:bottom-6',
-				displayStatus === 'idle' && !displayError && 'pointer-events-none'
-			)}
-		>
-			{#if displayError}
-				<div
-					role="alert"
-					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-xl"
-				>
-					{displayError}
-				</div>
-			{:else if displayStatus === 'saved'}
-				{@render savedToastCapsule('display-saved-badge', displaySavedPulse, null)}
-			{/if}
 		</div>
 	</section>
 	</div>

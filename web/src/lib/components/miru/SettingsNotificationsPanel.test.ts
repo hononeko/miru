@@ -6,6 +6,7 @@ import type {
 	AccountNotificationTopicPreferenceDto,
 	PrincipalResponse
 } from '$api/types';
+import Toaster from '$components/ui/Toaster.svelte';
 import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
@@ -221,6 +222,7 @@ describe('SettingsNotificationsPanel', () => {
 		);
 
 		render(SettingsNotificationsPanel, { active: true });
+		render(Toaster);
 
 		await waitFor(() => {
 			expect(screen.getByRole('heading', { name: 'Alerts & Activity' })).toBeTruthy();
@@ -229,9 +231,6 @@ describe('SettingsNotificationsPanel', () => {
 		expect(screen.getByRole('link', { name: /Server policy/i }).getAttribute('href')).toBe(
 			'/admin#notifications'
 		);
-		expect(
-			screen.getByTestId('notification-prefs-live-region').getAttribute('aria-live')
-		).toBe('polite');
 		// Inactive uncustomized SQLite backup row is hidden
 		expect(screen.queryByTestId('notification-topic-row-backups_failed')).toBeNull();
 		// Disabled-by-policy row shows static tag
@@ -254,28 +253,35 @@ describe('SettingsNotificationsPanel', () => {
 		});
 		expect(getSpy.mock.calls.length).toBeGreaterThan(getsBefore409);
 
-		// 503 error rolls back optimistic selection and surfaces inline alert
+		// 503 error rolls back optimistic selection and surfaces sticky error toast
 		const tasksRow = screen.getByTestId('notification-topic-row-scheduled_tasks_completed');
 		await fireEvent.click(within(tasksRow).getByRole('radio', { name: 'In-app' }));
 		await waitFor(() => {
-			expect(screen.getByTestId('notification-prefs-error').textContent).toContain('Database busy');
+			const errorToast = screen.getByTestId('miru-toast');
+			expect(errorToast.dataset.toastTone).toBe('error');
+			expect(errorToast.textContent).toContain('Database busy');
 		});
 		expect(within(tasksRow).getByRole('radio', { name: 'Off' }).getAttribute('aria-checked')).toBe('true');
 
-		// Successful save updates state
+		// Successful save replaces error toast with compact Saved toast
 		await fireEvent.click(within(tasksRow).getByRole('radio', { name: 'In-app' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/notifications/preferences', {
 				body: { topics: { scheduled_tasks_completed: 'in_app' } }
 			});
 			expect(within(tasksRow).getByRole('radio', { name: 'In-app' }).getAttribute('aria-checked')).toBe('true');
+			const savedToast = screen.getByTestId('miru-toast');
+			expect(savedToast.dataset.toastTone).toBe('success');
+			expect(savedToast.dataset.toastVariant).toBe('compact');
+			expect(savedToast.textContent).toContain('Saved');
 		});
 
-		// Reset to defaults clears customizations
+		// Reset to defaults clears customizations and updates compact toast
 		await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/auth/me/notifications/preferences/reset');
 			expect(screen.queryByRole('button', { name: 'Reset to defaults' })).toBeNull();
+			expect(screen.getByTestId('miru-toast').textContent).toContain('Reset to defaults');
 		});
 	});
 
@@ -325,6 +331,7 @@ describe('SettingsNotificationsPanel', () => {
 			});
 
 		render(SettingsNotificationsPanel, { active: true });
+		render(Toaster);
 
 		const list = await screen.findByRole('list', { name: 'Registered push devices' });
 		expect(within(list).getByText('Safari on iOS')).toBeTruthy();
@@ -341,11 +348,14 @@ describe('SettingsNotificationsPanel', () => {
 			expect(screen.getByRole('alert').textContent).toContain('active leader instance');
 		});
 
-		// Retry succeeds and updates list
+		// Retry succeeds, updates list, and emits unified compact confirmation toast
 		await fireEvent.click(within(list).getByRole('button', { name: 'Remove Chrome on Linux' }));
 		await waitFor(() => {
 			expect(removeSpy).toHaveBeenLastCalledWith('sub-laptop');
 			expect(within(list).queryByText('Chrome on Linux')).toBeNull();
+			const toast = screen.getByTestId('miru-toast');
+			expect(toast.dataset.toastVariant).toBe('compact');
+			expect(toast.textContent).toContain('Removed Chrome on Linux from Web Push');
 		});
 	});
 

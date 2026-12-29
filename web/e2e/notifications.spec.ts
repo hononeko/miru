@@ -117,7 +117,38 @@ test.describe('Notification policy, personal preferences & push device managemen
 
 			const viewerAvailablePolicyRow = adminPage.getByTestId('admin-policy-row-media_requests_available');
 			await viewerAvailablePolicyRow.getByRole('radio', { name: 'Off' }).click();
-			await expect(adminPage.getByTestId('admin-policy-saved')).toBeVisible();
+			const adminPolicyToast = adminPage.locator(
+				'[data-testid="miru-toast"][data-toast-key="admin:notifications:policy"]'
+			);
+			await expect(adminPolicyToast).toBeVisible();
+			await expect(adminPolicyToast).toHaveAttribute('data-toast-variant', 'compact');
+			await expect(adminPolicyToast).toContainText('Policy saved');
+
+			// Scroll to the very bottom and click the final row's control: the bottom-center compact toast must never overlap it.
+			const lastPolicyRow = adminPage.getByTestId('admin-policy-row-scheduled_tasks_completed');
+			await lastPolicyRow.scrollIntoViewIfNeeded();
+			await adminPage.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			const lastRowControl = lastPolicyRow.getByRole('radiogroup');
+			await lastRowControl.getByRole('radio', { name: 'Off' }).click();
+			await expect(adminPolicyToast).toBeVisible();
+			const [controlBox, toastBox, mainBox] = await Promise.all([
+				lastRowControl.boundingBox(),
+				adminPolicyToast.boundingBox(),
+				adminPage.locator('#main-content').boundingBox()
+			]);
+			expect(controlBox).not.toBeNull();
+			expect(toastBox).not.toBeNull();
+			expect(mainBox).not.toBeNull();
+			const overlapsHorizontally =
+				toastBox!.x < controlBox!.x + controlBox!.width &&
+				toastBox!.x + toastBox!.width > controlBox!.x;
+			const overlapsVertically =
+				toastBox!.y < controlBox!.y + controlBox!.height &&
+				toastBox!.y + toastBox!.height > controlBox!.y;
+			expect(overlapsHorizontally && overlapsVertically).toBe(false);
+			// Restore scheduled_tasks_completed back to In-app.
+			await lastRowControl.getByRole('radio', { name: 'In-app' }).click();
+			await expect(adminPolicyToast).toContainText('Policy saved');
 
 			await adminPage.reload();
 			await expect(
@@ -149,7 +180,7 @@ test.describe('Notification policy, personal preferences & push device managemen
 				.getByTestId('admin-policy-row-media_requests_available')
 				.getByRole('radio', { name: 'In-app + Push' })
 				.click();
-			await expect(adminPage.getByTestId('admin-policy-saved')).toBeVisible();
+			await expect(adminPolicyToast).toBeVisible();
 
 			await viewerPage.reload();
 			const restoredRow = viewerPage.getByTestId('notification-topic-row-media_requests_available');
@@ -158,8 +189,13 @@ test.describe('Notification policy, personal preferences & push device managemen
 				'true'
 			);
 
+			const viewerTopicToast = viewerPage.locator(
+				'[data-testid="miru-toast"][data-toast-key="settings:notifications:topics"]'
+			);
 			await restoredRow.getByRole('radio', { name: 'In-app', exact: true }).click();
-			await expect(viewerPage.getByTestId('notification-prefs-saved')).toBeVisible();
+			await expect(viewerTopicToast).toBeVisible();
+			await expect(viewerTopicToast).toHaveAttribute('data-toast-variant', 'compact');
+			await expect(viewerTopicToast).toContainText('Saved');
 			await viewerPage.reload();
 			await expect(
 				viewerPage
@@ -241,7 +277,7 @@ test.describe('Notification policy, personal preferences & push device managemen
 			await expect(adminPushSwitch).toHaveAttribute('aria-checked', 'true');
 			await adminPushSwitch.click();
 			await expect(adminPushSwitch).toHaveAttribute('aria-checked', 'false');
-			await expect(adminPage.getByTestId('admin-policy-saved')).toContainText('Web Push paused');
+			await expect(adminPolicyToast).toContainText('Web Push paused');
 
 			// Viewer reloads /settings#notifications, sees real admin_policy_disabled hint + both persisted devices.
 			await viewerPage.reload();
@@ -265,7 +301,7 @@ test.describe('Notification policy, personal preferences & push device managemen
 			// Restore Web Push policy toggle back ON to leave clean state.
 			await adminPushSwitch.click();
 			await expect(adminPushSwitch).toHaveAttribute('aria-checked', 'true');
-			await expect(adminPage.getByTestId('admin-policy-saved')).toContainText('Web Push enabled');
+			await expect(adminPolicyToast).toContainText('Web Push enabled');
 		} finally {
 			await viewerCtx.close();
 			await adminCtx.close();

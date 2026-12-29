@@ -4,7 +4,6 @@
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Bell from '@lucide/svelte/icons/bell';
 	import BellOff from '@lucide/svelte/icons/bell-off';
-	import Check from '@lucide/svelte/icons/check';
 	import Info from '@lucide/svelte/icons/info';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -48,18 +47,19 @@
 
 	let { active = true }: Props = $props();
 
-	let browserNotifFeedback = $state<string | null>(null);
+	const TOPIC_TOAST_KEY = 'settings:notifications:topics';
+	const DEVICE_TOAST_KEY = 'settings:notifications:device';
+	const TEST_TOAST_KEY = 'settings:notifications:test';
+
+	type InlineFeedback = { tone: 'warning' | 'error'; message: string };
+
+	let browserNotifFeedback = $state<InlineFeedback | null>(null);
 	let deviceError = $state<string | null>(null);
-	let deviceNotice = $state<string | null>(null);
 	let removingIds = $state<Record<string, boolean>>({});
 
 	let optimisticModes = $state<Partial<Record<NotificationTopic, NotificationDeliveryMode>>>({});
-	let topicError = $state<string | null>(null);
 	let policyDriftNotice = $state<string | null>(null);
-	let savedLabel = $state<string | null>(null);
-	let savedPulse = $state(0);
 	let resetting = $state(false);
-	let savedTimer: ReturnType<typeof setTimeout> | null = null;
 	let writeChain: Promise<void> = Promise.resolve();
 	let resetEpoch = 0;
 	const topicWriteSeq = new Map<NotificationTopic, number>();
@@ -85,10 +85,7 @@
 	});
 
 	onDestroy(() => {
-		if (savedTimer !== null) {
-			clearTimeout(savedTimer);
-			savedTimer = null;
-		}
+		toastsStore.dismissByDedupeKey(TOPIC_TOAST_KEY, { onlyErrors: true });
 	});
 
 	const prefsQuery = createMiruQuery<AccountNotificationPreferencesResponse>(() => ({
@@ -146,26 +143,21 @@
 			: 'Show OS alerts on this device when your requested titles become available while Miru is in a hidden tab.';
 	});
 
-	function showSaved(message: string) {
-		if (savedTimer !== null) clearTimeout(savedTimer);
-		savedPulse = savedLabel !== null ? savedPulse + 1 : 1;
-		savedLabel = message;
-		savedTimer = setTimeout(() => {
-			savedLabel = null;
-			savedPulse = 0;
-			savedTimer = null;
-		}, 2500);
-	}
-
 	async function handleBrowserNotificationsToggle(next: boolean) {
 		browserNotifFeedback = null;
 		deviceError = null;
 		const result = await browserNotificationsStore.setEnabled(next);
 		if (next && result.permission === 'denied') {
-			browserNotifFeedback =
-				'Notifications are blocked for this site. Allow them in your browser settings to enable.';
+			browserNotifFeedback = {
+				tone: 'warning',
+				message:
+					'Notifications are blocked for this site. Allow them in your browser settings to enable.'
+			};
 		} else if (next && !result.enabled) {
-			browserNotifFeedback = 'Permission request was dismissed.';
+			browserNotifFeedback = {
+				tone: 'warning',
+				message: 'Permission request was dismissed.'
+			};
 		} else if (next && result.enabled) {
 			void browserNotificationsStore.refreshServerConfig();
 		}
@@ -175,20 +167,29 @@
 		browserNotifFeedback = null;
 		const sent = await browserNotificationsStore.sendTest();
 		if (sent) {
-			browserNotifFeedback =
-				browserNotificationsStore.lastTestVia === 'web_push'
-					? 'Sent a test Web Push notification via Miru.'
-					: 'Sent a test notification to this browser.';
+			toastsStore.push({
+				variant: 'compact',
+				tone: 'success',
+				title:
+					browserNotificationsStore.lastTestVia === 'web_push'
+						? 'Test Web Push sent'
+						: 'Test notification sent',
+				dedupeKey: TEST_TOAST_KEY,
+				notifyInBackground: false
+			});
 		} else {
-			browserNotifFeedback =
-				browserNotificationsStore.lastTestError ?? 'Could not display a browser notification right now.';
+			browserNotifFeedback = {
+				tone: 'error',
+				message:
+					browserNotificationsStore.lastTestError ??
+					'Could not display a browser notification right now.'
+			};
 		}
 	}
 
 	async function handleRemoveDevice(subscriptionId: string, label: string, isCurrent: boolean) {
 		if (removingIds[subscriptionId]) return;
 		deviceError = null;
-		deviceNotice = null;
 		removingIds = { ...removingIds, [subscriptionId]: true };
 		try {
 			const res = await browserNotificationsStore.removeSubscription(subscriptionId);
@@ -200,9 +201,15 @@
 						: 'Could not remove this push device.');
 				return;
 			}
-			deviceNotice = isCurrent
-				? 'Removed this device from Web Push.'
-				: `Removed ${label} from Web Push.`;
+			toastsStore.push({
+				variant: 'compact',
+				tone: 'success',
+				title: isCurrent
+					? 'Removed this device from Web Push'
+					: `Removed ${label} from Web Push`,
+				dedupeKey: DEVICE_TOAST_KEY,
+				notifyInBackground: false
+			});
 		} finally {
 			const next = { ...removingIds };
 			delete next[subscriptionId];
@@ -230,7 +237,6 @@
 		const epoch = resetEpoch;
 		const seq = (topicWriteSeq.get(topic.topic) ?? 0) + 1;
 		topicWriteSeq.set(topic.topic, seq);
-		topicError = null;
 		policyDriftNotice = null;
 		optimisticModes = { ...optimisticModes, [topic.topic]: nextMode };
 
@@ -243,35 +249,58 @@
 				if (res.data) {
 					prefsQuery.setData(res.data);
 					clearOptimisticTopic(topic.topic, seq, epoch);
-					showSaved('Saved');
+					toastsStore.push({
+						variant: 'compact',
+						tone: 'success',
+						title: 'Saved',
+						dedupeKey: TOPIC_TOAST_KEY,
+						notifyInBackground: false
+					});
 					return;
 				}
 				const status = res.response.status;
 				const err = new MiruApiError(status, res.error);
 				clearOptimisticTopic(topic.topic, seq, epoch);
 				if (status === 409) {
-					topicError = null;
+					toastsStore.dismissByDedupeKey(TOPIC_TOAST_KEY, { onlyErrors: true });
 					policyDriftNotice =
 						'Server notification policy changed — your preferences have been refreshed.';
 					await prefsQuery.refetch();
 				} else {
-					topicError = err.detail;
+					toastsStore.push({
+						variant: 'default',
+						tone: 'error',
+						title: 'Couldn’t save notification preference',
+						detail: err.detail,
+						dedupeKey: TOPIC_TOAST_KEY,
+						durationMs: null,
+						notifyInBackground: false
+					});
 				}
 			} catch (err) {
 				if (epoch !== resetEpoch) return;
 				clearOptimisticTopic(topic.topic, seq, epoch);
 				if (err instanceof MiruApiError && err.status === 409) {
-					topicError = null;
+					toastsStore.dismissByDedupeKey(TOPIC_TOAST_KEY, { onlyErrors: true });
 					policyDriftNotice =
 						'Server notification policy changed — your preferences have been refreshed.';
 					await prefsQuery.refetch();
 				} else {
-					topicError =
+					const detail =
 						err instanceof MiruApiError
 							? err.detail
 							: err instanceof Error
 								? err.message
 								: 'Failed to save notification preference.';
+					toastsStore.push({
+						variant: 'default',
+						tone: 'error',
+						title: 'Couldn’t save notification preference',
+						detail,
+						dedupeKey: TOPIC_TOAST_KEY,
+						durationMs: null,
+						notifyInBackground: false
+					});
 				}
 			}
 		});
@@ -280,7 +309,6 @@
 	async function handleResetPreferences() {
 		if (resetting) return;
 		resetting = true;
-		topicError = null;
 		policyDriftNotice = null;
 		resetEpoch += 1;
 		for (const topic of topicWriteSeq.keys()) {
@@ -293,14 +321,29 @@
 				const updated = unwrap(await api.POST('/api/v1/auth/me/notifications/preferences/reset'));
 				prefsQuery.setData(updated);
 				optimisticModes = {};
-				showSaved('Reset to defaults');
+				toastsStore.push({
+					variant: 'compact',
+					tone: 'success',
+					title: 'Reset to defaults',
+					dedupeKey: TOPIC_TOAST_KEY,
+					notifyInBackground: false
+				});
 			} catch (err) {
-				topicError =
+				const detail =
 					err instanceof MiruApiError
 						? err.detail
 						: err instanceof Error
 							? err.message
 							: 'Failed to reset notification preferences.';
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t reset notification preferences',
+					detail,
+					dedupeKey: TOPIC_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false
+				});
 			} finally {
 				resetting = false;
 			}
@@ -474,9 +517,18 @@
 		{/if}
 
 		{#if browserNotifFeedback}
-			<p role="status" class="text-xs text-fg-secondary text-pretty">
-				{browserNotifFeedback}
-			</p>
+			<div
+				role={browserNotifFeedback.tone === 'error' ? 'alert' : 'status'}
+				class={cn(
+					'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs text-pretty',
+					browserNotifFeedback.tone === 'error'
+						? 'border-danger/50 bg-danger-soft text-danger'
+						: 'border-warning/45 bg-warning-soft text-warning'
+				)}
+			>
+				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span>{browserNotifFeedback.message}</span>
+			</div>
 		{/if}
 
 		{#if browserNotificationsStore.subscriptions.length > 0}
@@ -495,10 +547,6 @@
 					>
 						{deviceError}
 					</div>
-				{:else if deviceNotice}
-					<p role="status" class="text-xs text-fg-secondary text-pretty">
-						{deviceNotice}
-					</p>
 				{/if}
 
 				<ul aria-label="Registered push devices" class="flex flex-col gap-2">
@@ -686,44 +734,5 @@
 				{/each}
 			</div>
 		{/if}
-
-		<!-- Persistent viewport-anchored instant-save & error feedback (matches SettingsPreferencesPanel) -->
-		<div
-			aria-live="polite"
-			aria-atomic="true"
-			data-testid="notification-prefs-live-region"
-			class={cn(
-				'fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
-				!savedLabel && !topicError && 'pointer-events-none'
-			)}
-		>
-			{#if topicError}
-				<div
-					role="alert"
-					data-testid="notification-prefs-error"
-					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-xl text-pretty"
-				>
-					{topicError}
-				</div>
-			{:else if savedLabel}
-				<div
-					class="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 p-1 shadow-xl backdrop-blur-md"
-				>
-					{#key savedPulse}
-						<span
-							role="status"
-							data-testid="notification-prefs-saved"
-							class={cn(
-								'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-success-soft pl-2.5 pr-3 font-heading text-xs font-semibold text-success',
-								savedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-							)}
-						>
-							<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
-							<span>{savedLabel}</span>
-						</span>
-					{/key}
-				</div>
-			{/if}
-		</div>
 	</section>
 </div>

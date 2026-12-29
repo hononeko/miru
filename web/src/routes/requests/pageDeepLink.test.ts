@@ -86,6 +86,7 @@ describe('Requests page client-side ?request= deep-link navigation', () => {
 	});
 
 	afterEach(() => {
+		window.history.replaceState({}, '', '/requests');
 		vi.restoreAllMocks();
 		cleanup();
 		clearRouteCache();
@@ -144,6 +145,108 @@ describe('Requests page client-side ?request= deep-link navigation', () => {
 				'/api/v1/admin/requests/{id}',
 				expect.objectContaining({
 					params: { path: { id: 'req-toast-1' } }
+				})
+			);
+		});
+	});
+
+	it('clears requester filter when SvelteKit navigates to /requests and clears stale requesterId when jumping to /requests?request=<id>', async () => {
+		window.history.replaceState(
+			{},
+			'',
+			'/requests?view=all&requesterId=acc-bob&requesterName=Bob'
+		);
+		reactivePageState.url.href =
+			'http://localhost/requests?view=all&requesterId=acc-bob&requesterName=Bob';
+
+		const bobItem = {
+			...makeItem('req-bob-1', 'Akira'),
+			requesterDisplayName: 'Bob',
+			miruAccountId: 'acc-bob'
+		};
+		const aliceItem = {
+			...makeItem('req-alice-1', 'Dune: Part Two'),
+			requesterDisplayName: 'Alice',
+			miruAccountId: 'acc-alice'
+		};
+		const allItems = [bobItem, aliceItem];
+		const listBase: Omit<MediaRequestListResponse, 'items' | 'totalCount'> = {
+			page: 1,
+			pageSize: 25,
+			counts: { needsApproval: 2, inProgress: 0, failed: 0, done: 0, total: 2 },
+			sources: [
+				{
+					sourceType: 'seerr',
+					sourceInstanceId: 'int-seerr',
+					serverId: null,
+					displayName: 'Main Seerr',
+					requestsEnabled: true,
+					accessMode: 'FULL',
+					supportedDecisions: ['approve', 'decline'],
+					effectiveDecisions: ['approve', 'decline'],
+					supportsDeclineReason: false,
+					supportsCancelReason: false,
+					supportsEvents: false,
+					externalUrl: null,
+					triageDisabledByAdmin: false,
+					lastSyncedAtMs: 1_700_000_000_000,
+					lastError: null
+				}
+			],
+			unconfiguredSources: []
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			path: string,
+			opts?: { params?: { query?: { requesterId?: string } } }
+		) => {
+			if (path === '/api/v1/admin/requests/{id}') {
+				return {
+					data: { item: aliceItem, eventsSupported: false, eventsError: null, events: [] },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const reqId = opts?.params?.query?.requesterId;
+			const filtered = reqId ? allItems.filter((i) => i.miruAccountId === reqId) : allItems;
+			return {
+				data: { ...listBase, items: filtered, totalCount: filtered.length },
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+		const chip = await screen.findByTestId('requests-requester-filter-chip');
+		expect(chip.textContent).toContain('Bob');
+		expect(screen.getByText('Akira')).toBeTruthy();
+		expect(screen.queryByText('Dune: Part Two')).toBeNull();
+
+		// 1. Clicking sidebar "Requests" link navigates to bare /requests without remounting
+		reactivePageState.url.href = 'http://localhost/requests';
+		await waitFor(() => {
+			expect(screen.queryByTestId('requests-requester-filter-chip')).toBeNull();
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+		const lastListCallAfterClear = (getSpy.mock.calls as unknown as Array<[string, { params: { query: Record<string, unknown> } }]>)
+			.filter(([path]) => path === '/api/v1/admin/requests')
+			.at(-1)!;
+		expect(lastListCallAfterClear[1].params.query).not.toHaveProperty('requesterId');
+
+		// 2. Navigating to a requester URL, then clicking "View in Requests" (/requests?request=<id>)
+		// clears stale requesterId while opening the requested detail sheet.
+		reactivePageState.url.href =
+			'http://localhost/requests?view=all&requesterId=acc-bob&requesterName=Bob';
+		await screen.findByTestId('requests-requester-filter-chip');
+
+		reactivePageState.url.href = 'http://localhost/requests?request=req-alice-1';
+		await waitFor(() => {
+			expect(screen.queryByTestId('requests-requester-filter-chip')).toBeNull();
+			expect(screen.getByRole('dialog')).toBeTruthy();
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/requests/{id}',
+				expect.objectContaining({
+					params: { path: { id: 'req-alice-1' } }
 				})
 			);
 		});

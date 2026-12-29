@@ -75,7 +75,18 @@
 	};
 
 	const PAGE_SIZE = 25;
+	const MAX_REQUESTER_NAME_LENGTH = 120;
 	const DISMISSED_UNCONFIGURED_STORAGE_KEY = 'miru:requests:dismissed-unconfigured';
+
+	function sanitizeRequesterName(raw: string | null | undefined): string {
+		if (!raw) return '';
+		let cleaned = '';
+		for (let i = 0; i < raw.length; i++) {
+			const code = raw.charCodeAt(i);
+			cleaned += code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? ' ' : raw[i];
+		}
+		return cleaned.replace(/\s+/g, ' ').trim().slice(0, MAX_REQUESTER_NAME_LENGTH).trim();
+	}
 
 	function readDismissedUnconfigured(): string[] {
 		if (typeof window === 'undefined') return [];
@@ -104,7 +115,7 @@
 		return raw === 'all' || raw === 'movie' || raw === 'tv';
 	}
 
-	function readUrlParams(): {
+	type ParsedUrlParams = {
 		view: MediaRequestQueueViewFilter;
 		hasExplicitView: boolean;
 		sort: MediaRequestQueueSort;
@@ -114,27 +125,18 @@
 		requesterName: string;
 		q: string;
 		requestId: string | null;
-	} {
-		if (typeof window === 'undefined') {
-			return {
-				view: 'needs_approval',
-				hasExplicitView: false,
-				sort: 'requested_desc',
-				sourceFilter: 'all',
-				mediaTypeFilter: 'all',
-				requesterId: '',
-				requesterName: '',
-				q: '',
-				requestId: null
-			};
-		}
-		const params = new URLSearchParams(window.location.search);
+	};
+
+	function parseUrlParams(search: string): ParsedUrlParams {
+		const params = new URLSearchParams(search);
 		const rawView = params.get('view');
 		const rawSort = params.get('sort');
 		const rawSource = params.get('source')?.trim() || 'all';
 		const rawMediaType = params.get('mediaType');
 		const rawRequesterId = params.get('requesterId')?.trim() || '';
-		const rawRequesterName = rawRequesterId ? (params.get('requesterName')?.trim() || '') : '';
+		const rawRequesterName = rawRequesterId
+			? sanitizeRequesterName(params.get('requesterName'))
+			: '';
 		const rawQ = params.get('q')?.trim() || '';
 		const rawRequest = params.get('request')?.trim() || null;
 		const hasExplicitView = isRequestViewFilter(rawView);
@@ -151,11 +153,18 @@
 		};
 	}
 
-	function readPageUrlRequestId(): string | null {
+	function readUrlParams(): ParsedUrlParams {
+		if (typeof window === 'undefined') {
+			return parseUrlParams('');
+		}
+		return parseUrlParams(window.location.search);
+	}
+
+	function readPageUrlSearch(): string {
 		try {
-			return page.url.searchParams.get('request')?.trim() || null;
+			return page.url.search;
 		} catch {
-			return null;
+			return '';
 		}
 	}
 
@@ -163,7 +172,7 @@
 
 	let view = $state<MediaRequestQueueViewFilter>(initialParams.view);
 	let hasAppliedSmartLanding = $state(
-		initialParams.hasExplicitView || Boolean(initialParams.requesterId)
+		initialParams.hasExplicitView || Boolean(initialParams.requesterId) || Boolean(initialParams.requestId)
 	);
 	let sort = $state<MediaRequestQueueSort>(initialParams.sort);
 	let sourceFilter = $state<string>(initialParams.sourceFilter);
@@ -174,7 +183,7 @@
 	let debouncedSearch = $state(initialParams.q);
 	let currentPage = $state(1);
 	let selectedRequestId = $state<string | null>(initialParams.requestId);
-	let lastUrlRequestId: string | null = readPageUrlRequestId();
+	let lastPageSearch: string = readPageUrlSearch();
 	let selectedFallbackItem = $state.raw<MediaRequestItemDto | null>(null);
 	let openedItemIndex = $state<number | null>(null);
 	let lastClosedRequestId = $state<string | null>(null);
@@ -211,49 +220,55 @@
 		return () => clearTimeout(timer);
 	});
 
+	function applyUrlParams(next: ParsedUrlParams) {
+		const filtersChanged =
+			next.view !== view ||
+			next.sort !== sort ||
+			next.sourceFilter !== sourceFilter ||
+			next.mediaTypeFilter !== mediaTypeFilter ||
+			next.requesterId !== requesterId ||
+			next.q !== debouncedSearch;
+		view = next.view;
+		hasAppliedSmartLanding =
+			next.hasExplicitView || Boolean(next.requesterId) || Boolean(next.requestId);
+		sort = next.sort;
+		sourceFilter = next.sourceFilter;
+		mediaTypeFilter = next.mediaTypeFilter;
+		requesterId = next.requesterId;
+		requesterName = next.requesterName;
+		searchInput = next.q;
+		debouncedSearch = next.q;
+		if (next.requestId !== selectedRequestId) {
+			selectedRequestId = next.requestId;
+			if (!next.requestId) {
+				selectedFallbackItem = null;
+			} else if (selectedFallbackItem?.id !== next.requestId) {
+				selectedFallbackItem = items.find((candidate) => candidate.id === next.requestId) ?? null;
+			}
+		} else if (!next.requestId) {
+			selectedFallbackItem = null;
+		}
+		if (filtersChanged) {
+			currentPage = 1;
+		}
+	}
+
 	$effect(() => {
 		if (typeof window === 'undefined') return;
 		const onPopState = () => {
-			const next = readUrlParams();
-			const filtersChanged =
-				next.view !== view ||
-				next.sort !== sort ||
-				next.sourceFilter !== sourceFilter ||
-				next.mediaTypeFilter !== mediaTypeFilter ||
-				next.requesterId !== requesterId ||
-				next.q !== debouncedSearch;
-			view = next.view;
-			sort = next.sort;
-			sourceFilter = next.sourceFilter;
-			mediaTypeFilter = next.mediaTypeFilter;
-			requesterId = next.requesterId;
-			requesterName = next.requesterName;
-			searchInput = next.q;
-			debouncedSearch = next.q;
-			selectedRequestId = next.requestId;
-			if (filtersChanged) {
-				currentPage = 1;
-			}
-			if (!next.requestId) {
-				selectedFallbackItem = null;
-			}
+			lastPageSearch = window.location.search;
+			applyUrlParams(readUrlParams());
 		};
 		window.addEventListener('popstate', onPopState);
 		return () => window.removeEventListener('popstate', onPopState);
 	});
 
 	$effect(() => {
-		const urlRequestId = readPageUrlRequestId();
-		if (urlRequestId === lastUrlRequestId) return;
-		lastUrlRequestId = urlRequestId;
+		const urlSearch = readPageUrlSearch();
+		if (urlSearch === lastPageSearch) return;
+		lastPageSearch = urlSearch;
 		untrack(() => {
-			if (urlRequestId === selectedRequestId) return;
-			selectedRequestId = urlRequestId;
-			if (!urlRequestId) {
-				selectedFallbackItem = null;
-			} else if (selectedFallbackItem?.id !== urlRequestId) {
-				selectedFallbackItem = items.find((candidate) => candidate.id === urlRequestId) ?? null;
-			}
+			applyUrlParams(parseUrlParams(urlSearch));
 		});
 	});
 
@@ -277,7 +292,9 @@
 			const nextSource = overrides.sourceFilter ?? sourceFilter;
 			const nextMedia = overrides.mediaTypeFilter ?? mediaTypeFilter;
 			const nextRequesterId = overrides.requesterId ?? requesterId;
-			const nextRequesterName = nextRequesterId ? (overrides.requesterName ?? requesterName) : '';
+			const nextRequesterName = nextRequesterId
+				? sanitizeRequesterName(overrides.requesterName ?? requesterName)
+				: '';
 			const nextQ = overrides.q ?? debouncedSearch;
 			const nextRequestId = overrides.requestId !== undefined ? overrides.requestId : selectedRequestId;
 
@@ -310,6 +327,7 @@
 			else url.searchParams.delete('request');
 
 			const target = `${url.pathname}${url.search}${url.hash}`;
+			lastPageSearch = url.search;
 			let state: App.PageState = {};
 			try {
 				state = page.state ?? {};

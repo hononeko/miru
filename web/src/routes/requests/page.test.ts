@@ -977,4 +977,30 @@ describe('/requests route', () => {
 			})
 		);
 	});
+
+	it('sanitizes control characters, collapses whitespace, and caps ?requesterName= length', async () => {
+		const nastyName = `  Alice\u0000\n\t\u001b\u007f\u0085${'x'.repeat(160)}  `;
+		window.history.replaceState(
+			{},
+			'',
+			`/requests?view=all&requesterId=ext-san&requesterName=${encodeURIComponent(nastyName)}`
+		);
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({
+				items: [],
+				totalCount: 0,
+				counts: { needsApproval: 0, inProgress: 0, failed: 0, done: 0, total: 0 }
+			}),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(RequestsPage);
+		const chip = await screen.findByTestId('requests-requester-filter-chip');
+		const clearBtn = within(chip).getByRole('button');
+		const expectedLabel = `Alice ${'x'.repeat(160)}`.slice(0, 120);
+		expect(clearBtn.getAttribute('aria-label')).toBe(`Clear requester filter (${expectedLabel})`);
+		expect(chip.textContent).toContain(expectedLabel);
+		expect(chip.textContent).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+	});
 });

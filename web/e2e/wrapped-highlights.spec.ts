@@ -505,7 +505,11 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'true');
 			await highlightsSwitch.click();
 			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'false');
-			await expect(prefsRegion.getByRole('status')).toContainText('Saved');
+			const displayToast = page.locator(
+				'[data-testid="miru-toast"][data-toast-key="settings:preferences:display"]'
+			);
+			await expect(displayToast).toHaveAttribute('data-toast-variant', 'compact');
+			await expect(displayToast).toContainText('Saved');
 
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
@@ -520,7 +524,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'false');
 			await highlightsSwitchAgain.click();
 			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'true');
-			await expect(prefsRegionAgain.getByRole('status')).toContainText('Saved');
+			await expect(displayToast).toContainText('Saved');
 
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();

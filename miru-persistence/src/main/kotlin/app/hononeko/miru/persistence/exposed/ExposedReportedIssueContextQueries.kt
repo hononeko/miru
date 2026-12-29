@@ -298,6 +298,8 @@ internal class ExposedReportedIssueContextQueries(
             val dialect = SqlDialectOps.forDatabase(readDatabase)
             buildSql(dialect) {
                 appendOpenIssuesQuery(
+                    mediaType = input.mediaType,
+                    serverId = normalizedServerId,
                     entityId = entity?.id,
                     tmdbId = resolvedTmdbId,
                     tvdbId = resolvedTvdbId,
@@ -316,6 +318,8 @@ internal class ExposedReportedIssueContextQueries(
 
     @Suppress("LongParameterList")
     private fun SqlBuilder.appendOpenIssuesQuery(
+        mediaType: CanonicalMediaType,
+        serverId: String?,
         entityId: Long?,
         tmdbId: Long?,
         tvdbId: Long?,
@@ -364,9 +368,18 @@ internal class ExposedReportedIssueContextQueries(
                 ri.synced_at_ms
             FROM reported_issues_cache ri
             LEFT JOIN media_entities ime ON ime.id = ri.media_entity_id
-            WHERE ri.status = 'open' AND (
+            WHERE ri.status = 'open'
             """.trimIndent(),
         )
+        when (mediaType) {
+            CanonicalMediaType.MOVIE -> append(" AND ri.media_type = 'movie'")
+            CanonicalMediaType.SHOW,
+            CanonicalMediaType.SEASON,
+            CanonicalMediaType.EPISODE,
+            -> append(" AND ri.media_type IN ('show', 'season', 'episode')")
+            CanonicalMediaType.OTHER -> Unit
+        }
+        append(" AND (")
         var addedClause = false
         fun appendOr() {
             if (addedClause) append(" OR ")
@@ -398,9 +411,17 @@ internal class ExposedReportedIssueContextQueries(
         if (fallbackKeys.isNotEmpty()) {
             appendOr()
             append("(")
+            if (serverId != null) {
+                append("ri.server_id = ")
+                param(serverId)
+                append(" AND (")
+            }
             inStrings("ri.source_content_id", fallbackKeys)
             append(" OR ")
             inStrings("ri.source_series_id", fallbackKeys)
+            if (serverId != null) {
+                append(")")
+            }
             append(")")
         }
         append(") ORDER BY ri.reported_at_ms DESC, ri.id DESC LIMIT ")

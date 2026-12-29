@@ -220,7 +220,7 @@ class ReportedIssueQueryService(
             }
             val providers = sourceRegistry.listSources().bind()
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
-            val records = reportedIssueRepository.findAll().bind()
+            val records = activeCachedRecords(reportedIssueRepository.findAll().bind(), statuses)
             val baseUrls = buildSourceExternalBaseUrls(providers)
             val deduplicated = ReportedIssueDeduplicator.deduplicate(records, baseUrls)
             val counts = computeAggregateCounts(deduplicated, statuses, records)
@@ -255,7 +255,7 @@ class ReportedIssueQueryService(
             val providers = sourceRegistry.listSources().bind()
             val availability = sourceRegistry.availability().bind()
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
-            val allRecords = reportedIssueRepository.findAll().bind()
+            val allRecords = activeCachedRecords(reportedIssueRepository.findAll().bind(), statuses)
 
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
@@ -374,10 +374,21 @@ class ReportedIssueQueryService(
                 merged.miruAccountId?.trim()?.takeIf(String::isNotEmpty)?.let { accountId ->
                     authAccountRepository.findLinkedMediaUserIds(accountId).bind()
                 }.orEmpty()
+            val sessionOwner = entry.playbackSessionOwner
+            val correlationIssue =
+                if (sessionOwner != null) {
+                    merged.copy(
+                        sourceType = sessionOwner.sourceType,
+                        serverId = sessionOwner.serverId ?: merged.serverId,
+                        playbackSessionId = sessionOwner.playbackSessionId,
+                    )
+                } else {
+                    merged
+                }
             val recentPlays =
                 reportedIssueRepository
                     .findCorrelatedPlays(
-                        issue = merged,
+                        issue = correlationIssue,
                         linkedMediaUserIds = linkedMediaUserIds,
                         limit = ReportedIssueRepository.DEFAULT_CORRELATED_PLAYS_LIMIT,
                     ).bind()
@@ -817,6 +828,22 @@ class ReportedIssueQueryService(
     companion object {
         const val DEFAULT_PAGE_SIZE = DEFAULT_ISSUES_PAGE_SIZE
         const val MAX_PAGE_SIZE = MAX_ISSUES_PAGE_SIZE
+    }
+}
+
+private fun activeCachedRecords(
+    records: List<ReportedIssueCacheRecord>,
+    statuses: List<ReportedIssueSourceStatusRecord>,
+): List<ReportedIssueCacheRecord> {
+    val disabledSourceKeys =
+        statuses
+            .asSequence()
+            .filter { it.accessMode == CanonicalAccessMode.DISABLED || !it.reportingEnabled }
+            .map { it.sourceType.trim().lowercase(Locale.ROOT) to it.sourceInstanceId }
+            .toHashSet()
+    if (disabledSourceKeys.isEmpty()) return records
+    return records.filterNot { record ->
+        (record.sourceType.trim().lowercase(Locale.ROOT) to record.sourceInstanceId) in disabledSourceKeys
     }
 }
 

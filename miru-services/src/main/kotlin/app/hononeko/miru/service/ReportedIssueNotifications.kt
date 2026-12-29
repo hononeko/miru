@@ -160,7 +160,12 @@ internal fun selectReportedIssueNotifications(
 
         val preSyncMembers = allIds.mapNotNull { tracker.preSyncRecordsById[it] }
         val isNewLogical = preSyncMembers.isEmpty() && allIds.any { it in tracker.nonBaselineNewIds }
-        if (isNewLogical && postSyncMembers.any { it.status == CanonicalIssueStatus.OPEN }) {
+        val isGroupOpen =
+            postSyncMembers.any { it.status == CanonicalIssueStatus.OPEN } &&
+                postSyncMembers.none {
+                    it.status == CanonicalIssueStatus.RESOLVED || it.status == CanonicalIssueStatus.DISMISSED
+                }
+        if (isNewLogical && isGroupOpen) {
             newlyReported += dedup
         }
     }
@@ -243,7 +248,7 @@ private fun buildIssueReportedWebhookEvent(
         seasonNumber = merged.seasonNumber,
         episodeNumber = merged.episodeNumber,
         category = merged.category.wireValue,
-        status = merged.status.wireValue,
+        status = CanonicalIssueStatus.OPEN.wireValue,
         reportCount = merged.reportCount,
         reporterName = actorContext.resolveReporterName(merged),
         summaryText = merged.summaryText?.trim()?.takeIf(String::isNotEmpty),

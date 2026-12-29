@@ -718,7 +718,12 @@ internal fun toReportedIssueCacheRecord(
         reporterDisplayName = reporterActor?.displayName.nonBlankOrNull() ?: existingRecord?.reporterDisplayName,
         reportCount = issue.reportCount.coerceAtLeast(1),
         summaryText = issue.summaryText.nonBlankOrNull() ?: existingRecord?.summaryText,
-        resolutionNote = issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote,
+        resolutionNote =
+            if (issue.status == CanonicalIssueStatus.OPEN) {
+                issue.resolutionNote.nonBlankOrNull()
+            } else {
+                issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote
+            },
         mirroredProviderHint = mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint,
         mirroredExternalId = mirrorRef?.externalId ?: existingRecord?.mirroredExternalId,
         mirroredExternalUrl = mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl,

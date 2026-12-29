@@ -21,6 +21,13 @@ data class DeduplicatedReportedIssue(
     val mirroredPartners: List<ReportedIssueCacheRecord> = emptyList(),
 ) {
     /**
+     * Owning member that carries `playbackSessionId` so exact session correlation uses that
+     * member's `sourceType` and `serverId` even when [primary] is a mirror partner without one.
+     */
+    val playbackSessionOwner: ReportedIssueCacheRecord?
+        get() = allMembers().firstOrNull { !it.playbackSessionId.isNullOrBlank() }
+
+    /**
      * Merged view combining non-null metadata and rich diagnostic detail (reports, activity,
      * files, folder paths, version) across [primary] and [mirroredPartners] while preserving
      * [primary]'s owning source identity.
@@ -33,6 +40,7 @@ data class DeduplicatedReportedIssue(
                 val mergedDetail = mergeDetails(acc.detail, partner.detail)
                 acc =
                     acc.copy(
+                        serverId = acc.serverId ?: partner.serverId,
                         title = acc.title ?: partner.title,
                         episodeTitle = acc.episodeTitle ?: partner.episodeTitle,
                         year = acc.year ?: partner.year,

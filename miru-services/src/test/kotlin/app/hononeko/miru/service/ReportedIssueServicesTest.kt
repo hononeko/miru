@@ -66,12 +66,13 @@ import io.mockk.coEvery
 import io.mockk.mockk
 import java.util.Locale
 
-private class InMemoryReportedIssueRepository(
+internal class InMemoryReportedIssueRepository(
     private val entityMeta: Map<Long, ReportedIssueEntityMetadata> = emptyMap(),
     private val correlatedPlays: List<ReportedIssueCorrelatedPlayRecord> = emptyList(),
 ) : ReportedIssueRepository {
     val records = LinkedHashMap<String, ReportedIssueCacheRecord>()
     val statuses = LinkedHashMap<Pair<String, String>, ReportedIssueSourceStatusRecord>()
+    var lastCorrelatedIssue: ReportedIssueCacheRecord? = null
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
         records.values.sortedByDescending { it.reportedAtMs }.right()
@@ -182,8 +183,10 @@ private class InMemoryReportedIssueRepository(
         issue: ReportedIssueCacheRecord,
         linkedMediaUserIds: Set<String>,
         limit: Int,
-    ): Either<MiruError.PersistenceError, List<ReportedIssueCorrelatedPlayRecord>> =
-        correlatedPlays.take(limit).right()
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCorrelatedPlayRecord>> {
+        lastCorrelatedIssue = issue
+        return correlatedPlays.take(limit).right()
+    }
 
     override suspend fun findOpenIssuesForMedia(
         input: ReportedIssueMediaLookupInput,
@@ -858,5 +861,249 @@ class ReportedIssueServicesTest :
                     ),
                 )
             syncService.syncAll().shouldBeRight().syncedCount shouldBe 1
+        }
+
+        test("notification suppresses mirrored group when either member is resolved or dismissed and emits status=open otherwise") {
+            val resolvedPrimary =
+                ReportedIssueCacheRecord(
+                    id = "silo-res",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    serverId = "srv-silo",
+                    externalIssueId = "silo-1",
+                    status = CanonicalIssueStatus.RESOLVED,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Dune",
+                    tmdbId = 438631L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "99",
+                    reportedAtMs = 1_000L,
+                    updatedAtMs = 2_000L,
+                    firstSeenAtMs = 1_000L,
+                    syncedAtMs = 2_000L,
+                )
+            val openPartner =
+                resolvedPrimary.copy(
+                    id = "seerr-open",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr",
+                    serverId = null,
+                    externalIssueId = "99",
+                    status = CanonicalIssueStatus.OPEN,
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                )
+            val tracker =
+                SyncIssueChangeTracker(
+                    preSyncRecordsById = emptyMap(),
+                    nonBaselineSyncedIds = linkedSetOf("silo-res", "seerr-open"),
+                    nonBaselineNewIds = linkedSetOf("silo-res", "seerr-open"),
+                )
+            selectReportedIssueNotifications(listOf(resolvedPrimary, openPartner), tracker).shouldBeEmpty()
+
+            val dismissedPartner = openPartner.copy(status = CanonicalIssueStatus.DISMISSED)
+            val openPrimary = resolvedPrimary.copy(status = CanonicalIssueStatus.OPEN)
+            selectReportedIssueNotifications(listOf(openPrimary, dismissedPartner), tracker).shouldBeEmpty()
+
+            val openPair = selectReportedIssueNotifications(listOf(openPrimary, openPartner), tracker)
+            openPair shouldHaveSize 1
+            val webhooks = mutableListOf<WebhookEvent>()
+            dispatchReportedIssueNotifications(
+                newlyReported = openPair,
+                sourceDisplayNames = mapOf(("silo" to "srv-silo") to "Home Silo"),
+                actorContext = ReportedIssueActorContext.from(emptyList(), emptyMap(), listOf(adminAccount)),
+                nowMs = 10_000L,
+                userNotificationEmitter = UserNotificationEmitter {},
+                webhookEmitter = WebhookEmitter { webhooks.add(it) },
+            )
+            webhooks.single().shouldBeInstanceOf<WebhookEvent.MediaIssueReported>().status shouldBe "open"
+        }
+
+        test("reopening a resolved issue clears stale resolutionNote") {
+            val provider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                    capabilities = CanonicalIssueCapabilities(supportsDetail = false),
+                )
+            val existingResolved =
+                ReportedIssueCacheRecord(
+                    id = "iss-reopen",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    serverId = "srv-silo",
+                    externalIssueId = "ext-reopen",
+                    status = CanonicalIssueStatus.RESOLVED,
+                    category = CanonicalIssueCategory.SUBTITLES,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Tenet",
+                    resolutionNote = "Replaced subtitle track",
+                    resolvedAtMs = 5_000L,
+                    reportedAtMs = 1_000L,
+                    updatedAtMs = 5_000L,
+                    firstSeenAtMs = 1_000L,
+                    syncedAtMs = 5_000L,
+                )
+            val reopened =
+                toReportedIssueCacheRecord(
+                    provider = provider,
+                    listIssue =
+                        CanonicalMediaIssue(
+                            externalId = "ext-reopen",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.SUBTITLES,
+                            target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, title = "Tenet"),
+                            resolutionNote = null,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 8_000L,
+                            resolvedAtMs = null,
+                        ),
+                    fetchedDetail = null,
+                    existingRecord = existingResolved,
+                    mediaEntityId = null,
+                    entityMetadata = emptyMap(),
+                    actorLookup = CanonicalActorIdentityLookup.from(emptyList(), emptyMap(), emptyList()),
+                    syncedAtMs = 8_000L,
+                    idGenerator = { "unused" },
+                )
+            reopened.status shouldBe CanonicalIssueStatus.OPEN
+            reopened.resolutionNote.shouldBeNull()
+            reopened.resolvedAtMs.shouldBeNull()
+        }
+
+        test("detail session correlation uses mirrored partner owning sourceType and serverId") {
+            val repo = InMemoryReportedIssueRepository()
+            val seerrProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                )
+            val siloProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                )
+            repo
+                .upsertBatch(
+                    listOf(
+                        ReportedIssueCacheRecord(
+                            id = "iss-seerr-primary",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-seerr",
+                            serverId = null,
+                            externalIssueId = "55",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.VIDEO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Blade Runner",
+                            tmdbId = 335984L,
+                            mirroredProviderHint = "silo",
+                            mirroredExternalId = "silo-55",
+                            playbackSessionId = null,
+                            reportedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            firstSeenAtMs = 10_000L,
+                            syncedAtMs = 10_000L,
+                        ),
+                        ReportedIssueCacheRecord(
+                            id = "iss-silo-partner",
+                            sourceType = "silo",
+                            sourceInstanceId = "srv-silo",
+                            serverId = "srv-silo",
+                            externalIssueId = "silo-55",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.VIDEO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Blade Runner",
+                            tmdbId = 335984L,
+                            playbackSessionId = "sess-99",
+                            reportedAtMs = 9_000L,
+                            updatedAtMs = 9_000L,
+                            firstSeenAtMs = 9_000L,
+                            syncedAtMs = 9_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            val queryService =
+                ReportedIssueQueryService(
+                    sourceRegistry = StaticIssueSourceRegistry({ listOf(seerrProvider, siloProvider) }),
+                    reportedIssueRepository = repo,
+                    mediaServerRepository = mockServerRepo(),
+                    userRepository = mockUserRepo(),
+                    authAccountRepository = mockAccountRepo(),
+                )
+            queryService.getIssueDetail(adminPrincipal, "iss-seerr-primary").shouldBeRight()
+            val correlated = repo.lastCorrelatedIssue.shouldNotBeNull()
+            correlated.sourceType shouldBe "silo"
+            correlated.serverId shouldBe "srv-silo"
+            correlated.playbackSessionId shouldBe "sess-99"
+        }
+
+        test("listIssues and getSummary exclude cached rows from DISABLED or reportingEnabled=false sources") {
+            val repo = InMemoryReportedIssueRepository()
+            val activeProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-active", "Active Silo", serverId = "srv-active"),
+                )
+            val disabledProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-disabled", "Disabled Silo", serverId = "srv-disabled"),
+                )
+            repo
+                .upsertBatch(
+                    listOf(
+                        ReportedIssueCacheRecord(
+                            id = "iss-active",
+                            sourceType = "silo",
+                            sourceInstanceId = "srv-active",
+                            serverId = "srv-active",
+                            externalIssueId = "a-1",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.AUDIO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Active Issue",
+                            reportedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                            firstSeenAtMs = 5_000L,
+                            syncedAtMs = 5_000L,
+                        ),
+                        ReportedIssueCacheRecord(
+                            id = "iss-disabled",
+                            sourceType = "silo",
+                            sourceInstanceId = "srv-disabled",
+                            serverId = "srv-disabled",
+                            externalIssueId = "d-1",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.AUDIO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Stale Disabled Issue",
+                            reportedAtMs = 6_000L,
+                            updatedAtMs = 6_000L,
+                            firstSeenAtMs = 6_000L,
+                            syncedAtMs = 6_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            repo
+                .upsertSourceStatus(
+                    ReportedIssueSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-disabled",
+                        serverId = "srv-disabled",
+                        reportingEnabled = false,
+                        accessMode = CanonicalAccessMode.DISABLED,
+                    ),
+                ).shouldBeRight()
+            val queryService =
+                ReportedIssueQueryService(
+                    sourceRegistry = StaticIssueSourceRegistry({ listOf(activeProvider, disabledProvider) }),
+                    reportedIssueRepository = repo,
+                    mediaServerRepository = mockServerRepo(),
+                    userRepository = mockUserRepo(),
+                    authAccountRepository = mockAccountRepo(),
+                )
+            val summary = queryService.getSummary(adminPrincipal).shouldBeRight()
+            summary.counts.openCount shouldBe 1
+            val list = queryService.listIssues(adminPrincipal, statusRaw = "open").shouldBeRight()
+            list.items.map { it.id } shouldContainExactly listOf("iss-active")
+            list.counts.openCount shouldBe 1
         }
     })

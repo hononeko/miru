@@ -12,6 +12,7 @@ import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import arrow.core.Either
 import arrow.core.raise.either
 
@@ -52,6 +53,7 @@ class SeerrIntegrationService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val onConfigChanged: () -> Unit = {},
     private val onConfigEnabled: () -> Unit = {},
+    private val reportedIssueRepository: ReportedIssueRepository? = null,
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
@@ -159,7 +161,7 @@ class SeerrIntegrationService(
 
     suspend fun deleteConfig(clearCache: Boolean = true): Either<MiruError, SeerrConfigDeleteResult> =
         either {
-            val result =
+            val (result, clearedIssues) =
                 transactionRunner
                     .withTransaction("seerr_delete_config") {
                         val existingId = externalIntegrationService.get(IntegrationType.SEERR).bind()?.id
@@ -172,13 +174,16 @@ class SeerrIntegrationService(
                                 val unifiedCleared =
                                     mediaRequestRepository.deleteBySourceType(IntegrationType.SEERR.wireValue).bind()
                                 mediaRequestRepository.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue).map {}.bind()
-                                unifiedCleared
+                                val issuesCleared =
+                                    reportedIssueRepository?.deleteBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0
+                                reportedIssueRepository?.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue)?.map {}?.bind()
+                                unifiedCleared to issuesCleared
                             } else {
-                                0
+                                0 to 0
                             }
-                        SeerrConfigDeleteResult(deletedConfig = deleted, clearedCachedRequests = cleared)
+                        SeerrConfigDeleteResult(deletedConfig = deleted, clearedCachedRequests = cleared.first) to cleared.second
                     }.bind()
-            if (result.deletedConfig || result.clearedCachedRequests > 0) {
+            if (result.deletedConfig || result.clearedCachedRequests > 0 || clearedIssues > 0) {
                 onConfigChanged()
             }
             result

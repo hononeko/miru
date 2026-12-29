@@ -330,7 +330,39 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                     mediaEntityId = null,
                     sourceContentId = "rk-ri-unmapped",
                 )
-            repo.upsertBatch(listOf(openIssue, resolvedIssue, fallbackIssue)).shouldBeRight()
+            val collidingShowIssue =
+                openIssue.copy(
+                    id = "ri-corr-show-collision",
+                    externalIssueId = "iss-show-collision-1",
+                    mediaType = CanonicalMediaType.SHOW,
+                    title = "Unrelated Show Same TMDB",
+                    tmdbId = 991122334L,
+                    imdbId = null,
+                    mediaEntityId = null,
+                )
+            val otherServerId = "ri-corr-srv-b"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = otherServerId,
+                        name = "Silo Corr B",
+                        serverType = "SILO",
+                        machineId = "ri-corr-mach-b",
+                        baseUrl = "http://silo-corr-b.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            val otherServerFallbackIssue =
+                fallbackIssue.copy(
+                    id = "ri-corr-fallback-srv-b",
+                    sourceInstanceId = otherServerId,
+                    serverId = otherServerId,
+                    externalIssueId = "iss-fallback-srv-b",
+                )
+            repo
+                .upsertBatch(listOf(openIssue, resolvedIssue, fallbackIssue, collidingShowIssue, otherServerFallbackIssue))
+                .shouldBeRight()
 
             val correlated = repo.findCorrelatedPlays(openIssue, emptySet(), limit = 10).shouldBeRight()
             // Exact session match is ordered first even though older; recent reporter play is second; old non-matching play excluded.
@@ -351,6 +383,19 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                     ).shouldBeRight()
             mediaIssues.map { it.id } shouldContainExactly listOf("ri-corr-open")
 
+            val showMediaIssues =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.SHOW,
+                            serverId = serverId,
+                            rootRatingKey = "rk-ri-show-none",
+                            itemRatingKey = "rk-ri-show-none",
+                            liveTmdbId = 991122334L,
+                        ),
+                    ).shouldBeRight()
+            showMediaIssues.map { it.id } shouldContainExactly listOf("ri-corr-show-collision")
+
             val fallbackIssues =
                 repo
                     .findOpenIssuesForMedia(
@@ -368,6 +413,34 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             entityMeta[entityId]?.liveRatingKey shouldBe "rk-ri-corr-movie-1"
             entityMeta[entityId]?.isAvailable shouldBe true
 
+            // deleteBySourceType / deleteSourceStatusesByType remove only the targeted source type
+            repo
+                .upsertOne(
+                    openIssue.copy(
+                        id = "ri-corr-seerr-1",
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-inst-1",
+                        serverId = null,
+                        externalIssueId = "777",
+                    ),
+                ).shouldBeRight()
+            repo
+                .upsertSourceStatus(
+                    ReportedIssueSourceStatusRecord(
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-inst-1",
+                        reportingEnabled = true,
+                        accessMode = CanonicalAccessMode.FULL,
+                        lastSyncedAtMs = reportTimeMs,
+                    ),
+                ).shouldBeRight()
+            repo.deleteBySourceType("seerr").shouldBeRight() shouldBe 1
+            repo.deleteSourceStatusesByType("seerr").shouldBeRight() shouldBe 1
+            repo.findById("ri-corr-seerr-1").shouldBeRight().shouldBeNull()
+            repo.findSourceStatus("seerr", "seerr-inst-1").shouldBeRight().shouldBeNull()
+            repo.findById("ri-corr-open").shouldBeRight().shouldNotBeNull()
+
             serverRepo.delete(serverId).shouldBeRight()
+            serverRepo.delete(otherServerId).shouldBeRight()
         }
     }

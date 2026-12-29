@@ -228,6 +228,35 @@ class ReportedIssueDeduplicatorTest :
             dedup.single().merged.tmdbId shouldBe 550L
         }
 
+        test("merged view and playbackSessionOwner inherit serverId and session owner from mirrored partner") {
+            val seerrPrimary =
+                issueRecord(
+                    id = "seerr-42",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-1",
+                    externalIssueId = "42",
+                    tmdbId = 550L,
+                    mirroredProviderHint = "silo",
+                    mirroredExternalId = "silo-uuid-1",
+                ).copy(serverId = null, playbackSessionId = null)
+            val siloPartner =
+                issueRecord(
+                    id = "silo-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    externalIssueId = "silo-uuid-1",
+                    tmdbId = 550L,
+                ).copy(serverId = "srv-silo", playbackSessionId = "sess-99")
+
+            val dedup = ReportedIssueDeduplicator.deduplicate(listOf(seerrPrimary, siloPartner)).single()
+            dedup.primary.id shouldBe "seerr-42"
+            dedup.merged.serverId shouldBe "srv-silo"
+            dedup.merged.playbackSessionId shouldBe "sess-99"
+            dedup.playbackSessionOwner?.id shouldBe "silo-1"
+            dedup.playbackSessionOwner?.sourceType shouldBe "silo"
+            dedup.playbackSessionOwner?.serverId shouldBe "srv-silo"
+        }
+
         test("ReportedIssueJsonCodec round-trips full detail payload and handles corrupt JSON safely") {
             val payload =
                 ReportedIssueDetailPayload(

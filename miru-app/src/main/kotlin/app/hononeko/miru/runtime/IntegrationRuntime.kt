@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
@@ -106,6 +107,7 @@ internal fun createIntegrationRuntime(
         appConfig = appConfig,
         externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
         mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+        reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
         libraryRepository = persistenceRuntime.libraryRepository,
         mediaServerRepository = persistenceRuntime.mediaServerRepository,
         userRepository = persistenceRuntime.userRepository,
@@ -126,6 +128,7 @@ internal fun createIntegrationRuntime(
     externalIntegrationRepository: ExternalIntegrationRepository,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     mediaRequestRepository: MediaRequestRepository? = null,
+    reportedIssueRepository: ReportedIssueRepository? = null,
     libraryRepository: LibraryRepository? = null,
     mediaServerRepository: MediaServerRepository? = null,
     userRepository: UserRepository? = null,
@@ -154,6 +157,7 @@ internal fun createIntegrationRuntime(
                 ExternalIntegrationRepositories(
                     externalIntegrationRepository = externalIntegrationRepository,
                     mediaRequestRepository = mediaRequestRepository,
+                    reportedIssueRepository = reportedIssueRepository,
                     libraryRepository = libraryRepository,
                     mediaServerRepository = mediaServerRepository,
                     userRepository = userRepository,

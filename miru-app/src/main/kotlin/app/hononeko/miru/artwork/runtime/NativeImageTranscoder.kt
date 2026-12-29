@@ -148,6 +148,8 @@ internal class FfmResizeKernel internal constructor(
         }
 
     companion object {
+        // C ABI uses fixed-width u64 / *mut u64 for all byte lengths (in_len, out_len, free len)
+        // so ValueLayout.JAVA_LONG matches unconditionally on both 32-bit and 64-bit hosts.
         internal val RESIZE_DESCRIPTOR: FunctionDescriptor =
             FunctionDescriptor.of(
                 ValueLayout.JAVA_INT,

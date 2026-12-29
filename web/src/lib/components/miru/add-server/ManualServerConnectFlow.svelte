@@ -571,13 +571,15 @@
 				</div>
 				<span class="text-xs text-fg-muted text-pretty">
 					{#if provider === 'silo'}
-						Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user with
-						<strong>Selected scopes</strong>:
+						Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user. An
+						<strong>unscoped admin key</strong> is recommended for full access (monitoring, stream
+						termination, and inline media request triage) — Miru automatically provisions a scoped
 						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
-						(and optionally
-						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
-						for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
-						Encrypted with AES-256-GCM at rest.
+						companion key for Silo&apos;s realtime WebSocket. A <strong>Selected scopes</strong> key
+						(<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>,
+						and optionally
+						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>)
+						still works for monitoring without request triage. Encrypted with AES-256-GCM at rest.
 					{:else}
 						Encrypted with AES-256-GCM at rest and never logged.
 					{/if}

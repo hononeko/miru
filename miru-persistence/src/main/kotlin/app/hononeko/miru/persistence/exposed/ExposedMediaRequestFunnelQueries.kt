@@ -290,8 +290,7 @@ internal class ExposedMediaRequestFunnelQueries(
                         r.synced_at_ms,
                         me.live_server_id AS entity_live_server_id,
                         me.title AS entity_title,
-                        me.year AS entity_year,
-                        me.thumb_path AS entity_thumb_path
+                        me.year AS entity_year
                     FROM media_requests_cache r
                     LEFT JOIN media_entities me ON me.id = r.media_entity_id
                     LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
@@ -321,7 +320,6 @@ internal class ExposedMediaRequestFunnelQueries(
                                 liveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
                                 title = rs.getString("entity_title")?.trim()?.takeIf(String::isNotEmpty),
                                 year = (rs.getObject("entity_year") as? Number)?.toInt()?.takeIf { it > 0 },
-                                thumbPath = rs.getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
                             ),
                     ),
                 )
@@ -881,7 +879,7 @@ internal class ExposedMediaRequestFunnelQueries(
                         sectionKey = fp.sectionKey,
                         title = meta.title?.takeIf(String::isNotBlank) ?: req.title ?: fp.title ?: fp.ratingKey,
                         year = meta.year ?: req.year ?: fp.year,
-                        thumbPath = fp.thumbPath ?: meta.thumbPath,
+                        thumbPath = fp.thumbPath,
                         requestedAtMs = req.requestedAtMs,
                         availableAtMs = ctx.effectiveAvailableAtMs,
                     )
@@ -983,7 +981,6 @@ internal class ExposedMediaRequestFunnelQueries(
         val liveServerId: String? = null,
         val title: String? = null,
         val year: Int? = null,
-        val thumbPath: String? = null,
     )
 
     private data class PersonalFunnelRow(

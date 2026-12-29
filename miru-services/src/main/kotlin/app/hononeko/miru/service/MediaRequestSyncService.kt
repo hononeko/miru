@@ -660,8 +660,9 @@ class MediaRequestSyncService(
                     !meta?.title.isNullOrBlank() ||
                     !existing?.title.isNullOrBlank() ||
                     !cross?.title.isNullOrBlank()
+            val hasLiveEntityPoster = meta?.liveRatingKey != null && !meta.thumbPath.isNullOrBlank()
             val hasPoster =
-                !meta?.thumbPath.isNullOrBlank() ||
+                hasLiveEntityPoster ||
                     normalizeTmdbPosterPath(existing?.detail?.posterPath) != null ||
                     cross?.posterPath != null
             if (hasTitle && hasPoster) continue

@@ -349,6 +349,7 @@ class ExposedMediaRequestRepository(
             val dialect = SqlDialectOps.forDatabase(readDatabase)
             val out = HashMap<Long, MediaRequestEntityMetadata>(uniqueIds.size)
             for (chunk in uniqueIds.chunked(MEDIA_REQUEST_META_CHUNK_SIZE)) {
+                val primaryLiveByEntity = loadPrimaryLiveEntityKeys(chunk, dialect)
                 buildSql(dialect) {
                     append(
                         """
@@ -360,20 +361,73 @@ class ExposedMediaRequestRepository(
                     inLongs("id", chunk)
                 }.forEachRow(this, dialect) { rs ->
                     val entityId = rs.getLong("id")
+                    val liveKey = primaryLiveByEntity[entityId]
+                    val entityAvailable = rs.getBoolean("is_available")
                     out[entityId] =
-                        MediaRequestEntityMetadata(
-                            entityId = entityId,
-                            title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                            year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                            liveServerId = rs.getString("live_server_id")?.trim()?.takeIf(String::isNotEmpty),
-                            liveRatingKey = rs.getString("live_rating_key")?.trim()?.takeIf(String::isNotEmpty),
-                            thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                            isAvailable = rs.getBoolean("is_available"),
-                        )
+                        when {
+                            liveKey != null ->
+                                MediaRequestEntityMetadata(
+                                    entityId = entityId,
+                                    title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                                    year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                                    liveServerId = liveKey.first,
+                                    liveRatingKey = liveKey.second,
+                                    thumbPath = liveKey.third,
+                                    isAvailable = true,
+                                )
+                            entityAvailable ->
+                                MediaRequestEntityMetadata(
+                                    entityId = entityId,
+                                    title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                                    year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                                    liveServerId = rs.getString("live_server_id")?.trim()?.takeIf(String::isNotEmpty),
+                                    liveRatingKey = rs.getString("live_rating_key")?.trim()?.takeIf(String::isNotEmpty),
+                                    thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                                    isAvailable = true,
+                                )
+                            else ->
+                                MediaRequestEntityMetadata(
+                                    entityId = entityId,
+                                    title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
+                                    year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
+                                    isAvailable = false,
+                                )
+                        }
                 }
             }
             out
         }
+    }
+
+    private fun JdbcTransaction.loadPrimaryLiveEntityKeys(
+        chunk: List<Long>,
+        dialect: SqlDialectOps,
+    ): Map<Long, Triple<String, String, String?>> {
+        val primaryLiveByEntity = HashMap<Long, Triple<String, String, String?>>(chunk.size)
+        buildSql(dialect) {
+            append(
+                """
+                SELECT entity_id, server_id, rating_key, thumb_path
+                FROM media_entity_keys
+                WHERE
+                """.trimIndent() + " ",
+            )
+            inLongs("entity_id", chunk)
+            append(
+                " AND is_live = ${dialect.trueLiteral} " +
+                    "ORDER BY entity_id ASC, " +
+                    "CASE WHEN thumb_path IS NOT NULL AND TRIM(thumb_path) <> '' THEN 0 ELSE 1 END ASC, " +
+                    "server_id ASC, rating_key ASC",
+            )
+        }.forEachRow(this, dialect) { rs ->
+            val entityId = rs.getLong("entity_id")
+            if (entityId in primaryLiveByEntity) return@forEachRow
+            val serverId = rs.getString("server_id")?.trim()?.takeIf(String::isNotEmpty) ?: return@forEachRow
+            val ratingKey = rs.getString("rating_key")?.trim()?.takeIf(String::isNotEmpty) ?: return@forEachRow
+            val thumbPath = rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty)
+            primaryLiveByEntity[entityId] = Triple(serverId, ratingKey, thumbPath)
+        }
+        return primaryLiveByEntity
     }
 
     override suspend fun findZombieRequests(

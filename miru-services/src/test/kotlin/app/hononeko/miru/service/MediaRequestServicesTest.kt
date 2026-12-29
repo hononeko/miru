@@ -1789,6 +1789,84 @@ class MediaRequestServicesTest :
             notifications.single().title shouldBe "New request: Movie #550"
             notifications.single().detail shouldBe "Requested by Shown Media Name · Home Silo · Needs approval"
         }
+
+        test("archived/offline entity with stale thumbPath still triggers Seerr posterPath fetch") {
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val serverRepo = mockk<MediaServerRepository>()
+            coEvery { serverRepo.resolveOptionalServerId(any()) } returns null.right()
+            coEvery { mediaGraph.resolveMediaEntityIdsByExternalGuids("movie", any()) } returns
+                mapOf("tmdb://990099" to 909L).right()
+
+            val repo =
+                InMemoryMediaRequestRepository(
+                    entityMeta =
+                        mapOf(
+                            909L to
+                                MediaRequestEntityMetadata(
+                                    entityId = 909L,
+                                    title = "Archived Movie",
+                                    year = 2023,
+                                    liveServerId = null,
+                                    liveRatingKey = null,
+                                    thumbPath = "/library/metadata/99/thumb/1",
+                                    isAvailable = false,
+                                ),
+                        ),
+                )
+
+            val lookedUp = mutableListOf<Long>()
+            val seerrProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Seerr"),
+                    pages =
+                        mapOf(
+                            null to
+                                CanonicalPage(
+                                    items =
+                                        listOf(
+                                            CanonicalMediaRequest(
+                                                externalId = "arch-1",
+                                                status = CanonicalRequestStatus.APPROVED,
+                                                mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                                title = "Archived Movie",
+                                                year = 2023,
+                                                externalIds = CanonicalExternalIds(tmdbId = 990099L),
+                                                requestedAtMs = 5_000L,
+                                            ),
+                                        ),
+                                ).right(),
+                        ),
+                    titleLookupHandler = { _, tmdbId ->
+                        lookedUp += tmdbId
+                        CanonicalMediaTitleInfo("Archived Movie", 2023, "/archived-poster.jpg").right()
+                    },
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+            val syncService =
+                MediaRequestSyncService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+
+            syncService.syncAll().shouldBeRight()
+            lookedUp shouldBe listOf(990099L)
+
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+            val done = queryService.listRequests(admin, viewRaw = "done").shouldBeRight()
+            val item = done.items.single()
+            item.thumbUrl shouldBe app.hononeko.miru.domain.buildRequestPosterUrl(item.id, "/archived-poster.jpg")
+        }
     })
 
 private fun notificationTestAccounts(): List<AuthAccountRecord> =

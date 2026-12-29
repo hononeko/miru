@@ -360,11 +360,24 @@ private object JellyfinContractHarness : MediaServerAdapterContractSpec.Harness 
                         }
                     }
 
-                    req.url.parameters["Limit"] == "0" ->
-                        respondJson("""{"TotalRecordCount":25,"Items":[]}""")
+                    req.url.parameters["Limit"] == "0" -> {
+                        if (req.url.parameters["CollapseBoxSetItems"] != "false") {
+                            respondJson("""{"TotalRecordCount":1,"Items":[]}""")
+                        } else {
+                            respondJson("""{"TotalRecordCount":25,"Items":[]}""")
+                        }
+                    }
 
-                    else ->
-                        respondJson(JF_CONTRACT_ITEMS_PAGE_JSON)
+                    else -> {
+                        if (req.url.parameters["CollapseBoxSetItems"] != "false") {
+                            respondJson(
+                                """{"TotalRecordCount":1,"StartIndex":0,""" +
+                                    """"Items":[{"Id":"box-1","Name":"Collection","Type":"BoxSet"}]}""",
+                            )
+                        } else {
+                            respondJson(JF_CONTRACT_ITEMS_PAGE_JSON)
+                        }
+                    }
                 }
             }
 

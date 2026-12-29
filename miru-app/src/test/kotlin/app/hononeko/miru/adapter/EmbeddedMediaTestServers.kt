@@ -369,16 +369,28 @@ internal class EmbeddedJellyfinTestServer(
         val start = call.request.queryParameters["StartIndex"]?.toIntOrNull() ?: 0
         val limit = call.request.queryParameters["Limit"]?.toIntOrNull() ?: 50
         val includeType = call.request.queryParameters["IncludeItemTypes"]
+        val collapseBoxSets = call.request.queryParameters["CollapseBoxSetItems"]?.toBooleanStrictOrNull()
+        val hasUserId = !call.request.queryParameters["UserId"].isNullOrBlank()
+        // Mirror Jellyfin 12: un-scoped API-key queries without CollapseBoxSetItems=false collapse Movies/Series into BoxSets.
+        val includeTypes = includeType.orEmpty().split(',').filter { it.isNotEmpty() }
+        val collapsesIntoBoxSet =
+            collapseBoxSets != false &&
+                !hasUserId &&
+                (includeTypes.isEmpty() || "Movie" in includeTypes || "Series" in includeTypes)
         val items =
-            when (parentId) {
-                "jf-lib-movies" -> JF_IT_MOVIE_ITEMS
-                "jf-lib-shows" ->
-                    when (includeType) {
-                        "Series" -> listOf(JF_IT_SHOW_ITEM)
-                        "Season" -> listOf(JF_IT_SEASON_ITEM)
-                        else -> JF_IT_EPISODE_ITEMS
-                    }
-                else -> emptyList()
+            if (collapsesIntoBoxSet) {
+                listOf("""{"Id":"jf-box-1","Name":"Collection","Type":"BoxSet"}""")
+            } else {
+                when (parentId) {
+                    "jf-lib-movies" -> JF_IT_MOVIE_ITEMS
+                    "jf-lib-shows" ->
+                        when (includeType) {
+                            "Series" -> listOf(JF_IT_SHOW_ITEM)
+                            "Season" -> listOf(JF_IT_SEASON_ITEM)
+                            else -> JF_IT_EPISODE_ITEMS
+                        }
+                    else -> emptyList()
+                }
             }
         val slice = if (limit == 0) emptyList() else items.drop(start).take(limit)
         call.respondText(

@@ -183,6 +183,7 @@ class JellyfinPlaybackHistoryExportTest :
             itemReq.url.parameters["SortBy"] shouldBe "DatePlayed"
             itemReq.url.parameters["SortOrder"] shouldBe "Descending"
             itemReq.url.parameters["IncludeItemTypes"] shouldBe "Movie,Episode,Audio"
+            itemReq.url.parameters["CollapseBoxSetItems"] shouldBe "false"
         }
 
         test("early-stops section pagination once LastPlayedDate < sinceMs and exposes TotalRecordCount on single bucket") {

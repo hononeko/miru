@@ -279,6 +279,9 @@ private suspend fun verifyServersAndCatalog(
             client.getJsonOk("/api/v1/libraries?serverId=${ctx.jfSid}", ctx.adminCookie),
         )
     jfLibs.libraries shouldHaveSize 2
+    val jfMoviesLib = jfLibs.libraries.first { it.sectionKey == "jf-lib-movies" }
+    jfMoviesLib.itemCount shouldBe 1
+    jfMoviesLib.totalSizeBytes shouldBe 1_500_000_000L
 
     val jfUsers =
         MiruJson.decodeFromString<UsersListResponse>(client.getJsonOk("/api/v1/users?serverId=${ctx.jfSid}", ctx.adminCookie))

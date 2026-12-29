@@ -289,6 +289,8 @@ class JellyfinMediaServerAdapter(
             parameter("StartIndex", 0)
             parameter("Limit", 0)
             parameter("IncludeItemTypes", includeTypes)
+            // Prevent Jellyfin 12 (and collection-grouping servers) from collapsing Movies/Series into BoxSets.
+            parameter("CollapseBoxSetItems", false)
         }.map { it.totalRecordCount ?: 0 }
 
     override suspend fun fetchLibraryItems(
@@ -357,6 +359,7 @@ class JellyfinMediaServerAdapter(
                     parameter("Limit", size)
                     parameter("Fields", ITEM_QUERY_FIELDS)
                     parameter("IncludeItemTypes", includeTypes)
+                    parameter("CollapseBoxSetItems", false)
                     if (sortBy != null) {
                         parameter("SortBy", sortBy)
                     }
@@ -436,6 +439,7 @@ class JellyfinMediaServerAdapter(
                         parameter("Fields", ITEM_QUERY_FIELDS)
                         parameter("SortBy", "ParentIndexNumber,IndexNumber,SortName")
                         parameter("SortOrder", "Ascending")
+                        parameter("CollapseBoxSetItems", false)
                         if (allLeaves) {
                             parameter("IncludeItemTypes", "Movie,Episode,Audio,Video")
                         }
@@ -886,6 +890,7 @@ class JellyfinMediaServerAdapter(
                         parameter("Filters", "IsPlayed")
                         parameter("Recursive", true)
                         parameter("IncludeItemTypes", HISTORY_ITEM_TYPES)
+                        parameter("CollapseBoxSetItems", false)
                         parameter("SortBy", "DatePlayed")
                         parameter("SortOrder", "Descending")
                         parameter("StartIndex", current.startIndex)

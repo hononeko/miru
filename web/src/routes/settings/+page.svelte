@@ -2,6 +2,7 @@
 	import { beforeNavigate, goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import Bell from '@lucide/svelte/icons/bell';
 	import Shield from '@lucide/svelte/icons/shield';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import User from '@lucide/svelte/icons/user';
@@ -10,6 +11,7 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import SettingsAccountPanel from '$components/miru/SettingsAccountPanel.svelte';
+	import SettingsNotificationsPanel from '$components/miru/SettingsNotificationsPanel.svelte';
 	import SettingsPreferencesPanel from '$components/miru/SettingsPreferencesPanel.svelte';
 	import SettingsSecurityPanel from '$components/miru/SettingsSecurityPanel.svelte';
 	import { settingsDirty } from '$lib/settingsDirty.svelte';
@@ -17,9 +19,14 @@
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 
-	type SettingsSectionId = 'preferences' | 'account' | 'security';
+	type SettingsSectionId = 'preferences' | 'notifications' | 'account' | 'security';
 
-	const VALID_SECTIONS = new Set<SettingsSectionId>(['preferences', 'account', 'security']);
+	const VALID_SECTIONS = new Set<SettingsSectionId>([
+		'preferences',
+		'notifications',
+		'account',
+		'security'
+	]);
 
 	function parseSection(raw: string | null | undefined): SettingsSectionId | null {
 		if (!raw) return null;
@@ -92,6 +99,11 @@
 				value: 'preferences',
 				label: 'Preferences',
 				icon: SlidersHorizontal
+			},
+			{
+				value: 'notifications',
+				label: 'Notifications',
+				icon: Bell
 			}
 		];
 		if (showAccountTab) {
@@ -250,8 +262,8 @@
 
 	const pageSubtitle = $derived(
 		authStore.authMode === 'none'
-			? 'Personal appearance, display, and profile settings.'
-			: 'Personal appearance, display, profile, and security settings.'
+			? 'Personal appearance, display, notification, and profile settings.'
+			: 'Personal appearance, display, notification, profile, and security settings.'
 	);
 </script>
 
@@ -309,7 +321,6 @@
 				options={sections}
 				value={effectiveSection}
 				onchange={selectSection}
-				fullWidth={isMobile.current}
 			/>
 		</div>
 	{/if}
@@ -322,6 +333,16 @@
 		class={animateTabPanel && effectiveSection === 'preferences' ? 'animate-panel-in' : undefined}
 	>
 		<SettingsPreferencesPanel active={effectiveSection === 'preferences'} />
+	</div>
+
+	<div
+		role="tabpanel"
+		id="settings-panel-notifications"
+		aria-labelledby="settings-tab-notifications"
+		hidden={effectiveSection !== 'notifications'}
+		class={animateTabPanel && effectiveSection === 'notifications' ? 'animate-panel-in' : undefined}
+	>
+		<SettingsNotificationsPanel active={effectiveSection === 'notifications'} />
 	</div>
 
 	{#if showAccountTab}

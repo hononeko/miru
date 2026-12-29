@@ -179,10 +179,17 @@ describe('BrowserNotificationsController', () => {
 		expect(await controller.sendTest()).toBe(false);
 
 		MockNotification.permission = 'granted';
+		const navigated: string[] = [];
+		controller.setNavigateHandler((href) => navigated.push(href));
 		controller.refreshPermission();
 		expect(await controller.sendTest()).toBe(true);
 		expect(MockNotification.instances).toHaveLength(1);
 		expect(MockNotification.instances[0].options?.tag).toBe('miru-test-notification');
+		expect(MockNotification.instances[0].options?.body).toBe(
+			'Alerts will appear here when Miru is in a hidden tab.'
+		);
+		MockNotification.instances[0].onclick?.();
+		expect(navigated).toEqual(['/settings#notifications']);
 		controller.reset();
 	});
 
@@ -521,7 +528,7 @@ describe('BrowserNotificationsController', () => {
 			expect(testCtrl.lastTestError).toBeNull();
 			expect(sendTestPushMock).toHaveBeenCalledWith(testPushEndpoint);
 
-			// Pruned/expired test push clears pushSubscribed and exposes server error detail
+			// Pruned/expired test push clears pushSubscribed, prunes local subscriptions list, and exposes server error detail
 			sendTestPushMock.mockResolvedValueOnce({
 				attempted: 1,
 				delivered: 0,
@@ -531,6 +538,8 @@ describe('BrowserNotificationsController', () => {
 			});
 			expect(await testCtrl.sendTest()).toBe(false);
 			expect(testCtrl.pushSubscribed).toBe(false);
+			expect(testCtrl.currentEndpointHash).toBeNull();
+			expect(testCtrl.subscriptions).toHaveLength(0);
 			expect(testCtrl.lastTestError).toContain('HTTP 410');
 			expect(testUnsub).toHaveBeenCalledTimes(1);
 
@@ -563,13 +572,121 @@ describe('BrowserNotificationsController', () => {
 
 			expect(await structuredCtrl.sendTest()).toBe(false);
 			expect(structuredCtrl.pushSubscribed).toBe(true);
+			expect(structuredCtrl.subscriptions).toHaveLength(1);
 			expect(structuredCtrl.lastTestError).toBe('Too many outbound probe requests');
 
 			expect(await structuredCtrl.sendTest()).toBe(false);
 			expect(structuredCtrl.pushSubscribed).toBe(false);
+			expect(structuredCtrl.currentEndpointHash).toBeNull();
+			expect(structuredCtrl.subscriptions).toHaveLength(0);
 			expect(structuredCtrl.lastTestError).toContain('no longer registered for Web Push');
 			structuredCtrl.reset();
 			testCtrl.reset();
+
+			// Cold load coalescing: refreshServerConfig() called while bindAccount()'s initial
+			// autoSubscribe sync is still in flight reuses it instead of cancelling autoSubscribe
+			// or firing a duplicate getConfig().
+			localStorage.setItem('miru-browser-notifications:acc-cold', 'true');
+			currentSub = null;
+			let resolveColdConfig!: (val: {
+				enabled: boolean;
+				vapidPublicKey: string;
+				subscriptions: Array<{
+					id: string;
+					endpointHash: string;
+					userAgent: string | null;
+					createdAtMs: number;
+					updatedAtMs: number;
+					lastSuccessAtMs: number | null;
+				}>;
+			}) => void;
+			const coldConfigPromise = new Promise<Parameters<typeof resolveColdConfig>[0]>((resolve) => {
+				resolveColdConfig = resolve;
+			});
+			const coldTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(() => coldConfigPromise)
+			});
+			const coldCtrl = new BrowserNotificationsController({ webPushApi: coldTransport });
+			coldCtrl.bindAccount('acc-cold');
+			const refreshPromise = coldCtrl.refreshServerConfig();
+			expect(coldTransport.getConfig).toHaveBeenCalledTimes(1);
+			resolveColdConfig({
+				enabled: true,
+				vapidPublicKey: vapidB64,
+				subscriptions: []
+			});
+			await refreshPromise;
+			expect(coldTransport.getConfig).toHaveBeenCalledTimes(1);
+			expect(coldTransport.subscribe).toHaveBeenCalledTimes(1);
+			expect(coldCtrl.pushSubscribed).toBe(true);
+			coldCtrl.reset();
+
+			// Non-destructive sync when admin policy disables Web Push (ADR-007 §5.2):
+			// even with localStorage cleared, existing PushSubscription is preserved and
+			// subscriptions list + disabledReason remain populated for device management.
+			localStorage.clear();
+			const policyPausedUnsub = vi.fn(async () => true);
+			const pausedEndpoint = 'https://push.example/paused-device';
+			const pausedDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pausedEndpoint));
+			const pausedHash = Array.from(new Uint8Array(pausedDigest), (b) => b.toString(16).padStart(2, '0')).join('');
+			currentSub = {
+				endpoint: pausedEndpoint,
+				options: { userVisibleOnly: true, applicationServerKey: sampleVapidBytes.buffer },
+				getKey: (name: PushEncryptionKeyName) => (name === 'p256dh' ? p256dhBytes.buffer : authBytes.buffer),
+				unsubscribe: policyPausedUnsub
+			} as unknown as PushSubscription;
+			const pausedTransport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: false,
+					vapidPublicKey: null,
+					disabledReason: 'admin_policy_disabled' as const,
+					subscriptions: [
+						{
+							id: 'sub-paused-self',
+							endpointHash: pausedHash,
+							userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Safari/604.1',
+							createdAtMs: 1_000,
+							updatedAtMs: 1_000,
+							lastSuccessAtMs: 2_000
+						},
+						{
+							id: 'sub-paused-remote',
+							endpointHash: 'remote-hash-abc',
+							userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36',
+							createdAtMs: 1_000,
+							updatedAtMs: 1_000,
+							lastSuccessAtMs: null
+						}
+					]
+				})),
+				deleteSubscription: vi.fn(async () => ({ ok: true, status: 204, errorDetail: null }))
+			});
+			const pausedCtrl = new BrowserNotificationsController({ webPushApi: pausedTransport });
+			pausedCtrl.bindAccount('acc-paused');
+			await vi.waitFor(() => expect(pausedCtrl.disabledReason).toBe('admin_policy_disabled'));
+			expect(pausedCtrl.subscriptions).toHaveLength(2);
+			expect(pausedCtrl.currentEndpointHash).toBe(pausedHash);
+			expect(pausedCtrl.pushSubscribed).toBe(false);
+			expect(policyPausedUnsub).not.toHaveBeenCalled();
+
+			// Removing a remote device deletes from server and list without unsubscribing locally.
+			const remoteRes = await pausedCtrl.removeSubscription('sub-paused-remote');
+			expect(remoteRes.ok).toBe(true);
+			expect(pausedTransport.deleteSubscription).toHaveBeenCalledWith('sub-paused-remote');
+			expect(pausedCtrl.subscriptions.map((s) => s.id)).toEqual(['sub-paused-self']);
+			expect(policyPausedUnsub).not.toHaveBeenCalled();
+
+			// Removing the current device also unsubscribes locally and clears state.
+			pausedCtrl.enabled = true;
+			pausedCtrl.pushSubscribed = true;
+			const selfRes = await pausedCtrl.removeSubscription('sub-paused-self');
+			expect(selfRes.ok).toBe(true);
+			expect(pausedCtrl.subscriptions).toHaveLength(0);
+			expect(pausedCtrl.currentEndpointHash).toBeNull();
+			expect(pausedCtrl.pushSubscribed).toBe(false);
+			expect(pausedCtrl.enabled).toBe(false);
+			expect(policyPausedUnsub).toHaveBeenCalledTimes(1);
+			pausedCtrl.reset();
 		} finally {
 			if (originalPushManager === undefined) {
 				delete (window as unknown as Record<string, unknown>).PushManager;

@@ -19,10 +19,12 @@ const PAGES = [
 	{ path: '/wrapped', ready: (page: Page) => page.getByRole('heading', { name: /Monthly (Plays|Watch Time|Listening Time|Activity)/ }).waitFor({ state: 'visible' }) },
 	{ path: '/profile', ready: (page: Page) => page.getByRole('heading', { name: 'Link your media server profile' }).waitFor({ state: 'visible' }) },
 	{ path: '/settings', ready: (page: Page) => page.getByRole('heading', { name: 'Appearance & Motion' }).waitFor({ state: 'visible' }) },
+	{ path: '/settings#notifications', ready: (page: Page) => page.getByRole('heading', { name: 'Notification Preferences' }).waitFor({ state: 'visible' }) },
 	{ path: '/settings#account', ready: (page: Page) => page.getByRole('heading', { name: 'Identity & Account' }).waitFor({ state: 'visible' }) },
 	{ path: '/settings#security', ready: (page: Page) => page.getByRole('heading', { name: 'Security & Session' }).waitFor({ state: 'visible' }) },
 	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) },
 	{ path: '/admin#api-keys', ready: (page: Page) => page.getByRole('heading', { name: 'API Keys' }).waitFor({ state: 'visible' }) },
+	{ path: '/admin#notifications', ready: (page: Page) => page.getByRole('heading', { name: 'Issuance Policy by Event' }).waitFor({ state: 'visible' }) },
 	{ path: '/admin?section=import&source=server', ready: (page: Page) => page.getByRole('heading', { name: 'Import from Media Server' }).waitFor({ state: 'visible' }) }
 ] as const;
 const VIEWPORTS = [

@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import Bell from '@lucide/svelte/icons/bell';
 	import Check from '@lucide/svelte/icons/check';
 	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import Monitor from '@lucide/svelte/icons/monitor';
@@ -35,7 +34,6 @@
 	} from '$lib/theme/palettes';
 	import { formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/format/datetime';
 	import { runThemeTransition } from '$lib/motion';
-	import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
 	import { cn } from '$lib/utils';
 	import { useMediaQuery } from '$lib/viewport';
 	import {
@@ -120,37 +118,11 @@
 	let displaySeq = 0;
 	let displaySavedTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewSampleMs = $state(Date.now());
-	let browserNotifFeedback = $state<string | null>(null);
 
 	$effect(() => {
 		if (!active) return;
 		return toastsStore.registerInlineScope('settings:preferences');
 	});
-
-	async function handleBrowserNotificationsToggle(next: boolean) {
-		browserNotifFeedback = null;
-		const result = await browserNotificationsStore.setEnabled(next);
-		if (next && result.permission === 'denied') {
-			browserNotifFeedback =
-				'Notifications are blocked for this site. Allow them in your browser settings to enable.';
-		} else if (next && !result.enabled) {
-			browserNotifFeedback = 'Permission request was dismissed.';
-		}
-	}
-
-	async function handleSendTestBrowserNotification() {
-		browserNotifFeedback = null;
-		const sent = await browserNotificationsStore.sendTest();
-		if (sent) {
-			browserNotifFeedback =
-				browserNotificationsStore.lastTestVia === 'web_push'
-					? 'Sent a test Web Push notification via Miru.'
-					: 'Sent a test notification to this browser.';
-		} else {
-			browserNotifFeedback =
-				browserNotificationsStore.lastTestError ?? 'Could not display a browser notification right now.';
-		}
-	}
 
 	function registerPaletteButton(node: HTMLButtonElement, id: PaletteId) {
 		paletteButtonRefs.set(id, node);
@@ -982,98 +954,6 @@
 							aria-describedby="settings-dashboard-highlights-desc"
 						/>
 					</div>
-				{/if}
-			</div>
-
-			<!-- Notifications (device-local browser alerts when tab is hidden) -->
-			<div
-				data-testid="settings-notifications-section"
-				class="flex flex-col gap-3 border-t border-border pt-4"
-			>
-				<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
-					Notifications
-				</h3>
-
-				<div class="flex items-center justify-between gap-3">
-					<label
-						for="settings-browser-notifications"
-						class="min-w-0 flex-1 cursor-pointer py-1 select-none"
-					>
-						<span class="flex flex-wrap items-center gap-2">
-							<span
-								id="settings-browser-notifications-label"
-								class="font-heading text-xs font-semibold text-fg-primary"
-							>
-								Browser notifications in background
-							</span>
-							{#if browserNotificationsStore.permission === 'denied'}
-								<Tag tone="warning">Blocked</Tag>
-							{:else if !browserNotificationsStore.supported}
-								<Tag tone="neutral">Unsupported</Tag>
-							{:else if browserNotificationsStore.active && browserNotificationsStore.pushSubscribed}
-								<Tag tone="success">Web Push</Tag>
-							{/if}
-						</span>
-						<span
-							id="settings-browser-notifications-desc"
-							class="block text-xs text-fg-muted text-pretty"
-						>
-							{#if !browserNotificationsStore.supported}
-								Not supported in this browser.
-							{:else if browserNotificationsStore.permission === 'denied'}
-								Blocked in browser site settings — allow notifications for this site to enable.
-							{:else if browserNotificationsStore.serverPushEnabled && browserNotificationsStore.pushSupported}
-								Show OS alerts on this device when background tasks finish — even when the installed PWA is closed.
-							{:else}
-								Show OS alerts on this device when background tasks finish while Miru is in a hidden tab.
-							{/if}
-						</span>
-					</label>
-					<Switch
-						id="settings-browser-notifications"
-						size="md"
-						checked={browserNotificationsStore.enabled}
-						disabled={!browserNotificationsStore.supported ||
-							browserNotificationsStore.permission === 'denied' ||
-							browserNotificationsStore.requesting}
-						onCheckedChange={(next) => void handleBrowserNotificationsToggle(next)}
-						aria-labelledby="settings-browser-notifications-label"
-						aria-describedby="settings-browser-notifications-desc"
-					/>
-				</div>
-
-				{#if browserNotificationsStore.isIosNonStandalone}
-					<p class="text-xs text-fg-muted text-pretty">
-						On iOS, add Miru to your Home Screen first to receive background push notifications.
-					</p>
-				{/if}
-
-				{#if browserNotificationsStore.active}
-					<div class="flex flex-wrap items-center justify-between gap-2">
-						<span class="text-xs text-fg-muted text-pretty">
-							{#if browserNotificationsStore.pushSubscribed}
-								Active on this device via Web Push. In-app toasts appear automatically when you leave an active task.
-							{:else}
-								Device-only setting. In-app toasts appear automatically when you leave an active task.
-							{/if}
-						</span>
-						<button
-							type="button"
-							data-testid="settings-browser-notifications-test"
-							disabled={browserNotificationsStore.sendingTest}
-							onclick={() => void handleSendTestBrowserNotification()}
-							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-8"
-						>
-							<Bell class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
-							{browserNotificationsStore.sendingTest ? 'Sending…' : 'Send test'}
-						</button>
-					</div>
-				{/if}
-
-				{#if browserNotifFeedback}
-					<p role="status" class="text-xs text-fg-secondary text-pretty">
-						{browserNotifFeedback}
-					</p>
 				{/if}
 			</div>
 

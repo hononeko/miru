@@ -209,6 +209,8 @@
 		}
 	});
 
+	$effect(() => toastsStore.registerInlineScope('requests:queue'));
+
 	$effect(() => {
 		const raw = searchInput.trim();
 		if (raw === debouncedSearch) return;

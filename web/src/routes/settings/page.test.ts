@@ -106,11 +106,24 @@ describe('Settings page (/settings)', () => {
 		expect(tabsBar.className).toContain('border-transparent');
 		const prefsTab = within(tablist).getByRole('tab', { name: 'Preferences' });
 		expect(prefsTab.className).toContain('min-h-[30px]');
+		const notificationsTab = within(tablist).getByRole('tab', { name: 'Notifications' });
 		const accountTab = within(tablist).getByRole('tab', { name: 'Account' });
 		const securityTab = within(tablist).getByRole('tab', { name: 'Security' });
+		expect(within(tablist).getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual([
+			'Preferences',
+			'Notifications',
+			'Account',
+			'Security'
+		]);
 		expect(accountTab.getAttribute('aria-selected')).toBe('true');
 		expect(prefsTab.getAttribute('aria-selected')).toBe('false');
+		expect(notificationsTab.getAttribute('aria-selected')).toBe('false');
 		expect(securityTab.getAttribute('aria-selected')).toBe('false');
+
+		// Clicking Notifications syncs URL hash
+		await fireEvent.click(notificationsTab);
+		expect(notificationsTab.getAttribute('aria-selected')).toBe('true');
+		expect(window.location.hash).toBe('#notifications');
 
 		// Clicking Security syncs URL hash
 		await fireEvent.click(securityTab);
@@ -138,6 +151,7 @@ describe('Settings page (/settings)', () => {
 
 		const noAuthTablist = screen.getByRole('tablist', { name: 'Settings sections' });
 		expect(within(noAuthTablist).getByRole('tab', { name: 'Preferences' }).getAttribute('aria-selected')).toBe('true');
+		expect(within(noAuthTablist).getByRole('tab', { name: 'Notifications' })).toBeTruthy();
 		expect(within(noAuthTablist).getByRole('tab', { name: 'Account' })).toBeTruthy();
 		expect(within(noAuthTablist).queryByRole('tab', { name: 'Security' })).toBeNull();
 		await waitFor(() => {

@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.UserLibraryAccessSectionsTable
 import app.hononeko.miru.persistence.table.UserLibraryAccessTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
@@ -21,10 +22,13 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+
+private const val ACCESS_QUERY_CHUNK_SIZE = 500
 
 class ExposedLibraryAccessRepository(
     private val database: Database,
@@ -75,12 +79,14 @@ class ExposedLibraryAccessRepository(
                     }
             }
 
+            val sectionRows = mutableListOf<Pair<String, String>>()
             for (record in deduplicated.values) {
+                val sortedKeys = if (record.allLibraries) emptyList() else record.sectionKeys.sorted()
                 val encodedKeys =
                     if (record.allLibraries) {
                         "[]"
                     } else {
-                        MiruJson.encodeToString(record.sectionKeys.sorted())
+                        MiruJson.encodeToString(sortedKeys)
                     }
                 UserLibraryAccessTable.insert {
                     it[UserLibraryAccessTable.serverId] = serverId
@@ -89,6 +95,21 @@ class ExposedLibraryAccessRepository(
                     it[sectionKeysJson] = encodedKeys
                     it[updatedAtMs] = record.updatedAtMs
                 }
+                for (sectionKey in sortedKeys) {
+                    sectionRows += record.externalUserId to sectionKey
+                }
+            }
+            if (sectionRows.isNotEmpty()) {
+                sectionRows.chunked(ACCESS_QUERY_CHUNK_SIZE).forEach { chunk ->
+                    UserLibraryAccessSectionsTable.batchInsert(
+                        data = chunk,
+                        shouldReturnGeneratedValues = false,
+                    ) { (extUserId, sectionKey) ->
+                        this[UserLibraryAccessSectionsTable.serverId] = serverId
+                        this[UserLibraryAccessSectionsTable.externalUserId] = extUserId
+                        this[UserLibraryAccessSectionsTable.sectionKey] = sectionKey
+                    }
+                }
             }
         }
 
@@ -96,11 +117,27 @@ class ExposedLibraryAccessRepository(
         serverId: String,
     ): Either<MiruError.PersistenceError, List<UserLibraryAccessRecord>> =
         readDatabase.exposedReadQuery("library_find_user_access_by_server") {
-            UserLibraryAccessTable
-                .selectAll()
-                .where { UserLibraryAccessTable.serverId eq serverId }
-                .orderBy(UserLibraryAccessTable.externalUserId to SortOrder.ASC)
-                .map { it.toUserLibraryAccessRecord() }
+            val rows =
+                UserLibraryAccessTable
+                    .selectAll()
+                    .where { UserLibraryAccessTable.serverId eq serverId }
+                    .orderBy(UserLibraryAccessTable.externalUserId to SortOrder.ASC)
+                    .toList()
+            if (rows.isEmpty()) return@exposedReadQuery emptyList()
+            val restrictedUserIds =
+                rows
+                    .filterNot { it[UserLibraryAccessTable.allLibraries] }
+                    .map { it[UserLibraryAccessTable.externalUserId] }
+            val sectionsByUser =
+                if (restrictedUserIds.isEmpty()) {
+                    emptyMap()
+                } else {
+                    loadSectionKeysByAccess(mapOf(serverId to restrictedUserIds))
+                }
+            rows.map { row ->
+                val extUserId = row[UserLibraryAccessTable.externalUserId]
+                row.toUserLibraryAccessRecord(sectionsByUser[serverId to extUserId].orEmpty())
+            }
         }
 
     override suspend fun findAccessibleLibrariesForMediaUsers(
@@ -147,14 +184,40 @@ class ExposedLibraryAccessRepository(
             val allowedSections = linkedSetOf<Pair<String, String>>()
 
             val accessRows =
-                UserLibraryAccessTable
-                    .selectAll()
-                    .where { UserLibraryAccessTable.serverId inList pendingByServer.keys }
-                    .map { it.toUserLibraryAccessRecord() }
+                pendingByServer.entries.flatMap { (serverId, extIds) ->
+                    extIds.distinct().chunked(ACCESS_QUERY_CHUNK_SIZE).flatMap { chunk ->
+                        UserLibraryAccessTable
+                            .selectAll()
+                            .where {
+                                (UserLibraryAccessTable.serverId eq serverId) and
+                                    (UserLibraryAccessTable.externalUserId inList chunk)
+                            }.toList()
+                    }
+                }
+            if (accessRows.isEmpty()) {
+                return@exposedReadQuery ResolvedLibraryAccess(
+                    allLibrariesServerIds = allLibrariesServerIds,
+                    allowedSections = emptySet(),
+                )
+            }
+            val restrictedPendingByServer =
+                accessRows
+                    .filterNot { it[UserLibraryAccessTable.allLibraries] }
+                    .groupBy(
+                        keySelector = { it[UserLibraryAccessTable.serverId] },
+                        valueTransform = { it[UserLibraryAccessTable.externalUserId] },
+                    )
+            val sectionsByAccess =
+                if (restrictedPendingByServer.isEmpty()) {
+                    emptyMap()
+                } else {
+                    loadSectionKeysByAccess(restrictedPendingByServer)
+                }
 
-            for (record in accessRows) {
-                val targetExternalIds = pendingByServer[record.serverId].orEmpty()
-                if (record.externalUserId !in targetExternalIds) continue
+            for (row in accessRows) {
+                val serverId = row[UserLibraryAccessTable.serverId]
+                val extUserId = row[UserLibraryAccessTable.externalUserId]
+                val record = row.toUserLibraryAccessRecord(sectionsByAccess[serverId to extUserId].orEmpty())
 
                 if (record.allLibraries) {
                     allLibrariesServerIds += record.serverId
@@ -276,5 +339,27 @@ class ExposedLibraryAccessRepository(
                     ?.takeIf { it.isNotEmpty() }
             }
         }
+    }
+
+    private fun loadSectionKeysByAccess(
+        externalUserIdsByServer: Map<String, List<String>>,
+    ): Map<Pair<String, String>, Set<String>> {
+        if (externalUserIdsByServer.isEmpty()) return emptyMap()
+        val grouped = linkedMapOf<Pair<String, String>, MutableSet<String>>()
+        for ((serverId, extIds) in externalUserIdsByServer) {
+            extIds.distinct().chunked(ACCESS_QUERY_CHUNK_SIZE).forEach { chunk ->
+                UserLibraryAccessSectionsTable
+                    .select(UserLibraryAccessSectionsTable.externalUserId, UserLibraryAccessSectionsTable.sectionKey)
+                    .where {
+                        (UserLibraryAccessSectionsTable.serverId eq serverId) and
+                            (UserLibraryAccessSectionsTable.externalUserId inList chunk)
+                    }.orderBy(UserLibraryAccessSectionsTable.sectionKey to SortOrder.ASC)
+                    .forEach { row ->
+                        val key = serverId to row[UserLibraryAccessSectionsTable.externalUserId]
+                        grouped.getOrPut(key) { linkedSetOf() } += row[UserLibraryAccessSectionsTable.sectionKey]
+                    }
+            }
+        }
+        return grouped
     }
 }

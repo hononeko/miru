@@ -920,13 +920,11 @@ private fun queryPriorGenresByTitle(
     scope: StatsQueryScope,
 ): Map<String, List<String>> {
     val watchedTrue = dialect.trueLiteral
-    val gpHasEnriched =
-        "((mic_gp.genres_json IS NOT NULL AND mic_gp.genres_json NOT IN ('', '[]')) " +
-            "OR (mic_gp.directors_json IS NOT NULL AND mic_gp.directors_json NOT IN ('', '[]')) " +
-            "OR (mic_gp.cast_json IS NOT NULL AND mic_gp.cast_json NOT IN ('', '[]')) " +
-            "OR (mic_gp.studio IS NOT NULL AND TRIM(mic_gp.studio) <> ''))"
+    val gpHasEnriched = "(mic_gp.has_enriched_metadata = $watchedTrue)"
     val resolvedGenresExpr =
         "CASE WHEN LOWER(m.media_type) = 'episode' AND $gpHasEnriched THEN mic_gp.genres_json ELSE mic.genres_json END"
+    val resolvedHasEnrichedExpr =
+        "CASE WHEN LOWER(m.media_type) = 'episode' AND $gpHasEnriched THEN mic_gp.has_enriched_metadata ELSE mic.has_enriched_metadata END"
     val query =
         buildSql(dialect) {
             append(
@@ -957,7 +955,8 @@ private fun queryPriorGenresByTitle(
                 buildWhere(dialect) {
                     andRaw("ph.is_watched = $watchedTrue")
                     andRaw("LOWER(m.media_type) IN ('movie', 'episode')")
-                    andRaw("COALESCE($resolvedGenresExpr, '') NOT IN ('', '[]')")
+                    andRaw("$resolvedHasEnrichedExpr = $watchedTrue")
+                    andRaw("$resolvedGenresExpr IS NOT NULL")
                     andHistoryScope(scope, prefix = SqlColumnPrefix.PH)
                 },
             )

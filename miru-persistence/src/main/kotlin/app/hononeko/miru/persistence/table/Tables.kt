@@ -139,6 +139,13 @@ object HistoryStreamProfileDimTable : Table("history_stream_profile_dim") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object HistoryStreamProfileCausesTable : Table("history_stream_profile_causes") {
+    val profileId = integer("profile_id").references(HistoryStreamProfileDimTable.id, onDelete = ReferenceOption.CASCADE)
+    val causeCode = text("cause_code")
+
+    override val primaryKey = PrimaryKey(profileId, causeCode)
+}
+
 object HistoryMediaDimTable : Table("history_media_dim") {
     val id = long("id").autoIncrement()
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -253,6 +260,7 @@ object MediaItemsCacheTable : Table("media_items_cache") {
     val directorsJson = text("directors_json").nullable()
     val castJson = text("cast_json").nullable()
     val studio = text("studio").nullable()
+    val hasEnrichedMetadata = bool("has_enriched_metadata").default(false)
     val metadataSyncedAtMs = long("metadata_synced_at_ms").nullable()
     val providerGuid = text("provider_guid").nullable()
     val externalGuidsJson = text("external_guids_json").nullable()
@@ -272,6 +280,23 @@ object UserLibraryAccessTable : Table("user_library_access") {
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(serverId, externalUserId)
+}
+
+object UserLibraryAccessSectionsTable : Table("user_library_access_sections") {
+    val serverId = text("server_id")
+    val externalUserId = text("external_user_id")
+    val sectionKey = text("section_key")
+
+    override val primaryKey = PrimaryKey(serverId, externalUserId, sectionKey)
+
+    init {
+        foreignKey(
+            serverId,
+            externalUserId,
+            target = UserLibraryAccessTable.primaryKey,
+            onDelete = ReferenceOption.CASCADE,
+        )
+    }
 }
 
 object GuardrailRulesTable : Table("guardrail_rules") {

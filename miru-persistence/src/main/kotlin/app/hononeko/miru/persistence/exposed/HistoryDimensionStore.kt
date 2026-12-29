@@ -727,7 +727,9 @@ class HistoryDimensionStore(
                     this[HistoryStreamProfileDimTable.transcodeCauses] = key.transcodeCauses
                 }
             }
-            fetchProfilesByFingerprints(remaining.keys).forEach { row ->
+            val insertedProfiles = fetchProfilesByFingerprints(remaining.keys)
+            insertStreamProfileCauses(insertedProfiles)
+            insertedProfiles.forEach { row ->
                 resolved[row.fingerprint] = row.id
                 pending += row
             }
@@ -834,19 +836,10 @@ class HistoryDimensionStore(
         return matching
     }
 
-    internal fun findMatchingStreamProfileIds(causeSets: List<Set<TranscodeCause>>): List<Int> {
-        val matching = ArrayList<Int>()
-        HistoryStreamProfileDimTable.selectAll().forEach { resultRow ->
-            val row = resultRow.toHistoryStreamProfileDimRow()
-            if (row.key.isDirectPlay()) return@forEach
-            val actual = row.resolvedTranscodeCauses()
-            if (causeSets.all { expected -> actual.any { it in expected } }) {
-                profileCache.put(row, indexFingerprint = false)
-                matching += row.id
-            }
+    internal fun findMatchingStreamProfileIds(causeSets: List<Set<TranscodeCause>>): List<Int> =
+        findMatchingStreamProfileIdsByCauses(causeSets) { row ->
+            profileCache.put(row, indexFingerprint = false)
         }
-        return matching
-    }
 
     internal fun findDeviceIdsByMachineId(playerMachineId: String?): List<Int> {
         val predicate =
@@ -1037,7 +1030,7 @@ private fun ResultRow.toHistoryDeviceDimRow(): HistoryDeviceDimRow =
         playerMachineId = this[HistoryDeviceDimTable.playerMachineId],
     )
 
-private fun ResultRow.toHistoryStreamProfileDimRow(): HistoryStreamProfileDimRow =
+internal fun ResultRow.toHistoryStreamProfileDimRow(): HistoryStreamProfileDimRow =
     HistoryStreamProfileDimRow(
         id = this[HistoryStreamProfileDimTable.id],
         fingerprint = this[HistoryStreamProfileDimTable.fingerprint],

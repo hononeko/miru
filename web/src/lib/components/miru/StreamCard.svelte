@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -61,7 +62,8 @@
 	const isTrack = $derived(isTrackMedia(stream.media.mediaType));
 	const isLiveTv = $derived(isLiveTvMedia(stream.media.mediaType));
 	const useSquareArtwork = $derived(isTrack || isLiveTv);
-	const playbackBadgeKey = $derived<'stale' | 'paused' | 'buffering' | 'live' | 'playing'>(
+	type PlaybackBadgeKey = 'stale' | 'paused' | 'buffering' | 'live' | 'playing';
+	const playbackBadgeKey = $derived<PlaybackBadgeKey>(
 		stale
 			? 'stale'
 			: card.isPaused
@@ -74,29 +76,54 @@
 	);
 
 	let stateBadgeWidth = $state<number | null>(null);
-	let activeStateBadgeEl: HTMLElement | null = null;
+	const stateBadgeEls = new Map<PlaybackBadgeKey, HTMLElement>();
 
-	function trackStateBadgeWidth(node: HTMLElement) {
-		activeStateBadgeEl = node;
-		const measure = () => {
-			if (activeStateBadgeEl !== node) return;
-			// Prefer unscaled layout width (offsetWidth) so enter scale() transforms never skew the slot width.
-			const nextWidth = Math.ceil(node.offsetWidth || node.getBoundingClientRect().width);
-			if (nextWidth > 0) {
-				stateBadgeWidth = nextWidth;
+	function measureStateBadge(key: PlaybackBadgeKey) {
+		const node = stateBadgeEls.get(key);
+		if (!node) return;
+		// Prefer unscaled layout width (offsetWidth) so enter scale() transforms never skew the slot width.
+		const nextWidth = Math.ceil(node.offsetWidth || node.getBoundingClientRect().width);
+		if (nextWidth > 0) {
+			stateBadgeWidth = nextWidth;
+		}
+	}
+
+	function createStateBadgeAttachment(key: PlaybackBadgeKey) {
+		return (node: HTMLElement) => {
+			stateBadgeEls.set(key, node);
+			if (untrack(() => playbackBadgeKey) === key) {
+				measureStateBadge(key);
 			}
-		};
-		measure();
-		if (typeof ResizeObserver === 'undefined') return;
-		const ro = new ResizeObserver(measure);
-		ro.observe(node);
-		return () => {
-			ro.disconnect();
-			if (activeStateBadgeEl === node) {
-				activeStateBadgeEl = null;
-			}
+			const ro =
+				typeof ResizeObserver !== 'undefined'
+					? new ResizeObserver(() => {
+							if (playbackBadgeKey === key) {
+								measureStateBadge(key);
+							}
+						})
+					: null;
+			ro?.observe(node);
+			return () => {
+				ro?.disconnect();
+				if (stateBadgeEls.get(key) === node) {
+					stateBadgeEls.delete(key);
+				}
+			};
 		};
 	}
+
+	const badgeWidthAttachments: Record<PlaybackBadgeKey, (node: HTMLElement) => () => void> = {
+		stale: createStateBadgeAttachment('stale'),
+		paused: createStateBadgeAttachment('paused'),
+		buffering: createStateBadgeAttachment('buffering'),
+		live: createStateBadgeAttachment('live'),
+		playing: createStateBadgeAttachment('playing')
+	};
+
+	// Re-measure when Svelte resumes an already-onscreen badge branch in place without re-running {@attach}.
+	$effect(() => {
+		measureStateBadge(playbackBadgeKey);
+	});
 
 	$effect(() => {
 		if (!isLiveTv || card.showProgressBar || stale) return;
@@ -341,7 +368,7 @@
 					>
 						{#key playbackBadgeKey}
 							<span
-								{@attach trackStateBadgeWidth}
+								{@attach badgeWidthAttachments[untrack(() => playbackBadgeKey)]}
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
 								class="left-0 inline-flex origin-left @[18.5rem]:left-auto @[18.5rem]:right-0 @[18.5rem]:origin-right"

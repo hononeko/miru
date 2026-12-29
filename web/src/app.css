@@ -129,6 +129,9 @@
 	--logo-iris-stroke: #8fb09c;
 	--logo-glint: #fbf6ee;
 
+	/* Layout chrome offset so centered top-layer overlays (e.g. Toaster) center within the main content column */
+	--miru-sidebar-offset: 0px;
+
 	/* Motion tokens */
 	--ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
 	--ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
@@ -136,6 +139,18 @@
 	--duration-fast: 150ms;
 	--duration-normal: 220ms;
 	--duration-slow: 320ms;
+}
+
+@media (min-width: 768px) {
+	:root {
+		--miru-sidebar-offset: 68px;
+	}
+}
+
+@media (min-width: 1024px) {
+	:root:not([data-sidebar-collapsed='true']) {
+		--miru-sidebar-offset: 240px;
+	}
 }
 
 .dark {
@@ -247,8 +262,6 @@
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
 	--animate-icon-pop: miru-icon-pop 240ms var(--ease-spring) backwards;
-	--animate-save-pulse: miru-save-pulse 520ms var(--ease-out-quart) both;
-	--animate-save-repulse: miru-save-repulse 520ms var(--ease-out-quart) both;
 	--animate-badge-pulse: miru-badge-pulse 520ms var(--ease-out-quart) both;
 	--animate-indeterminate: miru-indeterminate 1.4s ease-in-out infinite;
 }
@@ -579,52 +592,6 @@
 	to {
 		opacity: 1;
 		transform: rotate(0deg) scale(1);
-	}
-}
-
-@keyframes miru-save-pulse {
-	0% {
-		opacity: 0;
-		transform: scale(0.92);
-		box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 42%, transparent);
-	}
-	28% {
-		opacity: 1;
-		transform: scale(1.045);
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 26%, transparent);
-	}
-	70% {
-		opacity: 1;
-		transform: scale(0.995);
-		box-shadow: 0 0 0 6px color-mix(in srgb, var(--success) 0%, transparent);
-	}
-	100% {
-		opacity: 1;
-		transform: scale(1);
-		box-shadow: 0 0 0 0 transparent;
-	}
-}
-
-@keyframes miru-save-repulse {
-	0% {
-		opacity: 1;
-		transform: scale(1);
-		box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 42%, transparent);
-	}
-	28% {
-		opacity: 1;
-		transform: scale(1.045);
-		box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 26%, transparent);
-	}
-	70% {
-		opacity: 1;
-		transform: scale(0.995);
-		box-shadow: 0 0 0 6px color-mix(in srgb, var(--success) 0%, transparent);
-	}
-	100% {
-		opacity: 1;
-		transform: scale(1);
-		box-shadow: 0 0 0 0 transparent;
 	}
 }
 
@@ -1534,7 +1501,6 @@
 			[class*='animate-ping-ring'],
 			[class*='animate-logo-breathe'],
 			[class*='animate-icon-pop'],
-			[class*='animate-save-'],
 			[class*='animate-badge-pulse'],
 			[class*='animate-indeterminate'],
 			.animate-pulse,

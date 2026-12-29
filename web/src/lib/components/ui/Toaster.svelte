@@ -6,6 +6,7 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Info from '@lucide/svelte/icons/info';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
 	import { miruFlip, prefersReducedMotion, toastIn, toastOut } from '$lib/motion';
 	import { cn } from '$lib/utils';
@@ -37,6 +38,7 @@
 	let viewportEl = $state<HTMLDivElement | null>(null);
 	let hideTimer: ReturnType<typeof setTimeout> | null = null;
 	let popoverSupported = $state(false);
+	let priorFocusEl: HTMLElement | null = null;
 
 	function supportsManualPopover(el: HTMLElement | null): boolean {
 		return Boolean(
@@ -98,6 +100,7 @@
 
 	onDestroy(() => {
 		clearHideTimer();
+		priorFocusEl = null;
 		if (viewportEl && supportsManualPopover(viewportEl)) {
 			closeTopLayer(viewportEl);
 		}
@@ -109,6 +112,7 @@
 			card: string;
 			iconWell: string;
 			progressBar: string;
+			pulseColor: string;
 			icon: typeof Info;
 		}
 	> = {
@@ -116,27 +120,39 @@
 			card: 'miru-toast--info',
 			iconWell: 'bg-accent-soft text-accent-hi ring-1 ring-inset ring-accent/18',
 			progressBar: 'bg-accent/45',
+			pulseColor: 'var(--accent)',
 			icon: Info
 		},
 		success: {
 			card: 'miru-toast--success',
 			iconWell: 'bg-success-soft text-success ring-1 ring-inset ring-success/20',
 			progressBar: 'bg-success/50',
+			pulseColor: 'var(--success)',
 			icon: CheckCircle2
 		},
 		warning: {
 			card: 'miru-toast--warning',
 			iconWell: 'bg-warning-soft text-warning ring-1 ring-inset ring-warning/22',
 			progressBar: 'bg-warning/55',
+			pulseColor: 'var(--warning)',
 			icon: AlertTriangle
 		},
 		error: {
 			card: 'miru-toast--error',
 			iconWell: 'bg-danger-soft text-danger ring-1 ring-inset ring-danger/22',
 			progressBar: 'bg-danger/60',
+			pulseColor: 'var(--destructive)',
 			icon: CircleAlert
 		}
 	};
+
+	function restorePriorFocus() {
+		const target = priorFocusEl;
+		priorFocusEl = null;
+		if (target && target.isConnected && typeof target.focus === 'function') {
+			target.focus({ preventScroll: true });
+		}
+	}
 
 	async function dismissToast(toastId: string, restoreFocus = false) {
 		const currentVisible = visibleToasts;
@@ -148,12 +164,20 @@
 
 		toastsStore.dismiss(toastId);
 
-		if (restoreFocus && fallbackTargetId && viewportEl) {
+		if (restoreFocus) {
 			await tick();
-			const nextDismissBtn = viewportEl.querySelector<HTMLButtonElement>(
-				`[data-toast-id="${CSS.escape(fallbackTargetId)}"] [data-toast-dismiss]`
-			);
-			nextDismissBtn?.focus({ preventScroll: true });
+			if (fallbackTargetId && viewportEl) {
+				const nextDismissBtn = viewportEl.querySelector<HTMLButtonElement>(
+					`[data-toast-id="${CSS.escape(fallbackTargetId)}"] [data-toast-dismiss]`
+				);
+				if (nextDismissBtn) {
+					nextDismissBtn.focus({ preventScroll: true });
+					return;
+				}
+			}
+			if (toastsStore.items.length === 0) {
+				restorePriorFocus();
+			}
 		}
 	}
 
@@ -179,7 +203,11 @@
 			isHovered = false;
 			syncPause();
 		};
-		const onFocusIn = () => {
+		const onFocusIn = (event: FocusEvent) => {
+			const previous = event.relatedTarget as HTMLElement | null;
+			if (previous && !el.contains(previous)) {
+				priorFocusEl = previous;
+			}
 			isFocused = true;
 			syncPause();
 		};
@@ -218,24 +246,39 @@
 		};
 	});
 
-	function handleActionClick(toast: ToastItem) {
-		toast.action?.onclick?.();
+	async function handleActionClick(event: MouseEvent, toast: ToastItem) {
+		const isKeyboard = event.detail === 0;
+		const isNavigation = Boolean(toast.action?.href);
+		const actionFn = toast.action?.onclick;
 		toastsStore.dismiss(toast.id);
+		actionFn?.();
+		if (isKeyboard && !isNavigation) {
+			await tick();
+			if (toastsStore.items.length === 0) {
+				restorePriorFocus();
+			}
+		}
 	}
 
 	function handleDismissClick(event: MouseEvent, toastId: string) {
 		// Preserve keyboard focus flow when activated via keyboard (`detail === 0`).
 		void dismissToast(toastId, event.detail === 0);
 	}
+
+	async function handleClearAllClick(event: MouseEvent) {
+		const isKeyboard = event.detail === 0;
+		toastsStore.clearAll();
+		if (isKeyboard) {
+			await tick();
+			restorePriorFocus();
+		}
+	}
 </script>
 
-{#snippet overflowPill(alignClass: string)}
+{#snippet overflowPill()}
 	<div
 		data-testid="miru-toast-overflow"
-		class={cn(
-			'miru-toast-pill pointer-events-auto inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs text-fg-secondary',
-			alignClass
-		)}
+		class="miru-toast-pill pointer-events-auto inline-flex min-h-7 items-center gap-2 self-center rounded-full border px-2.5 py-1 text-xs text-fg-secondary"
 	>
 		<span class="inline-flex items-baseline gap-1">
 			<span class="font-mono font-semibold text-fg-primary tabular-nums">+{overflowCount}</span>
@@ -244,7 +287,7 @@
 		<span aria-hidden="true" class="h-3 w-px bg-border-strong/70"></span>
 		<button
 			type="button"
-			onclick={() => toastsStore.clearAll()}
+			onclick={(event) => void handleClearAllClick(event)}
 			class="relative cursor-pointer rounded-sm font-heading text-xs font-semibold text-accent-hi transition-colors duration-150 hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1.5 before:-inset-y-2 before:content-[''] sm:before:hidden"
 		>
 			Clear all
@@ -252,13 +295,21 @@
 	</div>
 {/snippet}
 
-<!-- Dedicated WCAG 2.2 AA screen-reader live regions so dismissing one toast never re-reads others.
-     Uses aria-live without permanent role="status"/"alert" so idle pages do not expose empty global landmarks. -->
+<!-- Dedicated WCAG 2.2 AA screen-reader live regions (fallback when native document.ariaNotify is unavailable).
+     Permanent outer containers with keyed child spans ensure identical repeated saves ("Policy saved") re-announce. -->
 <div class="sr-only" aria-live="polite" aria-atomic="true" data-testid="toast-announcer-polite">
-	{toastsStore.latestPoliteAnnouncement}
+	{#if toastsStore.liveRegionFallbackActive && toastsStore.latestPoliteAnnouncement}
+		{#key toastsStore.politeAnnouncementSeq}
+			<span>{toastsStore.latestPoliteAnnouncement}</span>
+		{/key}
+	{/if}
 </div>
 <div class="sr-only" aria-live="assertive" aria-atomic="true" data-testid="toast-announcer-assertive">
-	{toastsStore.latestAssertiveAnnouncement}
+	{#if toastsStore.liveRegionFallbackActive && toastsStore.latestAssertiveAnnouncement}
+		{#key toastsStore.assertiveAnnouncementSeq}
+			<span>{toastsStore.latestAssertiveAnnouncement}</span>
+		{/key}
+	{/if}
 </div>
 
 <div
@@ -271,26 +322,34 @@
 		'pointer-events-none fixed m-0 overflow-visible border-0 bg-transparent p-0',
 		!popoverSupported && 'z-[70]',
 		'inset-x-3 top-[calc(3.5rem+0.5rem+env(safe-area-inset-top,0px))] bottom-auto mx-auto w-[min(calc(100vw-1.5rem),26rem)]',
-		'md:inset-x-auto md:top-auto md:right-6 md:bottom-6 md:left-auto md:mx-0 md:w-[23.5rem]'
+		'md:inset-x-auto md:top-auto md:right-auto md:bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] md:left-[calc(50%+var(--miru-sidebar-offset,0px)/2)] md:mx-0 md:w-[min(calc(100vw-var(--miru-sidebar-offset,0px)-3rem),24rem)] md:-translate-x-1/2 md:transition-[left,width] md:duration-[220ms] md:ease-[var(--ease-out-quart)] motion-reduce:md:transition-none'
 	)}
 >
-	<section aria-label="Notifications" class="flex flex-col gap-2">
+	<section aria-label="Notifications" class="flex flex-col items-center gap-2">
 		{#if !isMobile && overflowCount > 0}
-			{@render overflowPill('self-end')}
+			{@render overflowPill()}
 		{/if}
 
 		{#each visibleToasts as toast (toast.id)}
 			{@const tone = TONE_STYLES[toast.tone]}
 			{@const Icon = tone.icon}
+			{@const isCompact = toast.variant === 'compact' && !toast.detail}
+
 			<div
 				animate:flip={miruFlip(200)}
 				in:toastIn={{ edge }}
 				out:toastOut={{ edge }}
 				data-testid="miru-toast"
 				data-toast-tone={toast.tone}
+				data-toast-variant={isCompact ? 'compact' : 'default'}
 				data-toast-id={toast.id}
+				data-toast-key={toast.dedupeKey ?? undefined}
+				data-toast-updates={toast.updateCount}
 				class={cn(
-					'miru-toast pointer-events-auto relative flex items-start gap-2.5 rounded-2xl border p-3 text-fg-primary motion-reduce:transition-none',
+					'miru-toast pointer-events-auto relative text-fg-primary motion-reduce:transition-none',
+					isCompact
+						? 'miru-toast--compact inline-flex w-fit max-w-full items-center gap-2 rounded-[1.25rem] border py-1.5 pr-1.5 pl-2'
+						: 'flex w-full items-start gap-2.5 rounded-2xl border p-3',
 					tone.card
 				)}
 			>
@@ -301,71 +360,138 @@
 					<span class="miru-toast-highlight block h-full w-full"></span>
 				</span>
 
-				<span
-					aria-hidden="true"
-					class={cn(
-						'flex h-7 w-7 shrink-0 items-center justify-center rounded-md',
-						tone.iconWell
-					)}
-				>
-					<Icon class="h-4 w-4" strokeWidth={2} />
-				</span>
+				{#if isCompact}
+					{#key toast.updateCount}
+						<span
+							aria-hidden="true"
+							style:--badge-pulse-color={tone.pulseColor}
+							class={cn(
+								'flex h-6 w-6 shrink-0 items-center justify-center rounded-full motion-reduce:animate-none',
+								tone.iconWell,
+								toast.updateCount > 1 ? 'animate-badge-pulse' : 'animate-icon-pop'
+							)}
+						>
+							<Icon class="h-3.5 w-3.5" strokeWidth={2.25} />
+						</span>
+					{/key}
 
-				<div class="min-w-0 flex-1 pt-0.5">
-					<p class="font-heading text-[0.8125rem] leading-[1.35] font-semibold tracking-[-0.005em] text-balance text-fg-primary">
+					<p class="min-w-0 font-heading text-xs leading-[1.35] font-semibold tracking-[-0.005em] text-pretty text-fg-primary break-words">
 						{toast.title}
 					</p>
-					{#if toast.detail}
-						<p
-							title={toast.detail}
-							class="mt-0.5 line-clamp-2 text-xs leading-[1.45] text-pretty text-fg-secondary break-words"
-						>
-							{toast.detail}
-						</p>
-					{/if}
-					{#if toast.action}
-						<div class={cn('flex items-center', toast.detail ? 'mt-2' : 'mt-1.5')}>
-							{#if toast.action.href}
-								<a
-									href={toast.action.href}
-									onclick={() => handleActionClick(toast)}
-									class="miru-toast-action group/action relative inline-flex h-7 items-center gap-1 rounded-md border border-border px-2.5 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
-								>
-									<span>{toast.action.label}</span>
-									<ChevronRight
-										aria-hidden="true"
-										class="h-3.5 w-3.5 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover/action:translate-x-0.5 group-hover/action:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover/action:translate-x-0"
-									/>
-								</a>
-							{:else}
-								<button
-									type="button"
-									onclick={() => handleActionClick(toast)}
-									class="miru-toast-action relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
-								>
-									{toast.action.label}
-								</button>
-							{/if}
-						</div>
-					{/if}
-				</div>
 
-				<button
-					type="button"
-					data-toast-dismiss
-					onclick={(event) => handleDismissClick(event, toast.id)}
-					aria-label={`Dismiss notification: ${toast.title}`}
-					class="relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-2 before:content-[''] sm:before:hidden"
-				>
-					<X class="h-3.5 w-3.5" aria-hidden="true" />
-				</button>
+					{#if toast.action}
+						{#if toast.action.href}
+							<a
+								href={toast.action.href}
+								onclick={(event) => void handleActionClick(event, toast)}
+								class="miru-toast-action group/action relative inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full border border-border px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
+							>
+								<span>{toast.action.label}</span>
+								<ChevronRight
+									aria-hidden="true"
+									class="h-3.5 w-3.5 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover/action:translate-x-0.5 group-hover/action:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover/action:translate-x-0"
+								/>
+							</a>
+						{:else}
+							<button
+								type="button"
+								onclick={(event) => void handleActionClick(event, toast)}
+								class="miru-toast-action relative inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
+							>
+								{#if toast.action.icon === 'undo' || toast.action.icon === 'retry'}
+									<RotateCcw class="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+								{/if}
+								<span>{toast.action.label}</span>
+							</button>
+						{/if}
+					{/if}
+
+					<span class="inline-flex shrink-0 items-center gap-1 pl-0.5">
+						<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-border-strong/65"></span>
+
+						<button
+							type="button"
+							data-toast-dismiss
+							onclick={(event) => handleDismissClick(event, toast.id)}
+							aria-label={`Dismiss notification: ${toast.title}`}
+							class="relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-2 before:content-[''] sm:before:hidden"
+						>
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</span>
+				{:else}
+					<span
+						aria-hidden="true"
+						class={cn(
+							'flex h-7 w-7 shrink-0 items-center justify-center rounded-md',
+							tone.iconWell
+						)}
+					>
+						<Icon class="h-4 w-4" strokeWidth={2} />
+					</span>
+
+					<div class="min-w-0 flex-1 pt-0.5">
+						<p class="font-heading text-[0.8125rem] leading-[1.35] font-semibold tracking-[-0.005em] text-balance text-fg-primary break-words">
+							{toast.title}
+						</p>
+						{#if toast.detail}
+							<p
+								title={toast.detail}
+								class="mt-0.5 line-clamp-2 text-xs leading-[1.45] text-pretty text-fg-secondary break-words"
+							>
+								{toast.detail}
+							</p>
+						{/if}
+						{#if toast.action}
+							<div class={cn('flex items-center', toast.detail ? 'mt-2' : 'mt-1.5')}>
+								{#if toast.action.href}
+									<a
+										href={toast.action.href}
+										onclick={(event) => void handleActionClick(event, toast)}
+										class="miru-toast-action group/action relative inline-flex min-h-7 items-center gap-1 rounded-md border border-border px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
+									>
+										<span>{toast.action.label}</span>
+										<ChevronRight
+											aria-hidden="true"
+											class="h-3.5 w-3.5 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover/action:translate-x-0.5 group-hover/action:text-accent-hi motion-reduce:transition-none motion-reduce:group-hover/action:translate-x-0"
+										/>
+									</a>
+								{:else}
+									<button
+										type="button"
+										onclick={(event) => void handleActionClick(event, toast)}
+										class="miru-toast-action relative inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-md border border-border px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-x-1 before:-inset-y-2 before:content-[''] sm:before:hidden"
+									>
+										{#if toast.action.icon === 'undo' || toast.action.icon === 'retry'}
+											<RotateCcw class="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden="true" />
+										{/if}
+										<span>{toast.action.label}</span>
+									</button>
+								{/if}
+							</div>
+						{/if}
+					</div>
+
+					<button
+						type="button"
+						data-toast-dismiss
+						onclick={(event) => handleDismissClick(event, toast.id)}
+						aria-label={`Dismiss notification: ${toast.title}`}
+						class="relative inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent] before:absolute before:-inset-2 before:content-[''] sm:before:hidden"
+					>
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				{/if}
 
 				{#if toast.durationMs !== null && toast.durationMs > 0}
 					<div
 						aria-hidden="true"
-						class="pointer-events-none absolute inset-x-3.5 bottom-0 h-[2px] overflow-hidden rounded-full motion-reduce:hidden"
+						class={cn(
+							'pointer-events-none absolute bottom-0 h-[2px] overflow-hidden rounded-full motion-reduce:hidden',
+							isCompact ? 'inset-x-5' : 'inset-x-3.5'
+						)}
 					>
-						{#key toast.createdAtMs}
+						{#key `${toast.createdAtMs}:${toast.updateCount}`}
 							<span
 								class={cn('miru-toast-progress block h-full w-full origin-left rounded-full', tone.progressBar)}
 								style:--toast-duration={`${toast.durationMs}ms`}
@@ -377,7 +503,7 @@
 		{/each}
 
 		{#if isMobile && overflowCount > 0}
-			{@render overflowPill('self-center')}
+			{@render overflowPill()}
 		{/if}
 	</section>
 </div>
@@ -521,6 +647,13 @@
 	[data-paused='true'] .miru-toast-progress {
 		opacity: 1;
 		animation-play-state: paused;
+	}
+
+	@media (forced-colors: active) {
+		.miru-toast,
+		.miru-toast-pill {
+			border-color: CanvasText;
+		}
 	}
 
 	@keyframes miru-toast-hover-flash {

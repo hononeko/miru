@@ -103,6 +103,15 @@
 	let desktopCollapsed = $state(readDesktopCollapsed());
 
 	$effect(() => {
+		if (typeof document === 'undefined') return;
+		if (desktopCollapsed) {
+			document.documentElement.dataset.sidebarCollapsed = 'true';
+		} else {
+			delete document.documentElement.dataset.sidebarCollapsed;
+		}
+	});
+
+	$effect(() => {
 		if (authStore.isAdmin && (manageSheetMounted || manageSheetOpen)) {
 			void mobileManageSheetLoader.load();
 		}
@@ -652,7 +661,7 @@
 		<main
 			id="main-content"
 			tabindex="-1"
-			class="mx-auto w-full max-w-[1440px] flex-1 scroll-mt-20 px-4 py-5 pb-24 outline-none md:scroll-mt-0 md:px-6 md:py-6 md:pb-8 lg:px-8 lg:py-7"
+			class="mx-auto w-full max-w-[1440px] flex-1 scroll-mt-20 px-4 pt-5 pb-24 outline-none md:scroll-mt-0 md:px-6 md:pt-6 md:pb-20 lg:px-8 lg:pt-7 lg:pb-20"
 		>
 			{@render children?.()}
 		</main>

@@ -2,7 +2,6 @@
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
-	import Check from '@lucide/svelte/icons/check';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -28,25 +27,21 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { toastsStore } from '$stores/toasts.svelte';
+
+	const POLICY_TOAST_KEY = 'admin:notifications:policy';
 
 	let optimisticWebPushEnabled = $state<boolean | null>(null);
 	let optimisticModes = $state<Partial<Record<NotificationTopic, NotificationDeliveryMode>>>({});
 	let webPushError = $state<string | null>(null);
-	let policyError = $state<string | null>(null);
-	let savedLabel = $state<string | null>(null);
-	let savedPulse = $state(0);
 	let resetting = $state(false);
-	let savedTimer: ReturnType<typeof setTimeout> | null = null;
 	let writeChain: Promise<void> = Promise.resolve();
 	let resetEpoch = 0;
 	let webPushWriteSeq = 0;
 	const topicWriteSeq = new Map<NotificationTopic, number>();
 
 	onDestroy(() => {
-		if (savedTimer !== null) {
-			clearTimeout(savedTimer);
-			savedTimer = null;
-		}
+		toastsStore.dismissByDedupeKey(POLICY_TOAST_KEY, { onlyErrors: true });
 	});
 
 	const policyQuery = createMiruQuery<AdminNotificationPolicyResponse>(() => ({
@@ -82,17 +77,6 @@
 		visibleTopics.filter((t) => t.audience === 'admin' && t.group === 'actions')
 	);
 
-	function showSaved(message: string) {
-		if (savedTimer !== null) clearTimeout(savedTimer);
-		savedPulse = savedLabel !== null ? savedPulse + 1 : 1;
-		savedLabel = message;
-		savedTimer = setTimeout(() => {
-			savedLabel = null;
-			savedPulse = 0;
-			savedTimer = null;
-		}, 2500);
-	}
-
 	function clearOptimisticTopic(topic: NotificationTopic, seq: number, epoch: number) {
 		if (epoch !== resetEpoch || topicWriteSeq.get(topic) !== seq) return;
 		if (!(topic in optimisticModes)) return;
@@ -106,7 +90,6 @@
 		const epoch = resetEpoch;
 		const seq = ++webPushWriteSeq;
 		webPushError = null;
-		policyError = null;
 		optimisticWebPushEnabled = next;
 
 		writeChain = writeChain.then(async () => {
@@ -122,7 +105,13 @@
 					}
 					void invalidateMiruQueries(queryKeys.accountNotificationPreferences());
 					void browserNotificationsStore.refreshServerConfig();
-					showSaved(next ? 'Web Push enabled' : 'Web Push paused');
+					toastsStore.push({
+						variant: 'compact',
+						tone: 'success',
+						title: next ? 'Web Push enabled' : 'Web Push paused',
+						dedupeKey: POLICY_TOAST_KEY,
+						notifyInBackground: false
+					});
 					return;
 				}
 				if (webPushWriteSeq === seq) optimisticWebPushEnabled = null;
@@ -151,7 +140,6 @@
 		const epoch = resetEpoch;
 		const seq = (topicWriteSeq.get(topic.topic) ?? 0) + 1;
 		topicWriteSeq.set(topic.topic, seq);
-		policyError = null;
 		optimisticModes = { ...optimisticModes, [topic.topic]: nextMode };
 
 		writeChain = writeChain.then(async () => {
@@ -164,21 +152,44 @@
 					policyQuery.setData(res.data);
 					clearOptimisticTopic(topic.topic, seq, epoch);
 					void invalidateMiruQueries(queryKeys.accountNotificationPreferences());
-					showSaved('Policy saved');
+					toastsStore.push({
+						variant: 'compact',
+						tone: 'success',
+						title: 'Policy saved',
+						dedupeKey: POLICY_TOAST_KEY,
+						notifyInBackground: false
+					});
 					return;
 				}
 				clearOptimisticTopic(topic.topic, seq, epoch);
 				const err = new MiruApiError(res.response.status, res.error);
-				policyError = err.detail;
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t save notification policy',
+					detail: err.detail,
+					dedupeKey: POLICY_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false
+				});
 			} catch (err) {
 				if (epoch !== resetEpoch) return;
 				clearOptimisticTopic(topic.topic, seq, epoch);
-				policyError =
+				const detail =
 					err instanceof MiruApiError
 						? err.detail
 						: err instanceof Error
 							? err.message
 							: 'Failed to update notification policy.';
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t save notification policy',
+					detail,
+					dedupeKey: POLICY_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false
+				});
 			}
 		});
 	}
@@ -187,7 +198,6 @@
 		if (resetting) return;
 		resetting = true;
 		webPushError = null;
-		policyError = null;
 		resetEpoch += 1;
 		webPushWriteSeq += 1;
 		for (const topic of topicWriteSeq.keys()) {
@@ -204,14 +214,29 @@
 				optimisticModes = {};
 				void invalidateMiruQueries(queryKeys.accountNotificationPreferences());
 				void browserNotificationsStore.refreshServerConfig();
-				showSaved('Reset to defaults');
+				toastsStore.push({
+					variant: 'compact',
+					tone: 'success',
+					title: 'Reset to defaults',
+					dedupeKey: POLICY_TOAST_KEY,
+					notifyInBackground: false
+				});
 			} catch (err) {
-				policyError =
+				const detail =
 					err instanceof MiruApiError
 						? err.detail
 						: err instanceof Error
 							? err.message
 							: 'Failed to reset notification policy.';
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: 'Couldn’t reset notification policy',
+					detail,
+					dedupeKey: POLICY_TOAST_KEY,
+					durationMs: null,
+					notifyInBackground: false
+				});
 			} finally {
 				resetting = false;
 			}
@@ -478,45 +503,6 @@
 								{@render policyRow(topic)}
 							{/each}
 						</div>
-					</div>
-				{/if}
-			</div>
-
-			<!-- Persistent viewport-anchored instant-save & error feedback (matches SettingsPreferencesPanel) -->
-			<div
-				aria-live="polite"
-				aria-atomic="true"
-				data-testid="admin-policy-live-region"
-				class={cn(
-					'fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
-					!savedLabel && !policyError && 'pointer-events-none'
-				)}
-			>
-				{#if policyError}
-					<div
-						role="alert"
-						data-testid="admin-policy-error"
-						class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-xl text-pretty"
-					>
-						{policyError}
-					</div>
-				{:else if savedLabel}
-					<div
-						class="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 p-1 shadow-xl backdrop-blur-md"
-					>
-						{#key savedPulse}
-							<span
-								role="status"
-								data-testid="admin-policy-saved"
-								class={cn(
-									'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-success-soft pl-2.5 pr-3 font-heading text-xs font-semibold text-success',
-									savedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-								)}
-							>
-								<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
-								<span>{savedLabel}</span>
-							</span>
-						{/key}
 					</div>
 				{/if}
 			</div>

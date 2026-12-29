@@ -3,6 +3,8 @@ import type { UserNotificationEventDto } from '$api/types';
 import { BrowserNotificationsController } from '$lib/notifications/browserNotifications.svelte';
 import {
 	DEFAULT_ACTION_TOAST_DURATION_MS,
+	DEFAULT_COMPACT_ACTION_TOAST_DURATION_MS,
+	DEFAULT_COMPACT_TOAST_DURATION_MS,
 	DEFAULT_TOAST_DURATION_MS,
 	DEFAULT_WARNING_TOAST_DURATION_MS,
 	MAX_RETAINED_TOASTS,
@@ -174,7 +176,7 @@ describe('ToastsStore', () => {
 		expect(pushed?.title).toBe('Backup created');
 		expect(pushed?.action).toEqual({ label: 'View backups', href: '/admin#backups' });
 		expect(invalidated).toHaveLength(1);
-		expect(store.latestPoliteAnnouncement).toBe('Backup created. miru.db.gz (12 MiB)');
+		expect(store.latestPoliteAnnouncement).toBe('Backup created. miru.db.gz (12 MiB). Actions available.');
 
 		// Duplicate delivery of the same ID is ignored.
 		expect(store.ingestServerNotification(dto)).toBeNull();
@@ -371,5 +373,109 @@ describe('ToastsStore', () => {
 			'media_request_failed',
 			'media_request_available'
 		]);
+	});
+
+	it('supports compact variant durations, detail fallback, updateCount coalescing, and selective dedupeKey dismissal', () => {
+		const saved = store.push({
+			variant: 'compact',
+			tone: 'success',
+			title: 'Policy saved',
+			dedupeKey: 'admin:policy',
+			notifyInBackground: false
+		});
+		expect(saved?.variant).toBe('compact');
+		expect(saved?.durationMs).toBe(DEFAULT_COMPACT_TOAST_DURATION_MS);
+		expect(saved?.updateCount).toBe(1);
+		expect(store.politeAnnouncementSeq).toBe(1);
+
+		// Consecutive identical save increments updateCount and bumps politeAnnouncementSeq for SR re-announcement.
+		const savedAgain = store.push({
+			variant: 'compact',
+			tone: 'success',
+			title: 'Policy saved',
+			dedupeKey: 'admin:policy',
+			notifyInBackground: false
+		});
+		expect(savedAgain?.id).toBe(saved?.id);
+		expect(savedAgain?.updateCount).toBe(2);
+		expect(store.politeAnnouncementSeq).toBe(2);
+
+		// Compact toast with action uses compact action duration and appends "Actions available." to SR text.
+		const withUndo = store.push({
+			variant: 'compact',
+			tone: 'success',
+			title: 'Saved',
+			dedupeKey: 'prefs:appearance',
+			action: { label: 'Undo', icon: 'undo', onclick: () => {} },
+			notifyInBackground: false
+		});
+		expect(withUndo?.durationMs).toBe(DEFAULT_COMPACT_ACTION_TOAST_DURATION_MS);
+		expect(withUndo?.action?.icon).toBe('undo');
+		expect(store.latestPoliteAnnouncement).toBe('Saved. Actions available.');
+		expect(
+			store.hasActiveDedupeKey(
+				'prefs:appearance',
+				(item) => item.action?.label === 'Undo'
+			)
+		).toBe(true);
+
+		// Compact variant with detail defensively falls back to default card layout so detail is never dropped.
+		const withDetail = store.push({
+			variant: 'compact',
+			tone: 'info',
+			title: 'Notice',
+			detail: 'Extra context stays visible'
+		});
+		expect(withDetail?.variant).toBe('default');
+
+		// Replacing compact success with sticky error resets updateCount to 1; onlyErrors dismisses error but spares success.
+		const failed = store.push({
+			variant: 'default',
+			tone: 'error',
+			title: 'Couldn’t save notification policy',
+			detail: 'Active leader required',
+			dedupeKey: 'admin:policy',
+			durationMs: null,
+			notifyInBackground: false
+		});
+		expect(failed?.updateCount).toBe(1);
+		expect(failed?.durationMs).toBeNull();
+
+		store.dismissByDedupeKey('prefs:appearance', { onlyErrors: true });
+		expect(store.hasActiveDedupeKey('prefs:appearance')).toBe(true);
+		store.dismissByDedupeKey('admin:policy', { onlyErrors: true });
+		expect(store.hasActiveDedupeKey('admin:policy')).toBe(false);
+	});
+
+	it('delegates to native document.ariaNotify when present and disables live-region fallback to avoid double speech', () => {
+		const ariaNotify = vi.fn();
+		Object.defineProperty(document, 'ariaNotify', {
+			configurable: true,
+			writable: true,
+			value: ariaNotify
+		});
+
+		try {
+			store.push({
+				variant: 'compact',
+				tone: 'success',
+				title: 'Saved',
+				notifyInBackground: false
+			});
+			expect(ariaNotify).toHaveBeenCalledWith('Saved', { priority: 'normal' });
+			expect(store.liveRegionFallbackActive).toBe(false);
+
+			store.push({
+				tone: 'error',
+				title: 'Couldn’t save policy',
+				detail: 'Active leader required',
+				notifyInBackground: false
+			});
+			expect(ariaNotify).toHaveBeenLastCalledWith('Couldn’t save policy. Active leader required', {
+				priority: 'high'
+			});
+		} finally {
+			delete (document as Document & { ariaNotify?: unknown }).ariaNotify;
+		}
 	});
 });

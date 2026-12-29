@@ -5,16 +5,21 @@ import {
 } from '$lib/notifications/browserNotifications.svelte';
 
 export type ToastTone = 'info' | 'success' | 'warning' | 'error';
+export type ToastVariant = 'default' | 'compact';
+export type ToastActionIcon = 'undo' | 'retry';
 
 export interface ToastAction {
 	label: string;
 	href?: string;
 	onclick?: () => void;
+	icon?: ToastActionIcon;
 }
 
 export interface ToastInput {
 	id?: string;
 	tone?: ToastTone;
+	/** Visual density: `'compact'` renders a sleek single-line status capsule for terse saves; `'default'` renders a rich card. */
+	variant?: ToastVariant;
 	title: string;
 	detail?: string | null;
 	dedupeKey?: string | null;
@@ -31,6 +36,7 @@ export interface ToastInput {
 export interface ToastItem {
 	id: string;
 	tone: ToastTone;
+	variant: ToastVariant;
 	title: string;
 	detail: string | null;
 	dedupeKey: string | null;
@@ -38,11 +44,14 @@ export interface ToastItem {
 	action: ToastAction | null;
 	durationMs: number | null;
 	createdAtMs: number;
+	updateCount: number;
 	notifyInBackground: boolean;
 }
 
 export const DEFAULT_TOAST_DURATION_MS = 5_000;
 export const DEFAULT_ACTION_TOAST_DURATION_MS = 6_500;
+export const DEFAULT_COMPACT_TOAST_DURATION_MS = 2_800;
+export const DEFAULT_COMPACT_ACTION_TOAST_DURATION_MS = 5_000;
 export const DEFAULT_WARNING_TOAST_DURATION_MS = 8_000;
 export const MAX_RETAINED_TOASTS = 8;
 
@@ -55,9 +64,20 @@ interface TimerEntry {
 	handle: ReturnType<typeof setTimeout> | null;
 }
 
-function defaultDurationFor(tone: ToastTone, hasAction: boolean): number | null {
+type DocumentWithAriaNotify = Document & {
+	ariaNotify?: (announcement: string, options?: { priority?: 'normal' | 'high' }) => void;
+};
+
+function defaultDurationFor(
+	tone: ToastTone,
+	variant: ToastVariant,
+	hasAction: boolean
+): number | null {
 	if (tone === 'error') return null;
 	if (tone === 'warning') return DEFAULT_WARNING_TOAST_DURATION_MS;
+	if (variant === 'compact') {
+		return hasAction ? DEFAULT_COMPACT_ACTION_TOAST_DURATION_MS : DEFAULT_COMPACT_TOAST_DURATION_MS;
+	}
 	return hasAction ? DEFAULT_ACTION_TOAST_DURATION_MS : DEFAULT_TOAST_DURATION_MS;
 }
 
@@ -137,7 +157,10 @@ export interface ToastsStoreOptions {
 export class ToastsStore {
 	items = $state<ToastItem[]>([]);
 	latestPoliteAnnouncement = $state('');
+	politeAnnouncementSeq = $state(0);
 	latestAssertiveAnnouncement = $state('');
+	assertiveAnnouncementSeq = $state(0);
+	liveRegionFallbackActive = $state(true);
 	revision = $state(0);
 
 	private readonly browserNotifications: BrowserNotificationsController;
@@ -225,6 +248,7 @@ export class ToastsStore {
 
 		const tone = input.tone ?? 'info';
 		const detail = input.detail?.trim() || null;
+		const variant: ToastVariant = input.variant === 'compact' && !detail ? 'compact' : 'default';
 		const dedupeKey = input.dedupeKey?.trim() || null;
 		const inlineScope = input.inlineScope?.trim() || null;
 		const notifyInBackground = input.notifyInBackground ?? true;
@@ -235,7 +259,8 @@ export class ToastsStore {
 				? {
 						label: input.action.label.trim(),
 						...(safeHref ? { href: safeHref } : {}),
-						...(input.action.onclick ? { onclick: input.action.onclick } : {})
+						...(input.action.onclick ? { onclick: input.action.onclick } : {}),
+						...(input.action.icon ? { icon: input.action.icon } : {})
 					}
 				: null;
 		const id = input.id?.trim() || `toast-${++this.seq}`;
@@ -259,16 +284,24 @@ export class ToastsStore {
 
 		this.attachVisibilitySync();
 		const durationMs =
-			input.durationMs === undefined ? defaultDurationFor(tone, action !== null) : input.durationMs;
+			input.durationMs === undefined
+				? defaultDurationFor(tone, variant, action !== null)
+				: input.durationMs;
 		const createdAtMs = this.now();
 
 		const existingIdx = dedupeKey
 			? this.items.findIndex((item) => item.dedupeKey === dedupeKey)
 			: this.items.findIndex((item) => item.id === id);
+		const existing = existingIdx >= 0 ? this.items[existingIdx] : null;
+		const updateCount =
+			existing && existing.tone === tone && existing.variant === variant
+				? existing.updateCount + 1
+				: 1;
 
 		const toast: ToastItem = {
-			id: existingIdx >= 0 ? this.items[existingIdx].id : id,
+			id: existing ? existing.id : id,
 			tone,
+			variant,
 			title,
 			detail,
 			dedupeKey,
@@ -276,6 +309,7 @@ export class ToastsStore {
 			action,
 			durationMs,
 			createdAtMs,
+			updateCount,
 			notifyInBackground
 		};
 
@@ -357,6 +391,30 @@ export class ToastsStore {
 		}
 	}
 
+	/**
+	 * Dismisses any active toast matching `dedupeKey`. Pass `onlyErrors: true` to clear sticky
+	 * panel-scoped errors on unmount while letting transient save confirmations finish naturally.
+	 */
+	dismissByDedupeKey(dedupeKey: string, options?: { onlyErrors?: boolean }): void {
+		const trimmed = dedupeKey.trim();
+		if (!trimmed) return;
+		const onlyErrors = options?.onlyErrors ?? false;
+		const matching = this.items.filter(
+			(item) => item.dedupeKey === trimmed && (!onlyErrors || item.tone === 'error')
+		);
+		for (const item of matching) {
+			this.dismiss(item.id);
+		}
+	}
+
+	hasActiveDedupeKey(dedupeKey: string, predicate?: (item: ToastItem) => boolean): boolean {
+		const trimmed = dedupeKey.trim();
+		if (!trimmed) return false;
+		return this.items.some(
+			(item) => item.dedupeKey === trimmed && (!predicate || predicate(item))
+		);
+	}
+
 	clearAll(): void {
 		for (const id of [...this.timers.keys()]) {
 			this.clearTimer(id);
@@ -388,7 +446,10 @@ export class ToastsStore {
 		this.pausedByInteraction = false;
 		this.pausedByHiddenTab = false;
 		this.latestPoliteAnnouncement = '';
+		this.politeAnnouncementSeq = 0;
 		this.latestAssertiveAnnouncement = '';
+		this.assertiveAnnouncementSeq = 0;
+		this.liveRegionFallbackActive = true;
 		this.revision = 0;
 		this.detachVisibilitySync();
 		this.browserNotifications.reset();
@@ -411,11 +472,31 @@ export class ToastsStore {
 	}
 
 	private announce(toast: ToastItem): void {
-		const message = toast.detail ? `${toast.title}. ${toast.detail}` : toast.title;
-		if (toast.tone === 'error' || toast.tone === 'warning') {
+		const base = toast.detail ? `${toast.title}. ${toast.detail}` : toast.title;
+		const normalizedBase = /[.!?…]$/.test(base) ? base : `${base}.`;
+		const message = toast.action ? `${normalizedBase} Actions available.` : base;
+		const isAssertive = toast.tone === 'error' || toast.tone === 'warning';
+
+		let handledNatively = false;
+		if (typeof document !== 'undefined') {
+			const doc = document as DocumentWithAriaNotify;
+			if (typeof doc.ariaNotify === 'function') {
+				try {
+					doc.ariaNotify(message, { priority: isAssertive ? 'high' : 'normal' });
+					handledNatively = true;
+				} catch {
+					handledNatively = false;
+				}
+			}
+		}
+
+		this.liveRegionFallbackActive = !handledNatively;
+		if (isAssertive) {
 			this.latestAssertiveAnnouncement = message;
+			this.assertiveAnnouncementSeq += 1;
 		} else {
 			this.latestPoliteAnnouncement = message;
+			this.politeAnnouncementSeq += 1;
 		}
 	}
 

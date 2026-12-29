@@ -998,9 +998,7 @@ export function toastOut(
 		css: (t, u) =>
 			reduced
 				? `opacity: ${t}; pointer-events: none;`
-				: isTop
-					? `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${(-u * 6).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
-					: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateX(${(u * 10).toFixed(2)}px) scale(${(0.985 + 0.015 * t).toFixed(4)});`
+				: `opacity: ${t}; pointer-events: none; transform: ${prefix}translateY(${((isTop ? -1 : 1) * u * 6).toFixed(2)}px) scale(${(0.98 + 0.02 * t).toFixed(4)});`
 	};
 }
 

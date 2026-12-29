@@ -277,7 +277,7 @@
 	<title>Settings · Miru</title>
 </svelte:head>
 
-<div class="flex flex-col gap-5 pb-14 md:pb-0">
+<div class="flex flex-col gap-5">
 	<PageHeader
 		back={{ href: '/profile', label: 'Profile', mobileOnly: true }}
 		title="Settings"

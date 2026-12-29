@@ -2,9 +2,11 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AdminNotificationPolicyResponse, AdminNotificationTopicPolicyDto } from '$api/types';
+import Toaster from '$components/ui/Toaster.svelte';
 import { browserNotificationsStore } from '$lib/notifications/browserNotifications.svelte';
 import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
 import { queryKeys } from '$lib/query/queryKeys';
+import { toastsStore } from '$stores/toasts.svelte';
 import AdminNotificationsPanel from './AdminNotificationsPanel.svelte';
 
 const ok = <T>(data: T) => ({ data, response: new Response(null, { status: 200 }) }) as never;
@@ -82,6 +84,7 @@ describe('AdminNotificationsPanel', () => {
 	beforeEach(() => {
 		clearRouteCache();
 		browserNotificationsStore.reset();
+		toastsStore.reset();
 		vi.spyOn(browserNotificationsStore, 'refreshServerConfig').mockResolvedValue();
 	});
 
@@ -90,6 +93,7 @@ describe('AdminNotificationsPanel', () => {
 		cleanup();
 		clearRouteCache();
 		browserNotificationsStore.reset();
+		toastsStore.reset();
 	});
 
 	it('renders Web Push runtime toggle, disabled env states, grouped topics, cross-links, and hides inactive SQLite backups', async () => {
@@ -119,7 +123,6 @@ describe('AdminNotificationsPanel', () => {
 
 		// Inactive uncustomized SQLite backups row is hidden
 		expect(screen.queryByTestId('admin-policy-row-backups_failed')).toBeNull();
-		expect(screen.getByTestId('admin-policy-live-region').getAttribute('aria-live')).toBe('polite');
 
 		// Inactive customized SQLite backups row stays visible so admins can inspect or revert it
 		cleanup();
@@ -227,6 +230,7 @@ describe('AdminNotificationsPanel', () => {
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce(ok(initial));
 
 		render(AdminNotificationsPanel);
+		render(Toaster);
 
 		const pushSwitch = await screen.findByRole('switch', {
 			name: /Enable Web Push for closed & mobile PWAs/i
@@ -240,31 +244,42 @@ describe('AdminNotificationsPanel', () => {
 			expect(pushSwitch.getAttribute('aria-checked')).toBe('false');
 			expect(browserNotificationsStore.refreshServerConfig).toHaveBeenCalled();
 			expect(readRouteCache(queryKeys.accountNotificationPreferences())).toBeNull();
+			const toast = screen.getByTestId('miru-toast');
+			expect(toast.dataset.toastVariant).toBe('compact');
+			expect(toast.dataset.toastKey).toBe('admin:notifications:policy');
+			expect(toast.textContent).toContain('Web Push paused');
 		});
 
-		// 503 follower standby rolls back topic selection and displays alert
+		// 503 follower standby rolls back topic selection and replaces toast with sticky error toast
 		const pendingRow = screen.getByTestId('admin-policy-row-media_requests_pending');
 		await fireEvent.click(within(pendingRow).getByRole('radio', { name: 'Off' }));
 		await waitFor(() => {
-			expect(screen.getByTestId('admin-policy-error').textContent).toContain('Active leader required');
+			const errorToast = screen.getByTestId('miru-toast');
+			expect(errorToast.dataset.toastTone).toBe('error');
+			expect(errorToast.textContent).toContain('Active leader required');
 		});
 		expect(
 			within(pendingRow).getByRole('radio', { name: 'In-app + Push' }).getAttribute('aria-checked')
 		).toBe('true');
 
-		// Retry succeeds
+		// Retry succeeds and replaces error toast with compact Policy saved toast
 		await fireEvent.click(within(pendingRow).getByRole('radio', { name: 'Off' }));
 		await waitFor(() => {
 			expect(within(pendingRow).getByRole('radio', { name: 'Off' }).getAttribute('aria-checked')).toBe(
 				'true'
 			);
+			const savedToast = screen.getByTestId('miru-toast');
+			expect(savedToast.dataset.toastTone).toBe('success');
+			expect(savedToast.dataset.toastVariant).toBe('compact');
+			expect(savedToast.textContent).toContain('Policy saved');
 		});
 
-		// Reset to defaults restores policy
+		// Reset to defaults restores policy and updates compact toast
 		await fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }));
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/notifications/policy/reset');
 			expect(screen.queryByRole('button', { name: 'Reset to defaults' })).toBeNull();
+			expect(screen.getByTestId('miru-toast').textContent).toContain('Reset to defaults');
 		});
 	});
 

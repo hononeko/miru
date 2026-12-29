@@ -88,6 +88,10 @@ internal suspend fun assertStarSchemaUpgradeFromV44(config: DatabaseConfig) {
                     rs.next() shouldBe true
                     rs.getInt(1) shouldBe 2
                 }
+                stmt.executeQuery("SELECT COUNT(*) FROM history_stream_profile_causes").use { rs ->
+                    rs.next() shouldBe true
+                    rs.getInt(1) shouldBe 2
+                }
                 stmt.executeQuery("SELECT COUNT(*) FROM history_media_dim").use { rs ->
                     rs.next() shouldBe true
                     rs.getInt(1) shouldBe 3

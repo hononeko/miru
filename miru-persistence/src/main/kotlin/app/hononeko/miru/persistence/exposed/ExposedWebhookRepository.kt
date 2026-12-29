@@ -16,8 +16,8 @@ import app.hononeko.miru.persistence.table.WebhookDeliveriesTable
 import app.hononeko.miru.persistence.table.WebhookTargetServersTable
 import app.hononeko.miru.persistence.table.WebhookTargetsTable
 import arrow.core.Either
-import arrow.core.getOrElse
 import arrow.core.raise.either
+import org.slf4j.LoggerFactory
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -34,6 +34,7 @@ import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 
 private const val PRUNE_BATCH_SIZE = 500
+private val webhookRepoLogger = LoggerFactory.getLogger("app.hononeko.miru.persistence.exposed.ExposedWebhookRepository")
 
 class ExposedWebhookTargetRepository(
     private val database: Database,
@@ -298,12 +299,16 @@ class ExposedWebhookDeliveryRepository(
 private fun encodeSubscribedEvents(events: List<WebhookEventType>): String =
     MiruJson.encodeToString(events.map { it.eventKey })
 
-private fun decodeSubscribedEvents(raw: String): List<WebhookEventType> {
-    val keys =
-        Either.catch { MiruJson.decodeFromString<List<String>>(raw) }
-            .getOrElse { raw.split(',').map { part -> part.trim() }.filter { part -> part.isNotEmpty() } }
-    return keys.mapNotNull { WebhookEventType.fromKey(it) }.distinct()
-}
+private fun decodeSubscribedEvents(raw: String): List<WebhookEventType> =
+    Either
+        .catch { MiruJson.decodeFromString<List<String>>(raw) }
+        .fold(
+            ifLeft = { error ->
+                webhookRepoLogger.warn("Malformed subscribed_events JSON in webhook_targets: {}", error.message)
+                emptyList()
+            },
+            ifRight = { keys -> keys.mapNotNull { WebhookEventType.fromKey(it) }.distinct() },
+        )
 
 private fun loadServerIdsByTarget(targetIds: List<String>): Map<String, List<String>> {
     if (targetIds.isEmpty()) return emptyMap()

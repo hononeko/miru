@@ -219,6 +219,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V84 normalizes transcode_causes and section_keys_json and maintains has_enriched_metadata from V83") {
+            val dir = Files.createTempDirectory("miru-sqlite-schema-normalization-")
+            try {
+                assertSchemaNormalizationUpgradeFromV83(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

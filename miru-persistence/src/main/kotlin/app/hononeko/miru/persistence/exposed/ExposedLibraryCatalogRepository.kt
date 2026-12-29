@@ -289,6 +289,7 @@ class ExposedLibraryCatalogRepository(
                     MediaItemsCacheTable.directorsJson,
                     MediaItemsCacheTable.castJson,
                     MediaItemsCacheTable.studio,
+                    MediaItemsCacheTable.hasEnrichedMetadata,
                     MediaItemsCacheTable.metadataSyncedAtMs,
                     MediaItemsCacheTable.grandparentProviderGuid,
                     MediaItemsCacheTable.grandparentExternalGuidsJson,
@@ -321,10 +322,16 @@ class ExposedLibraryCatalogRepository(
                 this[MediaItemsCacheTable.addedAtMs] = item.addedAtMs
                 this[MediaItemsCacheTable.updatedAtMs] = item.updatedAtMs
                 this[MediaItemsCacheTable.grandparentRatingKey] = item.grandparentRatingKey
-                this[MediaItemsCacheTable.genresJson] = encodeNullableStringList(item.genres)
-                this[MediaItemsCacheTable.directorsJson] = encodeNullableStringList(item.directors)
-                this[MediaItemsCacheTable.castJson] = encodeNullableStringList(item.cast)
-                this[MediaItemsCacheTable.studio] = item.studio?.trim()?.takeIf { it.isNotEmpty() }
+                val genresJson = encodeNullableStringList(item.genres)
+                val directorsJson = encodeNullableStringList(item.directors)
+                val castJson = encodeNullableStringList(item.cast)
+                val studio = item.studio?.trim()?.takeIf { it.isNotEmpty() }
+                this[MediaItemsCacheTable.genresJson] = genresJson
+                this[MediaItemsCacheTable.directorsJson] = directorsJson
+                this[MediaItemsCacheTable.castJson] = castJson
+                this[MediaItemsCacheTable.studio] = studio
+                this[MediaItemsCacheTable.hasEnrichedMetadata] =
+                    genresJson != null || directorsJson != null || castJson != null || studio != null
                 this[MediaItemsCacheTable.metadataSyncedAtMs] = item.metadataSyncedAtMs
                 this[MediaItemsCacheTable.providerGuid] = item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
                 this[MediaItemsCacheTable.externalGuidsJson] = encodeNullableStringList(item.externalGuids)

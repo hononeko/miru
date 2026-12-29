@@ -346,6 +346,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V84 normalizes transcode_causes and section_keys_json and maintains has_enriched_metadata from V83") {
+            assertSchemaNormalizationUpgradeFromV83(
+                SharedPostgresContainer.createDatabaseConfig("miru_schema_normalization_v84", maxPoolSize = 2),
+            )
+        }
+
         test("creates and drops PostgreSQL BRIN index on playback_history(stopped_at_ms) according to DATABASE_PG_BRIN_ENABLED") {
             val baseConfig =
                 SharedPostgresContainer

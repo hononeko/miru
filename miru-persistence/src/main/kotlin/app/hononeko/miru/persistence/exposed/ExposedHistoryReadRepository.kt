@@ -10,7 +10,6 @@ import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
-import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.HistoryCursor
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -33,6 +32,7 @@ import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_STATE_ID
 import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
+import app.hononeko.miru.persistence.table.HistoryStreamProfileCausesTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
@@ -45,7 +45,6 @@ import org.jetbrains.exposed.v1.core.Expression
 import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.IColumnType
 import org.jetbrains.exposed.v1.core.IntegerColumnType
-import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -62,9 +61,9 @@ import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.lessEq
-import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.notExists
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.sum
@@ -1142,20 +1141,25 @@ private class ParsedPostFilters(
     }
 }
 
-private fun buildProfileTranscodeCauseSqlCondition(causes: Set<TranscodeCause>): Op<Boolean> {
+internal fun buildProfileTranscodeCauseSqlCondition(causes: Set<TranscodeCause>): Op<Boolean> {
     val codes = causes.map { it.code }.distinct()
-    val secondaryMatch =
-        codes
-            .map { causeCode ->
-                val escaped = escapeLikePattern(causeCode)
-                (HistoryStreamProfileDimTable.transcodeCauses eq causeCode) or
-                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
-                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
-                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
-            }.reduce { acc, next -> acc or next }
-    val persistedMatch = (HistoryStreamProfileDimTable.primaryTranscodeCause inList codes) or secondaryMatch
-    val causeMatch = HistoryStreamProfileDimTable.transcodeCauses.isNull() or persistedMatch
+    if (codes.isEmpty()) return Op.FALSE
+    val normalizedMatch =
+        exists(
+            HistoryStreamProfileCausesTable
+                .select(HistoryStreamProfileCausesTable.profileId)
+                .where {
+                    (HistoryStreamProfileCausesTable.profileId eq HistoryStreamProfileDimTable.id) and
+                        (HistoryStreamProfileCausesTable.causeCode inList codes)
+                },
+        )
+    val noNormalizedRows =
+        notExists(
+            HistoryStreamProfileCausesTable
+                .select(HistoryStreamProfileCausesTable.profileId)
+                .where { HistoryStreamProfileCausesTable.profileId eq HistoryStreamProfileDimTable.id },
+        )
     return (HistoryStreamProfileDimTable.streamDecision.lowerCase() neq "direct_play") and
         (HistoryStreamProfileDimTable.streamDecision.lowerCase() neq "directplay") and
-        causeMatch
+        (normalizedMatch or noNormalizedRows)
 }

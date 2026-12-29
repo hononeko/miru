@@ -13,7 +13,7 @@ import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
-import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

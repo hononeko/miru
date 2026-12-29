@@ -23,7 +23,7 @@ import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.scheduler.CronExpression
-import app.hononeko.miru.scheduler.sanitizeJobErrorDetail
+import app.hononeko.miru.scheduler.engine.sanitizeJobErrorDetail
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.http.ReleaseCheckService
 import io.kotest.assertions.arrow.core.shouldBeLeft

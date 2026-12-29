@@ -10,7 +10,7 @@ import app.hononeko.miru.http.MetricsScraper
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import arrow.core.Either
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry

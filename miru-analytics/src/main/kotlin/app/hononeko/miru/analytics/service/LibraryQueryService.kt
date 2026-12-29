@@ -41,8 +41,8 @@ import arrow.core.raise.ensure
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import kotlin.math.round
-import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.resolveOptionalServerId
+import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 
 data class LibraryStatsResult(
     val section: LibrarySectionRecord,

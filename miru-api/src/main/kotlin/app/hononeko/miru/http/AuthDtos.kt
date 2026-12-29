@@ -14,7 +14,7 @@ import app.hononeko.miru.auth.service.UpdateUserPreferencesCommand
 import app.hononeko.miru.auth.service.UserPreferences
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
-import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver
 import kotlinx.serialization.Serializable
 
 @Serializable

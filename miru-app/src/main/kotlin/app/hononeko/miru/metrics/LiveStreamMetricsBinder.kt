@@ -6,7 +6,7 @@ import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.MultiGauge
 import io.micrometer.core.instrument.Tags

@@ -7,7 +7,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 | Concern | Path | Notes |
 |---|---|---|
-| Backend build | `build.gradle.kts`, `settings.gradle.kts`, `build-logic/src/main/kotlin/miru.kotlin-conventions.gradle.kts` | 8 Gradle subprojects with disjoint package roots (`:miru-core`, `:miru-auth`, `:miru-analytics`, `:miru-persistence`, `:miru-adapters`, `:miru-importers`, `:miru-api`, `:miru-app`) enforcing compile-time hexagonal isolation via strict `implementation` deps; shared `miru.kotlin-conventions` (`allWarningsAsErrors=true`, `downloadDependencies`, parallel `test`, `integrationTest`, `detektMain`/`detektTest`), root merged Kover XML (`build/reports/kover/report.xml`, excluding `@Serializable` codegen) with `koverVerify` minimum branch coverage floor, and `:miru-app:shadowJar` (`miru-app/build/libs/miru-all.jar`) |
+| Backend build | `build.gradle.kts`, `settings.gradle.kts`, `build-logic/src/main/kotlin/miru.kotlin-conventions.gradle.kts` | 10 Gradle subprojects with disjoint package roots (`:miru-core`, `:miru-runtime`, `:miru-services`, `:miru-auth`, `:miru-analytics`, `:miru-persistence`, `:miru-adapters`, `:miru-importers`, `:miru-api`, `:miru-app`) enforcing compile-time hexagonal isolation via strict `implementation` deps; shared `miru.kotlin-conventions` (`allWarningsAsErrors=true`, `downloadDependencies`, parallel `test`, `integrationTest`, `detektMain`/`detektTest`), root merged Kover XML (`build/reports/kover/report.xml`, excluding `@Serializable` codegen) with `koverVerify` minimum branch coverage floor, and `:miru-app:shadowJar` (`miru-app/build/libs/miru-all.jar`) |
 | Dependency catalog | `gradle/libs.versions.toml`, `.java-version`, `gradle.properties` | Single source of truth for JVM/Kotlin/Ktor/Exposed/Kotest versions; never duplicate versions in `.context/` |
 | Static analysis | `config/detekt/detekt.yml` | Type-resolved Detekt rules (max line length 140, long method 120, cyclomatic complexity 30) |
 | Frontend build | `web/package.json`, `web/vite.config.ts` | Bun scripts: `api:gen`, `api:check`, `palettes:gen`, `palettes:check`, `check`, `test`, `build`, `test:e2e` |
@@ -25,7 +25,7 @@ under `charts/miru/`, GitHub Actions workflows & local actions, Renovate, and do
 
 Six-stage multi-arch build (`amd64` + `arm64`, nonroot UID/GID `10001`), plus optional `prebuilt-web` / `prebuilt-backend` CI fast-path stages selected via `WEB_STAGE` / `BACKEND_STAGE` build args:
 1. `web-build` (Bun Alpine) -> builds precompressed static PWA (`web/build`)
-2. `build` (JDK) -> `downloadDependencies` cached layer across `build-logic/` + all 8 subprojects, then `./gradlew :miru-app:shadowJar`
+2. `build` (JDK) -> `downloadDependencies` cached layer across `build-logic/` + all 10 subprojects, then `./gradlew :miru-app:shadowJar`
 3. `app-prepare` -> extracts arch-specific `libsqlitejdbc.so` to `/opt/miru/native` and strips other native libs so `/tmp` can mount `noexec,nosuid,nodev`
 4. `jre-build` -> trimmed `jlink` runtime
 5. `native-img-build` (Rust Debian 13) -> compiles `native/miru-img/` into `/opt/miru/native/libmiru_img.so` (+ `libgcc_s.so.1` via `RPATH=$ORIGIN`)

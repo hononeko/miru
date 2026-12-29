@@ -40,6 +40,7 @@ import app.hononeko.miru.runtime.createAuthRuntime
 import app.hononeko.miru.runtime.createCoreRuntime
 import app.hononeko.miru.runtime.createMediaServerInfrastructure
 import app.hononeko.miru.runtime.createPersistenceRuntime
+import app.hononeko.miru.runtime.createPlatformRuntime
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.core.spec.style.funSpec
@@ -174,6 +175,13 @@ private fun createPipelineItEnv(
             mediaServerHttpEngine = SharedMediaServerHttpEngine(),
             isCacheActive = { true },
         )
+    val platformRuntime =
+        createPlatformRuntime(
+            appConfig = appConfig,
+            appVersion = "1.0.0-it",
+            persistenceRuntime = persistenceRuntime,
+            mediaInfrastructure = mediaInfra,
+        )
     val analyticsRuntime =
         createAnalyticsRuntime(
             appConfig = appConfig,
@@ -187,6 +195,8 @@ private fun createPipelineItEnv(
             persistenceRuntime = persistenceRuntime,
             principalCacheActive = { true },
             adapterResolver = mediaInfra.mediaServerRegistry,
+            artworkProxyService = platformRuntime.artworkProxyService,
+            webhookEmitter = platformRuntime.webhookBundle.rail,
         ).shouldBeRight()
     val coreRuntime =
         createCoreRuntime(
@@ -196,6 +206,7 @@ private fun createPipelineItEnv(
             authRuntime = authRuntime,
             analyticsRuntime = analyticsRuntime,
             mediaInfrastructure = mediaInfra,
+            platformRuntime = platformRuntime,
         )
     val metricsRuntime = requireNotNull(coreRuntime.metricsRuntime)
     return PipelineItEnv(
@@ -208,7 +219,7 @@ private fun createPipelineItEnv(
         analyticsServices = analyticsRuntime.services,
         coreRuntime = coreRuntime,
         metricsRuntime = metricsRuntime,
-        bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, persistenceRuntime),
+        bundles = listOf(coreRuntime, authRuntime, analyticsRuntime, platformRuntime, mediaInfra, persistenceRuntime),
         cleanupDb = cleanupDb,
     )
 }

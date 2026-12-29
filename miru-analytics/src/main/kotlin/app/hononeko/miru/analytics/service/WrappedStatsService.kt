@@ -27,7 +27,7 @@ import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.async

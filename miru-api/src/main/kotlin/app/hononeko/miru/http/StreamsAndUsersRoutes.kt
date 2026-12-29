@@ -18,7 +18,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either

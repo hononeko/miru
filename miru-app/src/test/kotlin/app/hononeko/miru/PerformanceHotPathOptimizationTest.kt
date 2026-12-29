@@ -68,10 +68,10 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
-import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.identity.MediaUserIdentityCache
 import app.hononeko.miru.session.ReconcileTrigger
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
 import arrow.core.right

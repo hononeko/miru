@@ -66,7 +66,7 @@ import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebPushRepository
-import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.identity.MediaUserIdentityCache
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope

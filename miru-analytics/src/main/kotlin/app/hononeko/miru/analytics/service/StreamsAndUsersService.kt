@@ -32,12 +32,12 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import app.hononeko.miru.service.MediaUserIdentityCache
-import app.hononeko.miru.service.ResolvedMediaUserIdentity
-import app.hononeko.miru.service.ResolvedViewer
-import app.hononeko.miru.service.UserSummaryItem
-import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.resolveOptionalServerId
+import app.hononeko.miru.identity.MediaUserIdentityCache
+import app.hononeko.miru.identity.ResolvedMediaUserIdentity
+import app.hononeko.miru.identity.ResolvedViewer
+import app.hononeko.miru.identity.UserSummaryItem
+import app.hononeko.miru.identity.ViewerIdentityResolver
+import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 import org.slf4j.LoggerFactory
 
 private val streamsAndUsersLogger = LoggerFactory.getLogger("app.hononeko.miru.analytics.service.StreamsAndUsersService")

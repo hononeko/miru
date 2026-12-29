@@ -19,7 +19,7 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
-import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.collector.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.persistence.rollup.RebuildChunkOutcome
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
@@ -170,11 +170,11 @@ import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.analytics.service.StreamsAndUsersService
-import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver
 import app.hononeko.miru.session.ReconcileTrigger
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.StopReason
 import arrow.core.right
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

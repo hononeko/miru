@@ -9,12 +9,12 @@ import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.TerminationAuditSource
 import app.hononeko.miru.persistence.model.WebhookEventType
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
-import app.hononeko.miru.webhook.FakeWebhookContextResolver
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
+import app.hononeko.miru.webhook.engine.FakeWebhookContextResolver
 import app.hononeko.miru.webhook.RecordingWebhookEmitter
-import app.hononeko.miru.webhook.ServerHealthWebhookSource
-import app.hononeko.miru.webhook.SessionWebhookSource
+import app.hononeko.miru.webhook.engine.ServerHealthWebhookSource
+import app.hononeko.miru.webhook.engine.SessionWebhookSource
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEvent
 import app.hononeko.miru.webhook.WebhookPayload
@@ -23,7 +23,7 @@ import app.hononeko.miru.webhook.WebhookSessionPayload
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import app.hononeko.miru.webhook.WebhookUserPayload
 import app.hononeko.miru.webhook.buildTestWebhookPayload
-import app.hononeko.miru.webhook.createInMemoryWebhookRail
+import app.hononeko.miru.webhook.engine.createInMemoryWebhookRail
 import app.hononeko.miru.webhook.testActiveSession
 import app.hononeko.miru.webhook.testPlaybackHistory
 import app.hononeko.miru.webhook.testWebhookTarget
@@ -47,6 +47,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.webhook.engine.createInMemoryWebhookRail
 
 private val defaultTestServer = WebhookServerPayload(id = "srv-1", name = "Main Plex", externalUrl = "https://plex.example.com")
 private val defaultTestUser = WebhookUserPayload(id = "u-1", username = "alice", displayName = "Alice")

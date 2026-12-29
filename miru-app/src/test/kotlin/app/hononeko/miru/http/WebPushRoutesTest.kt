@@ -17,8 +17,8 @@ import app.hononeko.miru.config.WebPushConfig
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.notification.UserNotificationBus
-import app.hononeko.miru.notification.WebPushCrypto
-import app.hononeko.miru.notification.WebPushHttpRequest
+import app.hononeko.miru.notification.engine.WebPushCrypto
+import app.hononeko.miru.notification.engine.WebPushHttpRequest
 import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle

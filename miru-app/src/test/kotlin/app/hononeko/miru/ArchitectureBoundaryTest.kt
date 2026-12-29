@@ -21,10 +21,10 @@ private const val MAX_PRODUCTION_FILE_LINES = 1_200
 private val LEGACY_LARGE_PRODUCTION_FILE_CEILINGS: Map<String, Int> =
     mapOf(
         "miru-persistence/MediaGraphStore.kt" to 1_629,
-        "miru-core/LibraryStatsCollector.kt" to 1_471,
+        "miru-runtime/LibraryStatsCollector.kt" to 1_471,
         "miru-analytics/LibraryQueryService.kt" to 1_441,
         "miru-adapters/SiloMediaServerAdapter.kt" to 1_432,
-        "miru-core/ServerInstanceRuntime.kt" to 1_278,
+        "miru-runtime/ServerInstanceRuntime.kt" to 1_278,
         "miru-persistence/HistoryDimensionStore.kt" to 1_377,
         "miru-persistence/ExposedHistoryMediaQueries.kt" to 1_337,
         "miru-adapters/PlexMediaServerAdapter.kt" to 1_273,
@@ -34,7 +34,7 @@ private val LEGACY_LARGE_PRODUCTION_FILE_CEILINGS: Map<String, Int> =
     )
 
 /**
- * Split-package ratchet: all 8 Gradle modules own disjoint package roots (`emptyMap()`).
+ * Split-package ratchet: all 10 Gradle modules own disjoint package roots (`emptyMap()`).
  * No production package may span multiple Gradle modules.
  */
 private val ALLOWED_SPLIT_PACKAGES: Map<String, Set<String>> = emptyMap()
@@ -87,7 +87,7 @@ private fun stripCommentsAndStrings(source: String): String {
 
 /**
  * Hexagonal architecture boundary tests locking Miru's package dependency DAG, module boundaries,
- * coroutine/Arrow safety invariants, and zero split packages across all 8 Gradle subprojects.
+ * coroutine/Arrow safety invariants, and zero split packages across all 10 Gradle subprojects.
  */
 class ArchitectureBoundaryTest :
     FunSpec({
@@ -828,10 +828,12 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenFqns("config..", files, forbidden)
         }
 
-        test("Konsist scans production sources across all 8 Gradle subprojects and locks module boundaries") {
+        test("Konsist scans production sources across all 10 Gradle subprojects and locks module boundaries") {
             val expectedModules =
                 listOf(
                     "miru-core",
+                    "miru-runtime",
+                    "miru-services",
                     "miru-auth",
                     "miru-analytics",
                     "miru-persistence",
@@ -847,10 +849,70 @@ class ArchitectureBoundaryTest :
                 }
             }
 
-            // :miru-core stays pure JVM domain with zero FFM native bindings
+            // :miru-core stays pure JVM domain with zero FFM, Ktor, Exposed, or runtime/service leaks
             val coreFiles = productionFiles.filter { it.moduleName == "miru-core" }
-            assertNoForbiddenImports("miru-core -> FFM", coreFiles, listOf("java.lang.foreign"))
-            assertNoForbiddenFqns("miru-core -> FFM", coreFiles, listOf("java.lang.foreign"))
+            val forbiddenInCore =
+                listOf(
+                    "java.lang.foreign",
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "org.bouncycastle",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.adapter.runtime",
+                    "$ROOT_PKG.library.collector",
+                    "$ROOT_PKG.scheduler.engine",
+                    "$ROOT_PKG.webhook.engine",
+                    "$ROOT_PKG.notification.engine",
+                    "$ROOT_PKG.backup.engine",
+                    "$ROOT_PKG.session.SessionStateEngine",
+                )
+            assertNoForbiddenImports("miru-core purity", coreFiles, forbiddenInCore)
+            assertNoForbiddenFqns("miru-core purity", coreFiles, forbiddenInCore)
+
+            // :miru-runtime depends strictly on :miru-core (never :miru-services, :miru-api, :miru-persistence internals, or Ktor)
+            val runtimeBuildScript = readRepoBuildScript("miru-runtime/build.gradle.kts")
+            withClue("miru-runtime/build.gradle.kts must not depend on :miru-services or :miru-persistence for main sources") {
+                NON_TEST_PERSISTENCE_PROJECT_DEP_REGEX.containsMatchIn(runtimeBuildScript) shouldBe false
+                Regex("""project\s*\(\s*":miru-services"\s*\)""").containsMatchIn(runtimeBuildScript) shouldBe false
+            }
+            val runtimeModuleFiles = productionFiles.filter { it.moduleName == "miru-runtime" }
+            val forbiddenInRuntime =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.importer",
+                    "$ROOT_PKG.persistence.exposed",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("miru-runtime -> upper/provider layers", runtimeModuleFiles, forbiddenInRuntime)
+            assertNoForbiddenFqns("miru-runtime -> upper/provider layers", runtimeModuleFiles, forbiddenInRuntime)
+
+            // :miru-services depends strictly on :miru-core and :miru-runtime (never Ktor, Exposed, HTTP, or :miru-persistence internals)
+            val servicesBuildScript = readRepoBuildScript("miru-services/build.gradle.kts")
+            withClue("miru-services/build.gradle.kts must not depend on :miru-persistence or :miru-api for main sources") {
+                NON_TEST_PERSISTENCE_PROJECT_DEP_REGEX.containsMatchIn(servicesBuildScript) shouldBe false
+                Regex("""project\s*\(\s*":miru-api"\s*\)""").containsMatchIn(servicesBuildScript) shouldBe false
+            }
+            val servicesModuleFiles = productionFiles.filter { it.moduleName == "miru-services" }
+            val forbiddenInServices =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.importer",
+                    "$ROOT_PKG.persistence.exposed",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.rollup",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("miru-services -> upper/provider layers", servicesModuleFiles, forbiddenInServices)
+            assertNoForbiddenFqns("miru-services -> upper/provider layers", servicesModuleFiles, forbiddenInServices)
 
             // :miru-persistence depends strictly on :miru-core (never :miru-analytics or :miru-importers)
             val persistenceFiles = productionFiles.filter { it.moduleName == "miru-persistence" }

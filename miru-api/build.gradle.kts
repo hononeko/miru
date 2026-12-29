@@ -5,6 +5,8 @@ plugins {
 
 dependencies {
     implementation(project(":miru-core"))
+    implementation(project(":miru-runtime"))
+    implementation(project(":miru-services"))
     implementation(project(":miru-auth"))
     implementation(project(":miru-analytics"))
     implementation(libs.kotlinx.coroutines.core)

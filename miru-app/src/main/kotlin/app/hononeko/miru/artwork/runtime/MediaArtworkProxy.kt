@@ -15,8 +15,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.resolveOptionalServerId
+import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

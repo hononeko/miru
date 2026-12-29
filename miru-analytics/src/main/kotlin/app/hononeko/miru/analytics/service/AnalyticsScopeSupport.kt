@@ -25,9 +25,9 @@ import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.ResolvedViewer
-import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.resolveOptionalServerId
+import app.hononeko.miru.identity.ResolvedViewer
+import app.hononeko.miru.identity.ViewerIdentityResolver
+import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.getOrElse
 import arrow.core.raise.Raise

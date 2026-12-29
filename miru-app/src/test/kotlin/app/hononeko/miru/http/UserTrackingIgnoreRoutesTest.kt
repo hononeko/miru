@@ -55,12 +55,12 @@ import app.hononeko.miru.persistence.repository.TrackingIgnoredUsersSnapshot
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.StreamingRouteDeps
-import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.identity.MediaUserIdentityCache
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.session.LiveActiveSessionRepository
-import app.hononeko.miru.session.SessionEvent
-import app.hononeko.miru.session.StopReason
+import app.hononeko.miru.session.event.SessionEvent
+import app.hononeko.miru.session.event.StopReason
 import arrow.core.left
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight

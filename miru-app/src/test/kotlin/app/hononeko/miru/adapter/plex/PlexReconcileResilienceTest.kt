@@ -48,10 +48,10 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.ReconcileTrigger
-import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
-import app.hononeko.miru.webhook.ServerHealthWebhookSource
+import app.hononeko.miru.webhook.engine.ServerHealthWebhookSource
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either

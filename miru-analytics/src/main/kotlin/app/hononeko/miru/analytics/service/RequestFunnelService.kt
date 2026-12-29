@@ -26,10 +26,10 @@ import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
-import app.hononeko.miru.service.MediaSectionAccessChecker
-import app.hononeko.miru.service.ResolvedMediaUserIdentity
-import app.hononeko.miru.service.ViewerIdentityResolver
-import app.hononeko.miru.service.resolveOptionalServerId
+import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.identity.ResolvedMediaUserIdentity
+import app.hononeko.miru.identity.ViewerIdentityResolver
+import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

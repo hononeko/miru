@@ -6,7 +6,7 @@ import app.hononeko.miru.analytics.http.toDto
 import app.hononeko.miru.analytics.service.ActiveStreamItem
 import app.hononeko.miru.analytics.service.ActiveStreamsResult
 import app.hononeko.miru.analytics.service.ActiveStreamsSummary
-import app.hononeko.miru.service.LinkedUserProfileItem
+import app.hononeko.miru.identity.LinkedUserProfileItem
 import app.hononeko.miru.analytics.service.StreamMediaInfo
 import app.hononeko.miru.analytics.service.StreamPlayerInfo
 import app.hononeko.miru.analytics.service.StreamTechnicalInfoView
@@ -14,7 +14,7 @@ import app.hononeko.miru.analytics.service.StreamUserInfo
 import app.hononeko.miru.analytics.service.UpdateUserTrackingResult
 import app.hononeko.miru.analytics.service.UserDetailResult
 import app.hononeko.miru.analytics.service.UserRecentPlayItem
-import app.hononeko.miru.service.UserSummaryItem
+import app.hononeko.miru.identity.UserSummaryItem
 import app.hononeko.miru.analytics.service.UserUsageStatItem
 import app.hononeko.miru.analytics.service.UsersListResult
 import app.hononeko.miru.notification.NotificationChannel

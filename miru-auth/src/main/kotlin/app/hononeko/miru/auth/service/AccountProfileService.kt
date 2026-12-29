@@ -8,7 +8,7 @@ import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.UserRepository
-import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.identity.ViewerIdentityResolver
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure

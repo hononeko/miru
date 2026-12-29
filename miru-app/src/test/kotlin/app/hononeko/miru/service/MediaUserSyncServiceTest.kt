@@ -52,6 +52,7 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.hours
+import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 
 private class InMemorySyncUserRepository : UserRepository {
     private val byId = linkedMapOf<String, UserRecord>()

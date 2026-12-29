@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaDetailsResponse, MediaRecentPlayDto } from '$api/types';
@@ -793,6 +793,7 @@ describe('MediaDetailsModal', () => {
 				tmdbId: 1396,
 				requests: [
 					{
+						id: 'seerr-int-302',
 						requestId: 302,
 						is4k: true,
 						requestStatus: 'completed',
@@ -806,6 +807,7 @@ describe('MediaDetailsModal', () => {
 						availableAtMs: Date.UTC(2026, 9, 12, 14, 0, 0)
 					},
 					{
+						id: 'silo-srv-1-301',
 						requestId: 301,
 						is4k: false,
 						requestStatus: 'approved',
@@ -836,6 +838,8 @@ describe('MediaDetailsModal', () => {
 		expect(provenance.textContent).toContain('4K');
 		const aliceLink = screen.getByRole('link', { name: 'Alice' });
 		expect(aliceLink.getAttribute('href')).toBe('/users/acc-alice');
+		const primaryQueueLink = within(provenance).getByRole('link', { name: 'View in Requests' });
+		expect(primaryQueueLink.getAttribute('href')).toBe('/requests?request=seerr-int-302');
 
 		expect(screen.queryByTestId('media-details-seerr-extra-requests')).toBeNull();
 		const moreBtn = screen.getByRole('button', { name: /\+1 more requests/i });
@@ -843,9 +847,16 @@ describe('MediaDetailsModal', () => {
 
 		const extraList = screen.getByTestId('media-details-seerr-extra-requests');
 		expect(extraList.textContent).toContain('Guest Bob');
+		const extraQueueLink = within(extraList).getByRole('link', { name: 'View in Requests' });
+		expect(extraQueueLink.getAttribute('href')).toBe('/requests?request=silo-srv-1-301');
 		expect(screen.getByRole('button', { name: /Show less requests/i })).toBeTruthy();
 
-		// Navigating to another item resets expanded provenance state
+		// Clicking View in Requests closes the modal cleanly
+		await fireEvent.click(extraQueueLink);
+		expect(mediaDetailsModal.isOpen).toBe(false);
+
+		// Re-open to verify navigating to another item resets expanded provenance state
+		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.data = makeDetails({
 			ratingKey: '99999',
 			serverId: 'srv-1',
@@ -879,6 +890,7 @@ describe('MediaDetailsModal', () => {
 				tmdbId: 1396,
 				requests: [
 					{
+						id: 'seerr-int-302',
 						requestId: 302,
 						is4k: false,
 						requestStatus: 'completed',
@@ -900,6 +912,7 @@ describe('MediaDetailsModal', () => {
 		const provenance = screen.getByTestId('media-details-seerr-provenance');
 		expect(provenance.textContent).toContain('Requested by you');
 		expect(provenance.querySelector('a')).toBeNull();
+		expect(screen.queryByRole('link', { name: 'View in Requests' })).toBeNull();
 
 		// Archived items hide Open in Plex but still show Open in Seerr when server provides it
 		expect(screen.queryByRole('link', { name: /Open in Plex/i })).toBeNull();

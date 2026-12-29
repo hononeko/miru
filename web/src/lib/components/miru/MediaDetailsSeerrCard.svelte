@@ -49,6 +49,12 @@
 		return target ? `/users/${encodeURIComponent(target)}` : null;
 	}
 
+	function requestQueueHref(req: MediaSeerrRequestDto): string | null {
+		if (!authStore.isAdmin) return null;
+		const id = req.id?.trim();
+		return id ? `/requests?request=${encodeURIComponent(id)}` : null;
+	}
+
 	function requestSourceLabel(req: MediaSeerrRequestDto): string | null {
 		const display = req.sourceDisplayName?.trim();
 		if (display) return display;
@@ -62,6 +68,7 @@
 {#if primarySeerrRequest}
 	{@const primaryDate = formatSeerrRequestDate(primarySeerrRequest.requestedAtMs)}
 	{@const primaryHref = seerrRequesterHref(primarySeerrRequest)}
+	{@const primaryQueueHref = requestQueueHref(primarySeerrRequest)}
 	{@const primarySource = requestSourceLabel(primarySeerrRequest)}
 	{@const primaryExternalUrl = safeHttpUrl(primarySeerrRequest.externalUrl)}
 	<div
@@ -96,6 +103,13 @@
 			{/if}
 			{#if primarySeerrRequest.is4k}
 				<Tag tone="accent" mono>4K</Tag>
+			{/if}
+			{#if primaryQueueHref}
+				<a
+					href={primaryQueueHref}
+					onclick={onNavigateToUser}
+					class="inline-flex min-h-9 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+				>View in Requests</a>
 			{/if}
 			{#if primaryExternalUrl}
 				<a
@@ -134,6 +148,7 @@
 				{#each extraSeerrRequests as req (req.id ?? req.requestId)}
 					{@const reqDate = formatSeerrRequestDate(req.requestedAtMs)}
 					{@const reqHref = seerrRequesterHref(req)}
+					{@const reqQueueHref = requestQueueHref(req)}
 					{@const reqSource = requestSourceLabel(req)}
 					{@const reqExternalUrl = safeHttpUrl(req.externalUrl)}
 					<li class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -161,6 +176,13 @@
 						{/if}
 						{#if req.is4k}
 							<Tag tone="accent" mono>4K</Tag>
+						{/if}
+						{#if reqQueueHref}
+							<a
+								href={reqQueueHref}
+								onclick={onNavigateToUser}
+								class="inline-flex min-h-9 items-center rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+							>View in Requests</a>
 						{/if}
 						{#if reqExternalUrl}
 							<a

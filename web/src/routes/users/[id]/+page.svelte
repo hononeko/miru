@@ -67,6 +67,7 @@
 		type ManageTab
 	} from '$lib/userAccounts.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -432,6 +433,20 @@
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		const qs = params.toString();
 		return qs ? `/history?${qs}` : '/history';
+	});
+
+	const requestsEnabled = $derived(
+		authStore.isAdmin &&
+			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
+	);
+
+	const userRequestsHref = $derived.by(() => {
+		if (!requestsEnabled || !detail) return null;
+		const targetId = detail.user.accountId?.trim() || detail.user.id?.trim() || userId.trim();
+		if (!targetId) return null;
+		const displayName = (detail.user.displayName || detail.user.username || '').trim();
+		const nameParam = displayName ? `&requesterName=${encodeURIComponent(displayName)}` : '';
+		return `/requests?view=all&requesterId=${encodeURIComponent(targetId)}${nameParam}`;
 	});
 
 	const availableYears = $derived.by(() => {
@@ -871,8 +886,8 @@
 				</p>
 			{/snippet}
 			{#snippet details()}
-				{#if (showServerBadges && linkedProfiles.length > 0) || activeHeaderBadge}
-					<div class="flex flex-wrap items-center gap-1.5">
+				{#if (showServerBadges && linkedProfiles.length > 0) || activeHeaderBadge || userRequestsHref}
+					<div class="flex flex-wrap items-center gap-x-2 gap-y-1.5">
 						{#if showServerBadges}
 							{#each linkedProfiles as profile (profile.userId)}
 								<ServerBadge
@@ -894,6 +909,14 @@
 									{activeHeaderBadge.label}{#if effectiveActiveStreams.length > 1} (+{effectiveActiveStreams.length - 1}){/if}
 								</span>
 							</StatusBadge>
+						{/if}
+						{#if userRequestsHref}
+							<a
+								href={userRequestsHref}
+								class="inline-flex min-h-11 items-center rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+							>
+								View requests
+							</a>
 						{/if}
 					</div>
 				{/if}

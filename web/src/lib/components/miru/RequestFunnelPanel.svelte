@@ -31,6 +31,7 @@
 		formatFunnelPercent,
 		formatFunnelRangeLabel,
 		requesterProfileHref,
+		requesterRequestsHref,
 		splitFormattedUnit,
 		type FunnelAudienceScope
 	} from '$lib/requestFunnel';
@@ -746,6 +747,7 @@
 								<tbody class="divide-y divide-border text-xs">
 									{#each requestersReport.requesters as entry (entry.requesterKey)}
 										{@const profileHref = requesterProfileHref(entry)}
+										{@const requestsHref = requesterRequestsHref(entry)}
 										<tr class="transition-colors hover:bg-elevated/70">
 											<td class="px-4 py-3 align-top">
 												<div class="flex min-w-0 flex-col gap-0.5">
@@ -761,12 +763,27 @@
 														<span class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-fg-primary">
 															{entry.displayName}
 														</span>
-														<span
-															class="text-xs text-fg-muted"
-															title="No matching Miru user was found for this requester"
-														>
-															Unlinked requester
-														</span>
+													{/if}
+													{#if !profileHref || requestsHref}
+														<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+															{#if !profileHref}
+																<span title="No matching Miru user was found for this requester">
+																	Unlinked requester
+																</span>
+															{/if}
+															{#if !profileHref && requestsHref}
+																<span aria-hidden="true">·</span>
+															{/if}
+															{#if requestsHref}
+																<a
+																	href={requestsHref}
+																	aria-label={`View ${entry.displayName}'s requests`}
+																	class="inline-flex min-h-11 w-fit items-center rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+																>
+																	View requests
+																</a>
+															{/if}
+														</div>
 													{/if}
 													<div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-muted md:hidden">
 														<span>

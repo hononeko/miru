@@ -212,6 +212,16 @@ describe('RequestFunnelPanel', () => {
 		expect(aliceLink.getAttribute('href')).toBe('/users/acc-alice');
 		expect(screen.getByText('Unlinked requester')).toBeTruthy();
 
+		// Admin drill-down links to /requests pre-filtered by raw requesterId (prefix stripped for seerr:)
+		const aliceRequestsLink = screen.getByRole('link', { name: "View Alice's requests" });
+		expect(aliceRequestsLink.getAttribute('href')).toBe(
+			'/requests?view=all&requesterId=acc-alice&requesterName=Alice'
+		);
+		const guestRequestsLink = screen.getByRole('link', { name: "View External Guest's requests" });
+		expect(guestRequestsLink.getAttribute('href')).toBe(
+			'/requests?view=all&requesterId=99&requesterName=External%20Guest'
+		);
+
 		// Clicking unwatched drill-down invokes callback with canonical requesterKey and displayName
 		const table = screen.getByRole('table');
 		const unwatchedButtons = within(table).getAllByRole('button', {
@@ -364,5 +374,33 @@ describe('RequestFunnelPanel', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('omits the View requests link when requesterKey is unknown', async () => {
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/stats/request-funnel') {
+				return Promise.resolve({
+					data: makeFunnel(),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: makeRequesters({
+					totalRequesters: 1,
+					requesters: [
+						{
+							...makeRequesters().requesters[1],
+							requesterKey: 'unknown',
+							displayName: 'Unknown'
+						}
+					]
+				}),
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(RequestFunnelPanel);
+		expect(await screen.findByText('Unknown')).toBeTruthy();
+		expect(screen.queryByRole('link', { name: /View Unknown's requests/i })).toBeNull();
 	});
 });

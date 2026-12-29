@@ -110,6 +110,8 @@
 		sort: MediaRequestQueueSort;
 		sourceFilter: string;
 		mediaTypeFilter: MediaFilterValue;
+		requesterId: string;
+		requesterName: string;
 		q: string;
 		requestId: string | null;
 	} {
@@ -120,6 +122,8 @@
 				sort: 'requested_desc',
 				sourceFilter: 'all',
 				mediaTypeFilter: 'all',
+				requesterId: '',
+				requesterName: '',
 				q: '',
 				requestId: null
 			};
@@ -129,14 +133,19 @@
 		const rawSort = params.get('sort');
 		const rawSource = params.get('source')?.trim() || 'all';
 		const rawMediaType = params.get('mediaType');
+		const rawRequesterId = params.get('requesterId')?.trim() || '';
+		const rawRequesterName = rawRequesterId ? (params.get('requesterName')?.trim() || '') : '';
 		const rawQ = params.get('q')?.trim() || '';
 		const rawRequest = params.get('request')?.trim() || null;
+		const hasExplicitView = isRequestViewFilter(rawView);
 		return {
-			view: isRequestViewFilter(rawView) ? rawView : 'needs_approval',
-			hasExplicitView: isRequestViewFilter(rawView),
+			view: hasExplicitView ? rawView : rawRequesterId ? 'all' : 'needs_approval',
+			hasExplicitView,
 			sort: isRequestSort(rawSort) ? rawSort : 'requested_desc',
 			sourceFilter: rawSource,
 			mediaTypeFilter: isMediaFilterValue(rawMediaType) ? rawMediaType : 'all',
+			requesterId: rawRequesterId,
+			requesterName: rawRequesterName,
 			q: rawQ,
 			requestId: rawRequest
 		};
@@ -153,10 +162,14 @@
 	const initialParams = readUrlParams();
 
 	let view = $state<MediaRequestQueueViewFilter>(initialParams.view);
-	let hasAppliedSmartLanding = $state(initialParams.hasExplicitView);
+	let hasAppliedSmartLanding = $state(
+		initialParams.hasExplicitView || Boolean(initialParams.requesterId)
+	);
 	let sort = $state<MediaRequestQueueSort>(initialParams.sort);
 	let sourceFilter = $state<string>(initialParams.sourceFilter);
 	let mediaTypeFilter = $state<MediaFilterValue>(initialParams.mediaTypeFilter);
+	let requesterId = $state(initialParams.requesterId);
+	let requesterName = $state(initialParams.requesterName);
 	let searchInput = $state(initialParams.q);
 	let debouncedSearch = $state(initialParams.q);
 	let currentPage = $state(1);
@@ -202,13 +215,25 @@
 		if (typeof window === 'undefined') return;
 		const onPopState = () => {
 			const next = readUrlParams();
+			const filtersChanged =
+				next.view !== view ||
+				next.sort !== sort ||
+				next.sourceFilter !== sourceFilter ||
+				next.mediaTypeFilter !== mediaTypeFilter ||
+				next.requesterId !== requesterId ||
+				next.q !== debouncedSearch;
 			view = next.view;
 			sort = next.sort;
 			sourceFilter = next.sourceFilter;
 			mediaTypeFilter = next.mediaTypeFilter;
+			requesterId = next.requesterId;
+			requesterName = next.requesterName;
 			searchInput = next.q;
 			debouncedSearch = next.q;
 			selectedRequestId = next.requestId;
+			if (filtersChanged) {
+				currentPage = 1;
+			}
 			if (!next.requestId) {
 				selectedFallbackItem = null;
 			}
@@ -238,6 +263,8 @@
 			sort: MediaRequestQueueSort;
 			sourceFilter: string;
 			mediaTypeFilter: MediaFilterValue;
+			requesterId: string;
+			requesterName: string;
 			q: string;
 			requestId: string | null;
 		}> = {},
@@ -249,6 +276,8 @@
 			const nextSort = overrides.sort ?? sort;
 			const nextSource = overrides.sourceFilter ?? sourceFilter;
 			const nextMedia = overrides.mediaTypeFilter ?? mediaTypeFilter;
+			const nextRequesterId = overrides.requesterId ?? requesterId;
+			const nextRequesterName = nextRequesterId ? (overrides.requesterName ?? requesterName) : '';
 			const nextQ = overrides.q ?? debouncedSearch;
 			const nextRequestId = overrides.requestId !== undefined ? overrides.requestId : selectedRequestId;
 
@@ -264,6 +293,15 @@
 
 			if (nextMedia === 'all') url.searchParams.delete('mediaType');
 			else url.searchParams.set('mediaType', nextMedia);
+
+			if (!nextRequesterId) {
+				url.searchParams.delete('requesterId');
+				url.searchParams.delete('requesterName');
+			} else {
+				url.searchParams.set('requesterId', nextRequesterId);
+				if (nextRequesterName) url.searchParams.set('requesterName', nextRequesterName);
+				else url.searchParams.delete('requesterName');
+			}
 
 			if (!nextQ) url.searchParams.delete('q');
 			else url.searchParams.set('q', nextQ);
@@ -298,7 +336,7 @@
 	});
 
 	const filterSignature = $derived(
-		`${view}|${sourceFilter}|${mediaTypeFilter}|${debouncedSearch}|${sort}|${currentPage}`
+		`${view}|${sourceFilter}|${mediaTypeFilter}|${requesterId}|${debouncedSearch}|${sort}|${currentPage}`
 	);
 
 	const requestsQuery = createMiruQuery<RequestsQueryPayload>(() => {
@@ -306,6 +344,7 @@
 		const currentView = view;
 		const currentSort = sort;
 		const mType = mediaTypeFilter === 'all' ? undefined : mediaTypeFilter;
+		const currentRequesterId = requesterId || undefined;
 		const q = debouncedSearch || undefined;
 		const pageNum = currentPage;
 		const { source, serverId } = parsedSourceFilter;
@@ -328,6 +367,7 @@
 								...(source ? { source } : {}),
 								...(serverId ? { serverId } : {}),
 								...(mType ? { mediaType: mType } : {}),
+								...(currentRequesterId ? { requesterId: currentRequesterId } : {}),
 								...(q ? { q } : {})
 							}
 						},
@@ -397,8 +437,19 @@
 	const disabledSources = $derived(
 		sources.filter((src) => !src.requestsEnabled || src.accessMode === 'DISABLED')
 	);
+	const requesterChipLabel = $derived.by(() => {
+		if (!requesterId) return '';
+		const fromItems =
+			requestsQuery.data?.listKey === filterSignature && items.length > 0
+				? items[0].requesterDisplayName?.trim()
+				: '';
+		return fromItems || requesterName || requesterId;
+	});
 	const hasActiveFilters = $derived(
-		sourceFilter !== 'all' || mediaTypeFilter !== 'all' || debouncedSearch.length > 0
+		sourceFilter !== 'all' ||
+			mediaTypeFilter !== 'all' ||
+			requesterId.length > 0 ||
+			debouncedSearch.length > 0
 	);
 	const activeMobileFilterCount = $derived(
 		(mediaTypeFilter !== 'all' ? 1 : 0) +
@@ -479,13 +530,28 @@
 		activeTab?.focus({ preventScroll: true });
 	}
 
+	function clearRequesterFilter() {
+		requesterId = '';
+		requesterName = '';
+		currentPage = 1;
+		syncUrl({ requesterId: '', requesterName: '' });
+	}
+
 	function clearFilters() {
 		sourceFilter = 'all';
 		mediaTypeFilter = 'all';
+		requesterId = '';
+		requesterName = '';
 		searchInput = '';
 		debouncedSearch = '';
 		currentPage = 1;
-		syncUrl({ sourceFilter: 'all', mediaTypeFilter: 'all', q: '' });
+		syncUrl({
+			sourceFilter: 'all',
+			mediaTypeFilter: 'all',
+			requesterId: '',
+			requesterName: '',
+			q: ''
+		});
 	}
 
 	function invalidateAllRequestData(): Promise<void> {
@@ -1129,6 +1195,25 @@
 						class="h-9"
 					/>
 				</div>
+
+				{#if requesterId}
+					<div
+						data-testid="requests-requester-filter-chip"
+						class="inline-flex min-h-11 max-w-full items-center gap-1 rounded-lg border border-accent/60 bg-accent-soft/75 pl-3 pr-0 text-xs text-accent-hi sm:min-h-9 sm:pr-1"
+					>
+						<span class="truncate font-heading font-semibold">
+							<span class="font-medium">Requester:</span> {requesterChipLabel}
+						</span>
+						<button
+							type="button"
+							aria-label={`Clear requester filter (${requesterChipLabel})`}
+							onclick={clearRequesterFilter}
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-accent-hi transition-colors hover:bg-accent/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+						>
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				{/if}
 			</div>
 
 			<div

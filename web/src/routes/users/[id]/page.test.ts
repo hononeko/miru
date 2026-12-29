@@ -11,6 +11,7 @@ import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCach
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -2543,5 +2544,123 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 			([url]) => url === '/api/v1/users/{id}/stats'
 		).length;
 		expect(statsCallsAfter).toBeGreaterThan(statsCallsBefore);
+	});
+});
+
+describe('User profile View requests link', () => {
+	beforeEach(() => {
+		capabilitiesStore.reset();
+		serversStore.reset();
+		authStore.loading = false;
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return {
+					data: {
+						...sampleDetail,
+						user: {
+							...sampleDetail.user,
+							accountId: 'acc-vehkiya',
+							displayName: 'Vehkiya K'
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		clearRouteCache();
+		capabilitiesStore.reset();
+		serversStore.reset();
+		authStore.principal = null;
+	});
+
+	it('hides View requests when no request sources are enabled', async () => {
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya K' });
+		expect(screen.queryByRole('link', { name: 'View requests' })).toBeNull();
+	});
+
+	it('shows View requests link for admins when Seerr integration is enabled and prefers accountId', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true
+		};
+		render(UserProfilePage);
+		const link = await screen.findByRole('link', { name: 'View requests' });
+		expect(link.getAttribute('href')).toBe(
+			'/requests?view=all&requesterId=acc-vehkiya&requesterName=Vehkiya%20K'
+		);
+	});
+
+	it('shows View requests link for admins when a media request server is configured', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-silo',
+				name: 'Home Silo',
+				serverType: 'silo',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: false,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportsMediaDetails: true,
+					supportsPlaybackProgress: true,
+					supportsUserIdentity: true,
+					historyExportMode: 'NONE',
+					supportsMediaRequests: true,
+					supportsReportedIssues: false,
+					supportedMediaTypes: ['movie', 'show']
+				}
+			}
+		];
+		serversStore.loaded = true;
+		render(UserProfilePage);
+		const link = await screen.findByRole('link', { name: 'View requests' });
+		expect(link.getAttribute('href')).toBe(
+			'/requests?view=all&requesterId=acc-vehkiya&requesterName=Vehkiya%20K'
+		);
+	});
+
+	it('hides View requests link for non-admin users even when request sources are enabled', async () => {
+		authStore.principal = {
+			accountId: 'acc-viewer',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true
+		};
+		render(UserProfilePage);
+		await screen.findByText('Administrator role is required to view user profiles.');
+		expect(screen.queryByRole('link', { name: 'View requests' })).toBeNull();
 	});
 });

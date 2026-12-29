@@ -117,8 +117,27 @@ describe('AdminNotificationsPanel', () => {
 		expect(within(viewerRow).getByText('Inactive')).toBeTruthy();
 		expect(within(viewerRow).getByRole('radiogroup')).toBeTruthy();
 
-		// Inactive SQLite backups row is hidden
+		// Inactive uncustomized SQLite backups row is hidden
 		expect(screen.queryByTestId('admin-policy-row-backups_failed')).toBeNull();
+		expect(screen.getByTestId('admin-policy-live-region').getAttribute('aria-live')).toBe('polite');
+
+		// Inactive customized SQLite backups row stays visible so admins can inspect or revert it
+		cleanup();
+		clearRouteCache();
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok(
+				makePolicyResponse({
+					hasCustomizations: true,
+					topics: makePolicyResponse().topics.map((t) =>
+						t.topic === 'backups_failed' ? { ...t, policyMode: 'off', customized: true } : t
+					)
+				})
+			)
+		);
+		render(AdminNotificationsPanel);
+		const customBackupRow = await screen.findByTestId('admin-policy-row-backups_failed');
+		expect(within(customBackupRow).getByText('Inactive')).toBeTruthy();
+		expect(within(customBackupRow).getByText('Custom')).toBeTruthy();
 
 		// Env-disabled state disables the switch and shows explicit env message
 		cleanup();

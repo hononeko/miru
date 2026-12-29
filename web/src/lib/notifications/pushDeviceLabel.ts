@@ -1,3 +1,5 @@
+export type PushDeviceKind = 'mobile' | 'desktop';
+
 /**
  * Converts a raw HTTP User-Agent string into a concise, human-friendly device label
  * for registered Web Push subscriptions (e.g. `"Safari on iOS"`, `"Chrome on Linux"`).
@@ -13,6 +15,16 @@ export function formatPushDeviceLabel(userAgent: string | null | undefined): str
 	if (browser) return browser;
 	if (os) return `Browser on ${os}`;
 	return 'Browser device';
+}
+
+/** Classifies a registered push device User-Agent as mobile or desktop for icon pairing. */
+export function detectPushDeviceKind(userAgent: string | null | undefined): PushDeviceKind {
+	const raw = userAgent?.trim();
+	if (!raw) return 'desktop';
+	const os = detectOs(raw);
+	if (os === 'iOS' || os === 'Android') return 'mobile';
+	if (/\bMobile\b/i.test(raw)) return 'mobile';
+	return 'desktop';
 }
 
 function detectBrowser(ua: string): string | null {

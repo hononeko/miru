@@ -229,6 +229,9 @@ describe('SettingsNotificationsPanel', () => {
 		expect(screen.getByRole('link', { name: /Server policy/i }).getAttribute('href')).toBe(
 			'/admin#notifications'
 		);
+		expect(
+			screen.getByTestId('notification-prefs-live-region').getAttribute('aria-live')
+		).toBe('polite');
 		// Inactive uncustomized SQLite backup row is hidden
 		expect(screen.queryByTestId('notification-topic-row-backups_failed')).toBeNull();
 		// Disabled-by-policy row shows static tag
@@ -325,9 +328,11 @@ describe('SettingsNotificationsPanel', () => {
 
 		const list = await screen.findByRole('list', { name: 'Registered push devices' });
 		expect(within(list).getByText('Safari on iOS')).toBeTruthy();
+		expect(screen.getByTestId('push-device-row-sub-self').getAttribute('data-device-kind')).toBe('mobile');
 		expect(within(list).getByText('This device')).toBeTruthy();
 		expect(within(list).getByText(/Last delivered/)).toBeTruthy();
 		expect(within(list).getByText('Chrome on Linux')).toBeTruthy();
+		expect(screen.getByTestId('push-device-row-sub-laptop').getAttribute('data-device-kind')).toBe('desktop');
 		expect(within(list).getByText(/Added/)).toBeTruthy();
 
 		// 503 error shows inline alert

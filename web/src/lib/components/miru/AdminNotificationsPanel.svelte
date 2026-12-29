@@ -69,7 +69,8 @@
 	const visibleTopics = $derived.by<AdminNotificationTopicPolicyDto[]>(() => {
 		const list = policy?.topics ?? [];
 		return list.filter(
-			(topic) => !(topic.capabilityGate === 'sqlite_backups' && !topic.featureActive)
+			(topic) =>
+				!(topic.capabilityGate === 'sqlite_backups' && !topic.featureActive && !topic.customized)
 		);
 	});
 
@@ -83,10 +84,11 @@
 
 	function showSaved(message: string) {
 		if (savedTimer !== null) clearTimeout(savedTimer);
+		savedPulse = savedLabel !== null ? savedPulse + 1 : 1;
 		savedLabel = message;
-		savedPulse += 1;
 		savedTimer = setTimeout(() => {
 			savedLabel = null;
+			savedPulse = 0;
 			savedTimer = null;
 		}, 2500);
 	}
@@ -402,33 +404,18 @@
 					</p>
 				</div>
 
-				<div class="flex flex-wrap items-center gap-2">
-					{#if savedLabel}
-						{#key savedPulse}
-							<span
-								role="status"
-								data-testid="admin-policy-saved"
-								class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-success-soft px-3 font-heading text-xs font-semibold text-success animate-save-pulse"
-							>
-								<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
-								<span>{savedLabel}</span>
-							</span>
-						{/key}
-					{/if}
-
-					{#if policy.hasCustomizations}
-						<Button
-							variant="outline"
-							size="sm"
-							disabled={resetting}
-							onclick={() => void handleResetPolicy()}
-							class="min-h-11 bg-surface sm:min-h-8"
-						>
-							<RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
-							{resetting ? 'Resetting…' : 'Reset to defaults'}
-						</Button>
-					{/if}
-				</div>
+				{#if policy.hasCustomizations}
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={resetting}
+						onclick={() => void handleResetPolicy()}
+						class="min-h-11 shrink-0 bg-surface sm:min-h-8"
+					>
+						<RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
+						{resetting ? 'Resetting…' : 'Reset to defaults'}
+					</Button>
+				{/if}
 			</div>
 
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border pb-3">
@@ -453,16 +440,6 @@
 					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 				</a>
 			</div>
-
-			{#if policyError}
-				<div
-					role="alert"
-					data-testid="admin-policy-error"
-					class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger text-pretty"
-				>
-					{policyError}
-				</div>
-			{/if}
 
 			<div class="flex flex-col gap-5">
 				{#if viewerTopics.length > 0}
@@ -501,6 +478,45 @@
 								{@render policyRow(topic)}
 							{/each}
 						</div>
+					</div>
+				{/if}
+			</div>
+
+			<!-- Persistent viewport-anchored instant-save & error feedback (matches SettingsPreferencesPanel) -->
+			<div
+				aria-live="polite"
+				aria-atomic="true"
+				data-testid="admin-policy-live-region"
+				class={cn(
+					'fixed right-4 bottom-[calc(5.625rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
+					!savedLabel && !policyError && 'pointer-events-none'
+				)}
+			>
+				{#if policyError}
+					<div
+						role="alert"
+						data-testid="admin-policy-error"
+						class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-xl text-pretty"
+					>
+						{policyError}
+					</div>
+				{:else if savedLabel}
+					<div
+						class="inline-flex items-center gap-1 rounded-full border border-border-strong bg-surface/95 p-1 shadow-xl backdrop-blur-md"
+					>
+						{#key savedPulse}
+							<span
+								role="status"
+								data-testid="admin-policy-saved"
+								class={cn(
+									'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-success-soft pl-2.5 pr-3 font-heading text-xs font-semibold text-success',
+									savedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+								)}
+							>
+								<Check class="h-3.5 w-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
+								<span>{savedLabel}</span>
+							</span>
+						{/key}
 					</div>
 				{/if}
 			</div>

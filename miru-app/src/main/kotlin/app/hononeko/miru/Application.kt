@@ -41,6 +41,7 @@ import app.hononeko.miru.http.libraryRoutes
 import app.hononeko.miru.http.mediaDetailsRoutes
 import app.hononeko.miru.http.mediaRequestAnalyticsRoutes
 import app.hononeko.miru.http.mediaRequestRoutes
+import app.hononeko.miru.http.reportedIssueRoutes
 import app.hononeko.miru.http.metricsRoutes
 import app.hononeko.miru.http.openApiRoutes
 import app.hononeko.miru.http.payloadTooLargeErrorForCall
@@ -618,6 +619,8 @@ internal fun Application.installProductionMiruModule(
                 mediaRequestTriageService = coreRuntime.mediaRequestTriageService,
                 mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
                 mediaRequestConfigService = coreRuntime.mediaRequestConfigService,
+                reportedIssueQueryService = coreRuntime.reportedIssueQueryService,
+                reportedIssueSyncService = coreRuntime.reportedIssueSyncService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
             ),
     )
@@ -1010,6 +1013,16 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             configService = integrations.mediaRequestConfigService,
             leadershipState = leadershipState,
             requestPosterProxy = media.artworkProxyService,
+        )
+    }
+    val issueQuery = integrations.reportedIssueQueryService
+    val issueSync = integrations.reportedIssueSyncService
+    if (issueQuery != null && issueSync != null) {
+        reportedIssueRoutes(
+            queryService = issueQuery,
+            syncService = issueSync,
+            probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
+            leadershipState = leadershipState,
         )
     }
 }

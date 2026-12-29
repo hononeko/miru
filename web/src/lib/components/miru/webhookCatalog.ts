@@ -194,6 +194,17 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 		]
 	},
 	{
+		id: 'issues',
+		label: 'Media Issues',
+		events: [
+			{
+				key: 'media.issue_reported',
+				label: 'Media Issue Reported',
+				description: 'A new open media issue is reported on Silo or Seerr (deduplicated across mirrored sources)'
+			}
+		]
+	},
+	{
 		id: 'users-auth',
 		label: 'Users & Authentication',
 		events: [

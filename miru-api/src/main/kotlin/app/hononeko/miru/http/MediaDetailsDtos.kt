@@ -13,6 +13,8 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.service.MediaChildrenResult
 import app.hononeko.miru.service.MediaDetailsResult
+import app.hononeko.miru.service.MediaReportedIssueSummary
+import app.hononeko.miru.service.MediaReportedIssuesContext
 import app.hononeko.miru.service.MediaResolveResult
 import app.hononeko.miru.service.MediaSeerrContext
 import app.hononeko.miru.service.MediaSeerrRequestEntry
@@ -142,6 +144,23 @@ data class MediaSeerrContextDto(
 )
 
 @Serializable
+data class MediaReportedIssueSummaryDto(
+    val id: String,
+    val category: String,
+    val sourceType: String,
+    val sourceDisplayName: String,
+    val reporterDisplayName: String,
+    val reportedAtMs: Long,
+    val summaryText: String? = null,
+)
+
+@Serializable
+data class MediaReportedIssuesDto(
+    val openCount: Int,
+    val items: List<MediaReportedIssueSummaryDto> = emptyList(),
+)
+
+@Serializable
 data class MediaDetailsResponse(
     val serverId: String? = null,
     val serverName: String? = null,
@@ -181,6 +200,7 @@ data class MediaDetailsResponse(
     /** True when the item is no longer on the media server and details were reconstructed from Miru playback history. */
     val removedFromServer: Boolean = false,
     val seerr: MediaSeerrContextDto? = null,
+    val reportedIssues: MediaReportedIssuesDto? = null,
 )
 
 fun MediaTechnicalSpecs.toDto(): MediaTechnicalSpecsDto =
@@ -317,6 +337,23 @@ fun MediaSeerrContext.toDto(): MediaSeerrContextDto =
         requests = requests.map(MediaSeerrRequestEntry::toDto),
     )
 
+fun MediaReportedIssueSummary.toDto(): MediaReportedIssueSummaryDto =
+    MediaReportedIssueSummaryDto(
+        id = id,
+        category = category.wireValue,
+        sourceType = sourceType,
+        sourceDisplayName = sourceDisplayName,
+        reporterDisplayName = reporterDisplayName,
+        reportedAtMs = reportedAtMs,
+        summaryText = summaryText,
+    )
+
+fun MediaReportedIssuesContext.toDto(): MediaReportedIssuesDto =
+    MediaReportedIssuesDto(
+        openCount = openCount,
+        items = items.map(MediaReportedIssueSummary::toDto),
+    )
+
 fun MediaItemDetails.toResponse(
     playSummary: MediaPlaySummary,
     seriesPlaySummary: MediaPlaySummary? = null,
@@ -324,6 +361,7 @@ fun MediaItemDetails.toResponse(
     server: MediaServerRecord? = null,
     externalUrl: String? = null,
     seerr: MediaSeerrContext? = null,
+    reportedIssues: MediaReportedIssuesContext? = null,
 ): MediaDetailsResponse =
     MediaDetailsResponse(
         serverId = server?.id,
@@ -362,6 +400,7 @@ fun MediaItemDetails.toResponse(
         seriesPlaySummary = seriesPlaySummary?.toDto(),
         recentPlays = recentPlays,
         seerr = seerr?.toDto(),
+        reportedIssues = reportedIssues?.toDto(),
     )
 
 fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
@@ -374,6 +413,7 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 server = server,
                 externalUrl = externalUrl,
                 seerr = seerr,
+                reportedIssues = reportedIssues,
             )
 
         is MediaDetailsResult.Archived ->
@@ -397,6 +437,7 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
                 removedFromServer = true,
                 seerr = seerr?.toDto(),
+                reportedIssues = reportedIssues?.toDto(),
             )
     }
 

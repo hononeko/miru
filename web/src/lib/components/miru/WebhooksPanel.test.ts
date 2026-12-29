@@ -1537,4 +1537,42 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByText('Media Request Available')).toBeTruthy();
 		});
 	});
+
+	it('displays Media Issue Reported label and exposes media.issue_reported in the composer', async () => {
+		const target = {
+			...makeTargets()[0],
+			subscribedEvents: ['media.issue_reported'] as WebhookTargetDto['subscribedEvents']
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/webhooks') {
+				return Promise.resolve({
+					data: { targets: [target], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { items: [], totalCount: 0 },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(WebhooksPanel);
+
+		await waitFor(() => expect(screen.getByText('Media Issue Reported')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Webhook' }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Issue Alerts' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/issues' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+
+		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Media Issues/i }));
+		expect(screen.getByText('media.issue_reported')).toBeTruthy();
+	});
 });

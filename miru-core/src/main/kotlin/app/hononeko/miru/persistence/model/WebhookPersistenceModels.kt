@@ -106,6 +106,9 @@ enum class WebhookEventType(
 
     @SerialName("media_request.available")
     MEDIA_REQUEST_AVAILABLE("media_request.available"),
+
+    @SerialName("media.issue_reported")
+    MEDIA_ISSUE_REPORTED("media.issue_reported"),
     ;
 
     companion object {

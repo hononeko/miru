@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.exposed.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
+import app.hononeko.miru.persistence.exposed.ExposedReportedIssueRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
@@ -59,6 +60,7 @@ import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
+import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
@@ -114,6 +116,7 @@ internal class PersistenceRuntime(
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val externalIntegrationRepository: ExternalIntegrationRepository,
     val mediaRequestRepository: MediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
+    val reportedIssueRepository: ReportedIssueRepository = ExposedReportedIssueRepository(databaseHandle),
     val guardrailRuleRepository: CachingGuardrailRuleRepository,
     val streamTerminationAuditRepository: ExposedStreamTerminationAuditRepository,
     val webhookTargetRepository: CachingWebhookTargetRepository,
@@ -376,6 +379,7 @@ internal fun createPersistenceRuntime(
         backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle),
         externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle),
         mediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
+        reportedIssueRepository = ExposedReportedIssueRepository(databaseHandle),
         guardrailRuleRepository = guardrailRuleRepository,
         streamTerminationAuditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         webhookTargetRepository = webhookTargetRepository,

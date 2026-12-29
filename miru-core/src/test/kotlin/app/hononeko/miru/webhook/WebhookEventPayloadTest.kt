@@ -404,5 +404,74 @@ class WebhookEventPayloadTest :
 
             WebhookEventType.fromKey("media_request.failed") shouldBe WebhookEventType.MEDIA_REQUEST_FAILED
             WebhookEventType.fromKey("media_request.available") shouldBe WebhookEventType.MEDIA_REQUEST_AVAILABLE
+            WebhookEventType.fromKey("media.issue_reported") shouldBe WebhookEventType.MEDIA_ISSUE_REPORTED
+
+            // MediaIssueReported omits null/blank optional fields
+            val minimalIssue =
+                WebhookEvent.MediaIssueReported(
+                    issueId = "iss-1",
+                    externalIssueId = "ext-1",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-1",
+                    mediaType = "movie",
+                    title = "Dune",
+                    episodeTitle = "  ",
+                    year = null,
+                    seasonNumber = null,
+                    episodeNumber = null,
+                    category = "audio",
+                    status = "open",
+                    reportCount = 1,
+                    reporterName = "Alice",
+                    summaryText = "   ",
+                    userId = "u-1",
+                    timestampMs = 7L,
+                )
+            minimalIssue.cooldownScope shouldBe "iss-1"
+            minimalIssue.session shouldBe null
+            minimalIssue.detailsFor(target).let {
+                it shouldContainKey "issueId"
+                it shouldContainKey "externalIssueId"
+                it shouldContainKey "category"
+                it shouldContainKey "status"
+                it shouldContainKey "reportCount"
+                it shouldContainKey "reporterName"
+                it shouldNotContainKey "episodeTitle"
+                it shouldNotContainKey "year"
+                it shouldNotContainKey "seasonNumber"
+                it shouldNotContainKey "episodeNumber"
+                it shouldNotContainKey "summaryText"
+            }
+
+            // MediaIssueReported includes populated optional fields
+            WebhookEvent
+                .MediaIssueReported(
+                    issueId = "iss-2",
+                    externalIssueId = "ext-2",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-1",
+                    mediaType = "episode",
+                    title = "Severance",
+                    episodeTitle = "Half Loop",
+                    year = 2022,
+                    seasonNumber = 1,
+                    episodeNumber = 2,
+                    category = "subtitles",
+                    status = "open",
+                    reportCount = 3,
+                    reporterName = "Bob",
+                    summaryText = "Sync off by 2s",
+                    userId = "u-2",
+                    timestampMs = 8L,
+                ).detailsFor(target)
+                .let {
+                    it shouldContainKey "episodeTitle"
+                    it shouldContainKey "year"
+                    it shouldContainKey "seasonNumber"
+                    it shouldContainKey "episodeNumber"
+                    it shouldContainKey "summaryText"
+                }
         }
     })

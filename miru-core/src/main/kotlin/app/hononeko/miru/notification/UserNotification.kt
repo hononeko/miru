@@ -41,6 +41,7 @@ enum class UserNotificationKind(
     MEDIA_REQUEST_RECEIVED("media_request_received"),
     MEDIA_REQUEST_FAILED("media_request_failed"),
     MEDIA_REQUEST_AVAILABLE("media_request_available"),
+    MEDIA_ISSUE_REPORTED("media_issue_reported"),
 }
 
 /**

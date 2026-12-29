@@ -1,0 +1,373 @@
+package app.hononeko.miru.persistence
+
+import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.canonical.CanonicalMediaType
+import app.hononeko.miru.issues.CanonicalIssueCategory
+import app.hononeko.miru.issues.CanonicalIssueFile
+import app.hononeko.miru.issues.CanonicalIssueStatus
+import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.exposed.ExposedReportedIssueRepository
+import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
+import app.hononeko.miru.persistence.table.UsersTable
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import app.hononeko.miru.persistence.model.ReportedIssueDetailPayload
+import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
+import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.funSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+
+private const val RI_DAY_MS = 86_400_000L
+
+@Suppress("LongMethod")
+fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
+    funSpec {
+        test("reported_issues_cache CRUD, batch dedup, stable id/firstSeenAtMs, pruning, cascade delete, and source status") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val userRepo = ExposedUserRepository(handle)
+            val accountRepo = ExposedAuthAccountRepository(handle)
+            val repo = ExposedReportedIssueRepository(handle)
+
+            val serverId = "ri-srv-silo-1"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = serverId,
+                        name = "Silo Issues",
+                        serverType = "SILO",
+                        machineId = "ri-mach-silo-1",
+                        baseUrl = "http://silo-ri.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "ri-user-1",
+                        serverId = serverId,
+                        externalUserId = "ext-u-1",
+                        username = "alice",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            accountRepo
+                .insert(
+                    AuthAccountRecord(
+                        id = "ri-acc-1",
+                        username = "alice-ri",
+                        usernameNormalized = "alice-ri",
+                        passwordHash = "",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            val rec1 =
+                ReportedIssueCacheRecord(
+                    id = "ri-id-1",
+                    sourceType = "SILO",
+                    sourceInstanceId = serverId,
+                    serverId = serverId,
+                    externalIssueId = "ext-1",
+                    revision = "etag-1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Arrival",
+                    year = 2016,
+                    tmdbId = 329865L,
+                    imdbId = "tt2543164",
+                    miruUserId = "ri-user-1",
+                    miruAccountId = "ri-acc-1",
+                    reporterDisplayName = "Alice",
+                    reportCount = 1,
+                    summaryText = "Audio crackle",
+                    playbackSessionId = "sess-123",
+                    detail =
+                        ReportedIssueDetailPayload(
+                            detailFetched = true,
+                            files = listOf(CanonicalIssueFile(fileId = "f1", filePath = "/movies/arrival.mkv")),
+                        ),
+                    reportedAtMs = 10_000L,
+                    updatedAtMs = 12_000L,
+                    firstSeenAtMs = 15_000L,
+                    syncedAtMs = 15_000L,
+                )
+
+            // Duplicate external key inside same batch uses last-write-wins without PG 21000 error
+            val dupUpdate = rec1.copy(id = "ri-id-dup", reportCount = 2, summaryText = "Audio crackle x2", updatedAtMs = 14_000L)
+            repo.upsertBatch(listOf(rec1, dupUpdate)).shouldBeRight() shouldBe 1
+
+            // Subsequent upsertOne with different candidate id and firstSeenAtMs preserves both original values
+            val persisted =
+                repo
+                    .upsertOne(
+                        rec1.copy(
+                            id = "ri-id-should-not-win",
+                            status = CanonicalIssueStatus.RESOLVED,
+                            reportCount = 3,
+                            firstSeenAtMs = 99_999L,
+                            resolvedAtMs = 25_000L,
+                            syncedAtMs = 25_000L,
+                        ),
+                    ).shouldBeRight()
+            persisted.id shouldBe "ri-id-dup"
+            persisted.firstSeenAtMs shouldBe 15_000L
+            persisted.status shouldBe CanonicalIssueStatus.RESOLVED
+            persisted.reportCount shouldBe 3
+            persisted.sourceType shouldBe "silo"
+            persisted.detail.files shouldHaveSize 1
+
+            repo.findByExternalKey("silo", serverId, "ext-1").shouldBeRight().shouldNotBeNull().id shouldBe "ri-id-dup"
+            repo.count().shouldBeRight() shouldBe 1L
+
+            // Deleting referenced user & account sets FKs to NULL instead of cascading issue deletion
+            handle.database.exposedQuery("delete_ri_user") {
+                UsersTable.deleteWhere { UsersTable.id eq "ri-user-1" }
+            }.shouldBeRight()
+            accountRepo.delete("ri-acc-1").shouldBeRight()
+            val afterUserDelete = repo.findById("ri-id-dup").shouldBeRight().shouldNotBeNull()
+            afterUserDelete.miruUserId.shouldBeNull()
+            afterUserDelete.miruAccountId.shouldBeNull()
+
+            // Source status CRUD
+            val status =
+                ReportedIssueSourceStatusRecord(
+                    sourceType = "silo",
+                    sourceInstanceId = serverId,
+                    serverId = serverId,
+                    reportingEnabled = true,
+                    accessMode = CanonicalAccessMode.FULL,
+                    openCount = 2,
+                    resolvedCount = 1,
+                    dismissedCount = 0,
+                    lastSyncedAtMs = 30_000L,
+                )
+            repo.upsertSourceStatus(status).shouldBeRight()
+            repo.findSourceStatus("silo", serverId).shouldBeRight() shouldBe status
+            repo.findAllSourceStatuses().shouldBeRight() shouldHaveSize 1
+
+            // Prune removes stale rows for this source
+            repo.pruneNotInForSource("silo", serverId, setOf("other")).shouldBeRight() shouldBe 1
+            repo.findById("ri-id-dup").shouldBeRight().shouldBeNull()
+
+            // Re-insert and verify ON DELETE CASCADE from media_servers
+            repo.upsertOne(rec1.copy(miruUserId = null, miruAccountId = null)).shouldBeRight()
+            serverRepo.delete(serverId).shouldBeRight()
+            repo.findByExternalKey("silo", serverId, "ext-1").shouldBeRight().shouldBeNull()
+            repo.findSourceStatus("silo", serverId).shouldBeRight().shouldBeNull()
+        }
+
+        test("findCorrelatedPlays and findOpenIssuesForMedia work identically on SQLite and PostgreSQL") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val userRepo = ExposedUserRepository(handle)
+            val libraryRepo = ExposedLibraryRepository(handle)
+            val historyRepo = ExposedPlaybackWriteRepository(handle)
+            val repo = ExposedReportedIssueRepository(handle)
+
+            val serverId = "ri-corr-srv"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = serverId,
+                        name = "Silo Corr",
+                        serverType = "SILO",
+                        machineId = "ri-corr-mach",
+                        baseUrl = "http://silo-corr.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "ri-corr-u1",
+                        serverId = serverId,
+                        externalUserId = "u1",
+                        username = "alice",
+                        displayName = "Alice",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            userRepo
+                .upsert(
+                    UserRecord(
+                        id = "ri-corr-u2",
+                        serverId = serverId,
+                        externalUserId = "u2",
+                        username = "bob",
+                        displayName = "Bob",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            libraryRepo
+                .upsertSection(LibrarySectionRecord(serverId, "sec-1", "Movies", "movie", updatedAtMs = 1_000L))
+                .shouldBeRight()
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = serverId,
+                            ratingKey = "rk-ri-corr-movie-1",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Miru Issue Correlation Film",
+                            year = 2024,
+                            providerGuid = "tmdb://991122334",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            val entityId =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", setOf("tmdb://991122334"))
+                    .shouldBeRight()["tmdb://991122334"]
+                    .shouldNotBeNull()
+
+            val reportTimeMs = 100L * RI_DAY_MS
+            val mediaMeta =
+                MediaMetadataRecord(
+                    ratingKey = "rk-ri-corr-movie-1",
+                    mediaType = "movie",
+                    title = "Miru Issue Correlation Film",
+                    year = 2024,
+                    durationMs = 9_000_000L,
+                )
+            val playExactSession =
+                PlaybackHistoryRecord(
+                    id = "play-exact",
+                    serverId = serverId,
+                    userId = "ri-corr-u2",
+                    externalImportKey = "silo-native:$serverId:sess-exact",
+                    media = mediaMeta,
+                    viewOffsetMs = 100_000L,
+                    watchedDurationSec = 100,
+                    completionPercent = 10.0,
+                    isWatched = false,
+                    streamTech = StreamTechRecord(streamDecision = "transcode", videoCodec = "hevc"),
+                    player = PlayerRecord(playerName = "Web"),
+                    startedAtMs = reportTimeMs - 20L * RI_DAY_MS,
+                    stoppedAtMs = reportTimeMs - 20L * RI_DAY_MS + 100_000L,
+                )
+            val playReporterRecent =
+                playExactSession.copy(
+                    id = "play-recent",
+                    userId = "ri-corr-u1",
+                    externalImportKey = "silo-native:$serverId:sess-other",
+                    startedAtMs = reportTimeMs - 2L * RI_DAY_MS,
+                    stoppedAtMs = reportTimeMs - 2L * RI_DAY_MS + 200_000L,
+                )
+            val playTooOld =
+                playExactSession.copy(
+                    id = "play-old",
+                    userId = "ri-corr-u1",
+                    externalImportKey = "silo-native:$serverId:sess-old",
+                    startedAtMs = reportTimeMs - 10L * RI_DAY_MS,
+                    stoppedAtMs = reportTimeMs - 10L * RI_DAY_MS + 100_000L,
+                )
+            historyRepo.insertBatchIfAbsentByImportKey(listOf(playExactSession, playReporterRecent, playTooOld)).shouldBeRight() shouldBe 3
+
+            val openIssue =
+                ReportedIssueCacheRecord(
+                    id = "ri-corr-open",
+                    sourceType = "silo",
+                    sourceInstanceId = serverId,
+                    serverId = serverId,
+                    externalIssueId = "iss-open-1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.VIDEO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Miru Issue Correlation Film",
+                    tmdbId = 991122334L,
+                    imdbId = "tt991122334",
+                    mediaEntityId = entityId,
+                    miruUserId = "ri-corr-u1",
+                    playbackSessionId = "sess-exact",
+                    reportedAtMs = reportTimeMs,
+                    updatedAtMs = reportTimeMs,
+                    firstSeenAtMs = reportTimeMs,
+                    syncedAtMs = reportTimeMs,
+                )
+            val resolvedIssue =
+                openIssue.copy(
+                    id = "ri-corr-resolved",
+                    externalIssueId = "iss-resolved-1",
+                    status = CanonicalIssueStatus.RESOLVED,
+                )
+            val fallbackIssue =
+                openIssue.copy(
+                    id = "ri-corr-fallback",
+                    externalIssueId = "iss-fallback-1",
+                    tmdbId = null,
+                    tvdbId = null,
+                    imdbId = null,
+                    mediaEntityId = null,
+                    sourceContentId = "rk-ri-unmapped",
+                )
+            repo.upsertBatch(listOf(openIssue, resolvedIssue, fallbackIssue)).shouldBeRight()
+
+            val correlated = repo.findCorrelatedPlays(openIssue, emptySet(), limit = 10).shouldBeRight()
+            // Exact session match is ordered first even though older; recent reporter play is second; old non-matching play excluded.
+            correlated.map { it.id } shouldContainExactly listOf("play-exact", "play-recent")
+            correlated.first().matchedBySessionId shouldBe true
+            correlated.last().matchedBySessionId shouldBe false
+
+            val mediaIssues =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverId,
+                            rootRatingKey = "rk-ri-corr-movie-1",
+                            itemRatingKey = "rk-ri-corr-movie-1",
+                            liveTmdbId = 991122334L,
+                        ),
+                    ).shouldBeRight()
+            mediaIssues.map { it.id } shouldContainExactly listOf("ri-corr-open")
+
+            val fallbackIssues =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverId,
+                            rootRatingKey = "rk-ri-unmapped",
+                            itemRatingKey = "rk-ri-unmapped",
+                        ),
+                    ).shouldBeRight()
+            fallbackIssues.map { it.id } shouldContainExactly listOf("ri-corr-fallback")
+
+            val entityMeta = repo.resolveMediaMetadataForEntities(listOf(entityId)).shouldBeRight()
+            entityMeta[entityId]?.title shouldBe "Miru Issue Correlation Film"
+            entityMeta[entityId]?.liveRatingKey shouldBe "rk-ri-corr-movie-1"
+            entityMeta[entityId]?.isAvailable shouldBe true
+
+            serverRepo.delete(serverId).shouldBeRight()
+        }
+    }

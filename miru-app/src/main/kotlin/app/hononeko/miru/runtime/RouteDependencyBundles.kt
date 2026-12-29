@@ -34,6 +34,8 @@ import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaRequestConfigService
 import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
+import app.hononeko.miru.service.ReportedIssueQueryService
+import app.hononeko.miru.service.ReportedIssueSyncService
 import app.hononeko.miru.service.MediaRequestTriageService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
@@ -161,5 +163,7 @@ data class IntegrationRouteDeps(
     val mediaRequestTriageService: MediaRequestTriageService? = null,
     val mediaRequestSyncService: MediaRequestSyncService? = null,
     val mediaRequestConfigService: MediaRequestConfigService? = null,
+    val reportedIssueQueryService: ReportedIssueQueryService? = null,
+    val reportedIssueSyncService: ReportedIssueSyncService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
 )

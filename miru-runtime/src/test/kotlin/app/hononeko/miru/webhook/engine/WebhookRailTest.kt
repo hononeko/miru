@@ -702,6 +702,57 @@ class WebhookRailTest :
             rail.process(availableEvent.copy(timestampMs = 25_500L)).shouldBeEmpty()
             sink.deliveries shouldHaveSize 3
         }
+
+        test("routes media.issue_reported by serverId scope and enforces per-issue cooldown") {
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers = mapOf("srv-silo" to defaultTestServer.copy(id = "srv-silo", name = "Home Silo")),
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val allTarget =
+                testWebhookTarget(
+                    id = "wh-all",
+                    events = listOf(WebhookEventType.MEDIA_ISSUE_REPORTED),
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.ALL,
+                )
+            val siloTarget =
+                testWebhookTarget(
+                    id = "wh-silo",
+                    events = listOf(WebhookEventType.MEDIA_ISSUE_REPORTED),
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-silo"),
+                )
+            val (rail, sink) = createInMemoryWebhookRail(listOf(allTarget, siloTarget), resolver = resolver)
+
+            val issueEvent =
+                WebhookEvent.MediaIssueReported(
+                    issueId = "iss-1",
+                    externalIssueId = "ext-iss-1",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "movie",
+                    title = "Arrival",
+                    year = 2016,
+                    category = "audio",
+                    status = "open",
+                    reportCount = 2,
+                    reporterName = "Alice",
+                    summaryText = "Center channel distorted",
+                    userId = "u-1",
+                    timestampMs = 30_000L,
+                )
+
+            val matches = rail.process(issueEvent)
+            matches.map { it.target.id } shouldBe listOf("wh-all", "wh-silo")
+            matches.first().payload.details["category"]?.jsonPrimitive?.content shouldBe "audio"
+            matches.first().payload.details["reportCount"]?.jsonPrimitive?.content shouldBe "2"
+            rail.process(issueEvent.copy(timestampMs = 35_000L)).shouldBeEmpty()
+            rail.process(issueEvent.copy(issueId = "iss-2", timestampMs = 36_000L)) shouldHaveSize 2
+            sink.deliveries shouldHaveSize 4
+        }
     })
 
 private fun sw4kSession() =

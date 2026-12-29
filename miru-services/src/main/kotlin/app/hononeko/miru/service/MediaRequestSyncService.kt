@@ -163,6 +163,10 @@ class MediaRequestSyncService(
             val actorContext = buildActorContext().bind()
             val preSyncRecordsById = mediaRequestRepository.findAll().bind().associateBy { it.id }
             val requestChangeTracker = SyncRequestChangeTracker(preSyncRecordsById = preSyncRecordsById)
+            for (provider in providers) {
+                val source = provider.source
+                requestChangeTracker.registerSourceDisplayName(source.providerType, source.instanceId, source.displayName)
+            }
             val outcomes = ArrayList<MediaRequestSourceSyncOutcome>(providers.size)
             var anyMutation = false
 

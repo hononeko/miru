@@ -38,6 +38,13 @@ private val UNAVAILABLE_TERMINAL_STATUSES =
         CanonicalRequestStatus.FAILED,
     )
 
+private val FAILED_SUPPRESSING_STATUSES =
+    setOf(
+        CanonicalRequestStatus.DECLINED,
+        CanonicalRequestStatus.CANCELLED,
+        CanonicalRequestStatus.COMPLETED,
+    )
+
 internal data class SyncRequestChangeTracker(
     val preSyncRecordsById: Map<String, MediaRequestCacheRecord>,
     val baselineRecordIds: MutableSet<String> = LinkedHashSet(),
@@ -45,6 +52,14 @@ internal data class SyncRequestChangeTracker(
     val nonBaselineNewIds: MutableSet<String> = LinkedHashSet(),
     val sourceDisplayNames: MutableMap<Pair<String, String>, String> = LinkedHashMap(),
 ) {
+    fun registerSourceDisplayName(
+        sourceType: String,
+        sourceInstanceId: String,
+        displayName: String,
+    ) {
+        sourceDisplayNames[sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId] = displayName
+    }
+
     fun recordSyncedSource(
         sourceType: String,
         sourceInstanceId: String,
@@ -53,8 +68,7 @@ internal data class SyncRequestChangeTracker(
         records: List<MediaRequestCacheRecord>,
         existingByExternalId: Map<String, MediaRequestCacheRecord>,
     ) {
-        val key = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId
-        sourceDisplayNames[key] = displayName
+        registerSourceDisplayName(sourceType, sourceInstanceId, displayName)
         for (record in records) {
             if (isBaseline) {
                 baselineRecordIds += record.id
@@ -167,20 +181,20 @@ internal fun selectRequestNotifications(
     val available = mutableListOf<DeduplicatedMediaRequest>()
 
     for (dedup in MediaRequestDeduplicator.deduplicate(allRecordsAfterSync)) {
-        val allIds = dedup.allRecordIds()
+        val postSyncMembers = dedup.allMembers()
+        val allIds = postSyncMembers.map { it.id }
         if (allIds.any { it in tracker.baselineRecordIds } || allIds.none { it in tracker.nonBaselineSyncedIds }) {
             continue
         }
 
         val preSyncMembers = allIds.mapNotNull { tracker.preSyncRecordsById[it] }
         val isNewLogical = preSyncMembers.isEmpty() && allIds.any { it in tracker.nonBaselineNewIds }
-        val wasAlreadyFailed = preSyncMembers.any { it.requestStatus == CanonicalRequestStatus.FAILED }
-        val wasAlreadyAvailable = preSyncMembers.any { it.isAvailableState() }
-        val merged = dedup.merged
+        val wasAlreadyFailed = preSyncMembers.isGroupFailed()
+        val wasAlreadyAvailable = preSyncMembers.isGroupAvailable()
 
-        val newlyCreated = isNewLogical && merged.requestStatus !in SKIPPED_NOTIFICATION_STATUSES
-        val newlyFailed = merged.requestStatus == CanonicalRequestStatus.FAILED && !wasAlreadyFailed
-        val newlyAvailable = merged.isAvailableState() && !wasAlreadyAvailable
+        val newlyCreated = isNewLogical && postSyncMembers.none { it.requestStatus in SKIPPED_NOTIFICATION_STATUSES }
+        val newlyFailed = postSyncMembers.isGroupFailed() && !wasAlreadyFailed
+        val newlyAvailable = postSyncMembers.isGroupAvailable() && !wasAlreadyAvailable
 
         if (newlyCreated) {
             createdForWebhook += dedup
@@ -418,7 +432,7 @@ private fun buildFailedWebhookEvent(
         year = merged.year,
         is4k = merged.is4k,
         seasons = merged.seasons,
-        requestStatus = merged.requestStatus.wireValue,
+        requestStatus = CanonicalRequestStatus.FAILED.wireValue,
         requesterName = actorContext.resolveRequesterName(merged),
         outcomeReason = resolveOutcomeReason(dedup),
         userId = merged.miruUserId,
@@ -435,6 +449,12 @@ private fun buildAvailableWebhookEvent(
     val primary = dedup.primary
     val merged = dedup.merged
     val normalizedSourceType = primary.sourceType.trim().lowercase(Locale.ROOT)
+    val requestStatus =
+        if (dedup.allMembers().any { it.requestStatus == CanonicalRequestStatus.COMPLETED }) {
+            CanonicalRequestStatus.COMPLETED.wireValue
+        } else {
+            merged.requestStatus.wireValue
+        }
     return WebhookEvent.MediaRequestAvailable(
         requestId = primary.id,
         externalRequestId = primary.externalRequestId,
@@ -446,7 +466,7 @@ private fun buildAvailableWebhookEvent(
         year = merged.year,
         is4k = merged.is4k,
         seasons = merged.seasons,
-        requestStatus = merged.requestStatus.wireValue,
+        requestStatus = requestStatus,
         requesterName = actorContext.resolveRequesterName(merged),
         userId = merged.miruUserId,
         timestampMs = nowMs,
@@ -584,13 +604,20 @@ private fun buildAvailableBurstNotificationSpec(available: List<DeduplicatedMedi
     )
 }
 
-private fun DeduplicatedMediaRequest.allRecordIds(): List<String> =
+private fun DeduplicatedMediaRequest.allMembers(): List<MediaRequestCacheRecord> =
     buildList(1 + mirroredPartners.size) {
-        add(primary.id)
-        for (partner in mirroredPartners) {
-            add(partner.id)
-        }
+        add(primary)
+        addAll(mirroredPartners)
     }
+
+private fun List<MediaRequestCacheRecord>.isGroupFailed(): Boolean =
+    any { it.requestStatus == CanonicalRequestStatus.FAILED } &&
+        none { it.requestStatus in FAILED_SUPPRESSING_STATUSES }
+
+private fun List<MediaRequestCacheRecord>.isGroupAvailable(): Boolean =
+    isNotEmpty() &&
+        none { it.requestStatus in UNAVAILABLE_TERMINAL_STATUSES } &&
+        any { it.isAvailableState() }
 
 private fun MediaRequestCacheRecord.isAvailableState(): Boolean =
     requestStatus !in UNAVAILABLE_TERMINAL_STATUSES &&

@@ -432,20 +432,12 @@ object MediaGraphStore {
                 "thumb_path = ?, last_synced_at_ms = ? WHERE id = ?"
         conn.prepareStatement(updateSql).use { stmt ->
             for (eid in changedIds) {
-                val current = currentLiveByEntity[eid]
                 val live = primaryLiveByEntity[eid]
-                val targetThumb = resolveTargetEntityThumb(live, current)
-                if (live != null) {
-                    stmt.setString(1, live.first)
-                    stmt.setString(2, live.second)
-                    dialect.bindBoolean(stmt, 3, true)
-                    stmt.setNullableString(4, targetThumb)
-                } else {
-                    stmt.setNull(1, Types.VARCHAR)
-                    stmt.setNull(2, Types.VARCHAR)
-                    dialect.bindBoolean(stmt, 3, false)
-                    stmt.setNullableString(4, targetThumb)
-                }
+                val targetThumb = resolveTargetEntityThumb(live, currentLiveByEntity[eid])
+                stmt.setNullableString(1, live?.first)
+                stmt.setNullableString(2, live?.second)
+                dialect.bindBoolean(stmt, 3, live != null)
+                stmt.setNullableString(4, targetThumb)
                 stmt.setLong(5, nowMs)
                 stmt.setLong(6, eid)
                 stmt.addBatch()

@@ -83,10 +83,10 @@
 >
 	<!-- Col 1: Poster -->
 	<div class="col-start-1 row-start-1 row-span-3 self-start md:row-span-2">
-		{#if item.thumbUrl && item.liveServerId}
+		{#if item.thumbUrl}
 			<ProxiedImage
 				src={item.thumbUrl}
-				serverId={item.liveServerId}
+				serverId={item.liveServerId ?? undefined}
 				alt=""
 				fallbackLabel={item.title}
 				variant="poster"

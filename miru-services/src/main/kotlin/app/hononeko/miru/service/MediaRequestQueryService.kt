@@ -4,8 +4,11 @@ import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.canonical.CanonicalUnconfiguredSource
+import app.hononeko.miru.domain.buildDirectMediaArtworkUrl
+import app.hononeko.miru.domain.buildRequestPosterUrl
 import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.DeduplicatedMediaRequest
@@ -311,7 +314,7 @@ class MediaRequestQueryService(
 
             val viewFiltered =
                 params.view.canonicalView?.let { targetView ->
-                    queryFiltered.filter { it.merged.requestStatus.toQueueView() == targetView }
+                    queryFiltered.filter { effectiveQueueView(it.merged) == targetView }
                 } ?: queryFiltered
 
             val sorted = sortEntries(viewFiltered, params.sort)
@@ -388,6 +391,33 @@ class MediaRequestQueryService(
             )
         }
 
+    suspend fun resolvePosterPath(
+        principal: MiruPrincipal,
+        requestId: String,
+    ): Either<MiruError, String?> =
+        either {
+            principal.requireAdmin().bind()
+            val normalizedId = requestId.trim()
+            ensure(normalizedId.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid request id",
+                    fieldErrors = mapOf("id" to "must not be blank"),
+                )
+            }
+            val target =
+                mediaRequestRepository.findById(normalizedId).bind()
+                    ?: raise(MiruError.NotFound("Media request", normalizedId))
+            normalizeTmdbPosterPath(target.detail.posterPath)?.let { return@either it }
+            val allRecords = mediaRequestRepository.findAll().bind()
+            val entry =
+                MediaRequestDeduplicator
+                    .deduplicate(allRecords)
+                    .firstOrNull { dedup ->
+                        dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
+                    }
+            normalizeTmdbPosterPath(entry?.merged?.detail?.posterPath)
+        }
+
     internal suspend fun hydrateSingleRecord(
         record: MediaRequestCacheRecord,
     ): Either<MiruError, MediaRequestItem> =
@@ -435,11 +465,16 @@ class MediaRequestQueryService(
                 val availableDecisions = computeAllowedDecisionsForRequest(merged, effectiveDecisions)
                 val liveServerId = meta?.liveServerId
                 val liveRatingKey = meta?.liveRatingKey
+                val posterPath = normalizeTmdbPosterPath(merged.detail.posterPath)
                 val thumbUrl =
-                    if (liveRatingKey != null && meta.thumbPath != null) {
-                        buildThumbUrl(liveRatingKey, meta.thumbPath, liveServerId)
-                    } else {
-                        null
+                    when {
+                        liveRatingKey != null && meta.thumbPath != null ->
+                            buildThumbUrl(liveRatingKey, meta.thumbPath, liveServerId)
+                        posterPath != null ->
+                            buildRequestPosterUrl(primary.id, posterPath)
+                        liveRatingKey != null && liveServerId != null ->
+                            buildDirectMediaArtworkUrl(liveRatingKey, "thumb", liveServerId)
+                        else -> null
                     }
                 val resolvedTitle =
                     merged.title?.trim()?.takeIf(String::isNotEmpty)
@@ -462,7 +497,7 @@ class MediaRequestQueryService(
                     serverId = primary.serverId,
                     externalRequestId = primary.externalRequestId,
                     requestStatus = merged.requestStatus,
-                    queueView = merged.requestStatus.toQueueView(),
+                    queueView = effectiveQueueView(merged),
                     mediaStatus = merged.mediaStatus,
                     is4k = merged.is4k,
                     mediaType = merged.mediaType,
@@ -732,13 +767,23 @@ class MediaRequestQueryService(
     }
 }
 
+private fun effectiveQueueView(record: MediaRequestCacheRecord): CanonicalRequestQueueView =
+    if (
+        record.requestStatus == CanonicalRequestStatus.APPROVED &&
+        record.mediaStatus == CanonicalMediaAvailabilityStatus.AVAILABLE
+    ) {
+        CanonicalRequestQueueView.DONE
+    } else {
+        record.requestStatus.toQueueView()
+    }
+
 private fun computeQueueCounts(entries: List<DeduplicatedMediaRequest>): MediaRequestQueueCounts {
     var needsApproval = 0
     var inProgress = 0
     var failed = 0
     var done = 0
     for (entry in entries) {
-        when (entry.merged.requestStatus.toQueueView()) {
+        when (effectiveQueueView(entry.merged)) {
             CanonicalRequestQueueView.NEEDS_APPROVAL -> needsApproval += 1
             CanonicalRequestQueueView.IN_PROGRESS -> inProgress += 1
             CanonicalRequestQueueView.FAILED -> failed += 1
@@ -776,7 +821,7 @@ private fun computeAllowedDecisionsForRequest(
                     CanonicalRequestDecisionKind.CANCEL,
                 )
             CanonicalRequestStatus.APPROVED ->
-                if (hasActiveTarget) {
+                if (hasActiveTarget || record.mediaStatus == CanonicalMediaAvailabilityStatus.AVAILABLE) {
                     emptySet()
                 } else {
                     setOf(CanonicalRequestDecisionKind.CANCEL)

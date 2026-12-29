@@ -43,6 +43,16 @@ describe('artwork helpers', () => {
 		expect(
 			buildProxiedImageUrl('/api/v1/media/42/thumb?h=200', { serverId: 'srv-1', width: 160, quantizeWidth: true })
 		).toBe('/api/v1/media/42/thumb?h=200&serverId=srv-1');
+		expect(
+			buildProxiedImageUrl('/api/v1/admin/requests/req-1/poster?v=abc123', {
+				serverId: 'srv-1',
+				width: 48,
+				quantizeWidth: true
+			})
+		).toBe('/api/v1/admin/requests/req-1/poster?v=abc123&w=160');
+		expect(buildProxiedImageUrl('/api/v1/admin/requests/config')).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/admin/requests/summary')).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/admin/requests/../users/u-1/avatar')).toBeNull();
 	});
 
 	it('emits canonical bucketed srcset entries for media URLs and omits srcset for avatars or explicit dimension URLs', () => {
@@ -50,6 +60,19 @@ describe('artwork helpers', () => {
 		expect(buildMediaArtworkSrcSet('/api/v1/media/42/thumb?h=200')).toBeUndefined();
 		expect(buildMediaArtworkSrcSet('/api/v1/media/42/thumb?w=320')).toBeUndefined();
 		expect(buildMediaArtworkSrcSet('https://plex.tv/thumb')).toBeUndefined();
+		expect(
+			buildMediaArtworkSrcSet('/api/v1/admin/requests/req-1/poster?v=abc123', {
+				serverId: 'srv-1',
+				buckets: POSTER_SRCSET_BUCKETS
+			})
+		).toBe(
+			[
+				'/api/v1/admin/requests/req-1/poster?v=abc123&w=160 160w',
+				'/api/v1/admin/requests/req-1/poster?v=abc123&w=320 320w',
+				'/api/v1/admin/requests/req-1/poster?v=abc123&w=640 640w',
+				'/api/v1/admin/requests/req-1/poster?v=abc123&w=960 960w'
+			].join(', ')
+		);
 
 		const posterSrcSet = buildMediaArtworkSrcSet('/api/v1/media/42/thumb', {
 			serverId: 'srv-1',

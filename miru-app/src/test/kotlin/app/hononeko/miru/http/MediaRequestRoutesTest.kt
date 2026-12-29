@@ -1,6 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.artwork.CachedArtwork
+import app.hononeko.miru.artwork.ImageOutputFormat
+import app.hononeko.miru.artwork.RequestPosterProxy
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.auth.service.Argon2Params
@@ -21,6 +24,7 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
+import app.hononeko.miru.http.auth.installMiruAuth
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -63,10 +67,16 @@ import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -425,6 +435,118 @@ class MediaRequestRoutesTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"syncEnabled":false,"allowTriage":true,"showExternalUrlToViewers":false}""")
                         }.status shouldBe HttpStatusCode.ServiceUnavailable
+                }
+
+                // Poster proxy route tests (RBAC, 200 image + immutable headers, 304 ETag, 404 missing, 400 invalid params)
+                val posterBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+                val fakePosterProxy =
+                    object : RequestPosterProxy {
+                        override suspend fun getExternalPoster(
+                            posterPath: String,
+                            width: Int?,
+                            preferredFormat: ImageOutputFormat?,
+                        ): Either<MiruError, CachedArtwork> =
+                            CachedArtwork(
+                                bytes = posterBytes,
+                                contentType = "image/png",
+                                etag = "\"poster-etag-1\"",
+                                cachedAtMs = 1_000L,
+                                expiresAtMs = 100_000L,
+                            ).right()
+                    }
+                val posterReqId =
+                    mediaRequestRepo
+                        .upsertOne(
+                            app.hononeko.miru.persistence.model.MediaRequestCacheRecord(
+                                id = "req-with-poster",
+                                sourceType = "seerr",
+                                sourceInstanceId = "ext-seerr-1",
+                                externalRequestId = "777",
+                                requestStatus = CanonicalRequestStatus.PENDING,
+                                mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
+                                mediaType = CanonicalRequestMediaType.MOVIE,
+                                title = "Poster Movie",
+                                tmdbId = 1170608L,
+                                detail =
+                                    app.hononeko.miru.persistence.model.MediaRequestDetailPayload(
+                                        posterPath = "/odyssey.jpg",
+                                    ),
+                                requestedAtMs = 1_000L,
+                                syncedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                        .id
+
+                testApplication {
+                    application {
+                        installSecurityHeaders(buildWebContentSecurityPolicy())
+                        install(ContentNegotiation) {
+                            json(MiruJson)
+                        }
+                        installMiruAuth(authService = authService, authConfig = authConfig)
+                        routing {
+                            mediaRequestRoutes(
+                                queryService = queryService,
+                                triageService = triageService,
+                                syncService = syncService,
+                                configService = configService,
+                                requestPosterProxy = fakePosterProxy,
+                            )
+                        }
+                    }
+
+                    client.get("/api/v1/admin/requests/$posterReqId/poster").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/admin/requests/$posterReqId/poster") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/admin/requests/does-not-exist/poster") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.NotFound
+                    client
+                        .get("/api/v1/admin/requests/$posterReqId/poster?w=abc") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/admin/requests/$posterReqId/poster?v=bad!ver") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.BadRequest
+
+                    val imgRes =
+                        client.get("/api/v1/admin/requests/$posterReqId/poster?w=160&v=abc123") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    imgRes.status shouldBe HttpStatusCode.OK
+                    imgRes.headers[HttpHeaders.ETag] shouldBe "\"poster-etag-1\""
+                    imgRes.headers[HttpHeaders.CacheControl] shouldBe ARTWORK_CACHE_CONTROL_IMMUTABLE
+                    imgRes.headers[HttpHeaders.Vary] shouldBe HttpHeaders.Accept
+                    imgRes.bodyAsBytes() shouldBe posterBytes
+
+                    val notModified =
+                        client.get("/api/v1/admin/requests/$posterReqId/poster?w=160&v=abc123") {
+                            header("X-Api-Key", adminKey)
+                            header(HttpHeaders.IfNoneMatch, "\"poster-etag-1\"")
+                        }
+                    notModified.status shouldBe HttpStatusCode.NotModified
+                }
+
+                // Missing requestPosterProxy returns 502 Bad Gateway
+                testApplication {
+                    application {
+                        install(ContentNegotiation) {
+                            json(MiruJson)
+                        }
+                        installMiruAuth(authService = authService, authConfig = authConfig)
+                        routing {
+                            mediaRequestRoutes(
+                                queryService = queryService,
+                                triageService = triageService,
+                                syncService = syncService,
+                                configService = configService,
+                                requestPosterProxy = null,
+                            )
+                        }
+                    }
+                    client
+                        .get("/api/v1/admin/requests/$posterReqId/poster") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.BadGateway
                 }
             } finally {
                 handle.close()

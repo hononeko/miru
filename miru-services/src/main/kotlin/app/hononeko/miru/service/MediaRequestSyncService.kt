@@ -4,6 +4,7 @@ import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalActorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
@@ -23,13 +24,30 @@ import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
 import kotlinx.coroutines.sync.Mutex
+import org.slf4j.LoggerFactory
 import java.util.Locale
 import java.util.UUID
 
+private val mediaRequestSyncLogger = LoggerFactory.getLogger(MediaRequestSyncService::class.java)
 private const val DEFAULT_MEDIA_REQUEST_SYNC_MAX_PAGES = 200
 private const val MEDIA_REQUEST_COMPACT_UUID_LENGTH = 32
 private const val MAX_REDACT_ERROR_LEN = 240
-private const val MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC = 25
+private const val MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC = 100
+private const val METADATA_LOOKUP_COOLDOWN_MS = 6L * 60L * 60L * 1_000L
+private const val MAX_METADATA_COOLDOWN_ENTRIES = 2_000
+
+private data class MetadataLookupKey(
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val mediaType: CanonicalRequestMediaType,
+    val tmdbId: Long,
+)
+
+private data class CrossSourceMediaMetadata(
+    val title: String? = null,
+    val year: Int? = null,
+    val posterPath: String? = null,
+)
 
 /**
  * Per-source outcome of one [MediaRequestSyncService] run.
@@ -97,8 +115,11 @@ class MediaRequestSyncService(
     private val maxPages: Int = DEFAULT_MEDIA_REQUEST_SYNC_MAX_PAGES,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val maxTitleFallbackLookups: Int = MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC,
+    private val metadataCooldownMs: Long = METADATA_LOOKUP_COOLDOWN_MS,
 ) {
     private val syncMutex = Mutex()
+    private val metadataCooldowns = LinkedHashMap<MetadataLookupKey, Long>()
 
     suspend fun runScheduledSync(): Either<MiruError, String> =
         syncAll().fold(
@@ -232,22 +253,28 @@ class MediaRequestSyncService(
                         it.sourceType.equals(normalizedSourceType, ignoreCase = true) &&
                             it.sourceInstanceId == source.instanceId
                     }.associateBy { it.externalRequestId }
-            val crossSourceTitles = buildCrossSourceTitleIndex(allCachedRecords)
-            val fallbackTitles =
-                resolveMissingProviderTitles(
+            val crossSourceMetadata = buildCrossSourceMetadataIndex(allCachedRecords)
+            val fallbackMetadata =
+                resolveMissingProviderMetadata(
                     provider = provider,
                     requests = canonicalRequests,
                     mediaEntityLookup = mediaEntityLookup,
                     entityMetadata = entityMetadata,
                     existingByExternalId = existingByExternalId,
-                    crossSourceTitles = crossSourceTitles,
+                    crossSourceMetadata = crossSourceMetadata,
                 )
             val syncedAtMs = clock()
 
             val records =
                 canonicalRequests.map { req ->
                     val tmdbKey = req.externalIds.tmdbId?.let { req.mediaType to it }
-                    val fallbackTitleInfo = tmdbKey?.let { crossSourceTitles[it] ?: fallbackTitles[it] }
+                    val fallbackTitleInfo =
+                        tmdbKey?.let { key ->
+                            mergeFallbackMetadata(
+                                cross = crossSourceMetadata[key],
+                                fetched = fallbackMetadata[key],
+                            )
+                        }
                     toCacheRecord(
                         provider = provider,
                         req = req,
@@ -493,50 +520,202 @@ class MediaRequestSyncService(
             CanonicalMediaEntityLookup(guidsByType = guidsByType, keysByType = keysByType)
         }
 
-    private fun buildCrossSourceTitleIndex(
+    private fun buildCrossSourceMetadataIndex(
         cachedRecords: List<MediaRequestCacheRecord>,
-    ): Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo> {
-        val index = HashMap<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>()
+    ): Map<Pair<CanonicalRequestMediaType, Long>, CrossSourceMediaMetadata> {
+        val index = HashMap<Pair<CanonicalRequestMediaType, Long>, CrossSourceMediaMetadata>()
         for (record in cachedRecords) {
             val tmdbId = record.tmdbId ?: continue
-            val title = record.title?.trim()?.takeIf(String::isNotEmpty) ?: continue
+            val title = record.title?.trim()?.takeIf(String::isNotEmpty)
+            val posterPath = normalizeTmdbPosterPath(record.detail.posterPath)
+            if (title == null && posterPath == null) continue
             val key = record.mediaType to tmdbId
             val existing = index[key]
-            if (existing == null || (existing.year == null && record.year != null)) {
-                index[key] = CanonicalMediaTitleInfo(title = title, year = record.year)
-            }
+            index[key] =
+                if (existing == null) {
+                    CrossSourceMediaMetadata(title = title, year = record.year, posterPath = posterPath)
+                } else {
+                    CrossSourceMediaMetadata(
+                        title = existing.title ?: title,
+                        year = existing.year ?: record.year,
+                        posterPath = existing.posterPath ?: posterPath,
+                    )
+                }
         }
         return index
     }
 
-    private suspend fun resolveMissingProviderTitles(
+    private suspend fun resolveMissingProviderMetadata(
         provider: CanonicalRequestProvider,
         requests: List<CanonicalMediaRequest>,
         mediaEntityLookup: CanonicalMediaEntityLookup,
         entityMetadata: Map<Long, MediaRequestEntityMetadata>,
         existingByExternalId: Map<String, MediaRequestCacheRecord>,
-        crossSourceTitles: Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>,
+        crossSourceMetadata: Map<Pair<CanonicalRequestMediaType, Long>, CrossSourceMediaMetadata>,
     ): Map<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo> {
-        val missingKeys = LinkedHashSet<Pair<CanonicalRequestMediaType, Long>>()
-        for (req in requests) {
-            if (!req.title.isNullOrBlank()) continue
-            val entityId = mediaEntityLookup.resolve(req)
-            if (!entityId?.let { entityMetadata[it]?.title }.isNullOrBlank()) continue
-            if (!existingByExternalId[req.externalId]?.title.isNullOrBlank()) continue
-            val tmdbId = req.externalIds.tmdbId ?: continue
-            val key = req.mediaType to tmdbId
-            if (key in crossSourceTitles) continue
-            missingKeys += key
-            if (missingKeys.size >= MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC) break
-        }
+        val nowMs = clock()
+        pruneExpiredMetadataCooldowns(nowMs)
+        val missingKeys =
+            selectMetadataLookupKeys(
+                provider = provider,
+                requests = requests,
+                mediaEntityLookup = mediaEntityLookup,
+                entityMetadata = entityMetadata,
+                existingByExternalId = existingByExternalId,
+                crossSourceMetadata = crossSourceMetadata,
+                nowMs = nowMs,
+            )
         if (missingKeys.isEmpty()) return emptyMap()
+
+        val batchResults = provider.fetchMediaTitleInfoBatch(missingKeys)
         val resolved = HashMap<Pair<CanonicalRequestMediaType, Long>, CanonicalMediaTitleInfo>(missingKeys.size)
-        for ((mediaType, tmdbId) in missingKeys) {
-            val info = provider.fetchMediaTitleInfo(mediaType, tmdbId).getOrNull() ?: continue
-            val cleanTitle = info.title.trim().takeIf(String::isNotEmpty) ?: continue
-            resolved[mediaType to tmdbId] = CanonicalMediaTitleInfo(title = cleanTitle, year = info.year)
+        for (item in missingKeys) {
+            val (mediaType, tmdbId) = item
+            val cooldownKey =
+                MetadataLookupKey(
+                    sourceType = provider.source.providerType.trim().lowercase(Locale.ROOT),
+                    sourceInstanceId = provider.source.instanceId,
+                    mediaType = mediaType,
+                    tmdbId = tmdbId,
+                )
+            val outcome = batchResults[item] ?: Either.Right(null)
+            when (outcome) {
+                is Either.Left -> {
+                    val err = outcome.value
+                    mediaRequestSyncLogger.warn(
+                        "Failed to fetch request metadata from {} ({}) for {} tmdbId={}: {}",
+                        provider.source.providerType,
+                        provider.source.instanceId,
+                        mediaType.wireValue,
+                        tmdbId,
+                        redactRequestSyncError(err),
+                    )
+                    if (err is MiruError.NotFound) {
+                        recordMetadataCooldown(cooldownKey, nowMs)
+                    }
+                }
+                is Either.Right -> {
+                    val info = outcome.value
+                    val cleanTitle = info?.title?.trim()?.takeIf(String::isNotEmpty)
+                    val cleanPoster = normalizeTmdbPosterPath(info?.posterPath)
+                    if (cleanTitle == null) {
+                        recordMetadataCooldown(cooldownKey, nowMs)
+                    } else {
+                        resolved[item] =
+                            CanonicalMediaTitleInfo(
+                                title = cleanTitle,
+                                year = info.year,
+                                posterPath = cleanPoster,
+                            )
+                        if (cleanPoster == null) {
+                            recordMetadataCooldown(cooldownKey, nowMs)
+                        } else {
+                            metadataCooldowns.remove(cooldownKey)
+                        }
+                    }
+                }
+            }
         }
         return resolved
+    }
+
+    private fun selectMetadataLookupKeys(
+        provider: CanonicalRequestProvider,
+        requests: List<CanonicalMediaRequest>,
+        mediaEntityLookup: CanonicalMediaEntityLookup,
+        entityMetadata: Map<Long, MediaRequestEntityMetadata>,
+        existingByExternalId: Map<String, MediaRequestCacheRecord>,
+        crossSourceMetadata: Map<Pair<CanonicalRequestMediaType, Long>, CrossSourceMediaMetadata>,
+        nowMs: Long,
+    ): List<Pair<CanonicalRequestMediaType, Long>> {
+        if (maxTitleFallbackLookups <= 0) return emptyList()
+        val normalizedSourceType = provider.source.providerType.trim().lowercase(Locale.ROOT)
+        val instanceId = provider.source.instanceId
+        val missingTitleKeys = LinkedHashSet<Pair<CanonicalRequestMediaType, Long>>()
+        val missingPosterOnlyKeys = LinkedHashSet<Pair<CanonicalRequestMediaType, Long>>()
+        for (req in requests) {
+            val tmdbId = req.externalIds.tmdbId ?: continue
+            val entityId = mediaEntityLookup.resolve(req)
+            val meta = entityId?.let { entityMetadata[it] }
+            val existing = existingByExternalId[req.externalId]
+            val key = req.mediaType to tmdbId
+            val cross = crossSourceMetadata[key]
+            val hasTitle =
+                !req.title.isNullOrBlank() ||
+                    !meta?.title.isNullOrBlank() ||
+                    !existing?.title.isNullOrBlank() ||
+                    !cross?.title.isNullOrBlank()
+            val hasPoster =
+                !meta?.thumbPath.isNullOrBlank() ||
+                    normalizeTmdbPosterPath(existing?.detail?.posterPath) != null ||
+                    cross?.posterPath != null
+            if (hasTitle && hasPoster) continue
+            val cooldownKey = MetadataLookupKey(normalizedSourceType, instanceId, req.mediaType, tmdbId)
+            if (isInMetadataCooldown(cooldownKey, nowMs)) continue
+            if (!hasTitle) {
+                missingTitleKeys += key
+                if (missingTitleKeys.size >= maxTitleFallbackLookups) break
+            } else {
+                missingPosterOnlyKeys += key
+            }
+        }
+        val selected = LinkedHashSet<Pair<CanonicalRequestMediaType, Long>>(maxTitleFallbackLookups)
+        for (key in missingTitleKeys) {
+            selected += key
+            if (selected.size >= maxTitleFallbackLookups) return selected.toList()
+        }
+        for (key in missingPosterOnlyKeys) {
+            selected += key
+            if (selected.size >= maxTitleFallbackLookups) return selected.toList()
+        }
+        return selected.toList()
+    }
+
+    private fun isInMetadataCooldown(
+        key: MetadataLookupKey,
+        nowMs: Long,
+    ): Boolean {
+        val attemptedAtMs = metadataCooldowns[key] ?: return false
+        return if (nowMs - attemptedAtMs < metadataCooldownMs) {
+            true
+        } else {
+            metadataCooldowns.remove(key)
+            false
+        }
+    }
+
+    private fun recordMetadataCooldown(
+        key: MetadataLookupKey,
+        nowMs: Long,
+    ) {
+        metadataCooldowns.remove(key)
+        metadataCooldowns[key] = nowMs
+        while (metadataCooldowns.size > MAX_METADATA_COOLDOWN_ENTRIES) {
+            val oldestKey = metadataCooldowns.keys.firstOrNull() ?: break
+            metadataCooldowns.remove(oldestKey)
+        }
+    }
+
+    private fun pruneExpiredMetadataCooldowns(nowMs: Long) {
+        val iterator = metadataCooldowns.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (nowMs - entry.value >= metadataCooldownMs) {
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun mergeFallbackMetadata(
+        cross: CrossSourceMediaMetadata?,
+        fetched: CanonicalMediaTitleInfo?,
+    ): CanonicalMediaTitleInfo? {
+        if (cross == null && fetched == null) return null
+        val title = cross?.title ?: fetched?.title?.trim()?.takeIf(String::isNotEmpty)
+        val year = cross?.year ?: fetched?.year
+        val posterPath = cross?.posterPath ?: normalizeTmdbPosterPath(fetched?.posterPath)
+        if (title == null && posterPath == null) return null
+        return CanonicalMediaTitleInfo(title = title.orEmpty(), year = year, posterPath = posterPath)
     }
 
     private suspend fun buildActorLookup(): Either<MiruError, CanonicalActorIdentityLookup> =
@@ -583,7 +762,11 @@ internal fun toCacheRecord(
         mediaStatus = req.mediaStatus,
         is4k = req.is4k,
         mediaType = req.mediaType,
-        title = req.title ?: meta?.title ?: existingRecord?.title ?: fallbackTitleInfo?.title,
+        title =
+            req.title
+                ?: meta?.title
+                ?: existingRecord?.title
+                ?: fallbackTitleInfo?.title?.trim()?.takeIf(String::isNotEmpty),
         year = req.year ?: meta?.year ?: existingRecord?.year ?: fallbackTitleInfo?.year,
         seasons = req.seasons,
         tmdbId = req.externalIds.tmdbId ?: existingRecord?.tmdbId,
@@ -607,6 +790,9 @@ internal fun toCacheRecord(
                 download = req.download,
                 seasonProgress = req.seasonProgress,
                 mirrorRefs = req.mirrorRefs,
+                posterPath =
+                    normalizeTmdbPosterPath(fallbackTitleInfo?.posterPath)
+                        ?: normalizeTmdbPosterPath(existingRecord?.detail?.posterPath),
             ),
         requestedAtMs = req.requestedAtMs,
         approvedAtMs = req.approvedAtMs,

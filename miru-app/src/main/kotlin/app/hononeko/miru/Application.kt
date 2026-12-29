@@ -867,6 +867,7 @@ private fun Routing.registerAuthenticatedRoutes(
     registerOperationsAndIntegrationRoutes(
         config = config,
         auth = auth,
+        media = media,
         streaming = streaming,
         operations = operations,
         importRuntime = importRuntime,
@@ -937,6 +938,7 @@ private fun Routing.registerMediaAndStreamingRoutes(
 private fun Routing.registerOperationsAndIntegrationRoutes(
     config: AppConfig,
     auth: AuthRouteDeps,
+    media: MediaRouteDeps,
     streaming: StreamingRouteDeps,
     operations: OperationsRouteDeps,
     importRuntime: AdminImportRuntime,
@@ -1003,6 +1005,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             syncService = reqSync,
             configService = integrations.mediaRequestConfigService,
             leadershipState = leadershipState,
+            requestPosterProxy = media.artworkProxyService,
         )
     }
 }

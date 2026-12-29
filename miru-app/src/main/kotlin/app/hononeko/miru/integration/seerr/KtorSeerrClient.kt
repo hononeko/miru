@@ -34,6 +34,7 @@ private const val MAX_PAGE_SIZE = 200
 private const val SERVER_ERROR_MIN_STATUS = 500
 private const val DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
 private const val MAX_STATUS_RESPONSE_BODY_BYTES = 64 * 1024
+private const val MAX_MEDIA_DETAILS_RESPONSE_BODY_BYTES = 4 * 1024 * 1024
 
 /**
  * Concrete Ktor outbound adapter for Seerr / Overseerr / Jellyseerr API v1 implementing
@@ -196,18 +197,65 @@ class KtorSeerrClient(
             val trimmedKey = validateApiKey(apiKey).bind()
             val http = createHttpClient(baseUrl).bind()
             http.use { client ->
-                val segment = if (mediaType == CanonicalRequestMediaType.TV) "tv" else "movie"
-                val url = client.buildUrl("/api/v1/$segment/$tmdbId").bind()
-                executeGetJson<SeerrMediaDetailsDto>(
+                fetchSingleMediaDetails(
                     client = client,
-                    url = url,
                     apiKey = trimmedKey,
-                    context = "fetching $segment metadata '$tmdbId'",
-                    maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
-                    notFoundResource = "Seerr $segment",
-                    notFoundId = tmdbId.toString(),
+                    mediaType = mediaType,
+                    tmdbId = tmdbId,
                 ).bind()
             }
+        }
+
+    internal suspend fun fetchMediaDetailsBatch(
+        baseUrl: String,
+        apiKey: String,
+        items: List<Pair<CanonicalRequestMediaType, Long>>,
+    ): Map<Pair<CanonicalRequestMediaType, Long>, Either<MiruError, SeerrMediaDetailsDto>> {
+        val uniqueItems = items.distinct()
+        if (uniqueItems.isEmpty()) return emptyMap()
+        val trimmedKey =
+            validateApiKey(apiKey).fold(
+                ifLeft = { err -> return uniqueItems.associateWith { Either.Left(err) } },
+                ifRight = { it },
+            )
+        val http =
+            createHttpClient(baseUrl).fold(
+                ifLeft = { err -> return uniqueItems.associateWith { Either.Left(err) } },
+                ifRight = { it },
+            )
+        return http.use { client ->
+            val results = LinkedHashMap<Pair<CanonicalRequestMediaType, Long>, Either<MiruError, SeerrMediaDetailsDto>>(uniqueItems.size)
+            for (item in uniqueItems) {
+                results[item] =
+                    fetchSingleMediaDetails(
+                        client = client,
+                        apiKey = trimmedKey,
+                        mediaType = item.first,
+                        tmdbId = item.second,
+                    )
+            }
+            results
+        }
+    }
+
+    private suspend fun fetchSingleMediaDetails(
+        client: ExternalIntegrationHttpClient,
+        apiKey: String,
+        mediaType: CanonicalRequestMediaType,
+        tmdbId: Long,
+    ): Either<MiruError, SeerrMediaDetailsDto> =
+        either {
+            val segment = if (mediaType == CanonicalRequestMediaType.TV) "tv" else "movie"
+            val url = client.buildUrl("/api/v1/$segment/$tmdbId").bind()
+            executeGetJson<SeerrMediaDetailsDto>(
+                client = client,
+                url = url,
+                apiKey = apiKey,
+                context = "fetching $segment metadata '$tmdbId'",
+                maxBytes = MAX_MEDIA_DETAILS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                notFoundResource = "Seerr $segment",
+                notFoundId = tmdbId.toString(),
+            ).bind()
         }
 
     internal suspend fun fetchIssueCounts(

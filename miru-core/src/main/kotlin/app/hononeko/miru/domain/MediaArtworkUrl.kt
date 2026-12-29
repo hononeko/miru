@@ -10,6 +10,12 @@ import java.util.HexFormat
 
 private const val VERSION_TAG_HASH_LENGTH = 12
 private const val PLEX_STATIC_UPLOAD_SEGMENT = "upload"
+private const val TMDB_POSTER_MAX_PATH_LENGTH = 128
+private const val TMDB_SMALL_POSTER_WIDTH_LIMIT = 185
+private const val TMDB_MEDIUM_POSTER_WIDTH_LIMIT = 342
+
+private val TMDB_POSTER_PATH_REGEX =
+    Regex("^/[A-Za-z0-9_.-]+\\.(?:jpg|jpeg|png|webp)$")
 
 private val LIBRARY_ARTWORK_PATH =
     Regex("^/library/metadata/([A-Za-z0-9_-]+)/(thumb|art)(?:/([^/?#]+))?/?(?:\\?.*)?$")
@@ -121,6 +127,42 @@ fun shortArtworkVersionHash(rawRevision: String): String {
     val md = sha256ThreadLocal.get()
     md.reset()
     return hexFormat.formatHex(md.digest(rawRevision.toByteArray(Charsets.UTF_8))).take(VERSION_TAG_HASH_LENGTH)
+}
+
+/**
+ * Validates and normalizes a TMDB poster path (e.g. `/1E5baAaEse26fej7uHcjOgEE2t2.jpg`), rejecting
+ * traversal segments, nested paths, query/fragment components, overly long values, and external URLs.
+ */
+fun normalizeTmdbPosterPath(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (trimmed.length > TMDB_POSTER_MAX_PATH_LENGTH || trimmed.contains("..")) return null
+    return trimmed.takeIf { TMDB_POSTER_PATH_REGEX.matches(it) }
+}
+
+/**
+ * Snaps an optional requested pixel width onto the canonical TMDB image CDN size ladder
+ * (`w185`, `w342`, `w500`).
+ */
+fun resolveTmdbPosterSizeSegment(requestedWidth: Int?): String =
+    when {
+        requestedWidth == null -> "w342"
+        requestedWidth <= TMDB_SMALL_POSTER_WIDTH_LIMIT -> "w185"
+        requestedWidth <= TMDB_MEDIUM_POSTER_WIDTH_LIMIT -> "w342"
+        else -> "w500"
+    }
+
+/**
+ * Builds the CSP-safe same-origin proxy URL for an external media request poster backed by
+ * a validated TMDB [posterPath].
+ */
+fun buildRequestPosterUrl(
+    requestId: String,
+    posterPath: String?,
+): String? {
+    val normalizedId = requestId.trim().takeIf { it.isNotEmpty() } ?: return null
+    val normalizedPoster = normalizeTmdbPosterPath(posterPath) ?: return null
+    val encodedId = URLEncoder.encode(normalizedId, StandardCharsets.UTF_8).replace("+", "%20")
+    return "/api/v1/admin/requests/$encodedId/poster?v=${shortArtworkVersionHash(normalizedPoster)}"
 }
 
 fun String?.normalizedDisplayName(): String? = this?.trim()?.takeIf { it.isNotEmpty() }

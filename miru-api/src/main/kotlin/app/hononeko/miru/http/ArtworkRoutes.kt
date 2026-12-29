@@ -24,7 +24,7 @@ import io.ktor.server.routing.route
 
 const val ARTWORK_CACHE_CONTROL_IMMUTABLE = "private, max-age=2592000, immutable"
 const val ARTWORK_CACHE_CONTROL_UNVERSIONED = "private, max-age=86400, stale-while-revalidate=604800"
-private val VERSION_QUERY_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
+internal val ARTWORK_VERSION_QUERY_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
 
 fun Route.artworkRoutes(artworkProxyService: ArtworkProxy) {
     requireAuth {
@@ -45,7 +45,7 @@ fun Route.artworkRoutes(artworkProxyService: ArtworkProxy) {
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         if (version != null) {
-                            ensure(VERSION_QUERY_REGEX.matches(version)) {
+                            ensure(ARTWORK_VERSION_QUERY_REGEX.matches(version)) {
                                 MiruError.ValidationError(
                                     message = "Invalid artwork version parameter",
                                     fieldErrors = mapOf("v" to "must match ^[A-Za-z0-9_-]{1,32}$"),
@@ -126,7 +126,19 @@ private fun parseDimensions(
         width to height
     }
 
-private suspend fun ApplicationCall.respondArtworkEither(
+internal fun parseOptionalArtworkWidth(widthRaw: String?): Either<MiruError.ValidationError, Int?> =
+    either {
+        if (widthRaw == null) return@either null
+        widthRaw.toIntOrNull()
+            ?: raise(
+                MiruError.ValidationError(
+                    message = "Invalid artwork dimensions",
+                    fieldErrors = mapOf("w" to "must be a valid integer"),
+                ),
+            )
+    }
+
+internal suspend fun ApplicationCall.respondArtworkEither(
     result: Either<MiruError, CachedArtwork>,
     versioned: Boolean = false,
 ) {

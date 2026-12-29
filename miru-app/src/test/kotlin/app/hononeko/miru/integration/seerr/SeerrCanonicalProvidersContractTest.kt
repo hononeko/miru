@@ -305,9 +305,11 @@ private object SeerrRequestContractHarness : CanonicalRequestProviderContractSpe
                     path == "/api/v1/request/42/retry" -> respondJson(seerrRequestDecisionJson(2))
                     path == "/api/v1/request/42" && req.method.value == "DELETE" -> respond("", HttpStatusCode.NoContent)
                     path == "/api/v1/movie/693134" ->
-                        respondJson("""{"title":"Dune: Part Two","releaseDate":"2024-02-27"}""")
+                        respondJson(
+                            """{"title":"Dune: Part Two","releaseDate":"2024-02-27","posterPath":"/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg"}""",
+                        )
                     path == "/api/v1/tv/95396" ->
-                        respondJson("""{"name":"Severance","firstAirDate":"2022-02-17"}""")
+                        respondJson("""{"name":"Severance","firstAirDate":"2022-02-17","posterPath":"/pPHpeI2X1qEd1CS1SeyrdhZ4qnT.jpg"}""")
                     else -> respond("", HttpStatusCode.NotFound)
                 }
             }
@@ -633,11 +635,93 @@ class SeerrCanonicalProvidersContractTest :
             val movieInfo = provider.fetchMediaTitleInfo(CanonicalRequestMediaType.MOVIE, 693134L).shouldBeRight().shouldNotBeNull()
             movieInfo.title shouldBe "Dune: Part Two"
             movieInfo.year shouldBe 2024
+            movieInfo.posterPath shouldBe "/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg"
 
             val tvInfo = provider.fetchMediaTitleInfo(CanonicalRequestMediaType.TV, 95396L).shouldBeRight().shouldNotBeNull()
             tvInfo.title shouldBe "Severance"
             tvInfo.year shouldBe 2022
+            tvInfo.posterPath shouldBe "/pPHpeI2X1qEd1CS1SeyrdhZ4qnT.jpg"
 
             provider.fetchMediaTitleInfo(CanonicalRequestMediaType.MOVIE, 0L).shouldBeRight().shouldBeNull()
+        }
+
+        test("Seerr fetchMediaTitleInfoBatch resolves credentials once and skips non-positive IDs") {
+            val credentialCalls = AtomicInteger(0)
+            val (client, recorded) =
+                buildSeerrClient { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v1/movie/693134" ->
+                            respondJson("""{"title":"Dune: Part Two","releaseDate":"2024-02-27","posterPath":"/dune2.jpg"}""")
+                        "/api/v1/tv/95396" ->
+                            respondJson("""{"name":"Severance","firstAirDate":"2022-02-17","posterPath":"/sev.jpg"}""")
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val provider =
+                SeerrCanonicalRequestProvider(
+                    source = seerrSource(),
+                    enabled = true,
+                    credentialsResolver = {
+                        credentialCalls.incrementAndGet()
+                        SeerrResolvedCredentials(SEERR_BASE_URL, SEERR_API_KEY).right()
+                    },
+                    client = client,
+                )
+
+            val results =
+                provider.fetchMediaTitleInfoBatch(
+                    listOf(
+                        CanonicalRequestMediaType.MOVIE to 0L,
+                        CanonicalRequestMediaType.MOVIE to 693134L,
+                        CanonicalRequestMediaType.TV to 95396L,
+                        CanonicalRequestMediaType.MOVIE to 693134L,
+                    ),
+                )
+            credentialCalls.get() shouldBe 1
+            recorded() shouldHaveSize 2
+            results[CanonicalRequestMediaType.MOVIE to 0L]?.shouldBeRight().shouldBeNull()
+            results[CanonicalRequestMediaType.MOVIE to 693134L]?.shouldBeRight()?.title shouldBe "Dune: Part Two"
+            results[CanonicalRequestMediaType.TV to 95396L]?.shouldBeRight()?.posterPath shouldBe "/sev.jpg"
+        }
+
+        test("Seerr maps APPROVED+AVAILABLE to COMPLETED, keeps PARTIALLY_AVAILABLE APPROVED, and validates posterPath") {
+            val approvedAvailable =
+                SeerrRequestDto(
+                    id = 50L,
+                    status = 2,
+                    type = "movie",
+                    media = SeerrRequestMediaDto(mediaType = "movie", tmdbId = 100L, status = 5),
+                ).toCanonicalMediaRequest().shouldNotBeNull()
+            approvedAvailable.status shouldBe CanonicalRequestStatus.COMPLETED
+            approvedAvailable.status.toQueueView() shouldBe app.hononeko.miru.requests.CanonicalRequestQueueView.DONE
+
+            val approvedPartial =
+                SeerrRequestDto(
+                    id = 51L,
+                    status = 2,
+                    type = "tv",
+                    media = SeerrRequestMediaDto(mediaType = "tv", tmdbId = 101L, status = 4),
+                ).toCanonicalMediaRequest().shouldNotBeNull()
+            approvedPartial.status shouldBe CanonicalRequestStatus.APPROVED
+            approvedPartial.status.toQueueView() shouldBe app.hononeko.miru.requests.CanonicalRequestQueueView.IN_PROGRESS
+
+            val validPoster = SeerrMediaDetailsDto(title = "Ok", posterPath = "/valid_1.webp").toCanonicalTitleInfo()
+            validPoster?.posterPath shouldBe "/valid_1.webp"
+
+            val malformedPosters =
+                listOf(
+                    "/../secret.jpg",
+                    "/nested/poster.jpg",
+                    "https://evil.example/poster.jpg",
+                    "/poster.jpg?token=1",
+                    "/poster.svg",
+                    "/" + "a".repeat(130) + ".jpg",
+                )
+            for (bad in malformedPosters) {
+                SeerrMediaDetailsDto(title = "Bad", posterPath = bad)
+                    .toCanonicalTitleInfo()
+                    ?.posterPath
+                    .shouldBeNull()
+            }
         }
     })

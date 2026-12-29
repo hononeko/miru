@@ -838,4 +838,190 @@ class ArtworkProxyServiceTest :
                     .shouldBeInstanceOf<MiruError.ValidationError>()
             }
         }
+
+        test("getExternalPoster snaps TMDB size buckets, caches hits, and rejects malformed paths, redirects, and non-raster types") {
+            val seenUrls = mutableListOf<String>()
+            val fetchCount = AtomicInteger(0)
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val fakeFetcher =
+                ExternalAvatarFetcher { url, _ ->
+                    fetchCount.incrementAndGet()
+                    seenUrls += url
+                    when {
+                        url.endsWith("/redirect.jpg") ->
+                            ExternalAvatarHttpResponse(
+                                statusCode = 302,
+                                contentType = "text/plain",
+                                contentLength = 0L,
+                                locationHeader = "https://evil.example/x.jpg",
+                                bytes = ByteArray(0),
+                            ).right()
+                        url.endsWith("/html.jpg") ->
+                            ExternalAvatarHttpResponse(
+                                statusCode = 200,
+                                contentType = "text/html",
+                                contentLength = 12L,
+                                locationHeader = null,
+                                bytes = "<html></html>".toByteArray(),
+                            ).right()
+                        url.endsWith("/missing.jpg") ->
+                            ExternalAvatarHttpResponse(
+                                statusCode = 404,
+                                contentType = "text/plain",
+                                contentLength = 0L,
+                                locationHeader = null,
+                                bytes = ByteArray(0),
+                            ).right()
+                        else ->
+                            ExternalAvatarHttpResponse(
+                                statusCode = 200,
+                                contentType = "image/png",
+                                contentLength = pngBytes.size.toLong(),
+                                locationHeader = null,
+                                bytes = pngBytes,
+                            ).right()
+                    }
+                }
+            val adapterResolver =
+                mockk<ServerAdapterResolver> {
+                    coEvery { activeServerAdapters() } returns emptyList()
+                    coEvery { adapterForServer(any()) } returns null
+                }
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = adapterResolver,
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    dnsResolver = publicTestDns,
+                    cache = BoundedArtworkCache(),
+                    tmdbPosterFetcher = fakeFetcher,
+                )
+            try {
+                service
+                    .getExternalPoster("/../evil.jpg", width = 160)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                service
+                    .getExternalPoster("/valid.jpg", width = 9999)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                val small = service.getExternalPoster("/odyssey.jpg", width = 160).shouldBeRight()
+                small.bytes shouldBe pngBytes
+                small.contentType shouldBe "image/png"
+                // Cache hit does not trigger another upstream fetch; without transcoder, WEBP shares the same cache entry
+                service.getExternalPoster("/odyssey.jpg", width = 160, preferredFormat = ImageOutputFormat.WEBP).shouldBeRight()
+                service.getExternalPoster("/odyssey.jpg", width = 320).shouldBeRight()
+                service.getExternalPoster("/odyssey.jpg", width = 342).shouldBeRight()
+                service.getExternalPoster("/odyssey.jpg", width = 343).shouldBeRight()
+                fetchCount.get() shouldBe 3
+                seenUrls shouldBe
+                    listOf(
+                        "https://image.tmdb.org/t/p/w185/odyssey.jpg",
+                        "https://image.tmdb.org/t/p/w342/odyssey.jpg",
+                        "https://image.tmdb.org/t/p/w500/odyssey.jpg",
+                    )
+
+                service
+                    .getExternalPoster("/redirect.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                service
+                    .getExternalPoster("/html.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                service
+                    .getExternalPoster("/missing.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.NotFound>()
+            } finally {
+                service.close()
+            }
+        }
+
+        test("getExternalPoster retries 5xx, rejects empty or oversized payloads, and transcodes when ImageTranscoder is available") {
+            val serverErrorCalls = AtomicInteger(0)
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val webpBytes = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x01, 0x02, 0x03, 0x04)
+            val fakeFetcher =
+                ExternalAvatarFetcher { url, _ ->
+                    when {
+                        url.endsWith("/flaky.jpg") ->
+                            if (serverErrorCalls.incrementAndGet() == 1) {
+                                ExternalAvatarHttpResponse(503, "text/plain", 0L, null, ByteArray(0)).right()
+                            } else {
+                                ExternalAvatarHttpResponse(200, "image/png", pngBytes.size.toLong(), null, pngBytes).right()
+                            }
+                        url.endsWith("/empty.jpg") ->
+                            ExternalAvatarHttpResponse(200, "image/png", 0L, null, ByteArray(0)).right()
+                        url.endsWith("/toolarge-header.jpg") ->
+                            ExternalAvatarHttpResponse(200, "image/png", 5L * 1024 * 1024, null, ByteArray(0)).right()
+                        url.endsWith("/toolarge-body.jpg") ->
+                            ExternalAvatarHttpResponse(200, "image/png", null, null, ByteArray(4 * 1024 * 1024 + 1)).right()
+                        else ->
+                            ExternalAvatarHttpResponse(200, "image/png", pngBytes.size.toLong(), null, pngBytes).right()
+                    }
+                }
+            val transcoder =
+                object : ImageTranscoder {
+                    override val isAvailable: Boolean = true
+
+                    override suspend fun transcode(
+                        input: ByteArray,
+                        maxWidth: Int?,
+                        maxHeight: Int?,
+                        format: ImageOutputFormat,
+                        quality: Int,
+                    ): Either<MiruError, TranscodedImage> =
+                        TranscodedImage(
+                            bytes = webpBytes,
+                            contentType = format.contentType,
+                            width = maxWidth ?: 342,
+                            height = maxHeight ?: 513,
+                        ).right()
+                }
+            val adapterResolver =
+                mockk<ServerAdapterResolver> {
+                    coEvery { activeServerAdapters() } returns emptyList()
+                    coEvery { adapterForServer(any()) } returns null
+                }
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = adapterResolver,
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    dnsResolver = publicTestDns,
+                    cache = BoundedArtworkCache(),
+                    imageTranscoder = transcoder,
+                    tmdbPosterFetcher = fakeFetcher,
+                )
+            try {
+                // 503 is not negative-cached; retry succeeds
+                service
+                    .getExternalPoster("/flaky.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                val recovered = service.getExternalPoster("/flaky.jpg", width = 320).shouldBeRight()
+                recovered.bytes shouldBe pngBytes
+                serverErrorCalls.get() shouldBe 2
+
+                service
+                    .getExternalPoster("/empty.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                service
+                    .getExternalPoster("/toolarge-header.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                service
+                    .getExternalPoster("/toolarge-body.jpg", width = 320)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+                val transcoded =
+                    service.getExternalPoster("/transcode.jpg", width = 320, preferredFormat = ImageOutputFormat.WEBP).shouldBeRight()
+                transcoded.bytes shouldBe webpBytes
+                transcoded.contentType shouldBe ImageOutputFormat.WEBP.contentType
+            } finally {
+                service.close()
+            }
+        }
     })

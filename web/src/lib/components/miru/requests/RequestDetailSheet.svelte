@@ -211,10 +211,10 @@
 		<div class="flex flex-col gap-5" data-testid="request-detail-sheet-body">
 			<!-- Top Summary Block -->
 			<div class="flex items-start gap-3.5">
-				{#if item.thumbUrl && item.liveServerId}
+				{#if item.thumbUrl}
 					<ProxiedImage
 						src={item.thumbUrl}
-						serverId={item.liveServerId}
+						serverId={item.liveServerId ?? undefined}
 						alt=""
 						fallbackLabel={item.title}
 						variant="poster"

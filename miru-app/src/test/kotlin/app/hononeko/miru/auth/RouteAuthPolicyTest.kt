@@ -366,6 +366,7 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/requests/summary"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/requests/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/requests/{id}/poster"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/requests/{id}/approve"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/requests/{id}/decline"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)

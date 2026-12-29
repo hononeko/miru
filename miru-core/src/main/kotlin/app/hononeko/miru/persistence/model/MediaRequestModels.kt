@@ -4,6 +4,7 @@ import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalMirrorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
 import app.hononeko.miru.requests.CanonicalRequestDownload
@@ -117,6 +118,7 @@ data class MediaRequestDetailPayload(
     val download: CanonicalRequestDownload? = null,
     val seasonProgress: List<CanonicalRequestSeasonProgress> = emptyList(),
     val mirrorRefs: List<CanonicalMirrorRef> = emptyList(),
+    val posterPath: String? = null,
 ) {
     companion object {
         val EMPTY = MediaRequestDetailPayload()
@@ -280,6 +282,7 @@ object MediaRequestJsonCodec {
                 download = detail.download?.toJsonDto(),
                 seasonProgress = detail.seasonProgress.map { it.toJsonDto() },
                 mirrorRefs = detail.mirrorRefs.map { it.toJsonDto() },
+                posterPath = normalizeTmdbPosterPath(detail.posterPath),
             )
         return MiruJson.encodeToString(MediaRequestDetailJsonDto.serializer(), dto)
     }
@@ -304,6 +307,7 @@ object MediaRequestJsonCodec {
                                     rawExternalUrl = ref.externalUrl,
                                 )
                             },
+                        posterPath = normalizeTmdbPosterPath(dto.posterPath),
                     )
                 },
             )
@@ -357,6 +361,7 @@ private data class MediaRequestDetailJsonDto(
     val download: MediaRequestDownloadJsonDto? = null,
     val seasonProgress: List<MediaRequestSeasonProgressJsonDto> = emptyList(),
     val mirrorRefs: List<MediaRequestMirrorRefJsonDto> = emptyList(),
+    val posterPath: String? = null,
 )
 
 private fun CanonicalRequestDownload.toJsonDto(): MediaRequestDownloadJsonDto =

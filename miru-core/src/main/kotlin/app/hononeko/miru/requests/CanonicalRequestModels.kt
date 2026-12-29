@@ -266,10 +266,11 @@ sealed interface CanonicalRequestDecisionOutcome {
 }
 
 /**
- * Lightweight title/year metadata returned by [CanonicalRequestProvider.fetchMediaTitleInfo] when
- * a provider's list endpoint omits title fields for items not yet present in `media_entities`.
+ * Lightweight title/year/poster metadata returned by [CanonicalRequestProvider.fetchMediaTitleInfo]
+ * when a provider's list endpoint omits fields for items not yet present in `media_entities`.
  */
 data class CanonicalMediaTitleInfo(
     val title: String,
     val year: Int? = null,
+    val posterPath: String? = null,
 )

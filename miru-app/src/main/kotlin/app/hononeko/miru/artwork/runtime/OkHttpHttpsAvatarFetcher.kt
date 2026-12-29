@@ -154,15 +154,18 @@ class OkHttpHttpsAvatarFetcher(
     sslSocketFactory: SSLSocketFactory? = null,
     trustManager: X509TrustManager? = null,
     baseClient: OkHttpClient? = null,
+    private val provider: String = EXTERNAL_AVATAR_PROVIDER,
+    private val targetLabel: String = "External avatar host",
+    private val payloadLabel: String = "External avatar payload",
 ) : ExternalAvatarFetcher,
     AutoCloseable {
     private val ownsBaseClient = baseClient == null
     private val sharedBaseClient: OkHttpClient =
         baseClient ?: HardenedHttpClientFactory.createOkHttpClient(
             policy = policy,
-            targetLabel = "External avatar host",
+            targetLabel = targetLabel,
             fieldName = "url",
-            provider = EXTERNAL_AVATAR_PROVIDER,
+            provider = provider,
             connectTimeoutMs = connectTimeoutMs,
             readTimeoutMs = requestTimeoutMs,
             writeTimeoutMs = requestTimeoutMs,
@@ -179,15 +182,15 @@ class OkHttpHttpsAvatarFetcher(
         if (uri == null || !uri.scheme.equals("https", ignoreCase = true) || expectedHost == null) {
             return MiruError
                 .UpstreamUnavailable(
-                    provider = EXTERNAL_AVATAR_PROVIDER,
-                    message = "External avatar URL must be a valid https:// URL",
+                    provider = provider,
+                    message = "$targetLabel URL must be a valid https:// URL",
                 ).left()
         }
         if (pinnedAddresses.isEmpty()) {
             return MiruError
                 .UpstreamUnavailable(
-                    provider = EXTERNAL_AVATAR_PROVIDER,
-                    message = "Failed to fetch external user avatar: no validated addresses available",
+                    provider = provider,
+                    message = "Failed to fetch $payloadLabel: no validated addresses available",
                 ).left()
         }
 
@@ -206,9 +209,9 @@ class OkHttpHttpsAvatarFetcher(
                 expectedHost = expectedHost,
                 pinnedAddresses = pinnedAddresses,
                 policy = policy,
-                targetLabel = "External avatar host",
+                targetLabel = targetLabel,
                 fieldName = "url",
-                provider = EXTERNAL_AVATAR_PROVIDER,
+                provider = provider,
                 connectTimeoutMs = connectTimeoutMs,
                 readTimeoutMs = requestTimeoutMs,
                 writeTimeoutMs = requestTimeoutMs,
@@ -232,16 +235,16 @@ class OkHttpHttpsAvatarFetcher(
                 } else if (contentLength != null && contentLength > maxBytes) {
                     MiruError
                         .UpstreamUnavailable(
-                            provider = EXTERNAL_AVATAR_PROVIDER,
-                            message = "External avatar payload exceeds maximum size",
+                            provider = provider,
+                            message = "$payloadLabel exceeds maximum size",
                         ).left()
                 } else {
                     val bytes = readBoundedBytes(response.body.source(), maxBytes)
                     if (bytes == null) {
                         MiruError
                             .UpstreamUnavailable(
-                                provider = EXTERNAL_AVATAR_PROVIDER,
-                                message = "External avatar payload exceeds maximum size",
+                                provider = provider,
+                                message = "$payloadLabel exceeds maximum size",
                             ).left()
                     } else {
                         ExternalAvatarHttpResponse(
@@ -259,8 +262,8 @@ class OkHttpHttpsAvatarFetcher(
         } catch (_: Exception) {
             MiruError
                 .UpstreamUnavailable(
-                    provider = EXTERNAL_AVATAR_PROVIDER,
-                    message = "Failed to fetch external user avatar",
+                    provider = provider,
+                    message = "Failed to fetch $payloadLabel",
                     cause = null,
                 ).left()
         }

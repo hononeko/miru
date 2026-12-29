@@ -395,6 +395,7 @@ class JellyfinMediaServerAdapterTest :
                             val parent = request.url.parameters["ParentId"].orEmpty()
                             val types = request.url.parameters["IncludeItemTypes"]
                             request.url.parameters["IsFolder"] shouldBe null
+                            request.url.parameters["CollapseBoxSetItems"] shouldBe "false"
                             seenTypes.getOrPut(parent) { mutableListOf() } += types
                             if (parent == "lib-broken") {
                                 respond("", status = HttpStatusCode.InternalServerError)
@@ -1014,5 +1015,89 @@ class JellyfinMediaServerAdapterTest :
 
             adapter.fetchMediaChildren("lib-huge", allLeaves = true).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             requestCount shouldBe 1
+        }
+
+        test("passes CollapseBoxSetItems=false on library count, item, recent, and child queries") {
+            val seenCollapseFlags = mutableListOf<String?>()
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    when (request.url.encodedPath) {
+                        "/Library/VirtualFolders" ->
+                            respondJson(
+                                """
+                                [
+                                  { "ItemId": "lib-movies", "Name": "Movies", "CollectionType": "movies" },
+                                  { "ItemId": "lib-shows", "Name": "TV Shows", "CollectionType": "tvshows" },
+                                  { "ItemId": "lib-mixed", "Name": "Mixed" }
+                                ]
+                                """.trimIndent(),
+                            )
+
+                        "/Items" -> {
+                            val collapseFlag = request.url.parameters["CollapseBoxSetItems"]
+                            seenCollapseFlags += collapseFlag
+                            val types = request.url.parameters["IncludeItemTypes"].orEmpty().split(',').filter { it.isNotEmpty() }
+                            val collapsesLikeJellyfin12 =
+                                collapseFlag != "false" &&
+                                    (types.isEmpty() || "Movie" in types || "Series" in types)
+                            if (collapsesLikeJellyfin12) {
+                                respondJson(
+                                    """{"TotalRecordCount":1,"StartIndex":0,""" +
+                                        """"Items":[{"Id":"box-1","Name":"Trilogy","Type":"BoxSet"}]}""",
+                                )
+                            } else if ("Series" in types) {
+                                respondJson(
+                                    """
+                                    {
+                                      "TotalRecordCount": 2,
+                                      "StartIndex": 0,
+                                      "Items": [
+                                        {"Id":"show-1","Name":"Show One","Type":"Series"},
+                                        {"Id":"show-2","Name":"Show Two","Type":"Series"}
+                                      ]
+                                    }
+                                    """.trimIndent(),
+                                )
+                            } else {
+                                respondJson(
+                                    """
+                                    {
+                                      "TotalRecordCount": 3,
+                                      "StartIndex": 0,
+                                      "Items": [
+                                        {"Id":"m-1","Name":"Film One","Type":"Movie","MediaSources":[{"Id":"ms1","Size":1000}]},
+                                        {"Id":"m-2","Name":"Film Two","Type":"Movie","MediaSources":[{"Id":"ms2","Size":2000}]},
+                                        {"Id":"m-3","Name":"Film Three","Type":"Movie","MediaSources":[{"Id":"ms3","Size":3000}]}
+                                      ]
+                                    }
+                                    """.trimIndent(),
+                                )
+                            }
+                        }
+
+                        else -> error("Unexpected path ${request.url.encodedPath}")
+                    }
+                }
+
+            adapter.fetchLibrarySections().shouldBeRight()
+            adapter.fetchLibraryCount("lib-movies").shouldBeRight() shouldBe 3
+            adapter.fetchLibraryCount("lib-shows", itemType = LibraryItemType.SHOW).shouldBeRight() shouldBe 2
+
+            val movies = adapter.fetchLibraryItems("lib-movies", start = 0, size = 10).shouldBeRight()
+            movies.totalSize shouldBe 3
+            movies.items.map { it.mediaType } shouldContainExactly listOf(MediaType.MOVIE, MediaType.MOVIE, MediaType.MOVIE)
+
+            val recent = adapter.fetchRecentLibraryItems("lib-movies", start = 0, size = 10).shouldBeRight()
+            recent.totalSize shouldBe 3
+
+            val series = adapter.fetchLibraryItems("lib-shows", start = 0, size = 10, itemType = LibraryItemType.SHOW).shouldBeRight()
+            series.totalSize shouldBe 2
+            series.items.map { it.mediaType } shouldContainExactly listOf(MediaType.SHOW, MediaType.SHOW)
+
+            adapter.fetchMediaChildren("lib-movies", allLeaves = false).shouldBeRight() shouldHaveSize 3
+            adapter.fetchMediaChildren("lib-movies", allLeaves = true).shouldBeRight() shouldHaveSize 3
+
+            seenCollapseFlags shouldHaveSize 9
+            seenCollapseFlags.toSet() shouldContainExactly listOf("false")
         }
     })

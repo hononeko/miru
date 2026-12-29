@@ -173,7 +173,7 @@ class RepoDocumentationParityTest :
             sent.keys shouldBe WebhookEventType.allKeys.toSet() + WebhookEventType.TEST_EVENT_KEY
 
             val documentedDetails =
-                Regex("""(?m)^\| `([a-z]+\.[a-z_]+)` \| .* \| (.*) \|$""")
+                Regex("""(?m)^\| `([a-z_]+\.[a-z_]+)` \| .* \| (.*) \|$""")
                     .findAll(docs)
                     .associate { row ->
                         row.groupValues[1] to Regex("""`(\w+)`""").findAll(row.groupValues[2]).map { it.groupValues[1] }.toSet()
@@ -456,6 +456,25 @@ private fun emitSampleOperationalEvents(
             error = "Insufficient disk space",
             durationMs = 45L,
             timestampMs = 93_000L,
+        ),
+    )
+    emitted.emit(
+        WebhookEvent.MediaRequestCreated(
+            requestId = "req-1",
+            externalRequestId = "ext-1",
+            sourceType = "silo",
+            sourceDisplayName = "Home Silo",
+            serverId = "srv-1",
+            mediaType = "tv",
+            title = "Severance",
+            year = 2025,
+            is4k = true,
+            seasons = listOf(1, 2),
+            requestStatus = "pending",
+            needsApproval = true,
+            requesterName = "Alice",
+            userId = "u-1",
+            timestampMs = 94_000L,
         ),
     )
 }

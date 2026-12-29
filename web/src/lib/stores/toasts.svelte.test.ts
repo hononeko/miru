@@ -306,4 +306,28 @@ describe('ToastsStore', () => {
 		expect(legacyToast?.notifyInBackground).toBe(true);
 		expect(notifySpy).toHaveBeenCalledTimes(2);
 	});
+
+	it('ingests media_request_received notifications with Review deep-link and invalidates request queries', () => {
+		const reqToast = store.ingestServerNotification({
+			id: 'req-notif-1',
+			kind: 'media_request_received',
+			severity: 'info',
+			title: 'New request: Dune: Part Two (2024) · 4K',
+			detail: 'Requested by Alice · Main Seerr · Needs approval',
+			dedupeKey: 'media-request:req-123',
+			actionHref: '/requests?request=req-123',
+			actionLabel: 'Review',
+			createdAtMs: 30_000,
+			channels: ['in_app', 'browser_push']
+		});
+
+		expect(reqToast).not.toBeNull();
+		expect(reqToast?.action).toEqual({
+			label: 'Review',
+			href: '/requests?request=req-123'
+		});
+		expect(reqToast?.notifyInBackground).toBe(true);
+		expect(invalidated).toHaveLength(1);
+		expect(invalidated[0].kind).toBe('media_request_received');
+	});
 });

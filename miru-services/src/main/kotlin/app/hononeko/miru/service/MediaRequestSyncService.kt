@@ -5,6 +5,7 @@ import app.hononeko.miru.canonical.CanonicalActorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizeTmdbPosterPath
+import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
@@ -20,6 +21,7 @@ import app.hononeko.miru.requests.CanonicalMediaRequest
 import app.hononeko.miru.requests.CanonicalMediaTitleInfo
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
+import app.hononeko.miru.webhook.WebhookEmitter
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
@@ -117,6 +119,8 @@ class MediaRequestSyncService(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val maxTitleFallbackLookups: Int = MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC,
     private val metadataCooldownMs: Long = METADATA_LOOKUP_COOLDOWN_MS,
+    private val userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
     private val syncMutex = Mutex()
     private val metadataCooldowns = LinkedHashMap<MetadataLookupKey, Long>()
@@ -156,12 +160,14 @@ class MediaRequestSyncService(
                 return@either MediaRequestSyncSummary(skippedReason = "No media request sources configured")
             }
 
-            val actorLookup = buildActorLookup().bind()
+            val actorContext = buildActorContext().bind()
+            val preSyncRecordIds = mediaRequestRepository.findAll().bind().mapTo(HashSet()) { it.id }
+            val newRequestTracker = SyncNewRequestTracker(preSyncRecordIds = preSyncRecordIds)
             val outcomes = ArrayList<MediaRequestSourceSyncOutcome>(providers.size)
             var anyMutation = false
 
             for (provider in providers) {
-                val outcome = syncSingleSource(provider, actorLookup).bind()
+                val outcome = syncSingleSource(provider, actorContext.lookup, newRequestTracker).bind()
                 outcomes += outcome
                 if (!outcome.failed && !outcome.skipped) {
                     anyMutation = true
@@ -170,6 +176,9 @@ class MediaRequestSyncService(
 
             if (anyMutation) {
                 onSyncCompleted()
+            }
+            if (newRequestTracker.nonBaselineNewIds.isNotEmpty()) {
+                notifyNewRequestsBestEffort(newRequestTracker, actorContext)
             }
 
             val nonSkipped = outcomes.filterNot { it.skipped }
@@ -197,6 +206,7 @@ class MediaRequestSyncService(
     private suspend fun syncSingleSource(
         provider: CanonicalRequestProvider,
         actorLookup: CanonicalActorIdentityLookup,
+        newRequestTracker: SyncNewRequestTracker,
     ): Either<MiruError, MediaRequestSourceSyncOutcome> =
         either {
             val source = provider.source
@@ -307,6 +317,11 @@ class MediaRequestSyncService(
                         mediaRequestRepository.upsertSourceStatus(statusRecord).map {}.bind()
                         pruned
                     }.bind()
+
+            val isBaseline = existingStatus?.lastSyncedAtMs == null || existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY
+            newRequestTracker.recordNewIds(
+                source.providerType, source.instanceId, source.displayName, isBaseline, records, existingByExternalId,
+            )
 
             MediaRequestSourceSyncOutcome(
                 sourceType = source.providerType,
@@ -718,12 +733,45 @@ class MediaRequestSyncService(
         return CanonicalMediaTitleInfo(title = title.orEmpty(), year = year, posterPath = posterPath)
     }
 
-    private suspend fun buildActorLookup(): Either<MiruError, CanonicalActorIdentityLookup> =
+    private suspend fun notifyNewRequestsBestEffort(
+        tracker: SyncNewRequestTracker,
+        actorContext: MediaRequestActorContext,
+    ) {
+        val afterRecords =
+            Either
+                .catch { mediaRequestRepository.findAll() }
+                .fold(
+                    ifLeft = { err ->
+                        mediaRequestSyncLogger.warn("Failed to load synced media requests for notifications: {}", err.message)
+                        return
+                    },
+                    ifRight = { result ->
+                        result.fold(
+                            ifLeft = { err ->
+                                mediaRequestSyncLogger.warn("Failed to load synced media requests for notifications: {}", err.message)
+                                return
+                            },
+                            ifRight = { it },
+                        )
+                    },
+                )
+        val notifiable = selectNewNotifiableRequests(afterRecords, tracker)
+        dispatchNewMediaRequestNotifications(
+            notifiable = notifiable,
+            sourceDisplayNames = tracker.sourceDisplayNames,
+            actorContext = actorContext,
+            nowMs = clock(),
+            userNotificationEmitter = userNotificationEmitter,
+            webhookEmitter = webhookEmitter,
+        )
+    }
+
+    private suspend fun buildActorContext(): Either<MiruError, MediaRequestActorContext> =
         either {
             val users = userRepository.findAll().bind()
             val mediaUserToAccount = authAccountRepository.findAllMediaUserLinks().bind()
             val accounts = authAccountRepository.findAll().bind()
-            CanonicalActorIdentityLookup.from(
+            MediaRequestActorContext.from(
                 users = users,
                 mediaUserToAccount = mediaUserToAccount,
                 accounts = accounts,

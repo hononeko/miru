@@ -322,6 +322,7 @@ private fun buildCoreRuntime(
         val liveActiveSessionRepository = mediaInfrastructure.liveActiveSessionRepository
         val webhookBundle = platformRuntime.webhookBundle
         val artworkCache = platformRuntime.artworkCache
+        val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, cleanup)
         val canonicalRequestSourceRegistry =
             CompositeCanonicalRequestSourceRegistry(
                 mediaServerRegistry = mediaServerRegistry,
@@ -343,6 +344,8 @@ private fun buildCoreRuntime(
                 authAccountRepository = persistenceRuntime.accountRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
                 onSyncCompleted = { analyticsRuntime.invalidateCaches() },
+                userNotificationEmitter = webPush.bus,
+                webhookEmitter = webhookBundle.rail,
             )
         val mediaRequestQueryService =
             MediaRequestQueryService(
@@ -475,7 +478,6 @@ private fun buildCoreRuntime(
                 authRuntime = authRuntime,
             )
 
-        val webPush = createCoreWebPushComponents(appConfig, persistenceRuntime, cleanup)
         CoreRuntime(
             mediaInfrastructure = mediaInfrastructure,
             platformRuntime = platformRuntime,

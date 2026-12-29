@@ -97,6 +97,9 @@ enum class WebhookEventType(
 
     @SerialName("backup.failed")
     BACKUP_FAILED("backup.failed"),
+
+    @SerialName("media_request.created")
+    MEDIA_REQUEST_CREATED("media_request.created"),
     ;
 
     companion object {

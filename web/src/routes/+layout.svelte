@@ -66,6 +66,15 @@
 					'user:'
 				);
 				return;
+			case 'media_request_received':
+				void invalidateMiruQueries(
+					'admin:requests',
+					'libraries:zombie-requests',
+					'stats:request-funnel',
+					'stats:request-funnel-requesters',
+					'stats:request-funnel-me'
+				);
+				return;
 			default:
 				return;
 		}

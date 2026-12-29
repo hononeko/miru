@@ -1468,4 +1468,42 @@ describe('WebhooksPanel', () => {
 		expect(overflow.getAttribute('title')).toContain('Server Unreachable');
 		expect(overflow.getAttribute('title')).toContain('Backup Failed');
 	});
+
+	it('displays Media Request Created label and exposes media_request.created in the composer', async () => {
+		const target = {
+			...makeTargets()[0],
+			subscribedEvents: ['media_request.created'] as WebhookTargetDto['subscribedEvents']
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/webhooks') {
+				return Promise.resolve({
+					data: { targets: [target], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { items: [], totalCount: 0 },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(WebhooksPanel);
+
+		await waitFor(() => expect(screen.getByText('Media Request Created')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Webhook' }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Request Alerts' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/requests' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+
+		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Media Requests/i }));
+		expect(screen.getByText('media_request.created')).toBeTruthy();
+	});
 });

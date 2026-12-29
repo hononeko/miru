@@ -891,6 +891,46 @@ sealed interface WebhookEvent {
             }
     }
 
+    data class MediaRequestCreated(
+        val requestId: String,
+        val externalRequestId: String,
+        val sourceType: String,
+        val sourceDisplayName: String,
+        override val serverId: String? = null,
+        val mediaType: String,
+        val title: String,
+        val year: Int? = null,
+        val is4k: Boolean = false,
+        val seasons: List<Int> = emptyList(),
+        val requestStatus: String,
+        val needsApproval: Boolean,
+        val requesterName: String,
+        override val userId: String? = null,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.MEDIA_REQUEST_CREATED
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = requestId
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                put("requestId", requestId)
+                put("externalRequestId", externalRequestId)
+                put("sourceType", sourceType)
+                put("sourceDisplayName", sourceDisplayName)
+                put("mediaType", mediaType)
+                put("title", title)
+                year?.let { put("year", it) }
+                put("is4k", is4k)
+                if (seasons.isNotEmpty()) {
+                    put("seasons", JsonArray(seasons.map { JsonPrimitive(it) }))
+                }
+                put("requestStatus", requestStatus)
+                put("needsApproval", needsApproval)
+                put("requesterName", requesterName)
+            }
+    }
+
     companion object {
         const val DEFAULT_SERVER_COOLDOWN_SCOPE = "media_server"
     }

@@ -5983,7 +5983,7 @@ export interface components {
             offset: number;
         };
         /** @enum {string} */
-        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "backup.completed" | "backup.failed";
+        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "backup.completed" | "backup.failed" | "media_request.created";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
         /**

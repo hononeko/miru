@@ -549,6 +549,87 @@ class WebhookRailTest :
             firstItem shouldNotContainKey "lastPlayedAtMs"
             firstItem shouldNotContainKey "daysSinceLastPlayed"
         }
+
+        test("routes media_request.created by serverId scope and enforces per-request cooldown") {
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers = mapOf("srv-silo" to defaultTestServer.copy(id = "srv-silo", name = "Home Silo")),
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val allTarget =
+                testWebhookTarget(
+                    id = "wh-all",
+                    events = listOf(WebhookEventType.MEDIA_REQUEST_CREATED),
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.ALL,
+                )
+            val siloTarget =
+                testWebhookTarget(
+                    id = "wh-silo",
+                    events = listOf(WebhookEventType.MEDIA_REQUEST_CREATED),
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-silo"),
+                )
+            val otherTarget =
+                testWebhookTarget(
+                    id = "wh-other",
+                    events = listOf(WebhookEventType.MEDIA_REQUEST_CREATED),
+                    cooldownSeconds = 60,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-other"),
+                )
+            val (rail, sink) = createInMemoryWebhookRail(listOf(allTarget, siloTarget, otherTarget), resolver = resolver)
+
+            val siloReq =
+                WebhookEvent.MediaRequestCreated(
+                    requestId = "req-silo-1",
+                    externalRequestId = "ext-1",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "tv",
+                    title = "Severance",
+                    year = 2025,
+                    is4k = true,
+                    seasons = listOf(2),
+                    requestStatus = "pending",
+                    needsApproval = true,
+                    requesterName = "Alice",
+                    userId = "u-1",
+                    timestampMs = 10_000L,
+                )
+            val seerrReq =
+                WebhookEvent.MediaRequestCreated(
+                    requestId = "req-seerr-1",
+                    externalRequestId = "42",
+                    sourceType = "seerr",
+                    sourceDisplayName = "Seerr",
+                    serverId = null,
+                    mediaType = "movie",
+                    title = "Dune: Part Two",
+                    year = 2024,
+                    is4k = false,
+                    seasons = emptyList(),
+                    requestStatus = "approved",
+                    needsApproval = false,
+                    requesterName = "Bob",
+                    userId = null,
+                    timestampMs = 10_500L,
+                )
+
+            // Silo event reaches ALL + matching SELECTED target only, with server & user enriched
+            rail.process(siloReq).map { it.target.id } shouldBe listOf("wh-all", "wh-silo")
+            // Duplicate same requestId within cooldown window is suppressed
+            rail.process(siloReq.copy(timestampMs = 20_000L)).shouldBeEmpty()
+            // Distinct Seerr request within same window reaches ALL target only (server == null)
+            val seerrMatches = rail.process(seerrReq)
+            seerrMatches.map { it.target.id } shouldBe listOf("wh-all")
+            seerrMatches.single().payload.server shouldBe null
+            seerrMatches.single().payload.user shouldBe null
+            seerrMatches.single().payload.details["title"]?.jsonPrimitive?.content shouldBe "Dune: Part Two"
+            sink.deliveries shouldHaveSize 3
+        }
     })
 
 private fun sw4kSession() =

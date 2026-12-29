@@ -237,6 +237,10 @@ class UserNotificationBusTest :
             NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_CREATED) shouldBe NotificationChannel.IN_APP_AND_PUSH
             NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_S3_UPLOADED) shouldBe NotificationChannel.IN_APP_AND_PUSH
             NotificationCatalog.defaultChannelsFor(UserNotificationKind.BACKUP_FAILED) shouldBe NotificationChannel.IN_APP_AND_PUSH
+            NotificationCatalog.descriptorFor(UserNotificationKind.MEDIA_REQUEST_RECEIVED).let { descriptor ->
+                descriptor.category shouldBe NotificationCategory.REQUESTS
+                descriptor.defaultChannels shouldBe NotificationChannel.IN_APP_AND_PUSH
+            }
 
             // Wire ordering is canonical regardless of input set order.
             setOf(NotificationChannel.BROWSER_PUSH, NotificationChannel.IN_APP).toWireValues() shouldContainExactly

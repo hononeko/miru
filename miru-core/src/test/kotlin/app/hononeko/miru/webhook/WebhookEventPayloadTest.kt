@@ -257,5 +257,53 @@ class WebhookEventPayloadTest :
                     it shouldContainKey "encrypted"
                     it shouldContainKey "s3PrunedCount"
                 }
+
+            // MediaRequestCreated omits optional year & seasons when absent, includes them when present
+            WebhookEvent
+                .MediaRequestCreated(
+                    requestId = "req-1",
+                    externalRequestId = "ext-1",
+                    sourceType = "seerr",
+                    sourceDisplayName = "Seerr",
+                    serverId = null,
+                    mediaType = "movie",
+                    title = "Dune: Part Two",
+                    year = null,
+                    is4k = true,
+                    seasons = emptyList(),
+                    requestStatus = "pending",
+                    needsApproval = true,
+                    requesterName = "Alice",
+                    userId = null,
+                    timestampMs = 1L,
+                ).detailsFor(target)
+                .let {
+                    it shouldNotContainKey "year"
+                    it shouldNotContainKey "seasons"
+                    it shouldContainKey "requestId"
+                    it shouldContainKey "needsApproval"
+                }
+            WebhookEvent
+                .MediaRequestCreated(
+                    requestId = "req-2",
+                    externalRequestId = "ext-2",
+                    sourceType = "silo",
+                    sourceDisplayName = "Home Silo",
+                    serverId = "srv-silo",
+                    mediaType = "tv",
+                    title = "Severance",
+                    year = 2025,
+                    is4k = false,
+                    seasons = listOf(1, 2),
+                    requestStatus = "approved",
+                    needsApproval = false,
+                    requesterName = "Bob",
+                    userId = "u-2",
+                    timestampMs = 2L,
+                ).detailsFor(target)
+                .let {
+                    it shouldContainKey "year"
+                    it shouldContainKey "seasons"
+                }
         }
     })

@@ -17211,6 +17211,7 @@ components:
         - import.failed
         - backup.completed
         - backup.failed
+        - media_request.created
 
     WebhookDeliveryStatus:
       type: string

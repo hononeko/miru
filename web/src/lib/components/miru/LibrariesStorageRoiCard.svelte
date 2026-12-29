@@ -55,6 +55,7 @@
 	type Props = {
 		storageRoi: LibraryStorageRoiResponse | null;
 		loading: boolean;
+		refreshing?: boolean;
 		error: string | null;
 		roiRange: StorageRoiRange;
 		onRangeChange: (next: StorageRoiRange) => void;
@@ -68,6 +69,7 @@
 	let {
 		storageRoi,
 		loading,
+		refreshing = false,
 		error,
 		roiRange,
 		onRangeChange,
@@ -139,7 +141,7 @@
 			{/each}
 		</div>
 	{:else if storageRoi}
-		<div class={cn('flex flex-col transition-opacity duration-150', loading && 'opacity-65')}>
+		<div class={cn('flex flex-col transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
 			<div class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
 				<div class="flex flex-col gap-1.5 px-4 py-3.5">
 					<span class="font-heading text-xs font-semibold text-fg-secondary">

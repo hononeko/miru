@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type {
@@ -7,7 +7,8 @@ import type {
 	LibraryBundleDetailResponse,
 	RecentMediaItemResponse
 } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/queryKeys';
+import { clearRouteCache, writeRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import LibraryBundleDetail from './LibraryBundleDetail.svelte';
 
@@ -192,5 +193,58 @@ describe('LibraryBundleDetail', () => {
 		await waitFor(() => expect(screen.getAllByText('Dune').length).toBeGreaterThanOrEqual(1));
 		expect(screen.queryByText('Watch Contribution by Server')).toBeNull();
 		expect(screen.queryByRole('tab', { name: 'Hygiene & ROI' })).toBeNull();
+	});
+
+	it('keeps cached Bundle Storage ROI crisp during SWR revalidation and dims after 150ms on slow range switches', async () => {
+		vi.useFakeTimers();
+		try {
+			writeRouteCache(queryKeys.libraryBundleStorageRoi(sampleBundle.id, '90d'), sampleRoi);
+			let resolveInitialRoi!: (value: unknown) => void;
+			let resolveRangeRoi!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				url: string,
+				opts?: { params?: { query?: { range?: string } } }
+			) => {
+				if (url === '/api/v1/libraries/bundles/{id}/storage-roi') {
+					const range = opts?.params?.query?.range;
+					return new Promise((resolve) => {
+						if (range === '30d') resolveRangeRoi = resolve;
+						else resolveInitialRoi = resolve;
+					});
+				}
+				return Promise.resolve({ data: sampleStale, response: new Response(null, { status: 200 }) });
+			}) as never);
+
+			render(LibraryBundleDetail, {
+				bundle: sampleBundle,
+				recentItems: sampleRecent,
+				initialTab: 'hygiene'
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			const roiSection = screen.getByRole('region', { name: 'Bundle Storage ROI' });
+			const roiContent = roiSection.querySelector<HTMLElement>(':scope > div.flex.flex-col.transition-opacity')!;
+
+			await vi.advanceTimersByTimeAsync(500);
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			resolveInitialRoi({ data: sampleRoi, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+
+			const rangeGroup = screen.getByRole('radiogroup', { name: 'Bundle Storage ROI watch window' });
+			await fireEvent.click(within(rangeGroup).getByRole('radio', { name: '30d' }));
+			await vi.advanceTimersByTimeAsync(149);
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(roiContent.className).toContain('opacity-65');
+
+			resolveRangeRoi({ data: { ...sampleRoi, range: '30d' }, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(roiContent.className).not.toContain('opacity-65');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

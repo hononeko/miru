@@ -27,6 +27,7 @@
 	import BackupRunHistorySheet from '$components/miru/BackupRunHistorySheet.svelte';
 	import BackupS3ConfigSheet from '$components/miru/BackupS3ConfigSheet.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -74,6 +75,10 @@ spec:
 	let s3QuickTestResult = $state<BackupS3TestResponse | null>(null);
 	let uploadingS3Ids = $state<Record<string, boolean>>({});
 	let deleteScopeTarget = $state<BackupRecordDto | null>(null);
+	let pgDumpPreEl = $state<HTMLPreElement | null>(null);
+	let pgDumpScrollable = $state(false);
+	let cnpgPreEl = $state<HTMLPreElement | null>(null);
+	let cnpgScrollable = $state(false);
 
 	const backupsQuery = createMiruQuery<BackupOverviewResponse>(() => ({
 		key: queryKeys.adminBackups(),
@@ -433,9 +438,23 @@ spec:
 									<span>{copiedKey === 'pg-dump' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
-							<pre
-								class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-							><code>{PG_DUMP_SNIPPET}</code></pre>
+							<div class="relative mt-2 max-w-full">
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+								<pre
+									bind:this={pgDumpPreEl}
+									tabindex="0"
+									class={cn(
+										'miru-overlay-scroll max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										pgDumpScrollable && 'pb-4'
+									)}
+								><code>{PG_DUMP_SNIPPET}</code></pre>
+								<OverlayScrollbar
+									target={pgDumpPreEl}
+									orientation="horizontal"
+									alwaysVisible
+									onScrollableChange={(next) => (pgDumpScrollable = next)}
+								/>
+							</div>
 						</div>
 
 						<div class="min-w-0 max-w-full rounded-lg bg-elevated/60 p-3.5">
@@ -461,9 +480,23 @@ spec:
 									<span>{copiedKey === 'cnpg' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
-							<pre
-								class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-							><code>{CNPG_SNIPPET}</code></pre>
+							<div class="relative mt-2 max-w-full">
+								<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+								<pre
+									bind:this={cnpgPreEl}
+									tabindex="0"
+									class={cn(
+										'miru-overlay-scroll max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										cnpgScrollable && 'pb-4'
+									)}
+								><code>{CNPG_SNIPPET}</code></pre>
+								<OverlayScrollbar
+									target={cnpgPreEl}
+									orientation="horizontal"
+									alwaysVisible
+									onScrollableChange={(next) => (cnpgScrollable = next)}
+								/>
+							</div>
 						</div>
 					</div>
 				{/if}

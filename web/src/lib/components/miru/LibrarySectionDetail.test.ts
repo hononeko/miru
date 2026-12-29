@@ -7,6 +7,8 @@ import type {
 	RecentMediaItemResponse,
 	SectionStorageRoiResponse
 } from '$api/types';
+import { queryKeys } from '$lib/query/queryKeys';
+import { clearRouteCache, writeRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import LibrarySectionDetail from './LibrarySectionDetail.svelte';
@@ -746,5 +748,166 @@ describe('LibrarySectionDetail', () => {
 		expect(screen.getByText('Unplayed Items')).toBeTruthy();
 		expect(screen.getByText('Threshold: Unplayed ≥ 180 days')).toBeTruthy();
 		expect(screen.getByText('Samurai Champloo · 2004 · FLAC')).toBeTruthy();
+	});
+
+	it('keeps cached section Storage ROI crisp during SWR revalidation and dims after 150ms on slow range switches', async () => {
+		clearRouteCache();
+		vi.useFakeTimers();
+		try {
+			const cachedRoi = makeSectionRoi({ sectionKey: '1', serverId: 'srv-1' });
+			writeRouteCache(queryKeys.librarySectionStorageRoi('1', 'srv-1', '90d'), cachedRoi);
+			let resolveInitialRoi!: (value: unknown) => void;
+			let resolveRangeRoi!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				path: string,
+				opts?: { params?: { query?: { range?: string } } }
+			) => {
+				if (path === '/api/v1/libraries/{id}/storage-roi') {
+					const range = opts?.params?.query?.range;
+					return new Promise((resolve) => {
+						if (range === '30d') resolveRangeRoi = resolve;
+						else resolveInitialRoi = resolve;
+					});
+				}
+				return Promise.resolve({
+					data: {
+						sectionKey: '1',
+						unwatchedDays: 180,
+						sort: 'size_desc',
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						items: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}) as never);
+
+			render(LibrarySectionDetail, {
+				props: { stats: makeStats([]), recentItems: [], initialTab: 'hygiene' }
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			const roiSection = screen.getByRole('region', { name: 'Section storage ROI' });
+			const roiContent = roiSection.querySelector<HTMLElement>(':scope > div.flex.flex-col.transition-opacity')!;
+
+			await vi.advanceTimersByTimeAsync(500);
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			resolveInitialRoi({ data: cachedRoi, response: new Response(null, { status: 200 }) });
+			await vi.advanceTimersByTimeAsync(0);
+
+			const rangeGroup = screen.getByRole('radiogroup', { name: 'Section storage ROI watch window' });
+			await fireEvent.click(within(rangeGroup).getByRole('radio', { name: '30d' }));
+			await vi.advanceTimersByTimeAsync(149);
+			expect(roiContent.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(roiContent.className).toContain('opacity-65');
+
+			resolveRangeRoi({
+				data: { ...cachedRoi, range: '30d' },
+				response: new Response(null, { status: 200 })
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(roiContent.className).not.toContain('opacity-65');
+		} finally {
+			clearRouteCache();
+			vi.useRealTimers();
+		}
+	});
+
+	it('disables Export CSV immediately on stale threshold switch and only dims after 150ms', async () => {
+		clearRouteCache();
+		vi.useFakeTimers();
+		try {
+			const initialStale = {
+				sectionKey: '1',
+				unwatchedDays: 180,
+				sort: 'size_desc' as const,
+				totalStaleCount: 1,
+				totalReclaimableBytes: 5_000_000_000,
+				neverPlayedCount: 1,
+				items: [
+					{
+						ratingKey: 'rk-stale-1',
+						serverId: 'srv-1',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '1',
+						mediaType: 'movie',
+						title: 'Old Movie',
+						year: 2015,
+						videoResolution: '1080',
+						videoCodec: 'h264',
+						addedAtMs: Date.UTC(2024, 0, 1),
+						lastPlayedAtMs: null,
+						playCount: 0,
+						fileSizeBytes: 5_000_000_000
+					}
+				]
+			};
+			let resolve90d!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				path: string,
+				opts?: { params?: { query?: { unwatchedDays?: number } } }
+			) => {
+				if (path === '/api/v1/libraries/{id}/storage-roi') {
+					return Promise.resolve({
+						data: makeSectionRoi({ sectionKey: '1', serverId: 'srv-1' }),
+						response: new Response(null, { status: 200 })
+					});
+				}
+				const days = opts?.params?.query?.unwatchedDays;
+				if (days === 90) {
+					return new Promise((resolve) => {
+						resolve90d = resolve;
+					});
+				}
+				return Promise.resolve({ data: initialStale, response: new Response(null, { status: 200 }) });
+			}) as never);
+
+			render(LibrarySectionDetail, {
+				props: { stats: makeStats([]), recentItems: [], initialTab: 'hygiene' }
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			const exportBtn = screen.getByRole('button', { name: 'Export CSV' }) as HTMLButtonElement;
+			const kpiStrip = screen.getByText('Reclaimable Storage').closest('div.grid') as HTMLElement;
+			const resultsContainer = screen.getByTestId('stale-showing-count').closest('div.flex.flex-col.transition-opacity') as HTMLElement;
+
+			expect(exportBtn.disabled).toBe(false);
+			expect(kpiStrip.className).not.toContain('opacity-65');
+			expect(resultsContainer.className).not.toContain('opacity-65');
+
+			const thresholdGroup = screen.getByRole('radiogroup', { name: 'Unwatched threshold' });
+			await fireEvent.click(within(thresholdGroup).getByRole('radio', { name: '90d' }));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(exportBtn.disabled).toBe(true);
+			expect(kpiStrip.className).not.toContain('opacity-65');
+			expect(resultsContainer.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(149);
+			expect(kpiStrip.className).not.toContain('opacity-65');
+			expect(resultsContainer.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(kpiStrip.className).toContain('opacity-65');
+			expect(resultsContainer.className).toContain('opacity-65');
+
+			resolve90d({
+				data: { ...initialStale, unwatchedDays: 90 },
+				response: new Response(null, { status: 200 })
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(kpiStrip.className).not.toContain('opacity-65');
+			expect(resultsContainer.className).not.toContain('opacity-65');
+			expect(exportBtn.disabled).toBe(false);
+		} finally {
+			clearRouteCache();
+			vi.useRealTimers();
+		}
 	});
 });

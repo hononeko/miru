@@ -300,4 +300,69 @@ describe('RequestFunnelPanel', () => {
 		await fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
 		expect(await screen.findByRole('region', { name: 'Request funnel summary' })).toBeTruthy();
 	});
+
+	it('avoids dimming at 0-149ms on range switch and only dims after the 150ms refresh delay', async () => {
+		vi.useFakeTimers();
+		try {
+			let resolve30dFunnel!: (value: unknown) => void;
+			let resolve30dRequesters!: (value: unknown) => void;
+
+			vi.spyOn(api, 'GET').mockImplementation(((
+				path: string,
+				opts?: { params?: { query?: { range?: string } } }
+			) => {
+				const range = opts?.params?.query?.range;
+				if (path === '/api/v1/stats/request-funnel') {
+					if (range === '30d') {
+						return new Promise((resolve) => {
+							resolve30dFunnel = resolve;
+						});
+					}
+					return Promise.resolve({ data: makeFunnel(), response: new Response(null, { status: 200 }) });
+				}
+				if (range === '30d') {
+					return new Promise((resolve) => {
+						resolve30dRequesters = resolve;
+					});
+				}
+				return Promise.resolve({ data: makeRequesters(), response: new Response(null, { status: 200 }) });
+			}) as never);
+
+			render(RequestFunnelPanel);
+			await vi.advanceTimersByTimeAsync(0);
+
+			const summary = screen.getByRole('region', { name: 'Request funnel summary' });
+			const requestersTableWrap = screen
+				.getByTestId('funnel-requesters-count')
+				.closest('section')!
+				.querySelector('div.flex.flex-col.gap-3\\.5.transition-opacity') as HTMLElement;
+
+			expect(summary.className).not.toContain('opacity-65');
+			expect(requestersTableWrap.className).not.toContain('opacity-65');
+
+			const rangeGroup = screen.getByRole('radiogroup', { name: 'Funnel date range' });
+			await fireEvent.click(within(rangeGroup).getByRole('radio', { name: '30d' }));
+			await vi.advanceTimersByTimeAsync(149);
+			expect(summary.className).not.toContain('opacity-65');
+			expect(requestersTableWrap.className).not.toContain('opacity-65');
+
+			await vi.advanceTimersByTimeAsync(1);
+			expect(summary.className).toContain('opacity-65');
+			expect(requestersTableWrap.className).toContain('opacity-65');
+
+			resolve30dFunnel({
+				data: makeFunnel({ range: '30d' }),
+				response: new Response(null, { status: 200 })
+			});
+			resolve30dRequesters({
+				data: makeRequesters(),
+				response: new Response(null, { status: 200 })
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			expect(summary.className).not.toContain('opacity-65');
+			expect(requestersTableWrap.className).not.toContain('opacity-65');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

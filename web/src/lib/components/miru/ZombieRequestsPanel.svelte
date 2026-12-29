@@ -159,8 +159,7 @@
 
 	const report = $derived(zombieQuery.data);
 	const loading = $derived(zombieQuery.loading);
-	const refreshing = $derived(zombieQuery.refreshing);
-	const fetching = $derived(zombieQuery.fetching);
+	const refreshing = $derived(zombieQuery.isPlaceholderData && zombieQuery.refreshing);
 	const error = $derived(zombieQuery.error);
 	const loadingMore = $derived(zombieQuery.loadingMore);
 	const loadMoreError = $derived(zombieQuery.loadMoreError);
@@ -298,7 +297,7 @@
 	}
 
 	async function exportCsv() {
-		if (!report || exportingCsv || fetching || totalZombieCount === 0) return;
+		if (!report || exportingCsv || loading || zombieQuery.isPlaceholderData || totalZombieCount === 0) return;
 
 		const sid = serverId?.trim() || undefined;
 		const days = unwatchedDays;
@@ -590,7 +589,7 @@
 					variant="outline"
 					size="sm"
 					class="shrink-0 self-start"
-					disabled={exportingCsv || refreshing || totalZombieCount === 0}
+					disabled={exportingCsv || loading || zombieQuery.isPlaceholderData || totalZombieCount === 0}
 					onclick={() => void exportCsv()}
 				>
 					<Download class="h-3.5 w-3.5" aria-hidden="true" />

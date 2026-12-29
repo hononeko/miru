@@ -162,11 +162,34 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Andor', exact: true })).toBeVisible();
 
-		// Done tab contains Akira (available in Plex library -> View in Library) and declined Past Lives
+		// Done tab contains Akira (available in Plex library -> View in Library -> MediaDetailsModal -> View in Requests) and declined Past Lives
 		await page.getByRole('tab', { name: /Done/i }).click();
 		await expect(page.getByTestId('request-row-card')).toHaveCount(2);
 		await expect(page.getByRole('button', { name: 'Akira', exact: true })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Past Lives', exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: 'Akira', exact: true }).click();
+		await expect(page).toHaveURL(/\/requests\?.*request=/);
+		const akiraRequestId = new URL(page.url()).searchParams.get('request');
+		expect(akiraRequestId).toBeTruthy();
+		const akiraSheetBody = page.getByTestId('request-detail-sheet-body');
+		await akiraSheetBody.getByRole('button', { name: 'View in Library' }).click();
+
+		const akiraDialog = page.locator('[role="dialog"].media-details-dialog');
+		await expect(akiraDialog).toBeVisible();
+		const viewInRequestsLink = akiraDialog
+			.getByTestId('media-details-seerr-provenance')
+			.getByRole('link', { name: 'View in Requests' });
+		await expect(viewInRequestsLink).toHaveAttribute(
+			'href',
+			`/requests?request=${encodeURIComponent(akiraRequestId!)}`
+		);
+		await viewInRequestsLink.click();
+		await expect(akiraDialog).toHaveCount(0);
+		await expect(page).toHaveURL(new RegExp(`/requests\\?request=${akiraRequestId!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+		await expect(page.getByTestId('request-detail-sheet-body')).toBeVisible();
+		await page.keyboard.press('Escape');
+		await expect(page.getByTestId('request-detail-sheet-body')).toHaveCount(0);
 
 		// 8. Toggle Allow inline triage off in Admin -> Integrations -> verify /requests becomes view-only
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
@@ -238,6 +261,24 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 			await expect(adminPage.getByRole('region', { name: 'Request funnel summary' })).toBeVisible();
 			await expect(adminPage.getByText('Requester Follow-Through')).toBeVisible();
 
+			// Drill from Request Funnel requester row into /requests pre-filtered by requesterId, then clear chip
+			const bobFunnelRow = adminPage.getByRole('row').filter({ hasText: /bob/i });
+			await bobFunnelRow.getByRole('link', { name: /View .*requests/i }).click();
+			await expect(adminPage).toHaveURL(/\/requests\?view=all&requesterId=.+/);
+			const requesterChip = adminPage.getByTestId('requests-requester-filter-chip');
+			await expect(requesterChip).toBeVisible();
+			await expect(requesterChip).toContainText(/bob/i);
+			await expect(adminPage.getByRole('button', { name: 'Akira', exact: true })).toBeVisible();
+			await expect(adminPage.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
+
+			await requesterChip.getByRole('button', { name: /Clear requester filter/i }).click();
+			await expect(requesterChip).toHaveCount(0);
+			await expect(adminPage).not.toHaveURL(/[?&](requesterId|requesterName)=/);
+			await expect(adminPage.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
+
+			// Return to Zombie Requests tab for CSV export check
+			await adminPage.goto(`${miru.baseUrl}/libraries?tab=request-funnel`);
+			await expect(adminPage.getByTestId('request-funnel-panel')).toBeVisible();
 			await adminPage.getByRole('tab', { name: 'Zombie Requests' }).click();
 			await expect(adminPage.getByTestId('zombie-requests-panel')).toBeVisible();
 			await expect(adminPage.getByRole('heading', { name: 'Unwatched Requests' })).toBeVisible();

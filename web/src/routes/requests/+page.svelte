@@ -75,7 +75,18 @@
 	};
 
 	const PAGE_SIZE = 25;
+	const MAX_REQUESTER_NAME_LENGTH = 120;
 	const DISMISSED_UNCONFIGURED_STORAGE_KEY = 'miru:requests:dismissed-unconfigured';
+
+	function sanitizeRequesterName(raw: string | null | undefined): string {
+		if (!raw) return '';
+		let cleaned = '';
+		for (let i = 0; i < raw.length; i++) {
+			const code = raw.charCodeAt(i);
+			cleaned += code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? ' ' : raw[i];
+		}
+		return cleaned.replace(/\s+/g, ' ').trim().slice(0, MAX_REQUESTER_NAME_LENGTH).trim();
+	}
 
 	function readDismissedUnconfigured(): string[] {
 		if (typeof window === 'undefined') return [];
@@ -104,64 +115,75 @@
 		return raw === 'all' || raw === 'movie' || raw === 'tv';
 	}
 
-	function readUrlParams(): {
+	type ParsedUrlParams = {
 		view: MediaRequestQueueViewFilter;
 		hasExplicitView: boolean;
 		sort: MediaRequestQueueSort;
 		sourceFilter: string;
 		mediaTypeFilter: MediaFilterValue;
+		requesterId: string;
+		requesterName: string;
 		q: string;
 		requestId: string | null;
-	} {
-		if (typeof window === 'undefined') {
-			return {
-				view: 'needs_approval',
-				hasExplicitView: false,
-				sort: 'requested_desc',
-				sourceFilter: 'all',
-				mediaTypeFilter: 'all',
-				q: '',
-				requestId: null
-			};
-		}
-		const params = new URLSearchParams(window.location.search);
+	};
+
+	function parseUrlParams(search: string): ParsedUrlParams {
+		const params = new URLSearchParams(search);
 		const rawView = params.get('view');
 		const rawSort = params.get('sort');
 		const rawSource = params.get('source')?.trim() || 'all';
 		const rawMediaType = params.get('mediaType');
+		const rawRequesterId = params.get('requesterId')?.trim() || '';
+		const rawRequesterName = rawRequesterId
+			? sanitizeRequesterName(params.get('requesterName'))
+			: '';
 		const rawQ = params.get('q')?.trim() || '';
 		const rawRequest = params.get('request')?.trim() || null;
+		const hasExplicitView = isRequestViewFilter(rawView);
 		return {
-			view: isRequestViewFilter(rawView) ? rawView : 'needs_approval',
-			hasExplicitView: isRequestViewFilter(rawView),
+			view: hasExplicitView ? rawView : rawRequesterId ? 'all' : 'needs_approval',
+			hasExplicitView,
 			sort: isRequestSort(rawSort) ? rawSort : 'requested_desc',
 			sourceFilter: rawSource,
 			mediaTypeFilter: isMediaFilterValue(rawMediaType) ? rawMediaType : 'all',
+			requesterId: rawRequesterId,
+			requesterName: rawRequesterName,
 			q: rawQ,
 			requestId: rawRequest
 		};
 	}
 
-	function readPageUrlRequestId(): string | null {
+	function readUrlParams(): ParsedUrlParams {
+		if (typeof window === 'undefined') {
+			return parseUrlParams('');
+		}
+		return parseUrlParams(window.location.search);
+	}
+
+	function readPageUrlSearch(): string {
 		try {
-			return page.url.searchParams.get('request')?.trim() || null;
+			return page.url.search;
 		} catch {
-			return null;
+			return '';
 		}
 	}
 
 	const initialParams = readUrlParams();
 
 	let view = $state<MediaRequestQueueViewFilter>(initialParams.view);
-	let hasAppliedSmartLanding = $state(initialParams.hasExplicitView);
+	let hasAppliedSmartLanding = $state(
+		initialParams.hasExplicitView || Boolean(initialParams.requesterId) || Boolean(initialParams.requestId)
+	);
 	let sort = $state<MediaRequestQueueSort>(initialParams.sort);
 	let sourceFilter = $state<string>(initialParams.sourceFilter);
 	let mediaTypeFilter = $state<MediaFilterValue>(initialParams.mediaTypeFilter);
+	let requesterId = $state(initialParams.requesterId);
+	let requesterName = $state(initialParams.requesterName);
 	let searchInput = $state(initialParams.q);
 	let debouncedSearch = $state(initialParams.q);
 	let currentPage = $state(1);
 	let selectedRequestId = $state<string | null>(initialParams.requestId);
-	let lastUrlRequestId: string | null = readPageUrlRequestId();
+	let lastPageSearch: string = readPageUrlSearch();
 	let selectedFallbackItem = $state.raw<MediaRequestItemDto | null>(null);
 	let openedItemIndex = $state<number | null>(null);
 	let lastClosedRequestId = $state<string | null>(null);
@@ -198,37 +220,55 @@
 		return () => clearTimeout(timer);
 	});
 
-	$effect(() => {
-		if (typeof window === 'undefined') return;
-		const onPopState = () => {
-			const next = readUrlParams();
-			view = next.view;
-			sort = next.sort;
-			sourceFilter = next.sourceFilter;
-			mediaTypeFilter = next.mediaTypeFilter;
-			searchInput = next.q;
-			debouncedSearch = next.q;
+	function applyUrlParams(next: ParsedUrlParams) {
+		const filtersChanged =
+			next.view !== view ||
+			next.sort !== sort ||
+			next.sourceFilter !== sourceFilter ||
+			next.mediaTypeFilter !== mediaTypeFilter ||
+			next.requesterId !== requesterId ||
+			next.q !== debouncedSearch;
+		view = next.view;
+		hasAppliedSmartLanding =
+			next.hasExplicitView || Boolean(next.requesterId) || Boolean(next.requestId);
+		sort = next.sort;
+		sourceFilter = next.sourceFilter;
+		mediaTypeFilter = next.mediaTypeFilter;
+		requesterId = next.requesterId;
+		requesterName = next.requesterName;
+		searchInput = next.q;
+		debouncedSearch = next.q;
+		if (next.requestId !== selectedRequestId) {
 			selectedRequestId = next.requestId;
 			if (!next.requestId) {
 				selectedFallbackItem = null;
+			} else if (selectedFallbackItem?.id !== next.requestId) {
+				selectedFallbackItem = items.find((candidate) => candidate.id === next.requestId) ?? null;
 			}
+		} else if (!next.requestId) {
+			selectedFallbackItem = null;
+		}
+		if (filtersChanged) {
+			currentPage = 1;
+		}
+	}
+
+	$effect(() => {
+		if (typeof window === 'undefined') return;
+		const onPopState = () => {
+			lastPageSearch = window.location.search;
+			applyUrlParams(readUrlParams());
 		};
 		window.addEventListener('popstate', onPopState);
 		return () => window.removeEventListener('popstate', onPopState);
 	});
 
 	$effect(() => {
-		const urlRequestId = readPageUrlRequestId();
-		if (urlRequestId === lastUrlRequestId) return;
-		lastUrlRequestId = urlRequestId;
+		const urlSearch = readPageUrlSearch();
+		if (urlSearch === lastPageSearch) return;
+		lastPageSearch = urlSearch;
 		untrack(() => {
-			if (urlRequestId === selectedRequestId) return;
-			selectedRequestId = urlRequestId;
-			if (!urlRequestId) {
-				selectedFallbackItem = null;
-			} else if (selectedFallbackItem?.id !== urlRequestId) {
-				selectedFallbackItem = items.find((candidate) => candidate.id === urlRequestId) ?? null;
-			}
+			applyUrlParams(parseUrlParams(urlSearch));
 		});
 	});
 
@@ -238,6 +278,8 @@
 			sort: MediaRequestQueueSort;
 			sourceFilter: string;
 			mediaTypeFilter: MediaFilterValue;
+			requesterId: string;
+			requesterName: string;
 			q: string;
 			requestId: string | null;
 		}> = {},
@@ -249,6 +291,10 @@
 			const nextSort = overrides.sort ?? sort;
 			const nextSource = overrides.sourceFilter ?? sourceFilter;
 			const nextMedia = overrides.mediaTypeFilter ?? mediaTypeFilter;
+			const nextRequesterId = overrides.requesterId ?? requesterId;
+			const nextRequesterName = nextRequesterId
+				? sanitizeRequesterName(overrides.requesterName ?? requesterName)
+				: '';
 			const nextQ = overrides.q ?? debouncedSearch;
 			const nextRequestId = overrides.requestId !== undefined ? overrides.requestId : selectedRequestId;
 
@@ -265,6 +311,15 @@
 			if (nextMedia === 'all') url.searchParams.delete('mediaType');
 			else url.searchParams.set('mediaType', nextMedia);
 
+			if (!nextRequesterId) {
+				url.searchParams.delete('requesterId');
+				url.searchParams.delete('requesterName');
+			} else {
+				url.searchParams.set('requesterId', nextRequesterId);
+				if (nextRequesterName) url.searchParams.set('requesterName', nextRequesterName);
+				else url.searchParams.delete('requesterName');
+			}
+
 			if (!nextQ) url.searchParams.delete('q');
 			else url.searchParams.set('q', nextQ);
 
@@ -272,6 +327,7 @@
 			else url.searchParams.delete('request');
 
 			const target = `${url.pathname}${url.search}${url.hash}`;
+			lastPageSearch = url.search;
 			let state: App.PageState = {};
 			try {
 				state = page.state ?? {};
@@ -298,7 +354,7 @@
 	});
 
 	const filterSignature = $derived(
-		`${view}|${sourceFilter}|${mediaTypeFilter}|${debouncedSearch}|${sort}|${currentPage}`
+		`${view}|${sourceFilter}|${mediaTypeFilter}|${requesterId}|${debouncedSearch}|${sort}|${currentPage}`
 	);
 
 	const requestsQuery = createMiruQuery<RequestsQueryPayload>(() => {
@@ -306,6 +362,7 @@
 		const currentView = view;
 		const currentSort = sort;
 		const mType = mediaTypeFilter === 'all' ? undefined : mediaTypeFilter;
+		const currentRequesterId = requesterId || undefined;
 		const q = debouncedSearch || undefined;
 		const pageNum = currentPage;
 		const { source, serverId } = parsedSourceFilter;
@@ -328,6 +385,7 @@
 								...(source ? { source } : {}),
 								...(serverId ? { serverId } : {}),
 								...(mType ? { mediaType: mType } : {}),
+								...(currentRequesterId ? { requesterId: currentRequesterId } : {}),
 								...(q ? { q } : {})
 							}
 						},
@@ -397,8 +455,19 @@
 	const disabledSources = $derived(
 		sources.filter((src) => !src.requestsEnabled || src.accessMode === 'DISABLED')
 	);
+	const requesterChipLabel = $derived.by(() => {
+		if (!requesterId) return '';
+		const fromItems =
+			requestsQuery.data?.listKey === filterSignature && items.length > 0
+				? items[0].requesterDisplayName?.trim()
+				: '';
+		return fromItems || requesterName || requesterId;
+	});
 	const hasActiveFilters = $derived(
-		sourceFilter !== 'all' || mediaTypeFilter !== 'all' || debouncedSearch.length > 0
+		sourceFilter !== 'all' ||
+			mediaTypeFilter !== 'all' ||
+			requesterId.length > 0 ||
+			debouncedSearch.length > 0
 	);
 	const activeMobileFilterCount = $derived(
 		(mediaTypeFilter !== 'all' ? 1 : 0) +
@@ -479,13 +548,28 @@
 		activeTab?.focus({ preventScroll: true });
 	}
 
+	function clearRequesterFilter() {
+		requesterId = '';
+		requesterName = '';
+		currentPage = 1;
+		syncUrl({ requesterId: '', requesterName: '' });
+	}
+
 	function clearFilters() {
 		sourceFilter = 'all';
 		mediaTypeFilter = 'all';
+		requesterId = '';
+		requesterName = '';
 		searchInput = '';
 		debouncedSearch = '';
 		currentPage = 1;
-		syncUrl({ sourceFilter: 'all', mediaTypeFilter: 'all', q: '' });
+		syncUrl({
+			sourceFilter: 'all',
+			mediaTypeFilter: 'all',
+			requesterId: '',
+			requesterName: '',
+			q: ''
+		});
 	}
 
 	function invalidateAllRequestData(): Promise<void> {
@@ -1129,6 +1213,25 @@
 						class="h-9"
 					/>
 				</div>
+
+				{#if requesterId}
+					<div
+						data-testid="requests-requester-filter-chip"
+						class="inline-flex min-h-11 max-w-full items-center gap-1 rounded-lg border border-accent/60 bg-accent-soft/75 pl-3 pr-0 text-xs text-accent-hi sm:min-h-9 sm:pr-1"
+					>
+						<span class="truncate font-heading font-semibold">
+							<span class="font-medium">Requester:</span> {requesterChipLabel}
+						</span>
+						<button
+							type="button"
+							aria-label={`Clear requester filter (${requesterChipLabel})`}
+							onclick={clearRequesterFilter}
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-accent-hi transition-colors hover:bg-accent/15 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+						>
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				{/if}
 			</div>
 
 			<div

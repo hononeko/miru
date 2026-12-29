@@ -154,3 +154,26 @@ export function requesterProfileHref(item: {
 	const target = item.miruAccountId ?? item.miruUserId;
 	return target ? `/users/${encodeURIComponent(target)}` : null;
 }
+
+const REQUESTER_KEY_PREFIXES = ['account:', 'user:', 'seerr:', 'silo:'] as const;
+
+/** Builds an admin `/requests` drill-down link for a requester row, or `null` when no usable ID exists. */
+export function requesterRequestsHref(item: {
+	requesterKey: string;
+	displayName: string;
+	miruAccountId?: string | null;
+	miruUserId?: string | null;
+}): string | null {
+	let rawId = item.miruAccountId?.trim() || item.miruUserId?.trim() || '';
+	if (!rawId) {
+		const key = item.requesterKey.trim();
+		if (!key || key.toLowerCase() === 'unknown') return null;
+		const lowerKey = key.toLowerCase();
+		const matchedPrefix = REQUESTER_KEY_PREFIXES.find((prefix) => lowerKey.startsWith(prefix));
+		rawId = matchedPrefix ? key.slice(matchedPrefix.length).trim() : '';
+	}
+	if (!rawId) return null;
+	const displayName = item.displayName.trim();
+	const nameParam = displayName ? `&requesterName=${encodeURIComponent(displayName)}` : '';
+	return `/requests?view=all&requesterId=${encodeURIComponent(rawId)}${nameParam}`;
+}

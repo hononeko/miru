@@ -5,7 +5,8 @@ import {
 	buildFunnelSteps,
 	formatFunnelDuration,
 	formatFunnelPercent,
-	formatFunnelRangeLabel
+	formatFunnelRangeLabel,
+	requesterRequestsHref
 } from './requestFunnel';
 
 describe('requestFunnel helpers', () => {
@@ -74,5 +75,68 @@ describe('requestFunnel helpers', () => {
 		expect(bucketBarColorClass('8_to_30d')).toBe('bg-chart-3');
 		expect(bucketBarColorClass('over_30d')).toBe('bg-chart-4');
 		expect(bucketBarColorClass('never_watched')).toContain('bg-fg-muted');
+	});
+
+	it('builds requesterRequestsHref across linked IDs, known prefixes, and invalid keys', () => {
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'account:acc-alice',
+				displayName: 'Alice Smith',
+				miruAccountId: 'acc-alice',
+				miruUserId: 'u-alice'
+			})
+		).toBe('/requests?view=all&requesterId=acc-alice&requesterName=Alice%20Smith');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'user:u-bob',
+				displayName: 'Bob',
+				miruAccountId: null,
+				miruUserId: 'u-bob'
+			})
+		).toBe('/requests?view=all&requesterId=u-bob&requesterName=Bob');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'account:acc-fallback',
+				displayName: 'Fallback Account',
+				miruAccountId: null,
+				miruUserId: null
+			})
+		).toBe('/requests?view=all&requesterId=acc-fallback&requesterName=Fallback%20Account');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'user:u-fallback',
+				displayName: 'Fallback User'
+			})
+		).toBe('/requests?view=all&requesterId=u-fallback&requesterName=Fallback%20User');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'seerr:99',
+				displayName: 'External Guest'
+			})
+		).toBe('/requests?view=all&requesterId=99&requesterName=External%20Guest');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'silo:ext-42',
+				displayName: 'Silo Guest'
+			})
+		).toBe('/requests?view=all&requesterId=ext-42&requesterName=Silo%20Guest');
+
+		expect(
+			requesterRequestsHref({
+				requesterKey: 'seerr:7',
+				displayName: '   '
+			})
+		).toBe('/requests?view=all&requesterId=7');
+
+		expect(requesterRequestsHref({ requesterKey: 'unknown', displayName: 'Unknown' })).toBeNull();
+		expect(requesterRequestsHref({ requesterKey: 'UNKNOWN', displayName: 'Unknown' })).toBeNull();
+		expect(requesterRequestsHref({ requesterKey: '', displayName: 'Empty' })).toBeNull();
+		expect(requesterRequestsHref({ requesterKey: 'seerr:   ', displayName: 'Blank' })).toBeNull();
+		expect(requesterRequestsHref({ requesterKey: 'custom:123', displayName: 'Other' })).toBeNull();
 	});
 });

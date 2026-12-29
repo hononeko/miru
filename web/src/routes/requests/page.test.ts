@@ -832,4 +832,175 @@ describe('/requests route', () => {
 		// Must not trigger a 404 detail refetch after the Seerr row was deleted
 		expect(detailFetches).toBe(1);
 	});
+
+	it('forwards ?requesterId= filter, defaults view to all, resolves chip label, and clears chip and URL state', async () => {
+		const { replaceState } = await import('$app/navigation');
+		const replaceSpy = vi.mocked(replaceState);
+		replaceSpy.mockClear();
+
+		window.history.replaceState({}, '', '/requests?requesterId=acc-alice&requesterName=Alice%20Hint');
+		const aliceItem = makeItem({
+			id: 'silo-alice-1',
+			title: 'Dune: Part Two',
+			requesterDisplayName: 'Alice Actual',
+			miruAccountId: 'acc-alice',
+			queueView: 'done',
+			requestStatus: 'completed',
+			mediaStatus: 'available',
+			availableDecisions: []
+		});
+		const allItems = [
+			aliceItem,
+			makeItem({
+				id: 'silo-bob-1',
+				title: 'Arrival',
+				requesterDisplayName: 'Bob',
+				miruAccountId: 'acc-bob',
+				queueView: 'done',
+				requestStatus: 'completed',
+				mediaStatus: 'available',
+				availableDecisions: []
+			})
+		];
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
+			_path: string,
+			opts?: { params?: { query?: { requesterId?: string; view?: string } } }
+		) => {
+			const reqId = opts?.params?.query?.requesterId;
+			const filtered = reqId ? allItems.filter((i) => i.miruAccountId === reqId) : allItems;
+			return {
+				data: makeListResponse({
+					items: filtered,
+					totalCount: filtered.length,
+					counts: { needsApproval: 0, inProgress: 0, failed: 0, done: 2, total: 2 }
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/requests',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ view: 'all', requesterId: 'acc-alice' })
+					})
+				})
+			);
+		});
+
+		const chip = await screen.findByTestId('requests-requester-filter-chip');
+		expect(chip.textContent).toContain('Requester:');
+		expect(chip.textContent).toContain('Alice Actual');
+		expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		expect(screen.queryByText('Arrival')).toBeNull();
+
+		await fireEvent.click(within(chip).getByRole('button', { name: 'Clear requester filter (Alice Actual)' }));
+
+		await waitFor(() => {
+			expect(screen.queryByTestId('requests-requester-filter-chip')).toBeNull();
+			expect(screen.getByText('Arrival')).toBeTruthy();
+		});
+		expect(replaceSpy).toHaveBeenLastCalledWith('/requests?view=all', {});
+	});
+
+	it('falls back to ?requesterName= then requesterId when filtered items are empty, and clears on Clear filters & popstate', async () => {
+		const { replaceState } = await import('$app/navigation');
+		const replaceSpy = vi.mocked(replaceState);
+		replaceSpy.mockClear();
+
+		window.history.replaceState({}, '', '/requests?view=all&requesterId=ext-99&requesterName=Guest%20Viewer');
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			_path: string,
+			opts?: { params?: { query?: { requesterId?: string } } }
+		) => {
+			const reqId = opts?.params?.query?.requesterId;
+			return {
+				data: makeListResponse({
+					items: reqId ? [] : [makeItem()],
+					totalCount: reqId ? 0 : 1,
+					counts: { needsApproval: 0, inProgress: 0, failed: 0, done: 1, total: 1 }
+				}),
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(RequestsPage);
+
+		const chip = await screen.findByTestId('requests-requester-filter-chip');
+		expect(chip.textContent).toContain('Guest Viewer');
+		expect(screen.getByText('No matching requests')).toBeTruthy();
+
+		// Clear filters removes requesterId & requesterName from state and URL
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+		await waitFor(() => {
+			expect(screen.queryByTestId('requests-requester-filter-chip')).toBeNull();
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+		expect(replaceSpy).toHaveBeenLastCalledWith('/requests?view=all', {});
+
+		// popstate restores requesterId without requesterName -> falls back to requesterId
+		window.history.replaceState({}, '', '/requests?view=all&requesterId=ext-77');
+		window.dispatchEvent(new PopStateEvent('popstate'));
+		const restoredChip = await screen.findByTestId('requests-requester-filter-chip');
+		expect(restoredChip.textContent).toContain('ext-77');
+	});
+
+	it('respects explicit ?view=all without overriding via smart landing when needsApproval is 0', async () => {
+		window.history.replaceState({}, '', '/requests?view=all');
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({
+				items: [makeItem({ queueView: 'done', requestStatus: 'completed', mediaStatus: 'available' })],
+				totalCount: 1,
+				counts: { needsApproval: 0, inProgress: 2, failed: 1, done: 1, total: 4 }
+			}),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(RequestsPage);
+		await waitFor(() => {
+			expect(screen.getByText('Dune: Part Two')).toBeTruthy();
+		});
+		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/requests',
+			expect.objectContaining({
+				params: expect.objectContaining({
+					query: expect.objectContaining({ view: 'all' })
+				})
+			})
+		);
+	});
+
+	it('sanitizes control characters, collapses whitespace, and caps ?requesterName= length', async () => {
+		const nastyName = `  Alice\u0000\n\t\u001b\u007f\u0085${'x'.repeat(160)}  `;
+		window.history.replaceState(
+			{},
+			'',
+			`/requests?view=all&requesterId=ext-san&requesterName=${encodeURIComponent(nastyName)}`
+		);
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({
+				items: [],
+				totalCount: 0,
+				counts: { needsApproval: 0, inProgress: 0, failed: 0, done: 0, total: 0 }
+			}),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(RequestsPage);
+		const chip = await screen.findByTestId('requests-requester-filter-chip');
+		const clearBtn = within(chip).getByRole('button');
+		const expectedLabel = `Alice ${'x'.repeat(160)}`.slice(0, 120);
+		expect(clearBtn.getAttribute('aria-label')).toBe(`Clear requester filter (${expectedLabel})`);
+		expect(chip.textContent).toContain(expectedLabel);
+		expect(chip.textContent).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+	});
 });

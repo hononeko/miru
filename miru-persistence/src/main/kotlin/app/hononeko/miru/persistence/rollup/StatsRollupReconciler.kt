@@ -5,6 +5,7 @@ import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.SqliteWriteGateRegistry
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
@@ -24,7 +25,6 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
-import java.sql.Connection
 
 const val CURRENT_ENRICHMENT_VERSION = PlaybackWriteEnricher.CURRENT_ENRICHMENT_VERSION
 internal const val DEFAULT_REBUILD_CHUNK_ROWS = DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
@@ -335,7 +335,7 @@ private fun accumulateRollupRebuildChunk(
     cursorId: String?,
     chunkSize: Int,
 ): RollupChunkMetrics {
-    val jdbc = TransactionManager.current().connection.connection as Connection
+    val jdbc = TransactionManager.current().jdbcConnection()
     val hasCursor = cursorStoppedAtMs != null && cursorId != null
     val whereSql =
         if (hasCursor) {

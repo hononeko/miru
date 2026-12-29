@@ -4,6 +4,7 @@ import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
@@ -18,14 +19,8 @@ import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import arrow.core.Either
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
-import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
-import java.sql.Connection
 import kotlin.math.ceil
 import kotlin.math.roundToLong
 
@@ -48,10 +43,9 @@ internal class ExposedMediaRequestFunnelQueries(
         filter: RequestFunnelFilter,
     ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
         readDatabase.exposedReadQuery("media_requests_analyze_funnel") {
-            val jdbc = TransactionManager.current().connection.connection as Connection
-            val dialect = SqlDialectOps.forConnection(jdbc)
+            val dialect = SqlDialectOps.forTransaction(this)
             val normalizedServerId = filter.serverId?.trim()?.takeIf(String::isNotEmpty)
-            val rawRows = loadFunnelRows(filter)
+            val rawRows = loadFunnelRows(filter, dialect)
             if (rawRows.isEmpty()) return@exposedReadQuery RequestFunnelReportRecord.EMPTY
 
             val liveServerById = rawRows.associateBy({ it.record.id }, { it.entityLiveServerId })
@@ -81,7 +75,11 @@ internal class ExposedMediaRequestFunnelQueries(
             val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, normalizedServerId, dialect)
             val serverLinkedEntities =
                 if (normalizedServerId != null) {
-                    loadServerLinkedEntityIds(entityRequests.mapNotNullTo(LinkedHashSet()) { it.record.mediaEntityId }, normalizedServerId)
+                    loadServerLinkedEntityIds(
+                        entityRequests.mapNotNullTo(LinkedHashSet()) { it.record.mediaEntityId },
+                        normalizedServerId,
+                        dialect,
+                    )
                 } else {
                     emptySet()
                 }
@@ -105,9 +103,8 @@ internal class ExposedMediaRequestFunnelQueries(
                 return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
             }
 
-            val jdbc = TransactionManager.current().connection.connection as Connection
-            val dialect = SqlDialectOps.forConnection(jdbc)
-            val rawRows = loadPersonalFunnelRows(accountId, linkedUserIds)
+            val dialect = SqlDialectOps.forTransaction(this)
+            val rawRows = loadPersonalFunnelRows(accountId, linkedUserIds, dialect)
             if (rawRows.isEmpty()) return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
 
             val metaById = rawRows.associateBy({ it.record.id }, { it.entityMeta })
@@ -176,96 +173,12 @@ internal class ExposedMediaRequestFunnelQueries(
             )
         }
 
-    private fun JdbcTransaction.loadFunnelRows(filter: RequestFunnelFilter): List<FunnelRow> {
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
-        val whereClauses = mutableListOf("r.request_status NOT IN ('declined', 'failed', 'cancelled')")
-        filter.fromMs?.let { fromMs ->
-            args += LongColumnType() to fromMs
-            whereClauses += "r.requested_at_ms >= ?"
-        }
-        filter.mediaType?.let { mt ->
-            args += TextColumnType() to mt.wireValue
-            whereClauses += "r.media_type = ?"
-        }
-
-        val sql =
-            """
-            SELECT
-                r.id,
-                r.source_type,
-                r.source_instance_id,
-                r.server_id,
-                r.external_request_id,
-                r.request_status,
-                r.media_status,
-                r.is_4k,
-                r.media_type,
-                r.title,
-                r.year,
-                r.seasons_json,
-                r.tmdb_id,
-                r.tvdb_id,
-                r.rating_key,
-                r.rating_key_4k,
-                r.jellyfin_media_id,
-                r.jellyfin_media_id_4k,
-                r.media_entity_id,
-                r.external_requester_id,
-                r.miru_user_id,
-                COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
-                r.requester_display_name,
-                r.source_origin,
-                r.mirrored_provider_hint,
-                r.mirrored_external_id,
-                r.detail_json,
-                r.requested_at_ms,
-                r.approved_at_ms,
-                r.available_at_ms,
-                r.updated_at_ms,
-                r.synced_at_ms,
-                me.live_server_id AS entity_live_server_id
-            FROM media_requests_cache r
-            LEFT JOIN media_entities me ON me.id = r.media_entity_id
-            LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
-            WHERE ${whereClauses.joinToString("\n              AND ")}
-            ORDER BY r.requested_at_ms ASC, r.id ASC
-            """.trimIndent()
-
-        return exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            val rows = mutableListOf<FunnelRow>()
-            while (rs.next()) {
-                val record = rs.toJoinedMediaRequestCacheRecord() ?: continue
-                rows +=
-                    FunnelRow(
-                        record = record,
-                        entityLiveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
-                    )
-            }
-            rows
-        }.orEmpty()
-    }
-
-    private fun JdbcTransaction.loadPersonalFunnelRows(
-        accountId: String,
-        linkedUserIds: Set<String>,
-    ): List<PersonalFunnelRow> {
-        val byId = LinkedHashMap<String, PersonalFunnelRow>()
-        val userChunks: List<List<String>> =
-            if (linkedUserIds.isEmpty()) listOf(emptyList()) else linkedUserIds.toList().chunked(SEERR_QUERY_CHUNK_SIZE)
-        for (userChunk in userChunks) {
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(userChunk.size + 1)
-            val ownerConditions = ArrayList<String>(2)
-            if (accountId.isNotEmpty()) {
-                args += TextColumnType() to accountId
-                ownerConditions += "r.miru_account_id = ?"
-            }
-            if (userChunk.isNotEmpty()) {
-                val placeholders = userChunk.joinToString(",") { "?" }
-                userChunk.forEach { args += TextColumnType() to it }
-                ownerConditions += "r.miru_user_id IN ($placeholders)"
-            }
-            if (ownerConditions.isEmpty()) continue
-            val sql =
+    private fun JdbcTransaction.loadFunnelRows(
+        filter: RequestFunnelFilter,
+        dialect: SqlDialectOps,
+    ): List<FunnelRow> =
+        buildSql(dialect) {
+            append(
                 """
                 SELECT
                     r.id,
@@ -300,34 +213,118 @@ internal class ExposedMediaRequestFunnelQueries(
                     r.available_at_ms,
                     r.updated_at_ms,
                     r.synced_at_ms,
-                    me.live_server_id AS entity_live_server_id,
-                    me.title AS entity_title,
-                    me.year AS entity_year,
-                    me.thumb_path AS entity_thumb_path
+                    me.live_server_id AS entity_live_server_id
                 FROM media_requests_cache r
                 LEFT JOIN media_entities me ON me.id = r.media_entity_id
                 LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
                 WHERE r.request_status NOT IN ('declined', 'failed', 'cancelled')
-                  AND (${ownerConditions.joinToString(" OR ")})
-                ORDER BY r.requested_at_ms ASC, r.id ASC
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    val record = rs.toJoinedMediaRequestCacheRecord() ?: continue
-                    byId.putIfAbsent(
-                        record.id,
-                        PersonalFunnelRow(
-                            record = record,
-                            entityMeta =
-                                PersonalEntityMeta(
-                                    liveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
-                                    title = rs.getString("entity_title")?.trim()?.takeIf(String::isNotEmpty),
-                                    year = (rs.getObject("entity_year") as? Number)?.toInt()?.takeIf { it > 0 },
-                                    thumbPath = rs.getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                                ),
-                        ),
+                """.trimIndent(),
+            )
+            filter.fromMs?.let { fromMs ->
+                append(" AND r.requested_at_ms >= ")
+                param(fromMs)
+            }
+            filter.mediaType?.let { mt ->
+                append(" AND r.media_type = ")
+                param(mt.wireValue)
+            }
+            append(" ORDER BY r.requested_at_ms ASC, r.id ASC")
+        }.query(this, dialect) { rs ->
+            val rows = mutableListOf<FunnelRow>()
+            while (rs.next()) {
+                val record = rs.toJoinedMediaRequestCacheRecord() ?: continue
+                rows +=
+                    FunnelRow(
+                        record = record,
+                        entityLiveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
                     )
+            }
+            rows
+        }
+
+    private fun JdbcTransaction.loadPersonalFunnelRows(
+        accountId: String,
+        linkedUserIds: Set<String>,
+        dialect: SqlDialectOps,
+    ): List<PersonalFunnelRow> {
+        val byId = LinkedHashMap<String, PersonalFunnelRow>()
+        val userChunks: List<List<String>> =
+            if (linkedUserIds.isEmpty()) listOf(emptyList()) else linkedUserIds.toList().chunked(SEERR_QUERY_CHUNK_SIZE)
+        for (userChunk in userChunks) {
+            if (accountId.isEmpty() && userChunk.isEmpty()) continue
+            buildSql(dialect) {
+                append(
+                    """
+                    SELECT
+                        r.id,
+                        r.source_type,
+                        r.source_instance_id,
+                        r.server_id,
+                        r.external_request_id,
+                        r.request_status,
+                        r.media_status,
+                        r.is_4k,
+                        r.media_type,
+                        r.title,
+                        r.year,
+                        r.seasons_json,
+                        r.tmdb_id,
+                        r.tvdb_id,
+                        r.rating_key,
+                        r.rating_key_4k,
+                        r.jellyfin_media_id,
+                        r.jellyfin_media_id_4k,
+                        r.media_entity_id,
+                        r.external_requester_id,
+                        r.miru_user_id,
+                        COALESCE(r.miru_account_id, req_link.account_id) AS effective_account_id,
+                        r.requester_display_name,
+                        r.source_origin,
+                        r.mirrored_provider_hint,
+                        r.mirrored_external_id,
+                        r.detail_json,
+                        r.requested_at_ms,
+                        r.approved_at_ms,
+                        r.available_at_ms,
+                        r.updated_at_ms,
+                        r.synced_at_ms,
+                        me.live_server_id AS entity_live_server_id,
+                        me.title AS entity_title,
+                        me.year AS entity_year,
+                        me.thumb_path AS entity_thumb_path
+                    FROM media_requests_cache r
+                    LEFT JOIN media_entities me ON me.id = r.media_entity_id
+                    LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
+                    WHERE r.request_status NOT IN ('declined', 'failed', 'cancelled')
+                      AND (
+                    """.trimIndent(),
+                )
+                var hasOwner = false
+                if (accountId.isNotEmpty()) {
+                    append("r.miru_account_id = ")
+                    param(accountId)
+                    hasOwner = true
                 }
+                if (userChunk.isNotEmpty()) {
+                    if (hasOwner) append(" OR ")
+                    inStrings("r.miru_user_id", userChunk)
+                }
+                append(") ORDER BY r.requested_at_ms ASC, r.id ASC")
+            }.forEachRow(this, dialect) { rs ->
+                val record = rs.toJoinedMediaRequestCacheRecord() ?: return@forEachRow
+                byId.putIfAbsent(
+                    record.id,
+                    PersonalFunnelRow(
+                        record = record,
+                        entityMeta =
+                            PersonalEntityMeta(
+                                liveServerId = rs.getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
+                                title = rs.getString("entity_title")?.trim()?.takeIf(String::isNotEmpty),
+                                year = (rs.getObject("entity_year") as? Number)?.toInt()?.takeIf { it > 0 },
+                                thumbPath = rs.getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+                            ),
+                    ),
+                )
             }
         }
         return byId.values.toList()
@@ -336,21 +333,18 @@ internal class ExposedMediaRequestFunnelQueries(
     private fun JdbcTransaction.loadServerLinkedEntityIds(
         entityIds: Set<Long>,
         serverId: String,
+        dialect: SqlDialectOps,
     ): Set<Long> {
         if (entityIds.isEmpty()) return emptySet()
         val linked = HashSet<Long>()
         for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-            chunk.forEach { args += LongColumnType() to it }
-            args += TextColumnType() to serverId
-            val sql =
-                "SELECT DISTINCT entity_id FROM media_entity_keys " +
-                    "WHERE entity_id IN ($placeholders) AND server_id = ?"
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    linked += rs.getLong("entity_id")
-                }
+            buildSql(dialect) {
+                append("SELECT DISTINCT entity_id FROM media_entity_keys WHERE ")
+                inLongs("entity_id", chunk)
+                append(" AND server_id = ")
+                param(serverId)
+            }.forEachRow(this, dialect) { rs ->
+                linked += rs.getLong("entity_id")
             }
         }
         return linked
@@ -622,65 +616,58 @@ internal class ExposedMediaRequestFunnelQueries(
                     val rootId = childToRoot[entityId] ?: entityId
                     minFloorByRoot[rootId] ?: 0L
                 } ?: 0L
-            val placeholders = chunk.joinToString(",") { "?" }
             for (userChunk in userChunks) {
-                val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + (userChunk?.size ?: 0) + 2)
-                chunk.forEach { args += LongColumnType() to it }
-                args += LongColumnType() to chunkMinFloor
-                val userClause =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT
+                            hmd.media_entity_id,
+                            ph.user_id,
+                            MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
+                            MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
+                            MIN(ph.started_at_ms) AS min_started_at_ms,
+                            MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
+                        FROM history_media_dim hmd
+                        JOIN playback_history ph ON ph.media_dim_id = hmd.id
+                        WHERE
+                        """.trimIndent() + " ",
+                    )
+                    inLongs("hmd.media_entity_id", chunk)
+                    append(" AND ph.stopped_at_ms >= ")
+                    param(chunkMinFloor)
                     userChunk?.let { users ->
-                        val userPlaceholders = users.joinToString(",") { "?" }
-                        users.forEach { args += TextColumnType() to it }
-                        "AND ph.user_id IN ($userPlaceholders)"
-                    }.orEmpty()
-                val serverClause =
-                    normalizedServerId?.let {
-                        args += TextColumnType() to it
-                        "AND ph.server_id = ?"
-                    }.orEmpty()
-                val sql =
-                    """
-                    SELECT
-                        hmd.media_entity_id,
-                        ph.user_id,
-                        MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
-                        MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
-                        MIN(ph.started_at_ms) AS min_started_at_ms,
-                        MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
-                    FROM history_media_dim hmd
-                    JOIN playback_history ph ON ph.media_dim_id = hmd.id
-                    WHERE hmd.media_entity_id IN ($placeholders)
-                      AND ph.stopped_at_ms >= ?
-                      $userClause
-                      $serverClause
-                    GROUP BY hmd.media_entity_id, ph.user_id
-                    """.trimIndent()
-                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                    while (rs.next()) {
-                        val rawEntityId = rs.getLong("media_entity_id")
-                        val rootId = childToRoot[rawEntityId] ?: rawEntityId
-                        val userId = rs.getString("user_id")
-                        val incoming =
-                            OutcomeBucket(
-                                minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
-                                maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
-                                minStartedAtMs = rs.getLong("min_started_at_ms"),
-                                anyCompleted = rs.getInt("any_completed") > 0,
-                            )
-                        val userMap = result.getOrPut(rootId) { HashMap() }
-                        val existing = userMap[userId]
-                        userMap[userId] =
-                            if (existing == null) {
-                                incoming
-                            } else {
-                                OutcomeBucket(
-                                    minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
-                                    maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
-                                    minStartedAtMs = minOf(existing.minStartedAtMs, incoming.minStartedAtMs),
-                                    anyCompleted = existing.anyCompleted || incoming.anyCompleted,
-                                )
-                            }
+                        append(" AND ")
+                        inStrings("ph.user_id", users)
                     }
+                    normalizedServerId?.let {
+                        append(" AND ph.server_id = ")
+                        param(it)
+                    }
+                    append(" GROUP BY hmd.media_entity_id, ph.user_id")
+                }.forEachRow(this, dialect) { rs ->
+                    val rawEntityId = rs.getLong("media_entity_id")
+                    val rootId = childToRoot[rawEntityId] ?: rawEntityId
+                    val userId = rs.getString("user_id")
+                    val incoming =
+                        OutcomeBucket(
+                            minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
+                            maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
+                            minStartedAtMs = rs.getLong("min_started_at_ms"),
+                            anyCompleted = rs.getInt("any_completed") > 0,
+                        )
+                    val userMap = result.getOrPut(rootId) { HashMap() }
+                    val existing = userMap[userId]
+                    userMap[userId] =
+                        if (existing == null) {
+                            incoming
+                        } else {
+                            OutcomeBucket(
+                                minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
+                                maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
+                                minStartedAtMs = minOf(existing.minStartedAtMs, incoming.minStartedAtMs),
+                                anyCompleted = existing.anyCompleted || incoming.anyCompleted,
+                            )
+                        }
                 }
             }
         }
@@ -719,29 +706,27 @@ internal class ExposedMediaRequestFunnelQueries(
         var minStarted: Long? = null
         var anyCompleted = false
         for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 3)
-            chunk.forEach { args += LongColumnType() to it }
-            args += TextColumnType() to userId
-            args += LongColumnType() to floorMs
-            val serverClause =
+            buildSql(dialect) {
+                append(
+                    """
+                    SELECT
+                        MIN(ph.started_at_ms) AS min_started_at_ms,
+                        MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
+                    FROM history_media_dim hmd
+                    JOIN playback_history ph ON ph.media_dim_id = hmd.id
+                    WHERE
+                    """.trimIndent() + " ",
+                )
+                inLongs("hmd.media_entity_id", chunk)
+                append(" AND ph.user_id = ")
+                param(userId)
+                append(" AND ph.stopped_at_ms >= ")
+                param(floorMs)
                 normalizedServerId?.let {
-                    args += TextColumnType() to it
-                    "AND ph.server_id = ?"
-                }.orEmpty()
-            val sql =
-                """
-                SELECT
-                    MIN(ph.started_at_ms) AS min_started_at_ms,
-                    MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
-                FROM history_media_dim hmd
-                JOIN playback_history ph ON ph.media_dim_id = hmd.id
-                WHERE hmd.media_entity_id IN ($placeholders)
-                  AND ph.user_id = ?
-                  AND ph.stopped_at_ms >= ?
-                  $serverClause
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                    append(" AND ph.server_id = ")
+                    param(it)
+                }
+            }.query(this, dialect) { rs ->
                 if (rs.next()) {
                     val started = (rs.getObject("min_started_at_ms") as? Number)?.toLong()
                     if (started != null) {

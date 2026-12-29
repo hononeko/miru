@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.persistence.escapeLikePattern
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -40,7 +41,6 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-import java.sql.Connection
 
 private const val DIM_QUERY_CHUNK_SIZE = 500
 private const val DEFAULT_MAX_DIMENSION_CACHE_ENTRIES = 4_096
@@ -576,7 +576,7 @@ class HistoryDimensionStore(
         }
         val entityIdsByFp =
             if (inputsForGraph.isNotEmpty()) {
-                val jdbc = TransactionManager.current().connection.connection as Connection
+                val jdbc = TransactionManager.current().jdbcConnection()
                 MediaGraphStore.resolveEntitiesForHistoryMedia(jdbc, inputsForGraph)
             } else {
                 emptyMap()

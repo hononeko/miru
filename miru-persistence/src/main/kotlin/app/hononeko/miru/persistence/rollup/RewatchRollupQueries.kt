@@ -8,6 +8,7 @@ import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
@@ -26,7 +27,7 @@ internal fun queryMostRewatched(
     if (limit <= 0) return emptyList()
     if (scope.fromMs != null && scope.toMs != null && scope.fromMs > scope.toMs) return emptyList()
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val allCandidates = ArrayList<RankedRewatchKey>()
     allCandidates += collectRewatchedMovies(jdbc, dialect, scope, watchedThresholdPercent)

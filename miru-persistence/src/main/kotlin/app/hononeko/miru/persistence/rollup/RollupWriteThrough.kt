@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.rollup
 
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
@@ -17,7 +18,6 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
-import java.sql.Connection
 
 // Distinct from LEADER_ELECTION_LOCK_KEY ("MIRULEAD") and BRIN_TUNING_LOCK_KEY ("MIRUBRIN"):
 // ASCII "MIRURLUP" = 0x4D495255524C5550L
@@ -46,7 +46,7 @@ internal data class RollupWriteState(
  */
 internal fun acquireRollupWriteSharedLock() {
     val tx = TransactionManager.current()
-    val conn = tx.connection.connection as Connection
+    val conn = tx.jdbcConnection()
     SqlDialectOps.forDatabase(tx.db).acquireAdvisoryXactLockShared(conn, ROLLUP_REBUILD_LOCK_KEY)
 }
 
@@ -56,7 +56,7 @@ internal fun acquireRollupWriteSharedLock() {
  */
 internal fun acquireRollupRebuildExclusiveLock() {
     val tx = TransactionManager.current()
-    val conn = tx.connection.connection as Connection
+    val conn = tx.jdbcConnection()
     SqlDialectOps.forDatabase(tx.db).acquireAdvisoryXactLock(conn, ROLLUP_REBUILD_LOCK_KEY)
 }
 
@@ -602,7 +602,7 @@ private fun updateRollupStateOnInsertAtomic(
     deltaWatchedSec: Long,
     deltaCompletionBp: Long,
 ) {
-    val jdbc = TransactionManager.current().connection.connection as Connection
+    val jdbc = TransactionManager.current().jdbcConnection()
     val sql =
         """
         UPDATE stats_rollup_state

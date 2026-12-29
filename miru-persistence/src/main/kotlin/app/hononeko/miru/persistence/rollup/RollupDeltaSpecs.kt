@@ -12,6 +12,7 @@ import app.hononeko.miru.domain.formatPlatformKey
 import app.hononeko.miru.domain.formatPlayerPlatformKey
 import app.hononeko.miru.domain.normalizeClientKey
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
@@ -32,7 +33,6 @@ import org.jetbrains.exposed.v1.core.statements.UpsertBuilder
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
-import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.Types
 import java.time.LocalDate
@@ -626,7 +626,7 @@ private fun <T : Table, K : Comparable<K>, V> applyNonPositiveBatches(
     nonPositive: List<Pair<K, V>>,
 ) {
     val tx = TransactionManager.current()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forDatabase(tx.db)
 
     // Only delete keys whose UPDATE actually matched a row (or returned unknown count), avoiding

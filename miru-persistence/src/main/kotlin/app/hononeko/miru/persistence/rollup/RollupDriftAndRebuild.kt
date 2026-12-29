@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.rollup
 
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposed.getNullableInt
 import app.hononeko.miru.persistence.exposed.getNullableLong
 import app.hononeko.miru.persistence.table.DailyDecisionRollupsTable
@@ -29,7 +30,6 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.upsert
-import java.sql.Connection
 import java.sql.ResultSet
 
 private const val REBUILD_STREAM_FETCH_SIZE = 5_000
@@ -206,7 +206,7 @@ private fun queryExpectedMediaRollupTotals(historyCount: Long): ExpectedMediaRol
                 AND COALESCE(NULLIF(TRIM(m.grandparent_title), ''), TRIM(m.title)) <> ''
               )
         """.trimIndent()
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     return jdbc.prepareStatement(sql).use { stmt ->
         stmt.executeQuery().use { rs ->
             if (!rs.next()) {
@@ -342,7 +342,7 @@ fun reconcileStatsRollupsInTransaction(
     var rebuiltSumCompletionBp = 0L
     var hasFlushed = false
 
-    val jdbc = TransactionManager.current().connection.connection as Connection
+    val jdbc = TransactionManager.current().jdbcConnection()
     val sql =
         """
         SELECT $ROLLUP_REBUILD_SELECT_COLUMNS

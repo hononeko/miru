@@ -1,16 +1,17 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.adapter.ViewerIdentity
-import org.jetbrains.exposed.v1.core.BooleanColumnType
-import org.jetbrains.exposed.v1.core.DoubleColumnType
-import org.jetbrains.exposed.v1.core.IColumnType
-import org.jetbrains.exposed.v1.core.IntegerColumnType
-import org.jetbrains.exposed.v1.core.LongColumnType
-import org.jetbrains.exposed.v1.core.TextColumnType
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
+
+/**
+ * Returns the underlying JDBC [Connection] for this Exposed transaction.
+ * Centralizes the single sanctioned cast away from Exposed's wrapper type.
+ */
+internal fun JdbcTransaction.jdbcConnection(): Connection = connection.connection as Connection
 
 /**
  * Appends a dialect-safe predicate matching either anonymous proxy/client profiles (`client:*`) or
@@ -84,8 +85,8 @@ internal sealed interface SqlParam {
 }
 
 /**
- * Immutable SQL string paired with its ordered typed parameters ready for JDBC [PreparedStatement]
- * binding or Exposed `exec(sql, args = ...)` execution.
+ * Immutable SQL string paired with its ordered typed parameters ready for direct JDBC
+ * [PreparedStatement] binding and execution.
  */
 internal data class PreparedQuery(
     val sql: String,
@@ -156,6 +157,13 @@ internal data class PreparedQuery(
         }
     }
 
+    fun <T> query(
+        tx: JdbcTransaction,
+        dialect: SqlDialectOps = SqlDialectOps.forTransaction(tx),
+        fetchSize: Int? = null,
+        read: (ResultSet) -> T,
+    ): T = query(tx.jdbcConnection(), dialect, fetchSize, read)
+
     fun forEachRow(
         jdbc: Connection,
         dialect: SqlDialectOps = SqlDialectOps.forConnection(jdbc),
@@ -168,6 +176,13 @@ internal data class PreparedQuery(
             }
         }
     }
+
+    fun forEachRow(
+        tx: JdbcTransaction,
+        dialect: SqlDialectOps = SqlDialectOps.forTransaction(tx),
+        fetchSize: Int? = null,
+        onRow: (ResultSet) -> Unit,
+    ) = forEachRow(tx.jdbcConnection(), dialect, fetchSize, onRow)
 
     fun executeUpdate(
         jdbc: Connection,
@@ -184,20 +199,10 @@ internal data class PreparedQuery(
         }
     }
 
-    /** Converts typed parameters to Exposed `exec(sql, args = ...)` column-type pairs. */
-    fun toExposedArgs(): List<Pair<IColumnType<*>, Any?>> =
-        params.map { param ->
-            when (param) {
-                is SqlParam.Str -> TextColumnType() to param.value
-                is SqlParam.IntVal -> IntegerColumnType() to param.value
-                is SqlParam.LongVal -> LongColumnType() to param.value
-                is SqlParam.DoubleVal -> DoubleColumnType() to param.value
-                is SqlParam.BoolVal -> BooleanColumnType() to param.value
-                is SqlParam.NullVal -> TextColumnType() to null
-                is SqlParam.TextArray, is SqlParam.BigIntArray, is SqlParam.IntArray ->
-                    error("Array parameters require direct JDBC binding via PreparedQuery.bindTo()")
-            }
-        }
+    fun executeUpdate(
+        tx: JdbcTransaction,
+        dialect: SqlDialectOps = SqlDialectOps.forTransaction(tx),
+    ): Int = executeUpdate(tx.jdbcConnection(), dialect)
 }
 
 /**

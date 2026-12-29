@@ -29,6 +29,7 @@ import app.hononeko.miru.persistence.appendAnonymousViewerCondition
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -67,7 +68,6 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
-import java.sql.Connection
 import java.sql.ResultSet
 import java.time.ZoneId
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
@@ -115,7 +115,7 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_stats") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             val query =
@@ -189,7 +189,7 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_overview_stats") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             val query =
@@ -246,7 +246,7 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_client_stats") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             val query =
@@ -312,7 +312,7 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_heatmap_stats") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             buildSql(dialect) {
@@ -370,7 +370,7 @@ class ExposedAnalyticsQueryRepository(
             return Either.Right(Unit)
         }
         return readDatabase.exposedReadQuery("playback_history_stream_local_day_user_samples") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             buildSql(dialect) {
@@ -533,7 +533,7 @@ class ExposedAnalyticsQueryRepository(
             return Either.Right(Unit)
         }
         return readDatabase.exposedReadQuery("playback_history_stream_daily_media_plays") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             // Intentionally unordered: DailyMediaAccumulator tracks exact max (stoppedAtMs, id) in any order,
@@ -609,7 +609,7 @@ class ExposedAnalyticsQueryRepository(
             }
         }
         return readDatabase.exposedReadQuery("playback_history_aggregate_daily_media_buckets") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             forEachDailyMediaBucketSql(
@@ -652,7 +652,7 @@ class ExposedAnalyticsQueryRepository(
             }.map { rows }
         }
         return readDatabase.exposedReadQuery("playback_history_list_daily_media_buckets_window") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val where = buildScopedWhereQuery(serverId, userIds, fromMs, toMs, dialect)
             val rows = ArrayList<DailyMediaBucketRow>()
@@ -861,7 +861,7 @@ class ExposedAnalyticsQueryRepository(
         val safeOffset = query.offset.coerceAtLeast(0)
 
         return readDatabase.exposedReadQuery("analytics_query_top_stats") {
-            val jdbc = connection.connection as Connection
+            val jdbc = jdbcConnection()
             val dialect = SqlDialectOps.forConnection(jdbc)
             val spec = buildTopStatsSqlSpec(query, anonymousServerIds, safeLimit, safeOffset, dialect)
             val totalCount =

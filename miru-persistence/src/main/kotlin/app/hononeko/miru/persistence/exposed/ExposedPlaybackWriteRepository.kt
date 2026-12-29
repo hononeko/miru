@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.PlayRichness
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
@@ -47,7 +48,6 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
-import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.Statement
 import java.sql.Types
@@ -610,7 +610,7 @@ class ExposedPlaybackWriteRepository(
             val loadedLosers = loadExistingHistoryRowsByIds(verifiedLoserIds)
             if (loadedLosers.isEmpty()) return@exposedQuery 0
 
-            val jdbc = TransactionManager.current().connection.connection as Connection
+            val jdbc = jdbcConnection()
             val idsToDelete = loadedLosers.keys.toList()
             val actuallyDeletedIds = HashSet<String>(idsToDelete.size)
             for (chunk in idsToDelete.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
@@ -853,7 +853,7 @@ class ExposedPlaybackWriteRepository(
 
     private fun runSparseUpgradeBatchSql(prepared: List<PreparedSparseUpgrade>): List<RollupMergeEntry> {
         val tx = TransactionManager.current()
-        val jdbc = tx.connection.connection as Connection
+        val jdbc = tx.jdbcConnection()
         val dialect = SqlDialectOps.forDatabase(tx.db)
         val updateSql =
             """

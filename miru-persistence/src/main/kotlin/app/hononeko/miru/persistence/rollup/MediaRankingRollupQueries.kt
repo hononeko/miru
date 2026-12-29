@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.PreparedQuery
 import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.buildWhere
+import app.hononeko.miru.persistence.jdbcConnection
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
@@ -38,7 +39,7 @@ internal fun queryTopMediaRollup(
     val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     if (split.isEmpty) return TopMediaStatsRollup.EMPTY
 
-    val jdbc = tx.connection.connection as Connection
+    val jdbc = tx.jdbcConnection()
     val dialect = SqlDialectOps.forConnection(jdbc)
     val rollupsReady = isRollupStateReady(jdbc)
     val ranked =

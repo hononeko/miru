@@ -9,6 +9,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.HistoryCursor
@@ -66,7 +67,6 @@ import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.or
-import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.Query
@@ -393,39 +393,29 @@ class ExposedHistoryReadRepository internal constructor(
         serverId: String?,
         safeLimit: Int,
     ): List<String> {
+        val dialect = SqlDialectOps.forDatabase(readDatabase)
         val candidateIds = ArrayList<String>()
         for (chunk in sortedUserIds.chunked(RECENT_USERS_UNION_CHUNK_SIZE)) {
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size * 3 + 1)
-            val branches =
-                chunk.mapIndexed { idx, userId ->
-                    args += TextColumnType() to userId
-                    if (serverId != null) {
-                        args += TextColumnType() to serverId
+            val query =
+                buildSql(dialect) {
+                    appendLine("SELECT id FROM (")
+                    chunk.forEachIndexed { idx, userId ->
+                        if (idx > 0) appendLine("UNION ALL")
+                        append("SELECT id, stopped_at_ms FROM (SELECT id, stopped_at_ms FROM playback_history WHERE user_id = ")
+                        param(userId)
+                        if (serverId != null) {
+                            append(" AND server_id = ")
+                            param(serverId)
+                        }
+                        append(" ORDER BY stopped_at_ms DESC, id ASC LIMIT ")
+                        param(safeLimit)
+                        appendLine(") AS u$idx")
                     }
-                    args += IntegerColumnType() to safeLimit
-                    val serverPredicate = if (serverId != null) " AND server_id = ?" else ""
-                    """
-                    SELECT id, stopped_at_ms FROM (
-                        SELECT id, stopped_at_ms FROM playback_history
-                        WHERE user_id = ?$serverPredicate
-                        ORDER BY stopped_at_ms DESC, id ASC
-                        LIMIT ?
-                    ) AS u$idx
-                    """.trimIndent()
+                    append(") AS chunk_top ORDER BY stopped_at_ms DESC, id ASC LIMIT ")
+                    param(safeLimit)
                 }
-            args += IntegerColumnType() to safeLimit
-            val sql =
-                """
-                SELECT id FROM (
-                    ${branches.joinToString("\nUNION ALL\n")}
-                ) AS chunk_top
-                ORDER BY stopped_at_ms DESC, id ASC
-                LIMIT ?
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    candidateIds += rs.getString(1)
-                }
+            query.forEachRow(this, dialect) { rs ->
+                candidateIds += rs.getString(1)
             }
         }
         return candidateIds

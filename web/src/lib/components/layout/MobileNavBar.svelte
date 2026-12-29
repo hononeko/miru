@@ -23,6 +23,7 @@
 		manageRouteActive: boolean;
 		manageSheetOpen: boolean;
 		pendingRequestsBadge?: string | null;
+		openIssuesBadge?: string | null;
 		updateAvailable: boolean;
 		updateTitle: string | undefined;
 		profileRouteActive: boolean;
@@ -40,6 +41,7 @@
 		manageRouteActive,
 		manageSheetOpen,
 		pendingRequestsBadge = null,
+		openIssuesBadge = null,
 		updateAvailable,
 		updateTitle,
 		profileRouteActive,
@@ -159,6 +161,13 @@
 						>
 							{pendingRequestsBadge}
 						</span>
+					{:else if openIssuesBadge}
+						<span
+							data-testid="mobile-manage-issues-badge"
+							class="absolute -top-0.5 right-0.5 flex h-4.5 min-w-4.5 items-center justify-center rounded-full border border-border-strong bg-elevated px-1 font-mono text-xs leading-none font-bold text-fg-primary ring-2 ring-surface tabular-nums sm:right-1"
+						>
+							{openIssuesBadge}
+						</span>
 					{/if}
 				</span>
 				<span
@@ -171,6 +180,9 @@
 				</span>
 				{#if pendingRequestsBadge}
 					<span class="sr-only">{pendingRequestsBadge} requests awaiting approval</span>
+				{/if}
+				{#if openIssuesBadge}
+					<span class="sr-only">{openIssuesBadge} open issues</span>
 				{/if}
 				{#if updateAvailable && updateTitle}
 					<span class="sr-only">{updateTitle}</span>

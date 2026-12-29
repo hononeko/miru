@@ -40,10 +40,54 @@ export interface MockSeerrMediaDetails {
 	posterPath?: string | null;
 }
 
+export interface MockSeerrIssueComment {
+	id: number;
+	message: string;
+	createdAt: string;
+	updatedAt?: string;
+	user?: {
+		id: number;
+		displayName?: string;
+		username?: string;
+		email?: string;
+		plexUsername?: string;
+	};
+}
+
+export interface MockSeerrIssue {
+	id: number;
+	/** 1=video, 2=audio, 3=subtitle, 4=other */
+	issueType: number;
+	/** 1=open, 2=resolved */
+	status: number;
+	problemSeason: number;
+	problemEpisode: number;
+	createdAt: string;
+	updatedAt: string;
+	createdBy?: {
+		id: number;
+		displayName: string;
+		email?: string;
+		plexUsername?: string;
+	};
+	media: {
+		id: number;
+		mediaType: 'movie' | 'tv';
+		tmdbId: number;
+		tvdbId?: number;
+		status: number;
+		status4k?: number;
+		ratingKey?: string;
+		ratingKey4k?: string;
+	};
+	comments: MockSeerrIssueComment[];
+}
+
 export interface MockSeerrOptions {
 	apiKey?: string;
 	version?: string;
 	requests?: MockSeerrRequest[];
+	issues?: MockSeerrIssue[];
 	mediaDetails?: Record<string, MockSeerrMediaDetails>;
 }
 
@@ -53,6 +97,8 @@ export interface MockSeerrServer {
 	readonly apiKey: string;
 	getRequests(): MockSeerrRequest[];
 	setRequests(next: MockSeerrRequest[]): void;
+	getIssues(): MockSeerrIssue[];
+	setIssues(next: MockSeerrIssue[]): void;
 	getRecordedActions(): Array<{ method: string; path: string }>;
 	stop(): Promise<void>;
 }
@@ -211,11 +257,124 @@ function defaultSeedRequests(): {
 	};
 }
 
+function defaultSeedIssues(): MockSeerrIssue[] {
+	const now = Date.now();
+	const iso = (ms: number) => new Date(ms).toISOString();
+
+	return [
+		{
+			id: 2001,
+			issueType: 3, // subtitle
+			status: 1, // open
+			problemSeason: 0,
+			problemEpisode: 0,
+			createdAt: iso(now - 3 * 3_600_000),
+			updatedAt: iso(now - 2 * 3_600_000),
+			createdBy: {
+				id: 11,
+				displayName: 'bob',
+				email: 'bob@example.test',
+				plexUsername: 'bob'
+			},
+			media: {
+				id: 5005,
+				mediaType: 'movie',
+				tmdbId: 149,
+				status: 5,
+				status4k: 1,
+				ratingKey: '102' // Akira in mock-plex.ts
+			},
+			comments: [
+				{
+					id: 9001,
+					message: 'English subtitles drift out of sync after the highway chase.',
+					createdAt: iso(now - 3 * 3_600_000),
+					user: { id: 11, displayName: 'bob' }
+				},
+				{
+					id: 9002,
+					message: 'Checking the SRT timing against the Blu-ray track.',
+					createdAt: iso(now - 2 * 3_600_000),
+					user: { id: 1, displayName: 'Admin' }
+				}
+			]
+		},
+		{
+			id: 2002,
+			issueType: 2, // audio
+			status: 1, // open
+			problemSeason: 0,
+			problemEpisode: 0,
+			createdAt: iso(now - 5 * 3_600_000),
+			updatedAt: iso(now - 5 * 3_600_000),
+			createdBy: {
+				id: 10,
+				displayName: 'alice',
+				email: 'alice@example.test',
+				plexUsername: 'alice'
+			},
+			media: {
+				id: 5001,
+				mediaType: 'movie',
+				tmdbId: 693134,
+				status: 2,
+				status4k: 2
+			},
+			comments: [
+				{
+					id: 9003,
+					message: 'Center channel dialogue sounds muffled during quiet scenes.',
+					createdAt: iso(now - 5 * 3_600_000),
+					user: { id: 10, displayName: 'alice' }
+				}
+			]
+		},
+		{
+			id: 2003,
+			issueType: 1, // video
+			status: 2, // resolved
+			problemSeason: 0,
+			problemEpisode: 0,
+			createdAt: iso(now - 48 * 3_600_000),
+			updatedAt: iso(now - 24 * 3_600_000),
+			createdBy: {
+				id: 10,
+				displayName: 'alice',
+				email: 'alice@example.test',
+				plexUsername: 'alice'
+			},
+			media: {
+				id: 5003,
+				mediaType: 'movie',
+				tmdbId: 329865,
+				status: 5,
+				status4k: 1,
+				ratingKey: '101' // Spirited Away in mock-plex.ts
+			},
+			comments: [
+				{
+					id: 9004,
+					message: 'Video stuttered during the opening flashback.',
+					createdAt: iso(now - 48 * 3_600_000),
+					user: { id: 10, displayName: 'alice' }
+				},
+				{
+					id: 9005,
+					message: 'Replaced with a clean remux.',
+					createdAt: iso(now - 24 * 3_600_000),
+					user: { id: 1, displayName: 'Admin' }
+				}
+			]
+		}
+	];
+}
+
 export async function startMockSeerrServer(options: MockSeerrOptions = {}): Promise<MockSeerrServer> {
 	const apiKey = options.apiKey ?? 'e2e-seerr-api-key-0123456789abcdef';
 	const version = options.version ?? '2.3.0';
 	const seeded = defaultSeedRequests();
 	let requests: MockSeerrRequest[] = (options.requests ?? seeded.requests).map((r) => structuredClone(r));
+	let issues: MockSeerrIssue[] = (options.issues ?? defaultSeedIssues()).map((i) => structuredClone(i));
 	const mediaDetails: Record<string, MockSeerrMediaDetails> = {
 		...seeded.mediaDetails,
 		...(options.mediaDetails ?? {})
@@ -288,6 +447,56 @@ export async function startMockSeerrServer(options: MockSeerrOptions = {}): Prom
 			return;
 		}
 
+		if (method === 'GET' && pathname === '/api/v1/issue/count') {
+			sendJson(res, 200, {
+				total: issues.length,
+				video: issues.filter((i) => i.issueType === 1).length,
+				audio: issues.filter((i) => i.issueType === 2).length,
+				subtitle: issues.filter((i) => i.issueType === 3).length,
+				others: issues.filter((i) => i.issueType >= 4 || i.issueType <= 0).length,
+				open: issues.filter((i) => i.status !== 2).length,
+				closed: issues.filter((i) => i.status === 2).length
+			});
+			return;
+		}
+
+		if (method === 'GET' && pathname === '/api/v1/issue') {
+			const take = Math.max(1, Number(url.searchParams.get('take') ?? '50'));
+			const skip = Math.max(0, Number(url.searchParams.get('skip') ?? '0'));
+			const filter = url.searchParams.get('filter') ?? 'all';
+			const filtered =
+				filter === 'open'
+					? issues.filter((i) => i.status !== 2)
+					: filter === 'resolved' || filter === 'closed'
+						? issues.filter((i) => i.status === 2)
+						: issues;
+			const slice = filtered.slice(skip, skip + take);
+			const totalPages = Math.max(1, Math.ceil(filtered.length / take));
+			const currentPage = Math.floor(skip / take) + 1;
+			sendJson(res, 200, {
+				pageInfo: {
+					pages: totalPages,
+					pageSize: take,
+					results: filtered.length,
+					page: currentPage
+				},
+				results: slice
+			});
+			return;
+		}
+
+		const issueDetailMatch = /^\/api\/v1\/issue\/(\d+)$/.exec(pathname);
+		if (method === 'GET' && issueDetailMatch) {
+			const issueId = Number(issueDetailMatch[1]);
+			const target = issues.find((i) => i.id === issueId);
+			if (!target) {
+				sendJson(res, 404, { message: 'Issue not found' });
+				return;
+			}
+			sendJson(res, 200, target);
+			return;
+		}
+
 		const detailsMatch = /^\/api\/v1\/(movie|tv)\/(\d+)$/.exec(pathname);
 		if (method === 'GET' && detailsMatch) {
 			const key = `${detailsMatch[1]}:${detailsMatch[2]}`;
@@ -356,6 +565,10 @@ export async function startMockSeerrServer(options: MockSeerrOptions = {}): Prom
 		getRequests: () => requests.map((r) => structuredClone(r)),
 		setRequests: (next) => {
 			requests = next.map((r) => structuredClone(r));
+		},
+		getIssues: () => issues.map((i) => structuredClone(i)),
+		setIssues: (next) => {
+			issues = next.map((i) => structuredClone(i));
 		},
 		getRecordedActions: () => [...recordedActions],
 		stop: async () => {

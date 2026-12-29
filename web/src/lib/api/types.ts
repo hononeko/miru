@@ -282,6 +282,8 @@ export type MediaPlaySummaryDto = Schemas['MediaPlaySummaryDto'];
 export type MediaRecentPlayDto = Schemas['MediaRecentPlayDto'];
 export type MediaSeerrRequestDto = Schemas['MediaSeerrRequestDto'];
 export type MediaSeerrContextDto = Schemas['MediaSeerrContextDto'];
+export type MediaReportedIssueSummaryDto = Schemas['MediaReportedIssueSummaryDto'];
+export type MediaReportedIssuesDto = Schemas['MediaReportedIssuesDto'];
 export type MediaDetailsResponse = Schemas['MediaDetailsResponse'];
 
 export type SeerrConfigResponse = Schemas['SeerrConfigResponse'];
@@ -324,6 +326,24 @@ export type MediaRequestDetailResponse = Schemas['MediaRequestDetailResponse'];
 export type MediaRequestDecisionRequest = Schemas['MediaRequestDecisionRequest'];
 export type MediaRequestSourceSyncOutcomeDto = Schemas['MediaRequestSourceSyncOutcomeDto'];
 export type MediaRequestSyncResponse = Schemas['MediaRequestSyncResponse'];
+
+export type ReportedIssueCountsDto = Schemas['ReportedIssueCountsDto'];
+export type ReportedIssueSummaryResponse = Schemas['ReportedIssueSummaryResponse'];
+export type ReportedIssueSourceInfoDto = Schemas['ReportedIssueSourceInfoDto'];
+export type ReportedIssueExternalLinkDto = Schemas['ReportedIssueExternalLinkDto'];
+export type ReportedIssueVersionDto = Schemas['ReportedIssueVersionDto'];
+export type ReportedIssueSubtitleDto = Schemas['ReportedIssueSubtitleDto'];
+export type ReportedIssuePlaybackContextDto = Schemas['ReportedIssuePlaybackContextDto'];
+export type ReportedIssueClientObservationsDto = Schemas['ReportedIssueClientObservationsDto'];
+export type ReportedIssueReportDto = Schemas['ReportedIssueReportDto'];
+export type ReportedIssueActivityDto = Schemas['ReportedIssueActivityDto'];
+export type ReportedIssueFileDto = Schemas['ReportedIssueFileDto'];
+export type ReportedIssueCorrelatedPlayDto = Schemas['ReportedIssueCorrelatedPlayDto'];
+export type ReportedIssueItemDto = Schemas['ReportedIssueItemDto'];
+export type ReportedIssueListResponse = Schemas['ReportedIssueListResponse'];
+export type ReportedIssueDetailResponse = Schemas['ReportedIssueDetailResponse'];
+export type ReportedIssueSourceSyncOutcomeDto = Schemas['ReportedIssueSourceSyncOutcomeDto'];
+export type ReportedIssueSyncResponse = Schemas['ReportedIssueSyncResponse'];
 
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];

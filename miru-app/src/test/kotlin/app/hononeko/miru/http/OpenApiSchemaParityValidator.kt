@@ -1,8 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.domain.error.ProblemDetails
-import it.krzeminski.snakeyaml.engine.kmp.api.Load
-import it.krzeminski.snakeyaml.engine.kmp.api.LoadSettings
+import org.snakeyaml.engine.v2.api.Load
+import org.snakeyaml.engine.v2.api.LoadSettings
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.PolymorphicKind
@@ -46,7 +46,7 @@ internal data class NormalizedSchema(
 
 /**
  * Strict OpenAPI 3.x <-> `kotlinx.serialization` [SerialDescriptor] validator backed by
- * `snakeyaml-engine-kmp` (test-only classpath).
+ * `org.snakeyaml:snakeyaml-engine` (test-only classpath).
  */
 internal class OpenApiSchemaParityValidator(
     specYaml: String,
@@ -564,7 +564,7 @@ internal class OpenApiSchemaParityValidator(
 
 private fun parseYamlRoot(yamlText: String): Map<String, Any?> {
     val settings = LoadSettings.builder().setCodePointLimit(MAX_YAML_CODE_POINTS).build()
-    val loaded = Load(settings).loadOne(yamlText)
+    val loaded = Load(settings).loadFromString(yamlText)
     return loaded.asStringMap()
 }
 

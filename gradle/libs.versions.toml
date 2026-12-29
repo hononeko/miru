@@ -18,7 +18,7 @@ testcontainers = "2.0.5"
 shadow = "9.6.1"
 detekt = "2.0.0-alpha.8"
 kover = "0.9.11"
-snakeyaml-engine-kmp = "3.1.1"
+snakeyaml-engine = "3.2"
 bcprov = "1.87"
 micrometer = "1.18.1"
 prometheus-metrics = "1.10.0"
@@ -82,7 +82,7 @@ kotest-assertions-arrow = { module = "io.kotest:kotest-assertions-arrow", versio
 kotest-property = { module = "io.kotest:kotest-property", version.ref = "kotest" }
 konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
-snakeyaml-engine-kmp = { module = "it.krzeminski:snakeyaml-engine-kmp", version.ref = "snakeyaml-engine-kmp" }
+snakeyaml-engine = { module = "org.snakeyaml:snakeyaml-engine", version.ref = "snakeyaml-engine" }
 testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 

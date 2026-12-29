@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { pushState, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
@@ -142,6 +142,14 @@
 		};
 	}
 
+	function readPageUrlRequestId(): string | null {
+		try {
+			return page.url.searchParams.get('request')?.trim() || null;
+		} catch {
+			return null;
+		}
+	}
+
 	const initialParams = readUrlParams();
 
 	let view = $state<MediaRequestQueueViewFilter>(initialParams.view);
@@ -153,6 +161,7 @@
 	let debouncedSearch = $state(initialParams.q);
 	let currentPage = $state(1);
 	let selectedRequestId = $state<string | null>(initialParams.requestId);
+	let lastUrlRequestId: string | null = readPageUrlRequestId();
 	let selectedFallbackItem = $state.raw<MediaRequestItemDto | null>(null);
 	let openedItemIndex = $state<number | null>(null);
 	let lastClosedRequestId = $state<string | null>(null);
@@ -206,6 +215,21 @@
 		};
 		window.addEventListener('popstate', onPopState);
 		return () => window.removeEventListener('popstate', onPopState);
+	});
+
+	$effect(() => {
+		const urlRequestId = readPageUrlRequestId();
+		if (urlRequestId === lastUrlRequestId) return;
+		lastUrlRequestId = urlRequestId;
+		untrack(() => {
+			if (urlRequestId === selectedRequestId) return;
+			selectedRequestId = urlRequestId;
+			if (!urlRequestId) {
+				selectedFallbackItem = null;
+			} else if (selectedFallbackItem?.id !== urlRequestId) {
+				selectedFallbackItem = items.find((candidate) => candidate.id === urlRequestId) ?? null;
+			}
+		});
 	});
 
 	function syncUrl(
@@ -468,7 +492,9 @@
 		return invalidateMiruQueries(
 			'admin:requests',
 			'libraries:zombie-requests',
-			'stats:request-funnel'
+			'stats:request-funnel',
+			'stats:request-funnel-requesters',
+			'stats:request-funnel-me'
 		);
 	}
 

@@ -30,6 +30,7 @@ enum class NotificationCategory(
     LIBRARIES("libraries"),
     TASKS("tasks"),
     BACKUPS("backups"),
+    REQUESTS("requests"),
 }
 
 /** Metadata and default delivery policy for a [UserNotificationKind]. */
@@ -119,6 +120,13 @@ object NotificationCatalog {
                     kind = kind,
                     category = NotificationCategory.BACKUPS,
                     defaultChannels = NotificationChannel.IN_APP_ONLY,
+                )
+
+            UserNotificationKind.MEDIA_REQUEST_RECEIVED ->
+                NotificationKindDescriptor(
+                    kind = kind,
+                    category = NotificationCategory.REQUESTS,
+                    defaultChannels = NotificationChannel.IN_APP_AND_PUSH,
                 )
         }
 }

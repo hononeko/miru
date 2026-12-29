@@ -140,6 +140,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `import.failed` | An async Tautulli, Tracearr, or native media server history import job fails. | `source`, `jobId`, `dryRun`, `reason`, `durationMs` |
 | `backup.completed` | A manual or scheduled SQLite database backup finishes and passes integrity verification. | `backupId`, `filename`, `trigger`, `compressedSizeBytes`, `uncompressedSizeBytes`, `sha256`, `schemaVersion`, `durationMs`, `verified`, `prunedCount`, `storageLocations`, `s3Key`, `encrypted`, `s3PrunedCount` |
 | `backup.failed` | A manual or scheduled SQLite database backup fails. | `trigger`, `error`, `durationMs` |
+| `media_request.created` | A new media request is detected during Silo or Seerr request sync (once per deduplicated logical request). | `requestId`, `externalRequestId`, `sourceType`, `sourceDisplayName`, `mediaType`, `title`, `year`, `is4k`, `seasons`, `requestStatus`, `needsApproval`, `requesterName` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -241,6 +242,14 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `encrypted` | boolean | Whether the off-site S3 archive was encrypted client-side (`MIRUENC1`, `.db.gz.enc`). |
 | `s3PrunedCount` | integer | Number of older scheduled backups deleted from S3 by retention pruning during the run. |
 | `error` | string | Sanitized error message explaining why the backup failed. |
+| `requestId` | string | Miru's internal ID for the deduplicated logical media request. |
+| `externalRequestId` | string | Upstream request ID on the primary request source. |
+| `sourceType` | string | Primary request source identifier (`silo` or `seerr`). |
+| `sourceDisplayName` | string | Configured display name of the primary request source. |
+| `seasons` | array | Requested TV season numbers, when applicable. |
+| `requestStatus` | string | Canonical request status (e.g. `pending`, `approved`, `queued`, `downloading`, `completed`, `failed`). |
+| `needsApproval` | boolean | Whether the request is currently awaiting admin approval (`requestStatus == "pending"`). |
+| `requesterName` | string | Resolved display name of the requester. |
 | `message` | string | Text of the test. |
 
 ## Payload

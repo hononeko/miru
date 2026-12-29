@@ -38,6 +38,7 @@ enum class UserNotificationKind(
     BACKUP_VERIFIED("backup_verified"),
     BACKUP_S3_UPLOADED("backup_s3_uploaded"),
     BACKUP_FAILED("backup_failed"),
+    MEDIA_REQUEST_RECEIVED("media_request_received"),
 }
 
 /**

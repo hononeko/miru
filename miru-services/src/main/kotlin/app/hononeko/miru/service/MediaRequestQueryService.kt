@@ -875,7 +875,7 @@ private fun sortEntries(
             )
     }
 
-private fun fallbackTitle(record: MediaRequestCacheRecord): String {
+internal fun fallbackTitle(record: MediaRequestCacheRecord): String {
     val typeLabel = if (record.mediaType == CanonicalRequestMediaType.TV) "TV Show" else "Movie"
     return when {
         record.tmdbId != null -> "$typeLabel #${record.tmdbId}"

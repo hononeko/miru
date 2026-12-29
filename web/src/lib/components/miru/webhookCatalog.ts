@@ -173,6 +173,17 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 		]
 	},
 	{
+		id: 'requests',
+		label: 'Media Requests',
+		events: [
+			{
+				key: 'media_request.created',
+				label: 'Media Request Created',
+				description: 'A new media request arrives from Silo or Seerr (deduplicated across mirrored sources)'
+			}
+		]
+	},
+	{
 		id: 'users-auth',
 		label: 'Users & Authentication',
 		events: [

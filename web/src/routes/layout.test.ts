@@ -398,6 +398,33 @@ describe('Root layout auth redirect preservation', () => {
 			expect(readRouteCache(userStatsKey)).toBeNull();
 			expect(readRouteCache(usersKey)).toBeNull();
 		}
+
+		const reqSummaryKey = queryKeys.adminRequestsSummary();
+		const reqListKey = queryKeys.adminRequestsList('needs_approval|all|all||requested_desc|1');
+		const zombieKey = 'libraries:zombie-requests:all';
+		const funnelKey = 'stats:request-funnel:30d';
+		const funnelRequestersKey = 'stats:request-funnel-requesters:30d:all:all:requested';
+		const funnelMeKey = 'stats:request-funnel-me:acc-1:30d';
+		writeRouteCache(reqSummaryKey, { needsApproval: 0 });
+		writeRouteCache(reqListKey, { items: [] });
+		writeRouteCache(zombieKey, { items: [] });
+		writeRouteCache(funnelKey, { total: 0 });
+		writeRouteCache(funnelRequestersKey, { requesters: [] });
+		writeRouteCache(funnelMeKey, { requests: [] });
+
+		capturedInvalidator!({
+			id: 'n-media-req',
+			kind: 'media_request_received',
+			title: 'New request: Dune',
+			createdAtMs: Date.now()
+		});
+
+		expect(readRouteCache(reqSummaryKey)).toBeNull();
+		expect(readRouteCache(reqListKey)).toBeNull();
+		expect(readRouteCache(zombieKey)).toBeNull();
+		expect(readRouteCache(funnelKey)).toBeNull();
+		expect(readRouteCache(funnelRequestersKey)).toBeNull();
+		expect(readRouteCache(funnelMeKey)).toBeNull();
 	});
 
 	it('re-binds streamsStore with the full principal scope key when role or links change on the same account', async () => {

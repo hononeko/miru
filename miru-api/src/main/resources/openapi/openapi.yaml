@@ -10070,9 +10070,11 @@ components:
           example: Invalid request parameters
         instance:
           type: string
+          nullable: true
           example: /api/v1/history
         errors:
           type: object
+          nullable: true
           additionalProperties:
             type: string
 
@@ -10364,32 +10366,42 @@ components:
       properties:
         theme:
           type: string
+          nullable: true
           enum: [system, dark, light]
         palette:
           type: string
+          nullable: true
           enum: [hononeko, monochrome, oled-cobalt, kintsugi, catppuccin, nord, gruvbox, rose-pine]
           description: Selected color palette preset. Omit to keep the existing value.
         timeFormat:
           type: string
+          nullable: true
           enum: [24h, 12h]
         dateFormat:
           type: string
+          nullable: true
           enum: [iso, mdy, dmy]
         defaultStatsRange:
           type: string
+          nullable: true
           enum: [7d, 30d, 90d, all]
         relativeTimestamps:
           type: boolean
+          nullable: true
         analyticsMetric:
           type: string
+          nullable: true
           enum: [plays, duration]
         motionPreference:
           type: string
+          nullable: true
           enum: [system, full, reduced]
         smoothLiveProgress:
           type: boolean
+          nullable: true
         showDashboardHighlights:
           type: boolean
+          nullable: true
           description: Whether to display the personal highlights strip on the Live Activity dashboard. Omit to keep the existing value.
         timeZone:
           type: string
@@ -13900,7 +13912,6 @@ components:
 
     CreateTautulliUploadRequest:
       type: object
-      required: [fileName, contentEncoding]
       properties:
         fileName:
           type: string
@@ -15104,11 +15115,12 @@ components:
 
     PlexProbeLibrariesRequest:
       type: object
-      required: [pinId, machineId, connectionUri]
+      required: [machineId, connectionUri]
       properties:
         pinId:
           type: integer
           format: int64
+          nullable: true
         machineId:
           type: string
         connectionUri:
@@ -15152,11 +15164,12 @@ components:
 
     PlexSelectServerRequest:
       type: object
-      required: [pinId, machineId, connectionUri]
+      required: [machineId, connectionUri]
       properties:
         pinId:
           type: integer
           format: int64
+          nullable: true
         machineId:
           type: string
         connectionUri:
@@ -16297,7 +16310,6 @@ components:
 
     UpdateExcludedLibrariesRequest:
       type: object
-      required: [excludedSectionKeys]
       properties:
         excludedSectionKeys:
           type: array
@@ -19288,7 +19300,9 @@ components:
           type: string
           nullable: true
         download:
-          $ref: '#/components/schemas/MediaRequestDownloadDto'
+          oneOf:
+            - $ref: '#/components/schemas/MediaRequestDownloadDto'
+            - type: 'null'
 
     MediaRequestSeasonProgressDto:
       type: object
@@ -19463,7 +19477,9 @@ components:
           items:
             $ref: '#/components/schemas/MediaRequestTargetDto'
         download:
-          $ref: '#/components/schemas/MediaRequestDownloadDto'
+          oneOf:
+            - $ref: '#/components/schemas/MediaRequestDownloadDto'
+            - type: 'null'
         externalUrl:
           type: string
           nullable: true

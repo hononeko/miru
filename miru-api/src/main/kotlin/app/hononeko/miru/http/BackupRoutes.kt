@@ -47,7 +47,6 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 
@@ -468,30 +467,39 @@ private suspend fun ApplicationCall.receiveBackupPolicyUpdate(): Either<MiruErro
         if (rawBody.isEmpty()) {
             return@either BackupPolicyUpdate()
         }
-        val parsedElement =
-            Either
-                .catch { MiruJson.parseToJsonElement(rawBody) }
-                .mapLeft { ex ->
-                    MiruError.ValidationError("Invalid backup policy payload: ${ex.message ?: "malformed JSON"}")
-                }.bind()
-        val jsonObj =
-            (parsedElement as? JsonObject)
-                ?: raise(MiruError.ValidationError("Request body must be a JSON object"))
+        if (!rawBody.startsWith('{')) {
+            raise(MiruError.ValidationError("Request body must be a JSON object"))
+        }
         val dto =
             Either
                 .catch { MiruJson.decodeFromString(UpdateBackupPolicyRequest.serializer(), rawBody) }
                 .mapLeft { ex ->
                     MiruError.ValidationError("Invalid backup policy payload: ${ex.message ?: "malformed JSON"}")
                 }.bind()
+        val retentionCount = dto.retentionCount.toOptionalPolicyInt("retentionCount").bind()
+        val retentionDays = dto.retentionDays.toOptionalPolicyInt("retentionDays").bind()
         BackupPolicyUpdate(
             enabled = dto.enabled,
             cronExpression = dto.cronExpression,
             runOnStartup = dto.runOnStartup,
-            updateRetentionCount = "retentionCount" in jsonObj,
-            retentionCount = dto.retentionCount,
-            updateRetentionDays = "retentionDays" in jsonObj,
-            retentionDays = dto.retentionDays,
+            updateRetentionCount = dto.retentionCount !is PatchField.Absent,
+            retentionCount = retentionCount,
+            updateRetentionDays = dto.retentionDays !is PatchField.Absent,
+            retentionDays = retentionDays,
         )
+    }
+
+private fun PatchField<Int?>.toOptionalPolicyInt(field: String): Either<MiruError.ValidationError, Int?> =
+    when (this) {
+        PatchField.Absent -> Either.Right(null)
+        is PatchField.Present -> Either.Right(value)
+        is PatchField.Invalid ->
+            Either.Left(
+                MiruError.ValidationError(
+                    message = "Invalid backup policy payload",
+                    fieldErrors = mapOf(field to reason),
+                ),
+            )
     }
 
 private suspend fun ApplicationCall.receiveBackupS3ConfigUpdate(): Either<MiruError.ValidationError, BackupS3ConfigUpdate> =

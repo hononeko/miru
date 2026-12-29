@@ -46,10 +46,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -136,12 +132,18 @@ fun Route.streamsAndUsersRoutes(
                 val qp = call.request.queryParameters
                 val serverId = qp["serverId"]
                 val merged = qp["merged"]?.lowercase() != "false"
-                val includeStatsRaw = qp["includeStats"]
                 val externalUserId = qp["externalUserId"]
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        val includeStats = parseBooleanQueryParam("includeStats", includeStatsRaw, defaultValue = true).bind()
+                        val includeStats =
+                            parseBooleanQueryParam(
+                                params = qp,
+                                name = "includeStats",
+                                defaultValue = true,
+                                message = "Invalid query parameters",
+                                fieldError = "Must be a boolean (true or false)",
+                            ).bind()
                         streamsAndUsersService
                             .listUsers(
                                 principal = principal,
@@ -162,11 +164,11 @@ fun Route.streamsAndUsersRoutes(
             ) {
                 patch("/{id}") {
                     val userId = call.parameters["id"].orEmpty()
-                    val body = call.receive<JsonObject>()
+                    val body = call.receive<UpdateUserRequest>()
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            val displayName = body.requiredDisplayName().bind()
+                            val displayName = body.displayName.requireDisplayName().bind()
                             streamsAndUsersService.updateUserDisplayName(principal, userId, displayName).bind().toResponse()
                         }
                     call.respondEither(result)
@@ -174,11 +176,11 @@ fun Route.streamsAndUsersRoutes(
 
                 put("/{id}/tracking") {
                     val userId = call.parameters["id"].orEmpty()
-                    val body = call.receive<JsonObject>()
+                    val body = call.receive<UpdateUserTrackingRequest>()
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            val trackingIgnored = body.requiredTrackingIgnored().bind()
+                            val trackingIgnored = body.trackingIgnored.requireTrackingIgnored().bind()
                             streamsAndUsersService.updateUserTrackingIgnored(principal, userId, trackingIgnored).bind().toResponse()
                         }
                     call.respondEither(result)
@@ -189,32 +191,26 @@ fun Route.streamsAndUsersRoutes(
 }
 
 /**
- * The display name of an update user request. It must be there, as a string or null, so that a request that leaves it
+ * The display name of an update user request. It must be present, as a string or null, so that a request that leaves it
  * out (or misspells it) does not clear the name.
  */
-private fun JsonObject.requiredDisplayName(): Either<MiruError.ValidationError, String?> {
-    val value = this["displayName"]
-    val invalid = { reason: String -> MiruError.ValidationError("Invalid user update", mapOf("displayName" to reason)).left() }
-    return when {
-        value == null -> invalid("is required; send null to clear it")
-        value is JsonNull -> null.right()
-        value is JsonPrimitive && value.isString -> value.content.right()
-        else -> invalid("must be a string or null")
+private fun PatchField<String?>.requireDisplayName(): Either<MiruError.ValidationError, String?> =
+    when (this) {
+        PatchField.Absent ->
+            MiruError.ValidationError("Invalid user update", mapOf("displayName" to "is required; send null to clear it")).left()
+        is PatchField.Present -> value.right()
+        is PatchField.Invalid ->
+            MiruError.ValidationError("Invalid user update", mapOf("displayName" to "must be a string or null")).left()
     }
-}
 
-private fun JsonObject.requiredTrackingIgnored(): Either<MiruError.ValidationError, Boolean> {
-    val value = this["trackingIgnored"]
-    val invalid = { reason: String ->
-        MiruError.ValidationError("Invalid tracking update", mapOf("trackingIgnored" to reason)).left()
+private fun PatchField<Boolean>.requireTrackingIgnored(): Either<MiruError.ValidationError, Boolean> =
+    when (this) {
+        PatchField.Absent ->
+            MiruError.ValidationError("Invalid tracking update", mapOf("trackingIgnored" to "is required and must be a boolean")).left()
+        is PatchField.Present -> value.right()
+        is PatchField.Invalid ->
+            MiruError.ValidationError("Invalid tracking update", mapOf("trackingIgnored" to "must be a boolean")).left()
     }
-    val parsed = (value as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
-    return when {
-        value == null -> invalid("is required and must be a boolean")
-        parsed != null -> parsed.right()
-        else -> invalid("must be a boolean")
-    }
-}
 
 @Suppress("LongMethod", "LongParameterList")
 private suspend fun ServerSSESession.streamEventsSse(
@@ -537,24 +533,5 @@ private fun Route.registerStreamsRoutes(
                 }
             }
         }
-    }
-}
-
-private fun parseBooleanQueryParam(
-    name: String,
-    raw: String?,
-    defaultValue: Boolean,
-): Either<MiruError.ValidationError, Boolean> {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return Either.Right(defaultValue)
-    return when (trimmed.lowercase()) {
-        "true" -> Either.Right(true)
-        "false" -> Either.Right(false)
-        else ->
-            Either.Left(
-                MiruError.ValidationError(
-                    message = "Invalid query parameters",
-                    fieldErrors = mapOf(name to "Must be a boolean (true or false)"),
-                ),
-            )
     }
 }

@@ -188,8 +188,13 @@ data class LinkedUserProfileDto(
 )
 
 @Serializable
+data class UpdateUserRequest(
+    val displayName: PatchField<String?> = PatchField.Absent,
+)
+
+@Serializable
 data class UpdateUserTrackingRequest(
-    val trackingIgnored: Boolean,
+    val trackingIgnored: PatchField<Boolean> = PatchField.Absent,
 )
 
 @Serializable

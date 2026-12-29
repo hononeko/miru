@@ -2809,10 +2809,10 @@ export interface components {
             /** @example Invalid request parameters */
             detail: string;
             /** @example /api/v1/history */
-            instance?: string;
+            instance?: string | null;
             errors?: {
                 [key: string]: string;
-            };
+            } | null;
         };
         /** @enum {string} */
         MiruRole: "ADMIN" | "USER";
@@ -2972,27 +2972,27 @@ export interface components {
             updatedAtMs?: number | null;
         };
         UpdateUserPreferencesRequest: {
-            /** @enum {string} */
-            theme?: "system" | "dark" | "light";
+            /** @enum {string|null} */
+            theme?: "system" | "dark" | "light" | null;
             /**
              * @description Selected color palette preset. Omit to keep the existing value.
-             * @enum {string}
+             * @enum {string|null}
              */
-            palette?: "hononeko" | "monochrome" | "oled-cobalt" | "kintsugi" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
-            /** @enum {string} */
-            timeFormat?: "24h" | "12h";
-            /** @enum {string} */
-            dateFormat?: "iso" | "mdy" | "dmy";
-            /** @enum {string} */
-            defaultStatsRange?: "7d" | "30d" | "90d" | "all";
-            relativeTimestamps?: boolean;
-            /** @enum {string} */
-            analyticsMetric?: "plays" | "duration";
-            /** @enum {string} */
-            motionPreference?: "system" | "full" | "reduced";
-            smoothLiveProgress?: boolean;
+            palette?: "hononeko" | "monochrome" | "oled-cobalt" | "kintsugi" | "catppuccin" | "nord" | "gruvbox" | "rose-pine" | null;
+            /** @enum {string|null} */
+            timeFormat?: "24h" | "12h" | null;
+            /** @enum {string|null} */
+            dateFormat?: "iso" | "mdy" | "dmy" | null;
+            /** @enum {string|null} */
+            defaultStatsRange?: "7d" | "30d" | "90d" | "all" | null;
+            relativeTimestamps?: boolean | null;
+            /** @enum {string|null} */
+            analyticsMetric?: "plays" | "duration" | null;
+            /** @enum {string|null} */
+            motionPreference?: "system" | "full" | "reduced" | null;
+            smoothLiveProgress?: boolean | null;
             /** @description Whether to display the personal highlights strip on the Live Activity dashboard. Omit to keep the existing value. */
-            showDashboardHighlights?: boolean;
+            showDashboardHighlights?: boolean | null;
             /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`). Omit or send `null` to keep the existing value; send an empty or blank string (`""`) to clear back to `null` (browser auto-detection); non-blank values are trimmed and validated against IANA `ZoneId`. */
             timeZone?: string | null;
         };
@@ -4573,8 +4573,8 @@ export interface components {
         /** @enum {string} */
         TautulliUploadEncoding: "identity" | "gzip";
         CreateTautulliUploadRequest: {
-            fileName: string;
-            contentEncoding: components["schemas"]["TautulliUploadEncoding"];
+            fileName?: string;
+            contentEncoding?: components["schemas"]["TautulliUploadEncoding"];
             /** Format: int64 */
             totalSizeBytes?: number | null;
         };
@@ -5081,7 +5081,7 @@ export interface components {
         };
         PlexProbeLibrariesRequest: {
             /** Format: int64 */
-            pinId: number;
+            pinId?: number | null;
             machineId: string;
             connectionUri: string;
             externalUrl?: string | null;
@@ -5100,7 +5100,7 @@ export interface components {
         };
         PlexSelectServerRequest: {
             /** Format: int64 */
-            pinId: number;
+            pinId?: number | null;
             machineId: string;
             connectionUri: string;
             externalUrl?: string | null;
@@ -5631,7 +5631,7 @@ export interface components {
             libraries: components["schemas"]["AdminServerLibraryDto"][];
         };
         UpdateExcludedLibrariesRequest: {
-            excludedSectionKeys: string[];
+            excludedSectionKeys?: string[];
         };
         UpdateExcludedLibrariesResponse: {
             serverId: string;
@@ -6861,7 +6861,7 @@ export interface components {
             externalId?: string | null;
             externalStatus?: string | null;
             lastError?: string | null;
-            download?: components["schemas"]["MediaRequestDownloadDto"];
+            download?: components["schemas"]["MediaRequestDownloadDto"] | null;
         };
         MediaRequestSeasonProgressDto: {
             /** Format: int32 */
@@ -6923,7 +6923,7 @@ export interface components {
             sourceOrigin: string;
             outcomeReason?: string | null;
             targets: components["schemas"]["MediaRequestTargetDto"][];
-            download?: components["schemas"]["MediaRequestDownloadDto"];
+            download?: components["schemas"]["MediaRequestDownloadDto"] | null;
             externalUrl?: string | null;
             mirroredSources: components["schemas"]["MediaRequestMirroredSourceDto"][];
             availableDecisions: ("approve" | "decline" | "retry" | "cancel")[];

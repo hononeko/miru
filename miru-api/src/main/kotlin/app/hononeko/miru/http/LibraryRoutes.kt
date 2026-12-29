@@ -52,7 +52,7 @@ fun Route.libraryRoutes(
                         val result =
                             either {
                                 val principal = call.requireMiruPrincipal().bind()
-                                val deep = parseOptionalBooleanParam(query, "deep", defaultValue = true).bind()
+                                val deep = parseBooleanQueryParam(query, "deep", defaultValue = true).bind()
                                 val sectionKey = parseOptionalSectionKeyParam(query, "sectionKey").bind()
                                 val serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
                                 val syncResult =
@@ -150,7 +150,7 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
-                val includeStats = parseOptionalBooleanParam(query, "includeStats", defaultValue = false).bind()
+                val includeStats = parseBooleanQueryParam(query, "includeStats", defaultValue = false).bind()
                 val listed =
                     libraryQueryService
                         .listLibrariesWithBundles(
@@ -181,8 +181,8 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val limit =
-                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_CROSS_LIBRARY_RECENT_LIMIT).bind()
-                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
+                    parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_CROSS_LIBRARY_RECENT_LIMIT).bind()
+                val bundled = parseBooleanQueryParam(query, "bundled", defaultValue = true).bind()
                 val serverId = query["serverId"]
                 val recent =
                     libraryQueryService
@@ -231,7 +231,7 @@ private fun Route.registerLibrarySectionReadRoutes(libraryQueryService: LibraryQ
                 val fromMs = parseOptionalLongParam(query, "from").bind()
                 val toMs = parseOptionalLongParam(query, "to").bind()
                 val limit =
-                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_STATS_LIMIT).bind()
+                    parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_STATS_LIMIT).bind()
                 val serverId = query["serverId"]
                 val stats =
                     libraryQueryService
@@ -256,7 +256,7 @@ private fun Route.registerLibrarySectionReadRoutes(libraryQueryService: LibraryQ
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val limit =
-                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_RECENT_LIMIT).bind()
+                    parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_RECENT_LIMIT).bind()
                 val serverId = query["serverId"]
                 val recent =
                     libraryQueryService
@@ -292,7 +292,7 @@ private fun Route.registerLibraryBundleReadRoutes(libraryQueryService: LibraryQu
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
-                val limit = parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_RECENT_LIMIT).bind()
+                val limit = parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_RECENT_LIMIT).bind()
                 val recent =
                     libraryQueryService
                         .getBundleRecent(principal = principal, bundleId = bundleId, limit = limit)
@@ -311,12 +311,12 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val unwatchedDays =
-                    parseOptionalIntParam(
+                    parseIntQueryParam(
                         query,
                         "unwatchedDays",
                         LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
                     ).bind()
-                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
+                val bundled = parseBooleanQueryParam(query, "bundled", defaultValue = true).bind()
                 val serverId = query["serverId"]
                 val summary =
                     libraryQueryService
@@ -337,7 +337,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
-                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
+                val bundled = parseBooleanQueryParam(query, "bundled", defaultValue = true).bind()
                 libraryQueryService
                     .getStorageRoiEncoded(
                         principal = principal,
@@ -375,14 +375,14 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val unwatchedDays =
-                    parseOptionalIntParam(
+                    parseIntQueryParam(
                         query,
                         "unwatchedDays",
                         LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
                     ).bind()
                 val limit =
-                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
-                val offset = parseOptionalIntParam(query, "offset", 0).bind()
+                    parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
+                val offset = parseIntQueryParam(query, "offset", 0).bind()
                 val sort = query["sort"]
                 val serverId = query["serverId"]
                 val stale =
@@ -427,14 +427,14 @@ private fun Route.registerLibraryBundleAdminRoutes(libraryQueryService: LibraryQ
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val unwatchedDays =
-                    parseOptionalIntParam(
+                    parseIntQueryParam(
                         query,
                         "unwatchedDays",
                         LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
                     ).bind()
                 val limit =
-                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
-                val offset = parseOptionalIntParam(query, "offset", 0).bind()
+                    parseIntQueryParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
+                val offset = parseIntQueryParam(query, "offset", 0).bind()
                 val sort = query["sort"]
                 val stale =
                     libraryQueryService
@@ -452,57 +452,6 @@ private fun Route.registerLibraryBundleAdminRoutes(libraryQueryService: LibraryQ
         call.respondEitherStreaming(result)
     }
 }
-
-private fun parseOptionalLongParam(
-    params: Parameters,
-    name: String,
-): Either<MiruError.ValidationError, Long?> =
-    either {
-        val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
-        raw.toLongOrNull()
-            ?: raise(
-                MiruError.ValidationError(
-                    message = "Invalid query parameter '$name'",
-                    fieldErrors = mapOf(name to "must be a valid 64-bit integer"),
-                ),
-            )
-    }
-
-private fun parseOptionalIntParam(
-    params: Parameters,
-    name: String,
-    defaultValue: Int,
-): Either<MiruError.ValidationError, Int> =
-    either {
-        val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return@either defaultValue
-        raw.toIntOrNull()
-            ?: raise(
-                MiruError.ValidationError(
-                    message = "Invalid query parameter '$name'",
-                    fieldErrors = mapOf(name to "must be a valid integer"),
-                ),
-            )
-    }
-
-private fun parseOptionalBooleanParam(
-    params: Parameters,
-    name: String,
-    defaultValue: Boolean,
-): Either<MiruError.ValidationError, Boolean> =
-    either {
-        val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return@either defaultValue
-        when (raw.lowercase()) {
-            "true" -> true
-            "false" -> false
-            else ->
-                raise(
-                    MiruError.ValidationError(
-                        message = "Invalid query parameter '$name'",
-                        fieldErrors = mapOf(name to "must be 'true' or 'false'"),
-                    ),
-                )
-        }
-    }
 
 private fun parseOptionalSectionKeyParam(
     params: Parameters,

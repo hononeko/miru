@@ -33,7 +33,6 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.Parameters
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
 import io.ktor.server.request.contentLength
@@ -102,7 +101,7 @@ fun Route.adminImportRoutes(
                         post("/tautulli") {
                         val query = call.request.queryParameters
                         val queryDryRun =
-                            parseOptionalBoolean(query, "dryRun").fold(
+                            parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").fold(
                                 ifLeft = {
                                     call.respondError(it)
                                     return@post
@@ -110,7 +109,11 @@ fun Route.adminImportRoutes(
                                 ifRight = { it },
                             )
                         val queryUpgradeSparse =
-                            parseOptionalBoolean(query, "upgradeSparsePlays").fold(
+                            parseOptionalBooleanParam(
+                                query,
+                                "upgradeSparsePlays",
+                                message = "Invalid parameter 'upgradeSparsePlays'",
+                            ).fold(
                                 ifLeft = {
                                     call.respondError(it)
                                     return@post
@@ -118,7 +121,11 @@ fun Route.adminImportRoutes(
                                 ifRight = { it },
                             )
                         val queryDedupExisting =
-                            parseOptionalBoolean(query, "deduplicateExistingPlays").fold(
+                            parseOptionalBooleanParam(
+                                query,
+                                "deduplicateExistingPlays",
+                                message = "Invalid parameter 'deduplicateExistingPlays'",
+                            ).fold(
                                 ifLeft = {
                                     call.respondError(it)
                                     return@post
@@ -737,7 +744,7 @@ private suspend fun readMultipartUpload(
                         }
                         when (part.name) {
                             "dryRun" -> {
-                                parseBooleanString(fieldValue, "dryRun").fold(
+                                parseBooleanValue("dryRun", fieldValue, message = "Invalid parameter 'dryRun'").fold(
                                     ifLeft = { uploadError = it },
                                     ifRight = { formDryRun = it },
                                 )
@@ -748,14 +755,22 @@ private suspend fun readMultipartUpload(
                             }
 
                             "upgradeSparsePlays" -> {
-                                parseBooleanString(fieldValue, "upgradeSparsePlays").fold(
+                                parseBooleanValue(
+                                    name = "upgradeSparsePlays",
+                                    raw = fieldValue,
+                                    message = "Invalid parameter 'upgradeSparsePlays'",
+                                ).fold(
                                     ifLeft = { uploadError = it },
                                     ifRight = { formUpgradeSparsePlays = it },
                                 )
                             }
 
                             "deduplicateExistingPlays" -> {
-                                parseBooleanString(fieldValue, "deduplicateExistingPlays").fold(
+                                parseBooleanValue(
+                                    "deduplicateExistingPlays",
+                                    fieldValue,
+                                    message = "Invalid parameter 'deduplicateExistingPlays'",
+                                ).fold(
                                     ifLeft = { uploadError = it },
                                     ifRight = { formDeduplicateExistingPlays = it },
                                 )
@@ -829,30 +844,6 @@ private suspend fun copyPartWithLimit(
             }
         }
         totalBytes
-    }
-
-private fun parseOptionalBoolean(
-    params: Parameters,
-    name: String,
-): Either<MiruError.ValidationError, Boolean?> {
-    val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return Either.Right(null)
-    return parseBooleanString(raw, name).map { it }
-}
-
-private fun parseBooleanString(
-    raw: String,
-    name: String,
-): Either<MiruError.ValidationError, Boolean> =
-    when (raw.trim().lowercase()) {
-        "true" -> Either.Right(true)
-        "false" -> Either.Right(false)
-        else ->
-            Either.Left(
-                MiruError.ValidationError(
-                    message = "Invalid parameter '$name'",
-                    fieldErrors = mapOf(name to "must be 'true' or 'false'"),
-                ),
-            )
     }
 
 internal fun ByteReadChannel.asImportChunkReader(): ImportChunkReader = KtorByteReadChannelChunkReader(this)

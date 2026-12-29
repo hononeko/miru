@@ -19,8 +19,8 @@ data class UpdateBackupPolicyRequest(
     val enabled: Boolean? = null,
     val cronExpression: String? = null,
     val runOnStartup: Boolean? = null,
-    val retentionCount: Int? = null,
-    val retentionDays: Int? = null,
+    val retentionCount: PatchField<Int?> = PatchField.Absent,
+    val retentionDays: PatchField<Int?> = PatchField.Absent,
 )
 
 @Serializable

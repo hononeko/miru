@@ -1,26 +1,21 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.domain.error.MiruError
-import io.ktor.http.HttpMethod
+import app.hononeko.miru.domain.error.formatBinarySize
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.application.install
-import io.ktor.server.application.pluginOrNull
+import io.ktor.server.application.isHandled
 import io.ktor.server.plugins.PayloadTooLargeException
 import io.ktor.server.plugins.bodylimit.RequestBodyLimit
-import io.ktor.server.request.httpMethod
-import io.ktor.server.request.path
-import io.ktor.server.routing.PathSegmentConstantRouteSelector
-import io.ktor.server.routing.PathSegmentParameterRouteSelector
-import io.ktor.server.routing.PathSegmentWildcardRouteSelector
 import io.ktor.server.routing.Route
-import io.ktor.server.routing.RoutePathComponent
+import io.ktor.server.routing.Routing
+import io.ktor.server.routing.RoutingNode
+import io.ktor.server.routing.RoutingPipelineCall
 import io.ktor.server.routing.RouteSelector
 import io.ktor.server.routing.RouteSelectorEvaluation
 import io.ktor.server.routing.RoutingResolveContext
-import io.ktor.server.routing.RoutingRoot
+import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
-import app.hononeko.miru.domain.error.formatBinarySize
 
 /**
  * Route-scoped request body size policy attached via [routeBodyLimit].
@@ -39,44 +34,6 @@ data class RouteBodyLimitPolicy(
 
 val RouteBodyLimitPolicyKey = AttributeKey<RouteBodyLimitPolicy>("MiruRouteBodyLimitPolicy")
 private val ResolvedRouteBodyLimitKey = AttributeKey<RouteBodyLimitPolicy>("MiruResolvedRouteBodyLimitPolicy")
-private val CompiledBodyLimitRoutesKey = AttributeKey<List<CompiledBodyLimitRoute>>("MiruCompiledBodyLimitRoutes")
-
-private data class CompiledBodyLimitRoute(
-    val method: HttpMethod?,
-    val segments: List<RoutePathComponent>,
-    val policy: RouteBodyLimitPolicy,
-) {
-    fun matches(
-        requestMethod: HttpMethod,
-        pathSegments: List<String>,
-    ): Boolean {
-        if (method != null && method != requestMethod) return false
-        if (segments.size != pathSegments.size) return false
-        for (i in segments.indices) {
-            if (!matchesSegment(segments[i], pathSegments[i])) {
-                return false
-            }
-        }
-        return true
-    }
-
-    private fun matchesSegment(
-        selector: RoutePathComponent,
-        segment: String,
-    ): Boolean =
-        when (selector) {
-            is PathSegmentConstantRouteSelector -> selector.value == segment
-            is PathSegmentParameterRouteSelector -> {
-                val prefix = selector.prefix.orEmpty()
-                val suffix = selector.suffix.orEmpty()
-                segment.length > prefix.length + suffix.length &&
-                    segment.startsWith(prefix) &&
-                    segment.endsWith(suffix)
-            }
-            is PathSegmentWildcardRouteSelector -> segment.isNotEmpty()
-            else -> false
-        }
-}
 
 internal class RouteBodyLimitSelector(
     val policy: RouteBodyLimitPolicy,
@@ -91,7 +48,7 @@ internal class RouteBodyLimitSelector(
 
 /**
  * Attaches an explicit [RouteBodyLimitPolicy] override to all leaf routes declared inside [build],
- * overriding the application's default JSON body limit without hardcoding URL paths.
+ * overriding the default JSON body limit without hardcoding URL paths.
  */
 fun Route.routeBodyLimit(
     maxBytes: Long,
@@ -106,21 +63,39 @@ fun Route.routeBodyLimit(
 }
 
 /**
- * Enforces bounded request bodies across all routes: [jsonMaxBodyBytes] by default, honoring any
- * route-scoped [routeBodyLimit] override declared on the matched Ktor route subtree.
+ * Installs [RequestBodyLimit] on [Routing] so limits resolve directly from the matched Ktor
+ * [RoutingPipelineCall.route] lineage instead of running before routing with a duplicate matcher.
  */
 fun Application.installRequestBodyLimit(jsonMaxBodyBytes: Long) {
+    routing {
+        installRequestBodyLimitPlugin(jsonMaxBodyBytes = jsonMaxBodyBytes)
+    }
+}
+
+/**
+ * Installs [RequestBodyLimit] on this [Routing] root: [jsonMaxBodyBytes] by default, honoring the
+ * innermost [routeBodyLimit] override declared on the matched route's lineage.
+ */
+fun Routing.installRequestBodyLimit(jsonMaxBodyBytes: Long) {
+    installRequestBodyLimitPlugin(jsonMaxBodyBytes = jsonMaxBodyBytes)
+}
+
+private fun Routing.installRequestBodyLimitPlugin(jsonMaxBodyBytes: Long) {
     install(RequestBodyLimit) {
         bodyLimit { call ->
-            resolveRequestBodyLimitBytes(
-                call = call,
-                jsonMaxBodyBytes = jsonMaxBodyBytes,
-            )
+            if (call.isHandled) {
+                Long.MAX_VALUE
+            } else {
+                resolveRequestBodyLimitBytes(
+                    call = call,
+                    jsonMaxBodyBytes = jsonMaxBodyBytes,
+                )
+            }
         }
     }
 }
 
-/** Resolves the effective `RequestBodyLimit` byte cap for [call] from mounted [routeBodyLimit] declarations. */
+/** Resolves the effective `RequestBodyLimit` byte cap for [call] from its matched route lineage. */
 fun resolveRequestBodyLimitBytes(
     call: ApplicationCall,
     jsonMaxBodyBytes: Long,
@@ -153,52 +128,15 @@ fun findPayloadTooLargeCause(cause: Throwable): PayloadTooLargeException? =
         .firstOrNull()
 
 private fun resolveRouteBodyLimitPolicy(call: ApplicationCall): RouteBodyLimitPolicy? {
-    val routes = call.application.compiledBodyLimitRoutes()
-    if (routes.isEmpty()) return null
-    val method = call.request.httpMethod
-    val pathSegments = splitPathSegments(call.request.path())
-    val matched = routes.firstOrNull { it.matches(method, pathSegments) }?.policy
+    call.attributes.getOrNull(ResolvedRouteBodyLimitKey)?.let { return it }
+    val route = (call as? RoutingPipelineCall)?.route ?: return null
+    val matched =
+        route.lineage().firstNotNullOfOrNull { node ->
+            ((node as? RoutingNode)?.selector as? RouteBodyLimitSelector)?.policy
+                ?: node.attributes.getOrNull(RouteBodyLimitPolicyKey)
+        }
     if (matched != null) {
         call.attributes.put(ResolvedRouteBodyLimitKey, matched)
     }
     return matched
-}
-
-private fun Application.compiledBodyLimitRoutes(): List<CompiledBodyLimitRoute> =
-    attributes.computeIfAbsent(CompiledBodyLimitRoutesKey) {
-        val routingRoot = pluginOrNull(RoutingRoot) ?: return@computeIfAbsent emptyList()
-        collectBodyLimitRoutes(routingRoot)
-    }
-
-private fun collectBodyLimitRoutes(routingRoot: RoutingRoot): List<CompiledBodyLimitRoute> {
-    val collected = mutableListOf<CompiledBodyLimitRoute>()
-    routingRoot.walkLeafRoutes<RouteBodyLimitPolicy?>(
-        initialState = null,
-        advanceState = { activePolicy, node ->
-            (node.selector as? RouteBodyLimitSelector)?.policy
-                ?: node.attributes.getOrNull(RouteBodyLimitPolicyKey)
-                ?: activePolicy
-        },
-    ) { leaf ->
-        val policy = leaf.state ?: return@walkLeafRoutes
-        collected +=
-            CompiledBodyLimitRoute(
-                method = leaf.method,
-                segments = leaf.segments,
-                policy = policy,
-            )
-    }
-    return collected.toList()
-}
-
-private fun splitPathSegments(path: String): List<String> {
-    if (path.isEmpty() || path == "/") return emptyList()
-    val withoutLeading = if (path.startsWith('/')) path.substring(1) else path
-    val normalized =
-        if (withoutLeading.endsWith('/') && withoutLeading.length > 1 && !withoutLeading.endsWith("//")) {
-            withoutLeading.dropLast(1)
-        } else {
-            withoutLeading
-        }
-    return normalized.split('/')
 }

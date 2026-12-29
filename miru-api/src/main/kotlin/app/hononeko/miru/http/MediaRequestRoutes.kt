@@ -13,7 +13,6 @@ import app.hononeko.miru.service.MediaRequestTriageService
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
-import io.ktor.http.Parameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
@@ -43,9 +42,9 @@ fun Route.mediaRequestRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         principal.requireAdmin().bind()
-                        val page = parseOptionalRequestsIntParam(query, "page", 1).bind()
+                        val page = parseIntQueryParam(query, "page", 1).bind()
                         val pageSize =
-                            parseOptionalRequestsIntParam(
+                            parseIntQueryParam(
                                 query,
                                 "pageSize",
                                 MediaRequestQueryService.DEFAULT_PAGE_SIZE,
@@ -206,20 +205,4 @@ private suspend fun ApplicationCall.receiveOptionalDecisionRequest(): Either<Mir
                     )
                 }.bind()
         }
-    }
-
-private fun parseOptionalRequestsIntParam(
-    params: Parameters,
-    name: String,
-    defaultValue: Int,
-): Either<MiruError.ValidationError, Int> =
-    either {
-        val raw = params[name]?.trim()?.takeIf(String::isNotEmpty) ?: return@either defaultValue
-        raw.toIntOrNull()
-            ?: raise(
-                MiruError.ValidationError(
-                    message = "Invalid query parameter '$name'",
-                    fieldErrors = mapOf(name to "must be a valid integer"),
-                ),
-            )
     }

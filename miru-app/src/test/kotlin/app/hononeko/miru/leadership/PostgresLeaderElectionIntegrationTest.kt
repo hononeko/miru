@@ -33,7 +33,6 @@ import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.http.UpdateGuardrailRuleRequest
-import app.hononeko.miru.http.UpdateMediaServerRequest
 import app.hononeko.miru.http.UpdateWebhookTargetRequest
 import app.hononeko.miru.http.WebhookTargetDto
 import app.hononeko.miru.http.WebhookTargetsResponse
@@ -432,7 +431,7 @@ private suspend fun verifyFollowerFreshnessAndIsolation(
     ctx.http.patch("${ctx.url1}/api/v1/admin/servers/${ctx.serverId}") {
         cookie(SESSION_COOKIE_NAME, ctx.adminCookie)
         contentType(ContentType.Application.Json)
-        setBody(MiruJson.encodeToString(UpdateMediaServerRequest(externalUrl = "https://plex-ext.example.com")))
+        setBody("""{"externalUrl":"https://plex-ext.example.com"}""")
     }.status shouldBe HttpStatusCode.OK
     MiruJson.decodeFromString<MediaServersResponse>(
         ctx.http.get("${ctx.url2}/api/v1/servers") { cookie(SESSION_COOKIE_NAME, ctx.adminCookie) }.bodyAsText(),

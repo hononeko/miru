@@ -173,6 +173,38 @@ class OpenApiRouteParityTest :
                 val mountedTautulliRoutes = mountedRoutes.filter { it.path.startsWith("/tautulli/") }.toSet()
                 val specTautulliRoutes = specRoutes.filter { it.path.startsWith("/tautulli/") }.toSet()
                 mountedTautulliRoutes shouldBe specTautulliRoutes
+
+                // Verify every mounted /api/v1 route has a manifest entry and passes recursive SerialDescriptor parity
+                val manifest = buildOpenApiRouteManifest()
+                val missingFromManifest =
+                    (mountedApiV1Routes - manifest.keys).sortedBy { "${it.path} ${it.method}" }
+                val phantomInManifest =
+                    (manifest.keys - mountedApiV1Routes).sortedBy { "${it.path} ${it.method}" }
+                withClue(
+                    buildString {
+                        if (missingFromManifest.isNotEmpty()) {
+                            appendLine("Mounted /api/v1 routes missing from OpenApiRouteManifest:")
+                            missingFromManifest.forEach { appendLine("  + ${it.method} ${it.path}") }
+                        }
+                        if (phantomInManifest.isNotEmpty()) {
+                            appendLine("Phantom entries in OpenApiRouteManifest not mounted by Ktor:")
+                            phantomInManifest.forEach { appendLine("  - ${it.method} ${it.path}") }
+                        }
+                    },
+                ) {
+                    missingFromManifest.shouldBeEmpty()
+                    phantomInManifest.shouldBeEmpty()
+                }
+
+                val schemaErrors =
+                    OpenApiSchemaParityValidator(specYaml).validateAll(
+                        routeManifest = manifest,
+                        wireValueEnums = buildWireValueEnumsManifest(),
+                        sseEventSchemas = buildSseEventSchemasManifest(),
+                    )
+                withClue("OpenAPI schema parity mismatches (${schemaErrors.size}):\n${schemaErrors.joinToString("\n")}") {
+                    schemaErrors.shouldBeEmpty()
+                }
             } finally {
                 cleanupOnStartupFailure(
                     bundles = runtime.bundles,

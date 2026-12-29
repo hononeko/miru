@@ -31,6 +31,7 @@ dependencies {
     testImplementation(testFixtures(project(":miru-api")))
     testImplementation(testFixtures(project(":miru-persistence")))
     testImplementation(libs.konsist)
+    testImplementation(libs.snakeyaml.engine.kmp)
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.server.websockets)
     testImplementation(libs.ktor.client.mock)
@@ -53,8 +54,6 @@ configurations.matching { it.name == "runtimeClasspath" || it.name == "testRunti
     exclude(group = "io.ktor", module = "ktor-server-csrf")
     exclude(group = "io.ktor", module = "ktor-server-sessions")
     exclude(group = "com.charleskorn.kaml", module = "kaml")
-    exclude(group = "it.krzeminski", module = "snakeyaml-engine-kmp")
-    exclude(group = "net.thauvin.erik.urlencoder", module = "urlencoder-lib")
     // Unused Netty codecs & legacy ALPN API (Miru serves HTTP/1.1 & HTTP/2 only on JDK 25)
     exclude(group = "io.netty", module = "netty-codec-native-quic")
     exclude(group = "io.netty", module = "netty-codec-http3")
@@ -65,6 +64,13 @@ configurations.matching { it.name == "runtimeClasspath" || it.name == "testRunti
     // Unused Flyway database module and compile-only PostgreSQL annotations
     exclude(group = "org.flywaydb", module = "flyway-database-cockroachdb")
     exclude(group = "org.checkerframework", module = "checker-qual")
+}
+
+// Keep snakeyaml-engine-kmp (and its urlencoder-lib transitive) out of the production fat JAR;
+// they are used only by OpenApiRouteParityTest on testRuntimeClasspath.
+configurations.named("runtimeClasspath").configure {
+    exclude(group = "it.krzeminski", module = "snakeyaml-engine-kmp")
+    exclude(group = "net.thauvin.erik.urlencoder", module = "urlencoder-lib")
 }
 
 tasks.named<Test>("test") {

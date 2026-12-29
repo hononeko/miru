@@ -5,6 +5,7 @@
 <script lang="ts">
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Flag from '@lucide/svelte/icons/flag';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import Moon from '@lucide/svelte/icons/moon';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -31,6 +32,8 @@
 		updateTitle: string | undefined;
 		showRequestsLink?: boolean;
 		pendingRequestsBadge?: string | null;
+		showIssuesLink?: boolean;
+		openIssuesBadge?: string | null;
 		showWrappedLink?: boolean;
 		wrappedSeasonYear?: number;
 		onOpenChange: (open: boolean) => void;
@@ -45,6 +48,8 @@
 		updateTitle,
 		showRequestsLink = false,
 		pendingRequestsBadge = null,
+		showIssuesLink = false,
+		openIssuesBadge = null,
 		showWrappedLink = false,
 		wrappedSeasonYear,
 		onOpenChange
@@ -201,6 +206,55 @@
 								</span>
 							{/if}
 							{#if requestsActive}
+								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
+							{:else}
+								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />
+							{/if}
+						</span>
+					</a>
+				{/if}
+				{#if showIssuesLink}
+					{@const issuesActive = isNavRouteActive('/issues', url.pathname)}
+					<a
+						href="/issues"
+						aria-current={issuesActive ? 'page' : undefined}
+						data-testid="manage-sheet-issues-link"
+						onclick={() => onOpenChange(false)}
+						class={cn(
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							issuesActive
+								? 'bg-primary-soft text-fg-primary'
+								: 'text-fg-primary hover:bg-surface/80'
+						)}
+					>
+						<span class="flex min-w-0 items-center gap-3">
+							<span
+								class={cn(
+									'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+									issuesActive ? 'bg-primary/15 text-primary-text' : 'bg-surface text-fg-secondary group-hover:text-fg-primary'
+								)}
+							>
+								<Flag aria-hidden="true" class="h-[18px] w-[18px]" />
+							</span>
+							<span class="flex min-w-0 flex-col gap-0.5">
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									Issues
+								</span>
+								<span class="truncate text-xs text-fg-secondary">
+									Review reported playback &amp; media issues
+								</span>
+							</span>
+						</span>
+						<span class="flex shrink-0 items-center gap-2">
+							{#if openIssuesBadge}
+								<span
+									data-testid="manage-sheet-issues-badge"
+									class="rounded-full border border-border-strong bg-elevated px-2 py-0.5 font-mono text-xs font-semibold text-fg-secondary tabular-nums"
+								>
+									{openIssuesBadge}
+								</span>
+							{/if}
+							{#if issuesActive}
 								<Check aria-hidden="true" class="h-4 w-4 shrink-0 text-primary-text" />
 							{:else}
 								<ChevronRight aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none" />

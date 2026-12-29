@@ -10,6 +10,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import MediaDetailsEmptyStates from './MediaDetailsEmptyStates.svelte';
 	import MediaDetailsHero from './MediaDetailsHero.svelte';
+	import MediaDetailsIssuesCard from './MediaDetailsIssuesCard.svelte';
 	import MediaDetailsRecentPlays from './MediaDetailsRecentPlays.svelte';
 	import MediaDetailsTechnical from './MediaDetailsTechnical.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -350,6 +351,11 @@
 				/>
 
 				<div class="flex flex-col gap-4 p-4 sm:gap-5 sm:p-6">
+					<MediaDetailsIssuesCard
+						reportedIssues={data.reportedIssues}
+						onNavigateToIssue={() => mediaDetailsModal.close({ restoreFocus: false })}
+					/>
+
 					{#if isArchived}
 						<div
 							role="status"

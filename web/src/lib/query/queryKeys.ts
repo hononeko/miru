@@ -213,5 +213,8 @@ export const queryKeys = {
 	adminRequestsConfig: () => 'admin:integrations:requests-config',
 	adminRequestsSummary: () => 'admin:requests:summary',
 	adminRequestsList: (filterSig: string) => `admin:requests:list:${filterSig}`,
-	adminRequestDetail: (id: string) => `admin:requests:detail:${id}`
+	adminRequestDetail: (id: string) => `admin:requests:detail:${id}`,
+	adminIssuesSummary: () => 'admin:issues:summary',
+	adminIssuesList: (filterSig: string) => `admin:issues:list:${filterSig}`,
+	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`
 } as const;

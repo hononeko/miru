@@ -11,7 +11,12 @@
 	import { onMount, tick } from 'svelte';
 	import { page } from '$app/state';
 	import { api } from '$api/client';
-	import type { MediaRequestSummaryResponse, SystemUpdateStatusResponse } from '$api/types';
+	import type {
+		MediaRequestSummaryResponse,
+		ReportedIssueSummaryResponse,
+		SystemUpdateStatusResponse
+	} from '$api/types';
+	import Flag from '@lucide/svelte/icons/flag';
 	import History from '@lucide/svelte/icons/history';
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import Library from '@lucide/svelte/icons/library';
@@ -268,6 +273,24 @@
 			: null
 	);
 
+	const issuesSummaryQuery = createMiruQuery<ReportedIssueSummaryResponse | null>(() => ({
+		key: authStore.isAdmin ? queryKeys.adminIssuesSummary() : null,
+		enabled: authStore.isAdmin,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/issues/summary', { signal })
+				.then((res) => res.data ?? null)
+				.catch(() => null)
+	}));
+
+	const hasIssueSources = $derived(issuesSummaryQuery.data?.hasSources === true);
+	const openIssuesBadge = $derived(
+		issuesSummaryQuery.data && issuesSummaryQuery.data.openCount > 0
+			? String(issuesSummaryQuery.data.openCount)
+			: null
+	);
+
 	const updateAvailable = $derived(Boolean(systemUpdateQuery.data?.updateAvailable));
 	const availableUpdateVersion = $derived(
 		systemUpdateQuery.data?.updateAvailable
@@ -307,6 +330,16 @@
 				badgeLabel: pendingRequestsBadge ? 'awaiting approval' : undefined
 			});
 		}
+		if (authStore.isAdmin && hasIssueSources) {
+			items.push({
+				href: '/issues',
+				label: 'Issues',
+				icon: Flag,
+				badge: openIssuesBadge,
+				badgeLabel: openIssuesBadge ? 'open issues' : undefined,
+				badgeTone: 'quiet'
+			});
+		}
 		if (wrappedSeason) {
 			items.push({
 				href: '/wrapped',
@@ -329,6 +362,7 @@
 						item.href !== '/users' &&
 						item.href !== '/admin' &&
 						item.href !== '/requests' &&
+						item.href !== '/issues' &&
 						item.href !== '/wrapped'
 				)
 			: navItems.filter((item) => item.href !== '/wrapped')
@@ -337,6 +371,7 @@
 	const manageRouteActive = $derived(
 		isNavRouteActive('/users', page.url.pathname) ||
 			isNavRouteActive('/requests', page.url.pathname) ||
+			isNavRouteActive('/issues', page.url.pathname) ||
 			isNavRouteActive('/admin', page.url.pathname)
 	);
 	const profileRouteActive = $derived(isNavRouteActive('/profile', page.url.pathname));
@@ -603,6 +638,7 @@
 		{manageRouteActive}
 		{manageSheetOpen}
 		{pendingRequestsBadge}
+		{openIssuesBadge}
 		{updateAvailable}
 		{updateTitle}
 		{profileRouteActive}
@@ -636,6 +672,8 @@
 			{updateTitle}
 			showRequestsLink={hasRequestSources}
 			{pendingRequestsBadge}
+			showIssuesLink={hasIssueSources}
+			{openIssuesBadge}
 			showWrappedLink={wrappedSeason}
 			{wrappedSeasonYear}
 			onOpenChange={(next) => (manageSheetOpen = next)}

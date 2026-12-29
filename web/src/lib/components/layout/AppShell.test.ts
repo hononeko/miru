@@ -1835,4 +1835,87 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 			expect(within(sidebar).queryByRole('link', { name: /Requests/ })).toBeNull();
 		});
 	});
+
+	it('shows the Issues navigation link with open count badge strictly for admins when issue sources exist', async () => {
+		clearRouteCache();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: 'admin@miru.local',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/issues/summary') {
+				return Promise.resolve({
+					data: {
+						hasSources: true,
+						configuredSourceCount: 1,
+						enabledSourceCount: 1,
+						openCount: 3,
+						resolvedCount: 1,
+						dismissedCount: 0,
+						totalCount: 4
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(AppShell);
+		const sidebar = screen.getByTestId('app-sidebar');
+		const issuesLink = await within(sidebar).findByRole('link', { name: /Issues/ });
+		expect(issuesLink.getAttribute('href')).toBe('/issues');
+		expect(issuesLink.textContent).toContain('3');
+
+		// Non-admin users never see the Issues link and do not query summary
+		getSpy.mockClear();
+		authStore.principal = {
+			...authStore.principal,
+			role: 'USER'
+		};
+		await waitFor(() => {
+			expect(within(sidebar).queryByRole('link', { name: /Issues/ })).toBeNull();
+		});
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/admin/issues/summary', expect.anything());
+	});
+
+	it('hides the Issues navigation link for admins when hasSources is false', async () => {
+		clearRouteCache();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: 'admin@miru.local',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/issues/summary') {
+				return Promise.resolve({
+					data: {
+						hasSources: false,
+						configuredSourceCount: 0,
+						enabledSourceCount: 0,
+						openCount: 0,
+						resolvedCount: 0,
+						dismissedCount: 0,
+						totalCount: 0
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: undefined, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(AppShell);
+		const sidebar = screen.getByTestId('app-sidebar');
+		await waitFor(() => {
+			expect(within(sidebar).queryByRole('link', { name: /Issues/ })).toBeNull();
+		});
+	});
 });

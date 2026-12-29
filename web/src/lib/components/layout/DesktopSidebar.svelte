@@ -281,7 +281,14 @@
 						</span>
 						{#if !isCollapsed}
 							{#if item.badge}
-								<span class="shrink-0 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-accent-fg tabular-nums">
+								<span
+									class={cn(
+										'shrink-0 rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
+										item.badgeTone === 'quiet'
+											? 'border border-border-strong bg-elevated text-fg-secondary'
+											: 'bg-accent text-accent-fg'
+									)}
+								>
 									{item.badge}{#if item.badgeLabel}<span class="sr-only"> {item.badgeLabel}</span>{/if}
 								</span>
 							{:else if item.seasonalYear}
@@ -311,7 +318,12 @@
 							<span
 								aria-hidden="true"
 								data-testid={item.href === '/' ? 'collapsed-live-badge' : 'collapsed-nav-badge'}
-								class="animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-xs leading-none font-bold text-accent-fg ring-2 ring-surface tabular-nums motion-reduce:animate-none"
+								class={cn(
+									'animate-fade-in absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1 font-mono text-xs leading-none font-bold ring-2 ring-surface tabular-nums motion-reduce:animate-none',
+									item.badgeTone === 'quiet'
+										? 'border border-border-strong bg-elevated text-fg-primary'
+										: 'bg-accent text-accent-fg'
+								)}
 							>
 								{item.badge}
 							</span>

@@ -358,20 +358,29 @@ class PostgresStorageTuningTest :
                 val missingExtState = FakeJdbcState(hasTrgmExtension = false, hasTrgmIndex = false)
                 PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(missingExtState)) shouldBe
                     HistorySearchTrgmStatus.EXTENSION_MISSING
+                missingExtState.executedSql.single().let { sql ->
+                    sql shouldContain "JOIN pg_index"
+                    sql shouldContain "pg_table_is_visible(t.oid)"
+                    sql shouldContain "i.indisvalid = true"
+                }
                 appender.list.last().let { event ->
                     event.level shouldBe Level.WARN
                     event.formattedMessage shouldContain "CREATE EXTENSION IF NOT EXISTS pg_trgm"
+                    event.formattedMessage shouldContain "<schema>.gin_trgm_ops"
                     event.formattedMessage shouldContain PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
                     event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_index_present", false)
                     event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", false)
                 }
 
-                val missingIdxState = FakeJdbcState(hasTrgmExtension = true, hasTrgmIndex = false)
-                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(missingIdxState)) shouldBe
+                // Invalid (indisvalid = false) index is excluded by the SQL query and surfaced as INDEX_MISSING
+                val missingOrInvalidIdxState = FakeJdbcState(hasTrgmExtension = true, hasTrgmIndex = false)
+                PostgresStorageTuning.checkHistorySearchTrgmIndex(fakeDataSource(missingOrInvalidIdxState)) shouldBe
                     HistorySearchTrgmStatus.INDEX_MISSING
                 appender.list.last().let { event ->
                     event.level shouldBe Level.WARN
+                    event.formattedMessage shouldContain "DROP INDEX CONCURRENTLY IF EXISTS ${PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME}"
                     event.formattedMessage shouldContain "CREATE INDEX CONCURRENTLY IF NOT EXISTS"
+                    event.formattedMessage shouldContain "<schema>.gin_trgm_ops"
                     event.formattedMessage shouldContain PostgresStorageTuning.SEARCH_TRGM_INDEX_NAME
                     event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_index_present", false)
                     event.argumentArray.filterIsInstance<LogField>() shouldContain LogField("pg_trgm_extension", true)

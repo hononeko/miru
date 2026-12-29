@@ -1395,6 +1395,41 @@ class TautulliImporterTest :
                 }
                 // Effective group keys: id=2->2, id=5->2, id=4->4, id=1->10, id=3->10, id=10->10
                 streamedIds shouldBe listOf(2L, 5L, 4L, 1L, 3L, 10L)
+
+                // Table-constraint PRIMARY KEY ("id" DESC) must fall back to full ORDER BY rather than INTEGER PRIMARY KEY fast path
+                val descPkDb = harness.tempDir.resolve("tautulli-pk-desc-table-constraint.db")
+                DriverManager.getConnection("jdbc:sqlite:${descPkDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("CREATE TABLE users (user_id INTEGER, username TEXT)")
+                        stmt.executeUpdate(
+                            "CREATE TABLE session_history (id INTEGER, reference_id INTEGER, started INTEGER, stopped INTEGER, " +
+                                "rating_key TEXT, user_id INTEGER, user TEXT, media_type TEXT, PRIMARY KEY (\"id\" DESC))",
+                        )
+                        stmt.executeUpdate("CREATE TABLE session_history_metadata (id INTEGER PRIMARY KEY, title TEXT)")
+                        stmt.executeUpdate("CREATE TABLE session_history_media_info (id INTEGER PRIMARY KEY, video_decision TEXT)")
+                        stmt.executeUpdate("INSERT INTO session_history VALUES (1, 10, 100, 200, 'rk-1', 1, 'a', 'movie')")
+                        stmt.executeUpdate("INSERT INTO session_history VALUES (2, 2, 110, 210, 'rk-2', 1, 'a', 'movie')")
+                        stmt.executeUpdate("INSERT INTO session_history VALUES (5, 2, 120, 220, 'rk-5', 1, 'a', 'movie')")
+                        stmt.executeUpdate("INSERT INTO session_history VALUES (10, 10, 130, 230, 'rk-10', 1, 'a', 'movie')")
+                        stmt.executeUpdate("INSERT INTO session_history_metadata VALUES (1, 'A'), (2, 'B'), (5, 'C'), (10, 'D')")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info VALUES (1, 'direct play'), (2, 'direct play'), " +
+                                "(5, 'direct play'), (10, 'direct play')",
+                        )
+                    }
+                }
+                val descStreamedIds = mutableListOf<Long>()
+                TautulliSqliteReader.open(descPkDb).shouldBeRight().use { session ->
+                    session
+                        .streamHistoryGrouped(
+                            warnings = mutableListOf(),
+                            onRowProgress = { _, _ -> },
+                        ) { row ->
+                            descStreamedIds += row.id
+                            arrow.core.Either.Right(Unit)
+                        }.shouldBeRight()
+                }
+                descStreamedIds shouldBe listOf(2L, 5L, 1L, 10L)
             }
         }
     })

@@ -92,7 +92,7 @@ internal fun isStatsRollupStateInSync(): Boolean {
     return areMediaRollupTablesInSync(historyCount)
 }
 
-private fun areDailyDecisionRollupsInSync(
+internal fun areDailyDecisionRollupsInSync(
     historyCount: Long,
     historySumWatched: Long,
     historySumCompletionBp: Long,
@@ -268,7 +268,7 @@ private fun areMediaRollupTablesInSync(historyCount: Long): Boolean {
     return areDailyMediaRollupTablesInSync()
 }
 
-private fun areDailyMediaRollupTablesInSync(): Boolean {
+internal fun areDailyMediaRollupTablesInSync(): Boolean {
     val dailyMediaTypes = listOf("movie", "episode", "live_tv")
     val mmPlays = MonthlyMediaRollupsTable.playCount.sum()
     val mmWatched = MonthlyMediaRollupsTable.watchDurationSec.sum()

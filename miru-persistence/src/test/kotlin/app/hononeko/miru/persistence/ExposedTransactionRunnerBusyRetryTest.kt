@@ -137,6 +137,32 @@ class ExposedTransactionRunnerBusyRetryTest :
                 servers.findById("srv-swallowed-1").shouldBeRight().shouldBeNull()
                 servers.findById("srv-swallowed-2").shouldBeRight().shouldNotBeNull()
 
+                // 3b. Retries SQLITE_BUSY even when block() maps the error to a different MiruError and raises it
+                attempts.set(0)
+                executedHooks.clear()
+                runner
+                    .withTransaction("busy_retry_mapped_left") {
+                        val attempt = attempts.incrementAndGet()
+                        runAfterTransactionCommit { executedHooks += "mapped-$attempt" }
+                        if (attempt == 1) {
+                            servers.upsert(busyServer("srv-mapped-1")).map {}.bind()
+                            val err =
+                                handle.database.exposedQuery("inject_busy_mapped") {
+                                    throw SQLException("SQLITE_BUSY", null, 5)
+                                }
+                            err.shouldBeLeft()
+                            raise(MiruError.Conflict("mapped conflict without cause"))
+                        }
+                        servers.upsert(busyServer("srv-mapped-2")).map {}.bind()
+                        "mapped-recovered"
+                    }.shouldBeRight() shouldBe "mapped-recovered"
+
+                attempts.get() shouldBe 2
+                busyRetries.get() shouldBe 4
+                executedHooks shouldContainExactly listOf("mapped-2")
+                servers.findById("srv-mapped-1").shouldBeRight().shouldBeNull()
+                servers.findById("srv-mapped-2").shouldBeRight().shouldNotBeNull()
+
                 // 4. Exhausts bounded retries (1 initial + 2 retries = 3 attempts), runs zero hooks, rolls back all writes
                 attempts.set(0)
                 executedHooks.clear()
@@ -151,7 +177,7 @@ class ExposedTransactionRunnerBusyRetryTest :
 
                 exhausted.shouldBeInstanceOf<MiruError.PersistenceError>()
                 attempts.get() shouldBe 3
-                busyRetries.get() shouldBe 5
+                busyRetries.get() shouldBe 6
                 executedHooks.shouldBeEmpty()
                 servers.findById("srv-exhausted-1").shouldBeRight().shouldBeNull()
                 servers.findById("srv-exhausted-2").shouldBeRight().shouldBeNull()
@@ -165,7 +191,7 @@ class ExposedTransactionRunnerBusyRetryTest :
                         throw SQLException("constraint failed", null, 19)
                     }.shouldBeLeft()
                 attempts.get() shouldBe 1
-                busyRetries.get() shouldBe 5
+                busyRetries.get() shouldBe 6
 
                 attempts.set(0)
                 runner
@@ -174,7 +200,7 @@ class ExposedTransactionRunnerBusyRetryTest :
                         throw SQLException("[SQLITE_BUSY] read busy", null, 5)
                     }.shouldBeLeft()
                 attempts.get() shouldBe 1
-                busyRetries.get() shouldBe 5
+                busyRetries.get() shouldBe 6
             } finally {
                 DatabaseTelemetryRegistry.unregister(handle.database)
                 handle.close()

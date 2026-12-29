@@ -345,7 +345,13 @@ class ExposedTransactionRunner(
 
                             is Either.Left -> {
                                 rollbackSafely(tx)
-                                retryableBusyCause = (outcome.value as? MiruError.PersistenceError)?.cause
+                                val leftCause = (outcome.value as? MiruError.PersistenceError)?.cause
+                                retryableBusyCause =
+                                    when {
+                                        isSqliteBusyException(leftCause) -> leftCause
+                                        activeCtx.rollbackOnly -> activeCtx.rollbackCause
+                                        else -> leftCause
+                                    }
                                 outcome
                             }
                         }

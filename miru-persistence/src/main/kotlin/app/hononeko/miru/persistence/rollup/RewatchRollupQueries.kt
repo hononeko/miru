@@ -79,6 +79,11 @@ private fun collectRewatchedMovies(
     val isPersonal = scope.userIds != null
     val movieByKeyAndViewer = HashMap<String, MutableMap<String, LongArray>>()
 
+    if (!isRollupStateReady(jdbc)) {
+        foldPartialRewatchMoviesSql(jdbc, dialect, scope, scope.fromMs, scope.toMs, isPersonal, movieByKeyAndViewer)
+        return buildRewatchKeysFromViewerMap(movieByKeyAndViewer, isMovie = true, isPersonal = isPersonal, watchedThresholdPercent)
+    }
+
     if (split.hasFullMonths) {
         foldFullMonthlyRewatchMoviesSql(jdbc, dialect, scope, split, isPersonal, movieByKeyAndViewer)
     }
@@ -88,7 +93,7 @@ private fun collectRewatchedMovies(
             foldFullDailyRewatchMoviesSql(jdbc, dialect, scope, daySplit, isPersonal, movieByKeyAndViewer)
         }
         for (dayPartial in listOfNotNull(daySplit.partialStart, daySplit.partialEnd)) {
-            foldPartialRewatchMoviesSql(jdbc, dialect, scope, dayPartial, isPersonal, movieByKeyAndViewer)
+            foldPartialRewatchMoviesSql(jdbc, dialect, scope, dayPartial.fromMs, dayPartial.toMs, isPersonal, movieByKeyAndViewer)
         }
     }
 
@@ -200,11 +205,13 @@ private fun foldFullDailyRewatchMoviesSql(
     }
 }
 
+@Suppress("LongParameterList")
 private fun foldPartialRewatchMoviesSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
     scope: StatsQueryScope,
-    partial: TimeRange,
+    fromMs: Long?,
+    toMs: Long?,
     isPersonal: Boolean,
     target: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
@@ -214,7 +221,7 @@ private fun foldPartialRewatchMoviesSql(
     val where =
         buildWhere(dialect) {
             andRaw("LOWER(m.media_type) = 'movie'")
-            andHistoryScope(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
+            andHistoryScope(scope.copy(fromMs = fromMs, toMs = toMs), prefix = SqlColumnPrefix.P)
         }
     val query =
         buildSql(dialect) {

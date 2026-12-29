@@ -72,10 +72,36 @@ class MediaGraphMergerTest :
                             Connection::class.java.classLoader,
                             arrayOf(Connection::class.java),
                         ) { _, method, args ->
+                            if (method.name == "createArrayOf") {
+                                return@newProxyInstance Proxy.newProxyInstance(
+                                    java.sql.Array::class.java.classLoader,
+                                    arrayOf(java.sql.Array::class.java),
+                                ) { _, arrayMethod, _ ->
+                                    when (arrayMethod.name) {
+                                        "free" -> Unit
+                                        "getArray" -> args?.get(1)
+                                        else -> null
+                                    }
+                                }
+                            }
                             val effectiveArgs = args?.copyOf()
                             if (method.name == "prepareStatement" && effectiveArgs != null && effectiveArgs.isNotEmpty()) {
                                 val rawSql = effectiveArgs[0] as String
                                 recordedSql += rawSql
+                                if (rawSql.startsWith("WITH targets(dup_id, survivor_id)")) {
+                                    // SQLite does not support PG UNNEST/FOR UPDATE OF/ctid; return a no-op statement
+                                    // while preserving the recorded PostgreSQL SQL assertion below.
+                                    return@newProxyInstance Proxy.newProxyInstance(
+                                        PreparedStatement::class.java.classLoader,
+                                        arrayOf(PreparedStatement::class.java),
+                                    ) { _, stmtMethod, _ ->
+                                        when (stmtMethod.name) {
+                                            "executeUpdate" -> 0
+                                            "close", "setArray" -> Unit
+                                            else -> null
+                                        }
+                                    }
+                                }
                                 // Translate PostgreSQL-only syntax so SQLite executes the same path end-to-end
                                 effectiveArgs[0] =
                                     rawSql
@@ -110,6 +136,15 @@ class MediaGraphMergerTest :
                     val firstWriteIdx = recordedSql.indexOfFirst { it.startsWith("UPDATE ") || it.startsWith("DELETE ") }
                     lockIdx shouldBe 0
                     lockIdx shouldBeLessThan firstWriteIdx
+                    val rollupRepointSqls = recordedSql.filter { it.startsWith("WITH targets(dup_id, survivor_id)") }
+                    rollupRepointSqls.size shouldBe 3
+                    rollupRepointSqls[0].contains("FROM monthly_media_rollups r") shouldBe true
+                    rollupRepointSqls[0].contains("ORDER BY r.utc_month, r.server_id, r.user_id, r.media_type, r.media_key") shouldBe true
+                    rollupRepointSqls[0].contains("FOR UPDATE OF r") shouldBe true
+                    rollupRepointSqls[1].contains("FROM server_monthly_media_rollups r") shouldBe true
+                    rollupRepointSqls[1].contains("ORDER BY r.utc_month, r.server_id, r.media_type, r.media_key") shouldBe true
+                    rollupRepointSqls[2].contains("FROM yearly_media_rollups r") shouldBe true
+                    rollupRepointSqls[2].contains("ORDER BY r.utc_year, r.server_id, r.media_type, r.media_key") shouldBe true
                 }
             } finally {
                 handle.close()

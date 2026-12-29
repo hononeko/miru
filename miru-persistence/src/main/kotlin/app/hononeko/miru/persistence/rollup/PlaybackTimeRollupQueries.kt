@@ -314,10 +314,35 @@ internal fun queryDailyPlaybackRollup(
     val daySplit = splitRangeByUtcDay(scope.fromMs, scope.toMs)
     if (daySplit.isEmpty) return DailyPlaybackStatsRollup.EMPTY
 
-    val monthSplit = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     val jdbc = tx.connection.connection as Connection
     val dialect = SqlDialectOps.forConnection(jdbc)
+    if (!isRollupStateReady(jdbc)) {
+        val decisions = HashMap<Pair<String, Boolean>, LongArray>()
+        val excludedPlays = foldPartialDecisionsSql(jdbc, dialect, scope, scope.fromMs, scope.toMs, decisions)
+        val dailyBuckets =
+            if (includeDailyBuckets) {
+                queryLiveDailyBucketsSql(jdbc, dialect, scope, includePerDayUsers)
+            } else {
+                emptyList()
+            }
+        return DailyPlaybackStatsRollup(
+            decisions =
+                decisions.entries.map { (key, vals) ->
+                    DecisionRollupBucket(
+                        streamDecision = key.first,
+                        hwTranscode = key.second,
+                        playCount = vals[0],
+                        watchDurationSec = vals[1],
+                        completedPlays = vals[2],
+                        completionPercentBp = vals[3],
+                    )
+                },
+            dailyBuckets = dailyBuckets,
+            completionExcludedPlays = excludedPlays,
+        )
+    }
 
+    val monthSplit = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
     val (decisions, partialExcludedPlays) = queryDecisionsRollup(jdbc, dialect, scope, monthSplit)
     val fullMonthExcludedPlays =
         if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
@@ -461,7 +486,7 @@ private fun queryDecisionsRollup(
             partialExcludedPlays += foldFullDailyDecisionsSql(jdbc, dialect, scope, partialDaySplit, decisions)
         }
         for (dayPartial in listOfNotNull(partialDaySplit.partialStart, partialDaySplit.partialEnd)) {
-            partialExcludedPlays += foldPartialDecisionsSql(jdbc, dialect, scope, dayPartial, decisions)
+            partialExcludedPlays += foldPartialDecisionsSql(jdbc, dialect, scope, dayPartial.fromMs, dayPartial.toMs, decisions)
         }
     }
 
@@ -516,12 +541,13 @@ private fun foldPartialDecisionsSql(
     jdbc: Connection,
     dialect: SqlDialectOps,
     scope: StatsQueryScope,
-    partial: TimeRange,
+    fromMs: Long?,
+    toMs: Long?,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
 ): Long {
     val cast = dialect.bigintCastSuffix
     val bpExpr = dialect.completionPercentBpExpr("p.completion_percent")
-    val where = buildHistoryWhereQuery(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), SqlColumnPrefix.P, dialect)
+    val where = buildHistoryWhereQuery(scope.copy(fromMs = fromMs, toMs = toMs), SqlColumnPrefix.P, dialect)
     val query =
         buildSql(dialect) {
             append(
@@ -579,6 +605,44 @@ private fun foldPartialDecisionsSql(
         )
     }
     return excludedPlays
+}
+
+private fun queryLiveDailyBucketsSql(
+    jdbc: Connection,
+    dialect: SqlDialectOps,
+    scope: StatsQueryScope,
+    includePerDayUsers: Boolean,
+): List<DailyUserRollupBucket> {
+    val cast = dialect.bigintCastSuffix
+    val utcDayExpr = dialect.utcDayBucket("stopped_at_ms")
+    val where = buildHistoryWhereQuery(scope, dialect = dialect)
+    val query =
+        buildSql(dialect) {
+            if (includePerDayUsers) {
+                append(
+                    "SELECT $utcDayExpr AS utc_day, user_id, COUNT(*)$cast, " +
+                        "COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ",
+                )
+                appendQuery(where)
+                append(" GROUP BY $utcDayExpr, user_id")
+            } else {
+                append(
+                    "SELECT $utcDayExpr AS utc_day, COUNT(*)$cast, " +
+                        "COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ",
+                )
+                appendQuery(where)
+                append(" GROUP BY $utcDayExpr")
+            }
+        }
+    val results = ArrayList<DailyUserRollupBucket>()
+    query.forEachRow(jdbc, dialect) { rs ->
+        if (includePerDayUsers) {
+            results += DailyUserRollupBucket(rs.getLong(1), rs.getString(2), rs.getLong(3), rs.getLong(4))
+        } else {
+            results += DailyUserRollupBucket(rs.getLong(1), null, rs.getLong(2), rs.getLong(3))
+        }
+    }
+    return results
 }
 
 private fun queryDailyBucketsRollup(

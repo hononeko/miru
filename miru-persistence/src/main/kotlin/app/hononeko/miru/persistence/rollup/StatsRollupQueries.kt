@@ -11,6 +11,23 @@ import java.sql.Connection
 internal const val MEDIA_DIM_LOOKUP_CHUNK_SIZE = 500
 internal const val PERSONAL_VIEWER_KEY = "__personal__"
 
+/**
+ * Returns `true` only when `stats_rollup_state` matches [STATS_ROLLUP_VERSION] with no active
+ * chunked rebuild in progress (`rebuild_target_version IS NULL`).
+ */
+internal fun isRollupStateReady(jdbc: Connection): Boolean {
+    val sql =
+        "SELECT rollup_version, rebuild_target_version " +
+            "FROM stats_rollup_state WHERE id = $STATS_ROLLUP_STATE_ID"
+    return jdbc.createStatement().use { stmt ->
+        stmt.executeQuery(sql).use { rs ->
+            rs.next() &&
+                rs.getInt(1) == STATS_ROLLUP_VERSION &&
+                rs.getObject(2) == null
+        }
+    }
+}
+
 data class StatsQueryScope(
     val serverId: String?,
     val userIds: Set<String>?,

@@ -23,7 +23,6 @@ import arrow.core.raise.either
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -48,6 +47,7 @@ internal class SiloMediaRequestsAdapter(
     override val source: CanonicalSourceRef,
     private val baseUrl: String,
     private val sharedHttp: MediaServerHttpClient,
+    private val keyScopeState: SiloKeyScopeState = SiloKeyScopeState(),
 ) : CanonicalRequestProvider {
     override val capabilities: CanonicalRequestCapabilities = CAPABILITIES
 
@@ -209,31 +209,20 @@ internal class SiloMediaRequestsAdapter(
 
     private suspend fun probeWriteAccess(): Either<MiruError, Boolean> =
         either {
-            val response =
-                sharedHttp
-                    .executeRaw(
-                        url = "$baseUrl/api/v2/admin/request-settings",
-                        method = HttpMethod.Get,
-                        operation = "probe media request write scope",
-                        notFoundResource = "Silo media request settings",
-                    ) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                    }.bind()
-            Either.catch { response.bodyAsText() }.fold(ifLeft = {}, ifRight = {})
-            when {
-                response.status.value in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX -> true
-                response.status == HttpStatusCode.Forbidden ||
-                    response.status == HttpStatusCode.NotFound ||
-                    response.status == HttpStatusCode.MethodNotAllowed -> false
-                else ->
-                    raise(
-                        sharedHttp.mapStatusError(
-                            status = response.status,
-                            operation = "probe media request write scope",
-                            notFoundResource = "Silo media request settings",
-                        ),
-                    )
-            }
+            keyScopeState.get(SiloScopeCapability.REQUESTS_WRITE)?.let { return@either it }
+            val scopeGen = keyScopeState.currentGeneration()
+            val allowed =
+                probeSiloAccess(
+                    sharedHttp = sharedHttp,
+                    url = "$baseUrl/api/v2/admin/request-settings",
+                    operation = "probe media request write scope",
+                    notFoundResource = "Silo media request settings",
+                    deniedStatuses = REQUEST_WRITE_DENIED_STATUSES,
+                ) {
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                }.bind()
+            keyScopeState.recordIfGeneration(scopeGen, SiloScopeCapability.REQUESTS_WRITE, allowed)
+            allowed
         }
 
     private fun mapReadStatus(status: HttpStatusCode): MiruError? =
@@ -265,7 +254,8 @@ internal class SiloMediaRequestsAdapter(
                 MiruError.Conflict(
                     message = "Cannot ${kind.wireValue} Silo request '$requestId' in its current state (HTTP ${status.value})",
                 )
-            HttpStatusCode.Forbidden ->
+            HttpStatusCode.Forbidden -> {
+                keyScopeState.markDenied(SiloScopeCapability.REQUESTS_WRITE)
                 MiruError.UpstreamAuthError(
                     provider = SiloMediaServerAdapter.PROVIDER_NAME,
                     message = "Silo denied ${kind.wireValue} for request '$requestId' (HTTP 403)",
@@ -273,12 +263,17 @@ internal class SiloMediaRequestsAdapter(
                     reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
                     httpStatusCode = status.value,
                 )
+            }
             else -> null
         }
 
     companion object {
-        private const val HTTP_SUCCESS_MIN = 200
-        private const val HTTP_SUCCESS_MAX = 299
+        private val REQUEST_WRITE_DENIED_STATUSES =
+            setOf(
+                HttpStatusCode.Forbidden,
+                HttpStatusCode.NotFound,
+                HttpStatusCode.MethodNotAllowed,
+            )
 
         val CAPABILITIES: CanonicalRequestCapabilities =
             CanonicalRequestCapabilities(

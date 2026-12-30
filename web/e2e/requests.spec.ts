@@ -72,7 +72,7 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await expect(seerrPanel.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
 
 		await seerrPanel.getByRole('button', { name: 'Save Settings' }).click();
-		await expect(seerrPanel.getByText('Seerr settings saved')).toBeVisible();
+		await expect(page.getByText('Seerr settings saved')).toBeVisible();
 
 		// Wait for the automatic baseline sync triggered by saveConfig(enabled=true) to populate cache
 		await expect

@@ -82,8 +82,16 @@ class PlaybackReportingImporterService(
                     if (PlaybackReportingFormatDetector.isGzipFile(file)) {
                         val target =
                             withContext(Dispatchers.IO) {
-                                Files.createTempFile("miru-playback-reporting-gz-", ".tmp")
-                            }.also { tempDecompressed = it }
+                                Either.catch {
+                                    Files.createTempFile("miru-playback-reporting-gz-", ".tmp")
+                                }
+                            }.mapLeft { ex ->
+                                MiruError.InternalError(
+                                    message = "Failed to create temporary decompression file: ${ex.message ?: "I/O error"}",
+                                    cause = ex,
+                                )
+                            }.bind()
+                                .also { tempDecompressed = it }
                         PlaybackReportingFormatDetector
                             .decompressGzipFile(
                                 source = file,

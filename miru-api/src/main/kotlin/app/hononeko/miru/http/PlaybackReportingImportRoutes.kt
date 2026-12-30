@@ -123,14 +123,21 @@ internal fun Route.playbackReportingDirectUploadRoute(
                             maxUploadBytes = maxUploadBytes,
                         ) {
                             withContext(Dispatchers.IO) {
-                                val created =
-                                    if (tempDir != null) {
-                                        Files.createDirectories(tempDir)
-                                        Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
-                                    } else {
-                                        Files.createTempFile("miru-playback-reporting-", ".upload")
-                                    }
-                                created.also { tempFile = it }
+                                Either.catch {
+                                    val created =
+                                        if (tempDir != null) {
+                                            Files.createDirectories(tempDir)
+                                            Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
+                                        } else {
+                                            Files.createTempFile("miru-playback-reporting-", ".upload")
+                                        }
+                                    created.also { tempFile = it }
+                                }
+                            }.mapLeft { ex ->
+                                MiruError.InternalError(
+                                    message = "Failed to create temporary upload file: ${ex.message ?: "I/O error"}",
+                                    cause = ex,
+                                )
                             }
                         }
                     val result =
@@ -321,7 +328,7 @@ private data class ParsedPlaybackReportingMultipart(
 private suspend fun readPlaybackReportingMultipart(
     multipart: MultiPartData,
     maxUploadBytes: Long,
-    tempFileSupplier: suspend () -> Path,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedPlaybackReportingMultipart> {
     var tempFile: Path? = null
     var bytesWritten = 0L
@@ -353,11 +360,15 @@ private suspend fun readPlaybackReportingMultipart(
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
                             hasFilePart = true
-                            val target = tempFileSupplier()
-                            tempFile = target
-                            copyPlaybackReportingPart(part, target, maxUploadBytes).fold(
+                            tempFileSupplier().fold(
                                 ifLeft = { uploadError = it },
-                                ifRight = { bytesWritten = it },
+                                ifRight = { target ->
+                                    tempFile = target
+                                    copyPlaybackReportingPart(part, target, maxUploadBytes).fold(
+                                        ifLeft = { uploadError = it },
+                                        ifRight = { bytesWritten = it },
+                                    )
+                                },
                             )
                         }
                     }
@@ -454,16 +465,33 @@ private suspend fun copyPlaybackReportingPart(
             var totalBytes = 0L
             val buffer = ByteArray(PLAYBACK_REPORTING_STREAM_BUFFER_SIZE)
             val channel = part.provider()
-            Files.newOutputStream(target).use { output ->
-                while (!channel.isClosedForRead) {
-                    val read = channel.readAvailable(buffer, 0, buffer.size)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    totalBytes += read
-                    ensure(totalBytes <= maxUploadBytes) { playbackReportingUploadTooLarge(maxUploadBytes) }
-                    output.write(buffer, 0, read)
+            var exceeded = false
+            val ioResult =
+                Either.catch {
+                    Files.newOutputStream(target).use { output ->
+                        while (!channel.isClosedForRead) {
+                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            totalBytes += read
+                            if (totalBytes > maxUploadBytes) {
+                                exceeded = true
+                                break
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                    totalBytes
                 }
-            }
-            totalBytes
+            val written =
+                ioResult
+                    .mapLeft { ex ->
+                        MiruError.InternalError(
+                            message = "Failed to write uploaded file: ${ex.message ?: "I/O error"}",
+                            cause = ex,
+                        )
+                    }.bind()
+            ensure(!exceeded) { playbackReportingUploadTooLarge(maxUploadBytes) }
+            written
         }
     }

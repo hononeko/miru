@@ -16,6 +16,7 @@ import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -128,10 +129,17 @@ class PlaybackReportingUploadStager(
             val expiresAtMs = clock() + uploadIdleTtlMs
             val tempFile =
                 withContext(Dispatchers.IO) {
-                    Files.createDirectories(stagingDir)
-                    val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".upload.gz" else ".upload"
-                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
-                }
+                    Either.catch {
+                        Files.createDirectories(stagingDir)
+                        val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".upload.gz" else ".upload"
+                        Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
+                    }
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        message = "Failed to create staged upload file: ${ex.message ?: "I/O error"}",
+                        cause = ex,
+                    )
+                }.bind()
 
             val entry =
                 StagedUploadEntry(
@@ -258,7 +266,14 @@ class PlaybackReportingUploadStager(
                         ifRight = { it },
                     )
 
-                val fileSize = withContext(Dispatchers.IO) { Files.size(payloadPath) }
+                val fileSize =
+                    withContext(Dispatchers.IO) { Either.catch { Files.size(payloadPath) } }
+                        .mapLeft { ex ->
+                            MiruError.InternalError(
+                                message = "Failed to read finalized upload size: ${ex.message ?: "I/O error"}",
+                                cause = ex,
+                            )
+                        }.bind()
                 if (fileSize > maxUncompressedBytes) {
                     removeAndDeleteEntry(entry)
                     raise(playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = fileSize))
@@ -469,24 +484,40 @@ class PlaybackReportingUploadStager(
             val gzPath = entry.gzFile ?: raise(MiruError.NotFound("PlaybackReportingUpload", entry.uploadId))
             val decompressedPath =
                 withContext(Dispatchers.IO) {
-                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX${entry.uploadId}-", ".payload")
+                    Either.catch {
+                        Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX${entry.uploadId}-", ".payload")
+                    }
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        message = "Failed to create temporary decompression file: ${ex.message ?: "I/O error"}",
+                        cause = ex,
+                    )
+                }.bind()
+            var transferred = false
+            try {
+                val decompressResult =
+                    PlaybackReportingFormatDetector.decompressGzipFile(
+                        source = gzPath,
+                        destination = decompressedPath,
+                        maxUncompressedBytes = maxUncompressedBytes,
+                        isCancelled = { entry.deleted },
+                        onCancelledError = { MiruError.NotFound("PlaybackReportingUpload", entry.uploadId) },
+                    )
+                if (decompressResult is Either.Left) {
+                    removeAndDeleteEntry(entry)
+                    raise(decompressResult.value)
                 }
-            val decompressResult =
-                PlaybackReportingFormatDetector.decompressGzipFile(
-                    source = gzPath,
-                    destination = decompressedPath,
-                    maxUncompressedBytes = maxUncompressedBytes,
-                    isCancelled = { entry.deleted },
-                    onCancelledError = { MiruError.NotFound("PlaybackReportingUpload", entry.uploadId) },
-                )
-            if (decompressResult is Either.Left) {
-                deleteFileQuietly(decompressedPath)
-                removeAndDeleteEntry(entry)
-                raise(decompressResult.value)
+                entry.payloadFile = decompressedPath
+                transferred = true
+                entry.gzFile = null
+                deleteFileQuietly(gzPath)
+            } finally {
+                if (!transferred) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFileQuietly(decompressedPath)
+                    }
+                }
             }
-            entry.payloadFile = decompressedPath
-            entry.gzFile = null
-            deleteFileQuietly(gzPath)
         }
 
     private sealed interface ChunkWriteOutcome {
@@ -557,17 +588,27 @@ class PlaybackReportingUploadStager(
                     ChunkWriteOutcome.Success(chunkBytes)
                 }
             } catch (ex: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    truncateQuietly(targetPath, previousBytes)
+                }
                 throw ex
             } catch (ex: IOException) {
-                Either
-                    .catch { FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) } }
-                    .fold(ifLeft = {}, ifRight = {})
+                truncateQuietly(targetPath, previousBytes)
                 ChunkWriteOutcome.Error(
                     error = MiruError.InternalError("Failed to write upload chunk: ${ex.message ?: "I/O error"}", ex),
                     deleteUpload = false,
                 )
             }
         }
+
+    private fun truncateQuietly(
+        targetPath: Path,
+        previousBytes: Long,
+    ) {
+        Either
+            .catch { FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) } }
+            .fold(ifLeft = {}, ifRight = {})
+    }
 
     private fun chunkTooLargeError(): MiruError.PayloadTooLarge =
         MiruError.PayloadTooLarge(

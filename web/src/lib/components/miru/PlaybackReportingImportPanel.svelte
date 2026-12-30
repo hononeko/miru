@@ -26,6 +26,7 @@
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { formatBytes } from '$lib/format/numbers';
 	import { modalBanner } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
 		deleteStagedPlaybackReportingUpload,
 		pollPlaybackReportingImportJob,
@@ -76,8 +77,6 @@
 	let warningsOpen = $state(false);
 	let tipsOpen = $state(false);
 	let fileInvalid = $state(false);
-	let sparseNativePlayCount = $state(0);
-	let sparseCountRefreshNonce = $state(0);
 	let stagedUploadId = $state<string | null>(null);
 	let stagedUploadFile = $state<File | null>(null);
 	let detectedFormat = $state<PlaybackReportingFormat | null>(null);
@@ -141,6 +140,15 @@
 		return notes.length > 0 ? ` (${notes.join(', ')})` : '';
 	});
 
+	const sparseCountQuery = createMiruQuery(() => ({
+		key: selectedServerId ? queryKeys.adminImportSparseCount(selectedServerId) : null,
+		enabled: Boolean(selectedServerId),
+		cache: false,
+		fetcher: (signal) => fetchServerSparseNativePlayCount(selectedServerId, signal)
+	}));
+
+	const sparseNativePlayCount = $derived(sparseCountQuery.data?.sparseNativePlayCount ?? 0);
+
 	$effect(() => {
 		onActivityChange?.(importSubmitting || stagedUploadId !== null);
 	});
@@ -153,28 +161,6 @@
 		if (!jellyfinServers.some((srv) => srv.id === selectedServerId)) {
 			selectedServerId = jellyfinServers[0]?.id ?? '';
 		}
-	});
-
-	$effect(() => {
-		const targetId = selectedServerId;
-		void sparseCountRefreshNonce;
-		if (!targetId) {
-			sparseNativePlayCount = 0;
-			return;
-		}
-		const controller = new AbortController();
-		void fetchServerSparseNativePlayCount(targetId, controller.signal)
-			.then((res) => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = res.sparseNativePlayCount;
-				}
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = 0;
-				}
-			});
-		return () => controller.abort();
 	});
 
 	function resolveServerLabel(serverId: string): string {
@@ -248,7 +234,7 @@
 				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 				: 'Upload and import cancelled.';
 		if (!wasDryRun && importedSoFar > 0) {
-			sparseCountRefreshNonce += 1;
+			void sparseCountQuery.refetch();
 			await onImportCompleted?.();
 		}
 	}
@@ -340,7 +326,7 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
-				sparseCountRefreshNonce += 1;
+				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
 		} catch (err) {

@@ -18,6 +18,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
@@ -153,6 +154,48 @@ class PlaybackReportingUploadStagerAndJobManagerTest :
                 val junkBytes = byteArrayOf(0x00, 0x01, 0x02, 0x03)
                 stager.appendChunk(bad.uploadId, 0, ByteArrayChunkReader(junkBytes), junkBytes.size.toLong()).shouldBeRight()
                 stager.finalizeUpload(bad.uploadId).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Cancelled chunk write rolls back partial bytes so a retry succeeds cleanly
+                val chunk0 = (listOf("2025-01-15 20:00:00", "u1", "i1", "Movie", "Dune").joinToString("\t") + "\t").toByteArray()
+                val chunk1Part = (listOf("DirectPlay", "Web").joinToString("\t") + "\t").toByteArray()
+                val chunk1Full = (listOf("DirectPlay", "Web", "Chrome", "3600").joinToString("\t") + "\n").toByteArray()
+                val retryUpload = stager.createUpload("retry.tsv").shouldBeRight()
+                stager.appendChunk(retryUpload.uploadId, 0, ByteArrayChunkReader(chunk0), chunk0.size.toLong()).shouldBeRight()
+                val cancellingReader =
+                    object : ImportChunkReader {
+                        private var sent = false
+                        override val isClosedForRead: Boolean = false
+
+                        override suspend fun readAvailable(
+                            dst: ByteArray,
+                            offset: Int,
+                            length: Int,
+                        ): Int {
+                            if (!sent) {
+                                sent = true
+                                System.arraycopy(chunk1Part, 0, dst, offset, chunk1Part.size)
+                                return chunk1Part.size
+                            }
+                            throw CancellationException("simulated mid-chunk cancel")
+                        }
+                    }
+                val cancelled =
+                    try {
+                        stager.appendChunk(retryUpload.uploadId, 1, cancellingReader, null)
+                        false
+                    } catch (_: CancellationException) {
+                        true
+                    }
+                cancelled shouldBe true
+                val stagedFile = Files.list(dir).use { it.toList() }.single()
+                Files.size(stagedFile) shouldBe chunk0.size.toLong()
+                stager.appendChunk(retryUpload.uploadId, 1, ByteArrayChunkReader(chunk1Full), chunk1Full.size.toLong()).shouldBeRight()
+                stager.finalizeUpload(retryUpload.uploadId).shouldBeRight().format shouldBe PlaybackReportingFormat.TSV
+
+                // Storage errors return Either.Left(InternalError) instead of throwing
+                val notADir = Files.createTempFile(dir, "not-a-dir-", ".tmp")
+                val brokenStager = PlaybackReportingUploadStager(stagingDir = notADir)
+                brokenStager.createUpload("x.tsv").shouldBeLeft().shouldBeInstanceOf<MiruError.InternalError>()
             } finally {
                 dir.toFile().deleteRecursively()
             }

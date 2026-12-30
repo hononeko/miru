@@ -92,6 +92,8 @@ class PlaybackReportingCliTest :
                 dryCode shouldBe 0
                 dryOut shouldContain "DRY-RUN complete"
                 dryOut shouldContain "historyImported:"
+                dryOut shouldContain "historySkippedShort:"
+                dryOut shouldContain "historySkippedUnsupported:"
                 dryOut shouldContain "TSV"
 
                 val (runCode, runOut, _) =
@@ -101,6 +103,8 @@ class PlaybackReportingCliTest :
                     )
                 runCode shouldBe 0
                 runOut shouldContain "IMPORT complete"
+                runOut shouldContain "historySkippedShort:"
+                runOut shouldContain "historySkippedUnsupported:"
                 runOut shouldContain "America/Chicago"
             } finally {
                 dir.toFile().deleteRecursively()

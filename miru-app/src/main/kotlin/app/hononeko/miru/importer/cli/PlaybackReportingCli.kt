@@ -9,7 +9,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.nio.file.Path
 
-private const val PLAYBACK_REPORTING_SUMMARY_LABEL_WIDTH = 25
+private const val PLAYBACK_REPORTING_SUMMARY_LABEL_WIDTH = 27
 
 /**
  * CLI entrypoint for importing Jellyfin Playback Reporting Plugin SQLite or TSV backups
@@ -139,6 +139,8 @@ object PlaybackReportingCli {
                     "historyUpgraded:" to report.historyUpgraded,
                     "historySkippedDuplicate:" to report.historySkippedDuplicate,
                     "historySkippedSemantic:" to report.historySkippedSemanticDuplicate,
+                    "historySkippedShort:" to report.historySkippedShort,
+                    "historySkippedUnsupported:" to report.historySkippedUnsupportedMedia,
                     "malformedRows:" to report.malformedRows,
                 ),
         )

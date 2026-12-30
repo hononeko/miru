@@ -217,6 +217,7 @@ export const queryKeys = {
 	adminIssuesSummary: () => 'admin:issues:summary',
 	adminIssuesList: (filterSig: string) => `admin:issues:list:${filterSig}`,
 	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`,
+	adminImportSparseCount: (serverId: string) => `admin:import-sparse-count:${serverId}`,
 	adminNotificationsPolicy: () => 'admin:notifications:policy',
 	accountNotificationPreferences: () => 'account:notifications:preferences'
 } as const;

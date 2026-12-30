@@ -555,6 +555,7 @@ class LibraryStatsCollector(
                                 updatedAtMs = nowMs,
                             )
                         libraryCatalogRepository.upsertSection(record).bind()
+                        emptyParentTracker.invalidate(serverId, section.sectionKey)
                         if (counts.isNonEmpty) {
                             nonEmptySyncedKeys += section.sectionKey
                         }
@@ -812,11 +813,9 @@ class LibraryStatsCollector(
             val remoteCounts = if (adapter.capabilities.hasFastSectionCounts) fetchSectionCounts(catalog, section).bind() else null
             val isHierarchical = section.type == LibrarySectionType.SHOW || section.type == LibrarySectionType.ARTIST
             val sectionTypeName = section.type.name.lowercase()
-            val coldStartEmptyBaseline =
+            val beforeCachedItemCount =
                 if (remoteCounts == null && isHierarchical && !emptyParentTracker.hasSection(serverId, section.sectionKey)) {
-                    val before =
-                        libraryAnalyticsRepository.summarizeCachedSectionStats(serverId, section.sectionKey, sectionTypeName).bind()
-                    (existingSection.itemCount - before.itemCount).coerceAtLeast(0)
+                    libraryAnalyticsRepository.summarizeCachedSectionStats(serverId, section.sectionKey, sectionTypeName).bind().itemCount
                 } else {
                     null
                 }
@@ -863,9 +862,11 @@ class LibraryStatsCollector(
             }
 
             val completedAtMs = clock()
+            val parentType = if (section.type == LibrarySectionType.SHOW) LibraryItemType.SHOW else LibraryItemType.ARTIST
             val (counts, cachedSizeBytes, cachedDurationMs) =
                 resolveIncrementalSectionStatsHelper(
-                    serverId, section, existingSection, remoteCounts, populatedParentKeys, coldStartEmptyBaseline, emptyParentTracker,
+                    serverId, section, existingSection, remoteCounts, populatedParentKeys, beforeCachedItemCount, emptyParentTracker,
+                    fetchParentCount = { catalog.fetchLibraryCount(section.sectionKey, itemType = parentType) },
                     summarizeMedia = { libraryAnalyticsRepository.summarizeCachedSectionMedia(serverId, section.sectionKey) },
                     summarizeStats = {
                         libraryAnalyticsRepository.summarizeCachedSectionStats(serverId, section.sectionKey, sectionTypeName)

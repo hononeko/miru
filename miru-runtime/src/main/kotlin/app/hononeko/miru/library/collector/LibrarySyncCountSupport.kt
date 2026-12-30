@@ -50,6 +50,13 @@ internal class EmptyParentTracker(
         sectionKey: String,
     ): MutableSet<String>? = stateRef.get()[serverId to sectionKey]?.toMutableSet()
 
+    fun invalidate(
+        serverId: String,
+        sectionKey: String,
+    ) {
+        replace(serverId, sectionKey, null)
+    }
+
     fun replace(
         serverId: String,
         sectionKey: String,
@@ -251,12 +258,12 @@ internal fun deriveIncrementalSectionCounts(
     existingSection: LibrarySectionRecord,
     stats: CachedSectionStatsRecord,
     trackedEmptyParentCount: Int? = null,
-    coldStartEmptyBaseline: Int? = null,
+    resolvedUntrackedItemCount: Int? = null,
 ): LibrarySectionCounts {
     fun hierarchicalItemCount(): Int =
         when {
             trackedEmptyParentCount != null -> stats.itemCount + trackedEmptyParentCount
-            coldStartEmptyBaseline != null -> maxOf(existingSection.itemCount, stats.itemCount + coldStartEmptyBaseline)
+            resolvedUntrackedItemCount != null -> resolvedUntrackedItemCount
             else -> maxOf(existingSection.itemCount, stats.itemCount)
         }
     return when (section.type) {
@@ -286,6 +293,22 @@ internal fun deriveIncrementalSectionCounts(
         }
     }
 }
+
+private suspend fun resolveUntrackedHierarchicalItemCount(
+    existingItemCount: Int,
+    beforeCachedItemCount: Int,
+    afterCachedItemCount: Int,
+    fetchParentCount: suspend () -> Either<MiruError, Int>,
+): Int =
+    when {
+        existingItemCount <= beforeCachedItemCount -> afterCachedItemCount
+        afterCachedItemCount <= beforeCachedItemCount -> existingItemCount
+        else ->
+            fetchParentCount().fold(
+                ifLeft = { maxOf(existingItemCount, afterCachedItemCount) },
+                ifRight = { remoteParentCount -> maxOf(remoteParentCount, afterCachedItemCount) },
+            )
+    }
 
 internal fun createDeepCountAccumulator(
     serverId: String,
@@ -353,8 +376,9 @@ internal suspend fun resolveIncrementalSectionStatsHelper(
     existingSection: LibrarySectionRecord,
     remoteCounts: LibrarySectionCounts?,
     populatedParentKeys: Set<String>,
-    coldStartEmptyBaseline: Int?,
+    beforeCachedItemCount: Int?,
     emptyParentTracker: EmptyParentTracker,
+    fetchParentCount: suspend () -> Either<MiruError, Int>,
     summarizeMedia: suspend () -> Either<MiruError, Pair<Long, Long>>,
     summarizeStats: suspend () -> Either<MiruError, CachedSectionStatsRecord>,
 ): Either<MiruError, Triple<LibrarySectionCounts, Long, Long>> =
@@ -365,14 +389,27 @@ internal suspend fun resolveIncrementalSectionStatsHelper(
         } else {
             val stats = summarizeStats().bind()
             val isHierarchical = section.type == LibrarySectionType.SHOW || section.type == LibrarySectionType.ARTIST
+            val isHintedEmptyArtist = section.type == LibrarySectionType.ARTIST && stats.leafCount == 0 && section.count != null
             val trackedEmptyCount =
                 if (isHierarchical) {
                     emptyParentTracker.prunePopulatedAndGetCount(serverId, section.sectionKey, populatedParentKeys)
                 } else {
                     null
                 }
+            val needsUntrackedResolution = trackedEmptyCount == null && isHierarchical && !isHintedEmptyArtist
+            val resolvedUntrackedItemCount =
+                if (needsUntrackedResolution && beforeCachedItemCount != null) {
+                    resolveUntrackedHierarchicalItemCount(
+                        existingSection.itemCount,
+                        beforeCachedItemCount,
+                        stats.itemCount,
+                        fetchParentCount,
+                    )
+                } else {
+                    null
+                }
             val derivedCounts =
-                deriveIncrementalSectionCounts(section, existingSection, stats, trackedEmptyCount, coldStartEmptyBaseline)
+                deriveIncrementalSectionCounts(section, existingSection, stats, trackedEmptyCount, resolvedUntrackedItemCount)
             Triple(derivedCounts, stats.totalSizeBytes, stats.totalDurationMs)
         }
     }

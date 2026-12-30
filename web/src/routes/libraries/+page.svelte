@@ -23,6 +23,7 @@
 		LibraryListResponse,
 		LibrarySectionResponse,
 		LibraryStorageRoiResponse,
+		MediaRequestSummaryResponse,
 		RecentMediaItemResponse,
 		StorageRoiRange
 	} from '$api/types';
@@ -49,6 +50,7 @@
 		invalidateMiruQueries,
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { filterLibraryStorageRoi } from '$lib/storageRoi';
 	import { cn } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
@@ -94,8 +96,24 @@
 	let zombieRequesterKey = $state<string | null>(readZombieRequesterFromUrl());
 	let zombieRequesterName = $state<string | null>(null);
 	let animateTabPanel = $state(false);
+	const requestsSummaryQuery = createMiruQuery<MediaRequestSummaryResponse | null>(() => ({
+		key:
+			authStore.isAdmin && capabilitiesStore.mediaRequestsEnabled
+				? queryKeys.adminRequestsSummary()
+				: null,
+		enabled: authStore.isAdmin && capabilitiesStore.mediaRequestsEnabled,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/requests/summary', { signal })
+				.then((res) => res.data ?? null)
+				.catch(() => null)
+	}));
 	const requestsFeatureEnabled = $derived(
-		capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer
+		capabilitiesStore.mediaRequestsEnabled &&
+			(requestsSummaryQuery.data != null
+				? requestsSummaryQuery.data.hasSources
+				: capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 	const showZombieRequestsTab = $derived(authStore.isAdmin && requestsFeatureEnabled);
 	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');

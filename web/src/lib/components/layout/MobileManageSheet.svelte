@@ -78,10 +78,16 @@
 		}
 	] as const;
 
+	const hasCapabilityIntegrationServer = $derived(
+		(capabilitiesStore.mediaRequestsEnabled && serversStore.hasMediaRequestServer) ||
+			(capabilitiesStore.reportedIssuesEnabled && serversStore.hasReportedIssueServer)
+	);
+
 	const adminSectionShortcuts = $derived(
 		getVisibleAdminSections({
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
-			hasMediaRequestServer: serversStore.hasMediaRequestServer
+			hasCapabilityIntegrationServer,
+			notificationsEnabled: capabilitiesStore.notificationsEnabled
 		})
 	);
 
@@ -93,7 +99,8 @@
 				: '';
 		return resolveActiveAdminSection(url, {
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
-			hasMediaRequestServer: serversStore.hasMediaRequestServer,
+			hasCapabilityIntegrationServer,
+			notificationsEnabled: capabilitiesStore.notificationsEnabled,
 			liveHash
 		});
 	});
@@ -192,7 +199,9 @@
 									Requests
 								</span>
 								<span class="truncate text-xs text-fg-secondary">
-									Review &amp; triage media requests
+									{capabilitiesStore.mediaRequestTriageEnabled
+										? 'Review & triage media requests'
+										: 'Review media requests'}
 								</span>
 							</span>
 						</span>

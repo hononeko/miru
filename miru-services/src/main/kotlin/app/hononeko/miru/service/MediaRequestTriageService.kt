@@ -40,6 +40,7 @@ class MediaRequestTriageService(
     private val queryService: MediaRequestQueryService,
     private val onMutationCompleted: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    private val allowTriageByConfig: Boolean = true,
 ) {
     suspend fun applyDecision(
         principal: MiruPrincipal,
@@ -79,38 +80,32 @@ class MediaRequestTriageService(
                     "Request source '${provider.source.displayName}' does not support '${kind.wireValue}'",
                 )
             }
-            val sourceSettings =
-                mediaRequestRepository
-                    .findSourceSettings(existing.sourceType, existing.sourceInstanceId)
-                    .bind()
-            ensure(sourceSettings?.syncEnabled != false && provider.isEnabled) {
+            ensure(allowTriageByConfig && provider.isTriageAllowed) {
                 MiruError.Conflict(
-                    "Media request sync is paused for '${provider.source.displayName}' in Admin -> Integrations",
+                    "Inline request triage is disabled by server configuration (MEDIA_REQUESTS_ALLOW_TRIAGE=false)",
                 )
             }
-            ensure(sourceSettings?.allowTriage != false && provider.isTriageAllowed) {
+            val sourceSettings =
+                if (provider.source.serverId != null) {
+                    mediaRequestRepository
+                        .findSourceSettings(existing.sourceType, existing.sourceInstanceId)
+                        .bind()
+                } else {
+                    null
+                }
+            val isSourceEnabled =
+                if (provider.source.serverId != null) {
+                    sourceSettings?.syncEnabled != false && provider.isEnabled
+                } else {
+                    provider.isEnabled
+                }
+            ensure(isSourceEnabled) {
                 MiruError.Conflict(
-                    "Inline triage actions are disabled for '${provider.source.displayName}' in Admin -> Integrations",
+                    "Media requests are disabled for '${provider.source.displayName}' in Admin -> Integrations",
                 )
             }
 
-            val decision: CanonicalRequestDecision =
-                when (kind) {
-                    CanonicalRequestDecisionKind.APPROVE ->
-                        CanonicalRequestDecision.Approve(externalRequestId = existing.externalRequestId)
-                    CanonicalRequestDecisionKind.DECLINE ->
-                        CanonicalRequestDecision.Decline(
-                            externalRequestId = existing.externalRequestId,
-                            reason = validatedReason,
-                        )
-                    CanonicalRequestDecisionKind.RETRY ->
-                        CanonicalRequestDecision.Retry(externalRequestId = existing.externalRequestId)
-                    CanonicalRequestDecisionKind.CANCEL ->
-                        CanonicalRequestDecision.Cancel(
-                            externalRequestId = existing.externalRequestId,
-                            reason = validatedReason,
-                        )
-                }
+            val decision = buildCanonicalDecision(kind, existing.externalRequestId, validatedReason)
 
             val decisionOutcome =
                 when (val outcome = provider.applyDecision(decision)) {
@@ -162,6 +157,22 @@ class MediaRequestTriageService(
                     queryService.hydrateSingleRecord(persisted).bind()
                 }
             }
+        }
+
+    private fun buildCanonicalDecision(
+        kind: CanonicalRequestDecisionKind,
+        externalRequestId: String,
+        validatedReason: String?,
+    ): CanonicalRequestDecision =
+        when (kind) {
+            CanonicalRequestDecisionKind.APPROVE ->
+                CanonicalRequestDecision.Approve(externalRequestId = externalRequestId)
+            CanonicalRequestDecisionKind.DECLINE ->
+                CanonicalRequestDecision.Decline(externalRequestId = externalRequestId, reason = validatedReason)
+            CanonicalRequestDecisionKind.RETRY ->
+                CanonicalRequestDecision.Retry(externalRequestId = externalRequestId)
+            CanonicalRequestDecisionKind.CANCEL ->
+                CanonicalRequestDecision.Cancel(externalRequestId = externalRequestId, reason = validatedReason)
         }
 
     private suspend fun handleUpstreamAuthFailure(

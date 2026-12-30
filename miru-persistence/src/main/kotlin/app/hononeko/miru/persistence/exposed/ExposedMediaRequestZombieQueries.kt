@@ -55,8 +55,20 @@ internal class ExposedMediaRequestZombieQueries(
         filter: ZombieRequestFilter,
     ): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
         readDatabase.exposedReadQuery("media_requests_find_zombie_requests") {
+            val activeSources = filter.activeSources
+            if (activeSources != null && activeSources.isEmpty()) {
+                return@exposedReadQuery ZombieRequestReportRecord.EMPTY
+            }
             val dialect = SqlDialectOps.forTransaction(this)
-            val rawCandidates = loadCandidateRows(filter, dialect)
+            val loadedCandidates = loadCandidateRows(filter, dialect)
+            val rawCandidates =
+                if (activeSources == null) {
+                    loadedCandidates
+                } else {
+                    loadedCandidates.filter { row ->
+                        (row.record.sourceType.lowercase(Locale.ROOT) to row.record.sourceInstanceId) in activeSources
+                    }
+                }
             if (rawCandidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
             val entityMetaById = rawCandidates.associateBy({ it.record.id }, { it.entityMeta })

@@ -574,6 +574,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
     put:
       tags: [Auth]
       operationId: updateAccountNotificationPreferences
@@ -608,7 +614,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Requested delivery mode exceeds the current server policy ceiling
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) or requested delivery mode exceeds the current server policy ceiling
           content:
             application/problem+json:
               schema:
@@ -638,6 +644,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/notifications/policy:
     get:
@@ -663,6 +675,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Admin role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -706,6 +724,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
@@ -737,6 +761,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/auth/me/push-subscriptions:
     get:
@@ -756,6 +786,12 @@ paths:
                 $ref: '#/components/schemas/WebPushConfigResponse'
         '401':
           description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -798,7 +834,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Web Push notifications are disabled on this instance
+          description: Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push notifications are disabled on this instance
           content:
             application/problem+json:
               schema:
@@ -836,6 +872,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -880,7 +922,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Web Push is disabled on this Miru instance
+          description: Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push is disabled on this Miru instance
           content:
             application/problem+json:
               schema:
@@ -928,6 +970,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Subscription not found for current account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -4775,6 +4823,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported or override settings were provided for an env-managed S3 backup target (`envManaged=true`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '429':
           description: Too many S3 connection test requests
           content:
@@ -4872,7 +4926,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or Seerr is managed via environment variables (`envManaged=true`)
           content:
             application/problem+json:
               schema:
@@ -4921,7 +4975,110 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or Seerr is managed via environment variables (`envManaged=true`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers:
+    get:
+      tags: [Admin, System]
+      operationId: listServerIntegrationConfigs
+      summary: List connected media servers exposing Requests or Reported Issues integration capabilities (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Media server integration capabilities and per-feature toggles
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerIntegrationsConfigResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}:
+    put:
+      tags: [Admin, System]
+      operationId: updateServerIntegrationConfig
+      summary: Update per-feature integration toggles (Requests, Reported Issues, viewer deep-links) for a media server (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateServerIntegrationConfigRequest'
+      responses:
+        '200':
+          description: Updated media server integration configuration
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerIntegrationConfigDto'
+        '400':
+          description: Invalid parameters or empty update payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server integration source not found
           content:
             application/problem+json:
               schema:
@@ -4979,7 +5136,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or override settings were provided for an env-managed Seerr integration (`envManaged=true`)
           content:
             application/problem+json:
               schema:
@@ -5099,6 +5256,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/issues/summary:
     get:
@@ -5129,6 +5292,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
           content:
             application/problem+json:
               schema:
@@ -5168,7 +5337,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Reported issues sync is already running
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) or reported issues sync is already running
           content:
             application/problem+json:
               schema:
@@ -5227,6 +5396,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
           content:
             application/problem+json:
               schema:
@@ -5327,6 +5502,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/requests/config:
     get:
@@ -5357,6 +5538,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
           content:
             application/problem+json:
               schema:
@@ -5424,6 +5611,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '503':
           description: Follower instance cannot accept write operations
           content:
@@ -5464,6 +5657,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/requests/sync:
     post:
@@ -5499,7 +5698,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Media request sync is already running
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) or media request sync is already running
           content:
             application/problem+json:
               schema:
@@ -5552,6 +5751,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
           content:
             application/problem+json:
               schema:
@@ -5648,6 +5853,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: Upstream image CDN error
           content:
@@ -5701,7 +5912,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -5777,7 +5988,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -5841,7 +6052,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -5917,7 +6128,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -8942,7 +9153,7 @@ paths:
         Cross-references cached Seerr media requests with live synced library items and playback
         history to flag requested movies and TV shows that became available at least `unwatchedDays`
         ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`).
-        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+        Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9024,7 +9235,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9039,7 +9250,7 @@ paths:
         Cross-references cached Seerr media requests with live synced media items and playback history
         to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer
         and the requesting user) along with median/p90 time-to-first-play and distribution buckets.
-        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+        Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9087,7 +9298,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9101,7 +9312,7 @@ paths:
       description: >-
         Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts,
         requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and
-        deduplicated disk footprint. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+        deduplicated disk footprint. Requires `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9169,7 +9380,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9185,7 +9396,7 @@ paths:
         completed by you, median time from availability to first play) and up to `limit` (default 5, max 100)
         most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media
         profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires
-        `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+        `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9226,7 +9437,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -10576,7 +10787,7 @@ components:
 
     SystemFeatureFlagsDto:
       type: object
-      required: [seerrIntegration, tautulliCompatApi, music, liveTv]
+      required: [seerrIntegration, tautulliCompatApi, music, liveTv, notifications, mediaRequests, reportedIssues, mediaRequestTriage]
       properties:
         seerrIntegration:
           type: boolean
@@ -10590,6 +10801,22 @@ components:
         liveTv:
           type: boolean
           description: True when `ENABLE_LIVE_TV=true`.
+        notifications:
+          type: boolean
+          default: true
+          description: True when `ENABLE_NOTIFICATIONS=true`.
+        mediaRequests:
+          type: boolean
+          default: true
+          description: True when `ENABLE_MEDIA_REQUESTS=true`.
+        reportedIssues:
+          type: boolean
+          default: true
+          description: True when `ENABLE_REPORTED_ISSUES=true`.
+        mediaRequestTriage:
+          type: boolean
+          default: true
+          description: True when `ENABLE_MEDIA_REQUESTS=true` and `MEDIA_REQUESTS_ALLOW_TRIAGE=true`.
 
     SystemCapabilitiesResponse:
       type: object
@@ -19176,11 +19403,15 @@ components:
       required:
         - configured
         - showExternalUrlToViewers
+        - requestsEnabled
+        - issuesEnabled
         - allowTriage
         - enabled
         - hasApiKey
         - encryptionKeyConfigured
+        - envManaged
         - cachedRequestCount
+        - cachedIssueCount
       properties:
         configured:
           type: boolean
@@ -19195,16 +19426,29 @@ components:
           type: boolean
           default: false
           description: Whether non-admin viewers may see "Open in Seerr" deep-links when externalUrl is configured.
+        requestsEnabled:
+          type: boolean
+          default: true
+          description: Whether Seerr Media Requests are enabled in Miru.
+        issuesEnabled:
+          type: boolean
+          default: true
+          description: Whether Seerr Reported Issues are enabled in Miru.
         allowTriage:
           type: boolean
           default: true
-          description: Whether admins may perform inline Approve, Decline, Retry, and Cancel actions from Miru for Seerr requests.
+          description: Read-only reflection of deployment-level `MEDIA_REQUESTS_ALLOW_TRIAGE`.
         enabled:
           type: boolean
+          description: Derived as `requestsEnabled || issuesEnabled` when configured.
         hasApiKey:
           type: boolean
         encryptionKeyConfigured:
           type: boolean
+        envManaged:
+          type: boolean
+          default: false
+          description: True when Seerr is declaratively configured via `SEERR_*` environment variables (read-only in Admin UI).
         createdAtMs:
           type: integer
           format: int64
@@ -19216,6 +19460,10 @@ components:
         cachedRequestCount:
           type: integer
           format: int64
+        cachedIssueCount:
+          type: integer
+          format: int64
+          default: 0
 
     UpsertSeerrConfigRequest:
       type: object
@@ -19239,10 +19487,136 @@ components:
           type: boolean
           default: false
           description: Allow non-admin viewers to see "Open in Seerr" links. Automatically reset to false when externalUrl is blank.
+        requestsEnabled:
+          type: boolean
+          nullable: true
+          description: Enable Seerr Media Requests in Miru (falls back to `enabled` when omitted).
+        issuesEnabled:
+          type: boolean
+          nullable: true
+          description: Enable Seerr Reported Issues in Miru (falls back to `enabled` when omitted).
         allowTriage:
           type: boolean
           default: true
-          description: Allow inline Approve, Decline, Retry, and Cancel triage actions for Seerr requests from Miru.
+          description: Deprecated and ignored; inline triage posture is controlled solely by `MEDIA_REQUESTS_ALLOW_TRIAGE`.
+
+    ServerIntegrationConfigDto:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - displayName
+        - serverId
+        - hasExternalUrl
+        - showExternalUrlToViewers
+        - supportsRequests
+        - requestsEnabled
+        - requestsEffectiveDecisions
+        - requestsSupportedDecisions
+        - cachedRequestCount
+        - supportsIssues
+        - issuesEnabled
+        - cachedIssueCount
+        - usesManagedRealtimeKey
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        displayName:
+          type: string
+        serverId:
+          type: string
+        hasExternalUrl:
+          type: boolean
+        externalUrl:
+          type: string
+          nullable: true
+        showExternalUrlToViewers:
+          type: boolean
+          default: false
+        supportsRequests:
+          type: boolean
+          default: false
+        requestsEnabled:
+          type: boolean
+          default: false
+        requestsAccessMode:
+          type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
+          nullable: true
+        requestsEffectiveDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        requestsSupportedDecisions:
+          type: array
+          items:
+            type: string
+            enum: [approve, decline, retry, cancel]
+        cachedRequestCount:
+          type: integer
+          format: int64
+          default: 0
+        requestsLastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        requestsLastError:
+          type: string
+          nullable: true
+        supportsIssues:
+          type: boolean
+          default: false
+        issuesEnabled:
+          type: boolean
+          default: false
+        issuesAccessMode:
+          type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
+          nullable: true
+        cachedIssueCount:
+          type: integer
+          format: int64
+          default: 0
+        issuesLastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        issuesLastError:
+          type: string
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        usesManagedRealtimeKey:
+          type: boolean
+          default: false
+
+    ServerIntegrationsConfigResponse:
+      type: object
+      required:
+        - servers
+      properties:
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ServerIntegrationConfigDto'
+
+    UpdateServerIntegrationConfigRequest:
+      type: object
+      properties:
+        requestsEnabled:
+          type: boolean
+          nullable: true
+        issuesEnabled:
+          type: boolean
+          nullable: true
+        showExternalUrlToViewers:
+          type: boolean
+          nullable: true
 
     TestSeerrConnectionRequest:
       type: object

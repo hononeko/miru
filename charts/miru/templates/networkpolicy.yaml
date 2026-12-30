@@ -99,6 +99,18 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     {{- end }}
+    {{- $seerrEgress := ((.Values.networkPolicy.egress).seerr) | default dict }}
+    {{- $seerrEgressEnabled := ternary (((.Values.integrations).seerr).enabled | default false) $seerrEgress.enabled (kindIs "invalid" $seerrEgress.enabled) }}
+    {{- if $seerrEgressEnabled }}
+    # Seerr / Overseerr / Jellyseerr
+    - ports:
+        - port: {{ $seerrEgress.port | default 5055 }}
+          protocol: TCP
+      {{- with $seerrEgress.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
     {{- if .Values.networkPolicy.egress.https.enabled }}
     # plex.tv, OIDC providers, avatar CDNs, and HTTPS webhooks
     - ports:

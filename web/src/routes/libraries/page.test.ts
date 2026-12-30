@@ -1438,6 +1438,21 @@ describe('Libraries page', () => {
 					response: new Response(null, { status: 200 })
 				});
 			}
+			if (url === '/api/v1/admin/requests/summary') {
+				return Promise.resolve({
+					data: {
+						hasSources: true,
+						configuredSourceCount: 1,
+						enabledSourceCount: 1,
+						needsApproval: 0,
+						inProgress: 0,
+						failed: 0,
+						done: 5,
+						total: 5
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
 			if (url === '/api/v1/libraries/zombie-requests') {
 				return Promise.resolve({
 					data: {
@@ -1492,7 +1507,11 @@ describe('Libraries page', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 
@@ -1541,7 +1560,11 @@ describe('Libraries page', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		serversStore.servers = [

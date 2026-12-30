@@ -22,7 +22,8 @@ For examples, see [`docker-compose.yml`](docker-compose.yml), the [Helm chart](.
 | `UPDATE_CHECK_ENABLED` | `true` | Checks GitHub Releases for newer Miru versions and surfaces available updates in Admin System Status. Set to `false` for offline environments. |
 | `TELEMETRY_ENABLED` | `true` | Enables the daily anonymous version heartbeat (`POST https://telemetry.miru.hononeko.app/v1/ping`) sending **only** `{"installationId":"<random-uuidv4>","version":"<version>"}` on a deterministic per-install UTC schedule (never on startup; skipped on `dev` builds and in-memory SQLite; no IPs, headers, server URLs, usernames, or media metadata stored). Set to `false` (or set `DO_NOT_TRACK=1`) to opt out completely — no `telemetry_state` row is created, the `version_telemetry` job is omitted, and the HTTP client is never initialized. Can also be toggled off in **Admin → Tasks**. Source: [`VersionTelemetryService.kt`](../miru-core/src/main/kotlin/app/hononeko/miru/service/VersionTelemetryService.kt), [`KtorTelemetrySender.kt`](../miru-app/src/main/kotlin/app/hononeko/miru/service/KtorTelemetrySender.kt), [`telemetry-worker/src/index.ts`](../telemetry-worker/src/index.ts). |
 | `DO_NOT_TRACK` | *(unset)* | Standard opt-out flag (`1` or `true`, case-insensitive). Forces `TELEMETRY_ENABLED=false` (no installation ID generated/persisted, job omitted) without disabling `UPDATE_CHECK_ENABLED`. |
-| `WEB_PUSH_ENABLED` | `true` | Enables Web Push (VAPID) delivery for closed/suspended mobile PWAs when `MIRU_ENCRYPTION_KEY` is configured. Makes zero outbound requests unless a user explicitly enables background browser notifications on a device. Set to `false` for air-gapped/LAN-only deployments. |
+| `ENABLE_NOTIFICATIONS` | `true` | Enables Miru's in-app and Web Push notification subsystem (notification bus, Admin Notifications policy tab, user Settings Notifications tab, and Web Push subscription endpoints). Set to `false` to disable notifications cleanly at deployment level (outbound webhooks remain independent). |
+| `WEB_PUSH_ENABLED` | `true` | Enables Web Push (VAPID) delivery for closed/suspended mobile PWAs when `ENABLE_NOTIFICATIONS=true` and `MIRU_ENCRYPTION_KEY` is configured. Makes zero outbound requests unless a user explicitly enables background browser notifications on a device. Set to `false` for air-gapped/LAN-only deployments. |
 | `WEB_PUSH_SUBJECT` | `mailto:notifications@miru.hononeko.app` | RFC 8292 VAPID contact subject (`mailto:` or `https://` URI) included in push relay authorization tokens. |
 
 ## Database
@@ -144,11 +145,20 @@ Miru caches proxied and locally compressed artwork thumbnails in a bounded in-me
 | --- | --- | --- |
 | `ENABLE_TAUTULLI_COMPAT_API` | `false` | `true` answers the part of Tautulli's API that Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant use at `/tautulli/{serverRef}/api/v2`. See [Tautulli API](tautulli-api.md). |
 
-## External integrations
+## Media requests, reported issues & external integrations
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ENABLE_SEERR_INTEGRATION` | `false` | `true` enables the Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints, Admin configuration UI, and request sync. When `false`, Seerr endpoints fail closed with `409 Conflict` and no Seerr client or sync job is initialized. |
+| `ENABLE_MEDIA_REQUESTS` | `true` | Enables unified Media Requests (the `/requests` queue, Request Funnel, Zombie Requests, Personal Requests, Media Details provenance, request notifications, and `media_requests_sync`). When `false`, request endpoints fail closed with `409 Conflict`, the sync job is omitted, and existing cached rows are preserved hidden in the database. |
+| `MEDIA_REQUESTS_ALLOW_TRIAGE` | `true` | Immutable deployment setting controlling whether Miru may execute inline request triage mutations (approve, decline, retry, cancel) upstream on Seerr or Silo. Set to `false` to lock Miru view-only across all admins and API keys. |
+| `ENABLE_REPORTED_ISSUES` | `true` | Enables unified Reported Issues (the `/issues` queue, detail diagnostics, Media Details open-issues card, issue notifications, and `reported_issues_sync`). When `false`, issue endpoints fail closed with `409 Conflict`, the sync job is omitted, and existing cached rows are preserved hidden in the database. |
+| `ENABLE_SEERR_INTEGRATION` | `false` | `true` enables the Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints and Admin configuration UI. When `false`, Seerr endpoints fail closed with `409 Conflict` and no Seerr client is initialized. |
+| `SEERR_URL` | *(unset)* | Optional declarative Seerr base URL (e.g., `http://seerr.local:5055`). Setting any `SEERR_*` variable switches Seerr to read-only env-managed mode (requiring `ENABLE_SEERR_INTEGRATION=true`, `SEERR_URL`, and `SEERR_API_KEY`; no `MIRU_ENCRYPTION_KEY` required). |
+| `SEERR_API_KEY` 🔒 | *(unset)* | Seerr API key (1–1024 printable characters). Required when declaring Seerr via `SEERR_*` variables; never persisted to the database or logged. |
+| `SEERR_EXTERNAL_URL` | *(unset)* | Optional browser-reachable Seerr URL for "Open in Seerr" links when Seerr is declared via environment variables. |
+| `SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS` | `false` | When `true` (requires `SEERR_EXTERNAL_URL`), shows "Open in Seerr" links to non-admin viewers on their own requests. |
+| `SEERR_REQUESTS_ENABLED` | `true` | Enables Media Requests syncing and display from the declaratively configured Seerr instance (subject to `ENABLE_MEDIA_REQUESTS=true`). |
+| `SEERR_ISSUES_ENABLED` | `true` | Enables Reported Issues syncing and display from the declaratively configured Seerr instance (subject to `ENABLE_REPORTED_ISSUES=true`). |
 
 ## Tautulli import
 

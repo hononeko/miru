@@ -155,6 +155,7 @@ data class MediaRequestSourceSettingsRecord(
     val syncEnabled: Boolean = true,
     val allowTriage: Boolean = true,
     val showExternalUrlToViewers: Boolean = false,
+    val baselineRequired: Boolean = false,
     val updatedAtMs: Long = 0L,
 )
 
@@ -440,24 +441,46 @@ private fun CanonicalMirrorRef.toJsonDto(): MediaRequestMirrorRefJsonDto =
     )
 
 /**
- * Computes the effective count of enabled request sources by subtracting locally paused
- * media-server request sources (`media_request_source_settings.sync_enabled == false`) from
- * [CanonicalSourceAvailability.enabledSourceCount]. External integrations (e.g. Seerr) already
- * reflect their `enabled` state in [CanonicalSourceAvailability.enabledSourceCount].
+ * Resolves the normalized `(sourceType, sourceInstanceId)` keys of configured request providers
+ * whose Requests feature is currently enabled.
+ *
+ * External integrations (`serverId == null`, e.g. Seerr) rely authoritatively on [CanonicalRequestProvider.isEnabled]
+ * so stale DB `media_request_source_settings` rows cannot override declarative env configs (MRU-369).
+ * Media-server request sources (`serverId != null`, e.g. Silo) honor `media_request_source_settings.sync_enabled`
+ * (defaulting to `true` when absent).
+ */
+fun activeRequestSourceKeys(
+    providers: List<CanonicalRequestProvider>,
+    sourceSettings: List<MediaRequestSourceSettingsRecord>,
+): Set<Pair<String, String>> {
+    if (providers.isEmpty()) return emptySet()
+    val settingsByKey =
+        sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val active = LinkedHashSet<Pair<String, String>>(providers.size)
+    for (provider in providers) {
+        val key = provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId
+        val enabled =
+            if (provider.source.serverId != null) {
+                provider.isEnabled && settingsByKey[key]?.syncEnabled != false
+            } else {
+                provider.isEnabled
+            }
+        if (enabled) {
+            active += key
+        }
+    }
+    return active
+}
+
+/**
+ * Computes the effective count of enabled request sources across both media servers and external
+ * integrations using [activeRequestSourceKeys].
  */
 fun effectiveEnabledRequestSourceCount(
     availability: CanonicalSourceAvailability,
     providers: List<CanonicalRequestProvider>,
     sourceSettings: List<MediaRequestSourceSettingsRecord>,
 ): Int {
-    if (availability.enabledSourceCount <= 0) return 0
-    val settingsByKey =
-        sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-    val pausedServerSources =
-        providers.count { provider ->
-            provider.source.serverId != null &&
-                settingsByKey[provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId]
-                    ?.syncEnabled == false
-        }
-    return (availability.enabledSourceCount - pausedServerSources).coerceAtLeast(0)
+    if (availability.configuredSourceCount <= 0) return 0
+    return activeRequestSourceKeys(providers, sourceSettings).size
 }

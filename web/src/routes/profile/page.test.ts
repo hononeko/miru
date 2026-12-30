@@ -696,7 +696,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		serversStore.servers = [
@@ -811,7 +815,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		render(ProfilePage);
 		await waitFor(() => {
@@ -828,7 +836,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		render(ProfilePage);
 		await waitFor(() => {
@@ -851,7 +863,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 
@@ -1187,7 +1203,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		capabilitiesStore.loading = false;
@@ -1206,7 +1226,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 
@@ -1270,7 +1294,11 @@ describe('Profile Personal Hub (/profile)', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		serversStore.servers = [

@@ -20,6 +20,9 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.MediaRequestsConfig
+import app.hononeko.miru.config.NotificationsConfig
+import app.hononeko.miru.config.ReportedIssuesConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -318,11 +321,12 @@ class MediaRequestRoutesTest :
                         }
                     putCfgRes.status shouldBe HttpStatusCode.OK
                     val updatedCfg = MiruJson.decodeFromString(MediaRequestSourceConfigDto.serializer(), putCfgRes.bodyAsText())
-                    updatedCfg.allowTriage shouldBe false
+                    // allowTriage is env-only (MEDIA_REQUESTS_ALLOW_TRIAGE), so body.allowTriage is ignored
+                    updatedCfg.allowTriage shouldBe true
                     updatedCfg.showExternalUrlToViewers shouldBe true
-                    updatedCfg.accessMode shouldBe "READ_ONLY"
+                    updatedCfg.accessMode shouldBe "FULL"
 
-                    // Restore allowTriage = true for the triage decision assertions below
+                    // Restore showExternalUrlToViewers = false for the remaining assertions
                     client
                         .put("/api/v1/admin/requests/config/silo/$serverId") {
                             header("X-Api-Key", adminKey)
@@ -459,8 +463,9 @@ class MediaRequestRoutesTest :
                         .upsertOne(
                             app.hononeko.miru.persistence.model.MediaRequestCacheRecord(
                                 id = "req-with-poster",
-                                sourceType = "seerr",
-                                sourceInstanceId = "ext-seerr-1",
+                                sourceType = "silo",
+                                sourceInstanceId = serverId,
+                                serverId = serverId,
                                 externalRequestId = "777",
                                 requestStatus = CanonicalRequestStatus.PENDING,
                                 mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
@@ -483,7 +488,11 @@ class MediaRequestRoutesTest :
                         install(ContentNegotiation) {
                             json(MiruJson)
                         }
-                        installMiruAuth(authService = authService, authConfig = authConfig)
+                        installMiruAuth(
+                            authService = authService,
+                            authConfig = authConfig,
+                            enabledFeatures = appConfig.enabledFeatures(),
+                        )
                         routing {
                             mediaRequestRoutes(
                                 queryService = queryService,
@@ -533,7 +542,11 @@ class MediaRequestRoutesTest :
                         install(ContentNegotiation) {
                             json(MiruJson)
                         }
-                        installMiruAuth(authService = authService, authConfig = authConfig)
+                        installMiruAuth(
+                            authService = authService,
+                            authConfig = authConfig,
+                            enabledFeatures = appConfig.enabledFeatures(),
+                        )
                         routing {
                             mediaRequestRoutes(
                                 queryService = queryService,
@@ -547,6 +560,70 @@ class MediaRequestRoutesTest :
                     client
                         .get("/api/v1/admin/requests/$posterReqId/poster") { header("X-Api-Key", adminKey) }
                         .status shouldBe HttpStatusCode.BadGateway
+                }
+
+                // Feature flags: MEDIA_REQUESTS_ALLOW_TRIAGE=false blocks triage with 409 while GET stays 200;
+                // ENABLE_MEDIA_REQUESTS=false blocks all request endpoints with 409 (after auth/RBAC)
+                testApplication {
+                    application {
+                        miruModule(
+                            config =
+                                appConfig.copy(
+                                    requests = MediaRequestsConfig(enabled = true, allowTriage = false),
+                                ),
+                            auth = AuthRouteDeps(authService = authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    mediaRequestQueryService = queryService,
+                                    mediaRequestTriageService = triageService,
+                                    mediaRequestSyncService = syncService,
+                                    mediaRequestConfigService = configService,
+                                ),
+                        )
+                    }
+                    client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.OK
+                    client.post("/api/v1/admin/requests/$posterReqId/approve") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.post("/api/v1/admin/requests/$posterReqId/decline") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.post("/api/v1/admin/requests/$posterReqId/retry") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.post("/api/v1/admin/requests/$posterReqId/cancel") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                }
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config =
+                                appConfig.copy(
+                                    notifications = NotificationsConfig(enabled = false),
+                                    requests = MediaRequestsConfig(enabled = false, allowTriage = false),
+                                    issues = ReportedIssuesConfig(enabled = false),
+                                ),
+                            auth = AuthRouteDeps(authService = authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    mediaRequestQueryService = queryService,
+                                    mediaRequestTriageService = triageService,
+                                    mediaRequestSyncService = syncService,
+                                    mediaRequestConfigService = configService,
+                                ),
+                        )
+                    }
+                    // Auth/RBAC still run before feature-flag 409
+                    client.get("/api/v1/admin/requests/summary").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", userKey) }.status shouldBe
+                        HttpStatusCode.Forbidden
+                    client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.get("/api/v1/admin/notifications/policy") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.get("/api/v1/auth/me/notifications/preferences") { header("X-Api-Key", userKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+                    client.get("/api/v1/auth/me/push-subscriptions") { header("X-Api-Key", userKey) }.status shouldBe
+                        HttpStatusCode.Conflict
                 }
             } finally {
                 handle.close()

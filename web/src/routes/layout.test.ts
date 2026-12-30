@@ -204,7 +204,11 @@ describe('Root layout auth redirect preservation', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: true,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
@@ -240,7 +244,11 @@ describe('Root layout auth redirect preservation', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: true,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;

@@ -130,7 +130,7 @@
 				invalidateMiruQueries(
 					'admin:console',
 					'admin:bundles',
-					'admin:integrations:requests-config',
+					'admin:integrations:servers',
 					'admin:requests:',
 					'admin:issues:',
 					'libraries:',

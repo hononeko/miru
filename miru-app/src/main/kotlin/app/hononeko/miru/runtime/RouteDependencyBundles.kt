@@ -47,6 +47,7 @@ import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.ServerIntegrationConfigService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.WebPushService
@@ -171,6 +172,7 @@ data class IntegrationRouteDeps(
     val mediaRequestTriageService: MediaRequestTriageService? = null,
     val mediaRequestSyncService: MediaRequestSyncService? = null,
     val mediaRequestConfigService: MediaRequestConfigService? = null,
+    val serverIntegrationConfigService: ServerIntegrationConfigService? = null,
     val reportedIssueQueryService: ReportedIssueQueryService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,

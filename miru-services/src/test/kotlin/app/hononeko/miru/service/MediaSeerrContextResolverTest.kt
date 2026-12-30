@@ -166,7 +166,16 @@ private fun sampleArchivedPlay(
         isWatched = true,
     )
 
-private fun activeSourceRegistry(providers: List<CanonicalRequestProvider> = emptyList()): CanonicalRequestSourceRegistry =
+private fun defaultSeerrProvider(): CanonicalRequestProvider =
+    mockk {
+        every { isEnabled } returns true
+        every { source } returns CanonicalSourceRef("seerr", "int-seerr", "Seerr")
+        every { buildDeepLinkUrl(any(), any(), any(), any()) } returns null
+    }
+
+private fun activeSourceRegistry(
+    providers: List<CanonicalRequestProvider> = listOf(defaultSeerrProvider()),
+): CanonicalRequestSourceRegistry =
     mockk {
         coEvery { availability() } returns
             CanonicalSourceAvailability(
@@ -229,6 +238,7 @@ class MediaSeerrContextResolverTest :
                 mockk<CanonicalRequestSourceRegistry> {
                     coEvery { availability() } returns
                         CanonicalSourceAvailability(configuredSourceCount = 0, enabledSourceCount = 0).right()
+                    coEvery { listSources() } returns emptyList<CanonicalRequestProvider>().right()
                 }
             val emptyResolver =
                 MediaSeerrContextResolver(
@@ -303,6 +313,7 @@ class MediaSeerrContextResolverTest :
                     itemRatingKey = "ep-514",
                     liveTmdbId = 1396L,
                     showTitleFallback = "Breaking Bad",
+                    activeSources = setOf("seerr" to "int-seerr"),
                 )
             epResult.seerrUrl shouldBe "https://requests.example.com/tv/1396"
             epResult.tmdbId shouldBe 1396L
@@ -337,6 +348,7 @@ class MediaSeerrContextResolverTest :
                     rootRatingKey = null,
                     itemRatingKey = "ep-1",
                     showTitleFallback = "Breaking Bad",
+                    activeSources = setOf("seerr" to "int-seerr"),
                 )
 
             resolver.resolveForArchived(RESOLVER_ADMIN, sampleArchivedPlay("movie", "", "Dune"), "fb-mov").shouldNotBeNull()
@@ -393,6 +405,7 @@ class MediaSeerrContextResolverTest :
         test("unified pipeline resolves Silo and Seerr provenance, status mappings, and viewer RBAC") {
             val siloProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns
                         CanonicalSourceRef(
                             providerType = "silo",
@@ -410,6 +423,7 @@ class MediaSeerrContextResolverTest :
                 }
             val seerrProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns
                         CanonicalSourceRef(
                             providerType = "seerr",

@@ -261,8 +261,11 @@
 	}));
 
 	const requestsSummaryQuery = createMiruQuery<MediaRequestSummaryResponse | null>(() => ({
-		key: authStore.isAdmin ? queryKeys.adminRequestsSummary() : null,
-		enabled: authStore.isAdmin,
+		key:
+			authStore.isAdmin && capabilitiesStore.mediaRequestsEnabled
+				? queryKeys.adminRequestsSummary()
+				: null,
+		enabled: authStore.isAdmin && capabilitiesStore.mediaRequestsEnabled,
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fetcher: (signal) =>
 			api
@@ -272,19 +275,20 @@
 	}));
 
 	const hasRequestSources = $derived(
-		requestsSummaryQuery.data != null
-			? requestsSummaryQuery.data.hasSources
-			: serversStore.hasMediaRequestServer
+		capabilitiesStore.mediaRequestsEnabled && requestsSummaryQuery.data?.hasSources === true
 	);
 	const pendingRequestsBadge = $derived(
-		requestsSummaryQuery.data && requestsSummaryQuery.data.needsApproval > 0
+		hasRequestSources && requestsSummaryQuery.data && requestsSummaryQuery.data.needsApproval > 0
 			? String(requestsSummaryQuery.data.needsApproval)
 			: null
 	);
 
 	const issuesSummaryQuery = createMiruQuery<ReportedIssueSummaryResponse | null>(() => ({
-		key: authStore.isAdmin ? queryKeys.adminIssuesSummary() : null,
-		enabled: authStore.isAdmin,
+		key:
+			authStore.isAdmin && capabilitiesStore.reportedIssuesEnabled
+				? queryKeys.adminIssuesSummary()
+				: null,
+		enabled: authStore.isAdmin && capabilitiesStore.reportedIssuesEnabled,
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fetcher: (signal) =>
 			api
@@ -293,9 +297,11 @@
 				.catch(() => null)
 	}));
 
-	const hasIssueSources = $derived(issuesSummaryQuery.data?.hasSources === true);
+	const hasIssueSources = $derived(
+		capabilitiesStore.reportedIssuesEnabled && issuesSummaryQuery.data?.hasSources === true
+	);
 	const openIssuesBadge = $derived(
-		issuesSummaryQuery.data && issuesSummaryQuery.data.openCount > 0
+		hasIssueSources && issuesSummaryQuery.data && issuesSummaryQuery.data.openCount > 0
 			? String(issuesSummaryQuery.data.openCount)
 			: null
 	);

@@ -53,11 +53,15 @@ fun Route.mediaRequestAnalyticsRoutes(
     requestFunnelService: RequestFunnelService? = null,
 ) {
     requireAdmin {
-        registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
-        registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+        requireFeatureFlag(MiruFeature.MEDIA_REQUESTS) {
+            registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
+            registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+        }
     }
     requireAuth {
-        registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
+        requireFeatureFlag(MiruFeature.MEDIA_REQUESTS) {
+            registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
+        }
     }
 }
 
@@ -114,6 +118,8 @@ private fun Route.registerSeerrAdminRoutes(
                                 enabled = request.enabled,
                                 externalUrl = request.externalUrl,
                                 showExternalUrlToViewers = request.showExternalUrlToViewers,
+                                requestsEnabled = request.requestsEnabled,
+                                issuesEnabled = request.issuesEnabled,
                                 allowTriage = request.allowTriage,
                             ).bind()
                             .toDto()
@@ -172,7 +178,7 @@ private fun Route.registerZombieRequestsRoute(zombieRequestService: ZombieReques
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, zombieRequestService).bind()
+                    val service = requireFeatureService(MiruFeature.MEDIA_REQUESTS, zombieRequestService).bind()
                     val unwatchedDays =
                         parseIntQueryParam(
                             params = query,
@@ -219,7 +225,7 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.MEDIA_REQUESTS, requestFunnelService).bind()
                     service
                         .getRequestFunnelEncoded(
                             principal = principal,
@@ -238,7 +244,7 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                 either {
                     val principal = call.requireMiruPrincipal().bind()
                     principal.requireAdmin().bind()
-                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.MEDIA_REQUESTS, requestFunnelService).bind()
                     val limit =
                         parseIntQueryParam(
                             params = query,
@@ -275,7 +281,7 @@ private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: Reque
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
-                    val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, requestFunnelService).bind()
+                    val service = requireFeatureService(MiruFeature.MEDIA_REQUESTS, requestFunnelService).bind()
                     val limit =
                         parseIntQueryParam(
                             params = query,

@@ -10,6 +10,7 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import SettingsAccountPanel from '$components/miru/SettingsAccountPanel.svelte';
 	import SettingsNotificationsPanel from '$components/miru/SettingsNotificationsPanel.svelte';
 	import SettingsPreferencesPanel from '$components/miru/SettingsPreferencesPanel.svelte';
@@ -18,6 +19,7 @@
 	import { cn } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 
 	type SettingsSectionId = 'preferences' | 'notifications' | 'account' | 'security';
 
@@ -43,6 +45,7 @@
 		return fromHash ?? 'preferences';
 	}
 
+	const showNotificationsTab = $derived(capabilitiesStore.notificationsEnabled);
 	const showAccountTab = $derived(authStore.authenticated);
 
 	const canChangePassword = $derived(
@@ -99,13 +102,15 @@
 				value: 'preferences',
 				label: 'Preferences',
 				icon: SlidersHorizontal
-			},
-			{
+			}
+		];
+		if (showNotificationsTab) {
+			opts.push({
 				value: 'notifications',
 				label: 'Notifications',
 				icon: Bell
-			}
-		];
+			});
+		}
 		if (showAccountTab) {
 			opts.push({
 				value: 'account',
@@ -191,6 +196,9 @@
 	}
 
 	const effectiveSection = $derived.by<SettingsSectionId>(() => {
+		if (activeSection === 'notifications' && capabilitiesStore.loaded && !showNotificationsTab) {
+			return 'preferences';
+		}
 		if (activeSection === 'account' && !showAccountTab) return 'preferences';
 		if (activeSection === 'security' && !showSecurityTab) return 'preferences';
 		return activeSection;
@@ -236,6 +244,7 @@
 	});
 
 	function selectSection(section: SettingsSectionId) {
+		if (section === 'notifications' && !showNotificationsTab) return;
 		if (section === 'account' && !showAccountTab) return;
 		if (section === 'security' && !showSecurityTab) return;
 		if (section !== activeSection) {
@@ -260,11 +269,14 @@
 		e.returnValue = '';
 	}
 
-	const pageSubtitle = $derived(
-		authStore.authMode === 'none'
-			? 'Personal appearance, display, notification, and profile settings.'
-			: 'Personal appearance, display, notification, profile, and security settings.'
-	);
+	const pageSubtitle = $derived.by(() => {
+		const parts = ['appearance', 'display'];
+		if (showNotificationsTab) parts.push('notification');
+		parts.push('profile');
+		if (authStore.authMode !== 'none') parts.push('security');
+		const last = parts.pop()!;
+		return `Personal ${parts.join(', ')}, and ${last} settings.`;
+	});
 </script>
 
 <svelte:window
@@ -319,9 +331,24 @@
 				size="md"
 				mobileTouchTarget
 				options={sections}
-				value={effectiveSection}
+				value={effectiveSection === 'notifications' && !showNotificationsTab
+					? 'preferences'
+					: effectiveSection}
 				onchange={selectSection}
 			/>
+		</div>
+	{/if}
+
+	{#if effectiveSection === 'notifications' && !showNotificationsTab}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+		>
+			<span class="sr-only">Loading Notifications settings…</span>
+			<Skeleton class="h-4 w-40" />
+			<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+			<Skeleton class="h-20 w-full rounded-lg" />
 		</div>
 	{/if}
 
@@ -335,15 +362,17 @@
 		<SettingsPreferencesPanel active={effectiveSection === 'preferences'} />
 	</div>
 
-	<div
-		role="tabpanel"
-		id="settings-panel-notifications"
-		aria-labelledby="settings-tab-notifications"
-		hidden={effectiveSection !== 'notifications'}
-		class={animateTabPanel && effectiveSection === 'notifications' ? 'animate-panel-in' : undefined}
-	>
-		<SettingsNotificationsPanel active={effectiveSection === 'notifications'} />
-	</div>
+	{#if showNotificationsTab}
+		<div
+			role="tabpanel"
+			id="settings-panel-notifications"
+			aria-labelledby="settings-tab-notifications"
+			hidden={effectiveSection !== 'notifications'}
+			class={animateTabPanel && effectiveSection === 'notifications' ? 'animate-panel-in' : undefined}
+		>
+			<SettingsNotificationsPanel active={effectiveSection === 'notifications'} />
+		</div>
+	{/if}
 
 	{#if showAccountTab}
 		<div

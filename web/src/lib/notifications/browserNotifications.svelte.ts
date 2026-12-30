@@ -6,6 +6,7 @@ import type {
 	WebPushDisabledReason,
 	WebPushSubscriptionDto
 } from '$api/types';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 
 export type BrowserNotificationPermissionState = NotificationPermission | 'unsupported';
 
@@ -271,6 +272,7 @@ export class BrowserNotificationsController {
 	private opSeq = 0;
 	private inFlightSyncAccountId: string | null = null;
 	private inFlightSyncPromise: Promise<void> | null = null;
+	private serverPushSyncedAccountId: string | null = null;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -292,7 +294,7 @@ export class BrowserNotificationsController {
 		this.navigateHandler = handler;
 	}
 
-	bindAccount(accountId: string | null): void {
+	bindAccount(accountId: string | null, options: { syncServerPush?: boolean } = {}): void {
 		const normalized = accountId?.trim() || null;
 		const changed = this.accountId !== normalized;
 		if (changed) {
@@ -300,6 +302,7 @@ export class BrowserNotificationsController {
 			this.opSeq++;
 			this.inFlightSyncAccountId = null;
 			this.inFlightSyncPromise = null;
+			this.serverPushSyncedAccountId = null;
 			this.clearOpenNotifications();
 		}
 		this.accountId = normalized;
@@ -318,10 +321,22 @@ export class BrowserNotificationsController {
 		}
 		if (normalized) {
 			this.attachLifecycle();
-			if (changed) {
+			if (changed && options.syncServerPush !== false) {
+				this.serverPushSyncedAccountId = normalized;
 				void this.syncServerPushConfig(normalized);
 			}
 		}
+	}
+
+	/**
+	 * Triggers the initial server Web Push config sync for the currently bound account once
+	 * deployment capabilities confirm notifications are enabled.
+	 */
+	syncServerPushForBoundAccount(): void {
+		if (!this.accountId) return;
+		if (this.serverPushSyncedAccountId === this.accountId) return;
+		this.serverPushSyncedAccountId = this.accountId;
+		void this.syncServerPushConfig(this.accountId);
 	}
 
 	refreshPermission(): BrowserNotificationPermissionState {
@@ -457,8 +472,9 @@ export class BrowserNotificationsController {
 		this.inFlightSyncAccountId = null;
 		this.inFlightSyncPromise = null;
 		if (!this.accountId || !this.pushSupported) return;
+		const notifyServer = !capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled;
 		await Promise.race([
-			this.unsubscribeWebPush(),
+			this.unsubscribeWebPush(notifyServer),
 			new Promise<void>((resolve) => setTimeout(resolve, SIGN_OUT_UNSUBSCRIBE_TIMEOUT_MS))
 		]);
 	}
@@ -469,6 +485,7 @@ export class BrowserNotificationsController {
 	 * notifications when this device has an active Web Push subscription (handled by the SW).
 	 */
 	async notifyIfBackgrounded(payload: BackgroundAlertPayload): Promise<boolean> {
+		if (capabilitiesStore.loaded && !capabilitiesStore.notificationsEnabled) return false;
 		if (!this.active || typeof document === 'undefined') return false;
 		if (payload.fromServer && this.pushSubscribed) return false;
 		if (this.isDocumentVisible()) return false;
@@ -601,6 +618,7 @@ export class BrowserNotificationsController {
 		this.opSeq++;
 		this.inFlightSyncAccountId = null;
 		this.inFlightSyncPromise = null;
+		this.serverPushSyncedAccountId = null;
 		this.clearOpenNotifications();
 		this.detachLifecycle();
 		this.accountId = null;
@@ -794,7 +812,7 @@ export class BrowserNotificationsController {
 		}
 	}
 
-	private async unsubscribeWebPush(): Promise<void> {
+	private async unsubscribeWebPush(notifyServer = true): Promise<void> {
 		this.pushSubscribed = false;
 		if (!this.pushSupported) return;
 		const reg = await this.getActiveServiceWorkerRegistration();
@@ -803,7 +821,9 @@ export class BrowserNotificationsController {
 			const existing = await reg.pushManager.getSubscription();
 			if (!existing) return;
 			const hash = await sha256Hex(existing.endpoint);
-			await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+			if (notifyServer) {
+				await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+			}
 			await existing.unsubscribe().catch(() => false);
 			this.pruneLocalSubscriptionByHash(hash);
 		} catch {

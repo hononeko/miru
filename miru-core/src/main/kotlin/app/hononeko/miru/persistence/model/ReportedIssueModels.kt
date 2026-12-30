@@ -11,6 +11,7 @@ import app.hononeko.miru.issues.CanonicalIssueCategory
 import app.hononeko.miru.issues.CanonicalIssueClientObservations
 import app.hononeko.miru.issues.CanonicalIssueFile
 import app.hononeko.miru.issues.CanonicalIssuePlaybackContext
+import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueReport
 import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.issues.CanonicalIssueSubtitle
@@ -129,6 +130,64 @@ data class ReportedIssueSourceStatusRecord(
 )
 
 /**
+ * Admin-managed per-source configuration persisted in `reported_issue_source_settings`.
+ */
+data class ReportedIssueSourceSettingsRecord(
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val serverId: String? = null,
+    val enabled: Boolean = true,
+    val baselineRequired: Boolean = false,
+    val updatedAtMs: Long = 0L,
+)
+
+/**
+ * Resolves the normalized `(sourceType, sourceInstanceId)` keys of configured issue providers
+ * whose Reported Issues feature is currently enabled locally and not marked disabled upstream.
+ *
+ * External integrations (`serverId == null`, e.g. Seerr) rely authoritatively on
+ * [CanonicalIssueProvider.isEnabled]; media-server sources (`serverId != null`, e.g. Silo) honor
+ * `reported_issue_source_settings.enabled` (defaulting to `true` when absent).
+ */
+fun activeIssueSourceKeys(
+    providers: List<CanonicalIssueProvider>,
+    sourceSettings: List<ReportedIssueSourceSettingsRecord>,
+    sourceStatuses: List<ReportedIssueSourceStatusRecord> = emptyList(),
+): Set<Pair<String, String>> {
+    if (providers.isEmpty()) return emptySet()
+    val settingsByKey =
+        sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val statusByKey =
+        sourceStatuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val active = LinkedHashSet<Pair<String, String>>(providers.size)
+    for (provider in providers) {
+        val key = provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId
+        val localEnabled =
+            if (provider.source.serverId != null) {
+                provider.isEnabled && settingsByKey[key]?.enabled != false
+            } else {
+                provider.isEnabled
+            }
+        val status = statusByKey[key]
+        val upstreamDisabled =
+            status != null && (status.accessMode == CanonicalAccessMode.DISABLED || !status.reportingEnabled)
+        if (localEnabled && !upstreamDisabled) {
+            active += key
+        }
+    }
+    return active
+}
+
+/**
+ * Resolves locally enabled issue source keys (ignoring transient upstream status) for sync
+ * scheduling and config UI visibility.
+ */
+fun locallyEnabledIssueSourceKeys(
+    providers: List<CanonicalIssueProvider>,
+    sourceSettings: List<ReportedIssueSourceSettingsRecord>,
+): Set<Pair<String, String>> = activeIssueSourceKeys(providers, sourceSettings, emptyList())
+
+/**
  * Lightweight live library metadata hydrated from `media_entities` for reported issues views.
  */
 data class ReportedIssueEntityMetadata(
@@ -154,6 +213,7 @@ data class ReportedIssueMediaLookupInput(
     val liveImdbId: String? = null,
     val showTitleFallback: String? = null,
     val limit: Int = DEFAULT_LIMIT,
+    val activeSources: Set<Pair<String, String>>? = null,
 ) {
     companion object {
         const val DEFAULT_LIMIT = 20

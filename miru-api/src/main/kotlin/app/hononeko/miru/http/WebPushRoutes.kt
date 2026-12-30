@@ -1,8 +1,10 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.requireAuth
+import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.notification.engine.WebPushDispatcher
@@ -80,98 +82,105 @@ data class WebPushConfigResponse(
 )
 
 fun Route.webPushRoutes(
-    webPushService: WebPushService,
+    webPushService: WebPushService? = null,
     webPushDispatcher: WebPushDispatcher? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAuth {
-        route("/api/v1/auth/me/push-subscriptions") {
-            get {
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        webPushService
-                            .getAccountConfig(principal, allowProvision = leadershipState.isLeader)
-                            .bind()
-                            .toDto()
-                    }
-                call.respondEither(result)
-            }
-
-            leaderOnly(
-                leadershipState = leadershipState,
-                detail = WEB_PUSH_LEADER_ONLY_DETAIL,
-            ) {
-                post {
-                    val request = call.receive<SubscribeWebPushRequest>()
-                    val headerUserAgent = call.request.headers[HttpHeaders.UserAgent]
+        requireFeatureFlag(MiruFeature.NOTIFICATIONS) {
+            route("/api/v1/auth/me/push-subscriptions") {
+                get {
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            webPushService
-                                .subscribe(
-                                    principal = principal,
-                                    endpoint = request.endpoint,
-                                    p256dh = request.keys.p256dh,
-                                    auth = request.keys.auth,
-                                    userAgent = request.userAgent ?: headerUserAgent,
-                                ).bind()
+                            val service = webPushService ?: raise(MiruFeature.NOTIFICATIONS.disabledError())
+                            service
+                                .getAccountConfig(principal, allowProvision = leadershipState.isLeader)
+                                .bind()
                                 .toDto()
                         }
                     call.respondEither(result)
                 }
 
-                post("/unsubscribe") {
-                    val request = call.receive<UnsubscribeWebPushRequest>()
-                    val result =
-                        either {
-                            val principal = call.requireMiruPrincipal().bind()
-                            webPushService.unsubscribeByEndpoint(principal, request.endpoint).bind()
-                        }
-                    result.fold(
-                        ifLeft = { call.respondError(it) },
-                        ifRight = { call.respond(HttpStatusCode.NoContent) },
-                    )
-                }
+                leaderOnly(
+                    leadershipState = leadershipState,
+                    detail = WEB_PUSH_LEADER_ONLY_DETAIL,
+                ) {
+                    post {
+                        val request = call.receive<SubscribeWebPushRequest>()
+                        val headerUserAgent = call.request.headers[HttpHeaders.UserAgent]
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                val service = webPushService ?: raise(MiruFeature.NOTIFICATIONS.disabledError())
+                                service
+                                    .subscribe(
+                                        principal = principal,
+                                        endpoint = request.endpoint,
+                                        p256dh = request.keys.p256dh,
+                                        auth = request.keys.auth,
+                                        userAgent = request.userAgent ?: headerUserAgent,
+                                    ).bind()
+                                    .toDto()
+                            }
+                        call.respondEither(result)
+                    }
 
-                post("/test") {
-                    val request = call.receive<TestWebPushRequest>()
-                    val result =
-                        either {
-                            val principal = call.requireMiruPrincipal().bind()
-                            val accountId =
-                                principal.interactiveAccountIdOrNull()
-                                    ?: raise(
-                                        MiruError.Forbidden(
-                                            "Web Push test notifications are only available to interactive user sessions",
-                                        ),
-                                    )
-                            probeRateLimiter
-                                .checkAndRecord(
-                                    scope = WEB_PUSH_TEST_RATE_LIMIT_SCOPE,
-                                    accountId = accountId,
-                                    maxRequestsOverride = WEB_PUSH_TEST_MAX_PER_WINDOW,
-                                ).bind()
-                            val dispatcher =
-                                webPushDispatcher
-                                    ?: raise(MiruError.Conflict(webPushService.disabledReason().toConflictMessage()))
-                            dispatcher.sendTestPush(principal, request.endpoint).bind().toDto()
-                        }
-                    call.respondEither(result)
-                }
+                    post("/unsubscribe") {
+                        val request = call.receive<UnsubscribeWebPushRequest>()
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                val service = webPushService ?: raise(MiruFeature.NOTIFICATIONS.disabledError())
+                                service.unsubscribeByEndpoint(principal, request.endpoint).bind()
+                            }
+                        result.fold(
+                            ifLeft = { call.respondError(it) },
+                            ifRight = { call.respond(HttpStatusCode.NoContent) },
+                        )
+                    }
 
-                delete("/{id}") {
-                    val subscriptionId = call.parameters["id"].orEmpty()
-                    val result =
-                        either {
-                            val principal = call.requireMiruPrincipal().bind()
-                            webPushService.deleteSubscription(principal, subscriptionId).bind()
-                        }
-                    result.fold(
-                        ifLeft = { call.respondError(it) },
-                        ifRight = { call.respond(HttpStatusCode.NoContent) },
-                    )
+                    post("/test") {
+                        val request = call.receive<TestWebPushRequest>()
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                val service = webPushService ?: raise(MiruFeature.NOTIFICATIONS.disabledError())
+                                val accountId =
+                                    principal.interactiveAccountIdOrNull()
+                                        ?: raise(
+                                            MiruError.Forbidden(
+                                                "Web Push test notifications are only available to interactive user sessions",
+                                            ),
+                                        )
+                                probeRateLimiter
+                                    .checkAndRecord(
+                                        scope = WEB_PUSH_TEST_RATE_LIMIT_SCOPE,
+                                        accountId = accountId,
+                                        maxRequestsOverride = WEB_PUSH_TEST_MAX_PER_WINDOW,
+                                    ).bind()
+                                val dispatcher =
+                                    webPushDispatcher
+                                        ?: raise(MiruError.Conflict(service.disabledReason().toConflictMessage()))
+                                dispatcher.sendTestPush(principal, request.endpoint).bind().toDto()
+                            }
+                        call.respondEither(result)
+                    }
+
+                    delete("/{id}") {
+                        val subscriptionId = call.parameters["id"].orEmpty()
+                        val result =
+                            either {
+                                val principal = call.requireMiruPrincipal().bind()
+                                val service = webPushService ?: raise(MiruFeature.NOTIFICATIONS.disabledError())
+                                service.deleteSubscription(principal, subscriptionId).bind()
+                            }
+                        result.fold(
+                            ifLeft = { call.respondError(it) },
+                            ifRight = { call.respond(HttpStatusCode.NoContent) },
+                        )
+                    }
                 }
             }
         }

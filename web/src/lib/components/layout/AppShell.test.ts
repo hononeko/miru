@@ -871,6 +871,17 @@ describe('AppShell mobile Manage sheet', () => {
 	});
 
 	it('renders direct Admin section shortcuts in the Manage hub sheet, highlights the active section, and closes on tap', async () => {
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'acc-admin',
 			username: 'sergiu',
@@ -917,7 +928,11 @@ describe('AppShell mobile Manage sheet', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		authStore.principal = {
@@ -1735,7 +1750,11 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: true,
-			liveTv: true
+			liveTv: true,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		await tick();
 		expect(within(sidebar).getByRole('link', { name: /Live/ }).textContent).toContain('2');
@@ -1794,6 +1813,17 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 
 	it('shows the Requests navigation link with pending badge for admins when request sources exist', async () => {
 		clearRouteCache();
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'acc-admin',
 			username: 'admin',
@@ -1840,6 +1870,17 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 
 	it('shows the Issues navigation link with open count badge strictly for admins when issue sources exist', async () => {
 		clearRouteCache();
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'acc-admin',
 			username: 'admin',

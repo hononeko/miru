@@ -57,6 +57,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.ServerIntegrationConfigService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.VersionTelemetryService
@@ -116,8 +117,8 @@ internal class CoreRuntime(
     val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
     val metricsRuntime: MetricsRuntime?,
-    val userNotificationBus: UserNotificationBus = UserNotificationBus(),
-    val userNotificationEmitter: UserNotificationEmitter = userNotificationBus,
+    val userNotificationBus: UserNotificationBus? = UserNotificationBus(),
+    val userNotificationEmitter: UserNotificationEmitter = userNotificationBus ?: UserNotificationEmitter.Noop,
     private val notificationRouterLifecycle: PolicyEnforcingNotificationEmitter? = null,
     private val notificationRouterScope: CoroutineScope? = null,
     val webPushService: WebPushService? = null,
@@ -127,12 +128,15 @@ internal class CoreRuntime(
     private val webPushPosterCloseable: AutoCloseable? = null,
     private val webPushScope: CoroutineScope? = null,
     private val mediaRequestSyncTriggerScope: CoroutineScope? = null,
+    private val mediaRequestsEnabled: Boolean = true,
+    private val reportedIssuesEnabled: Boolean = true,
     val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
     val mediaRequestSyncService: MediaRequestSyncService? = null,
     val mediaRequestQueryService: MediaRequestQueryService? = null,
     val mediaRequestTriageService: MediaRequestTriageService? = null,
     val mediaRequestConfigService: MediaRequestConfigService? = null,
+    val serverIntegrationConfigService: ServerIntegrationConfigService? = null,
     val zombieRequestService: ZombieRequestService? = null,
     val requestFunnelService: RequestFunnelService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
@@ -151,7 +155,7 @@ internal class CoreRuntime(
 
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(
-            CacheInvalidatable { userNotificationBus.clear() },
+            CacheInvalidatable { userNotificationBus?.clear() },
             CacheInvalidatable { webPushService?.invalidateCache() },
         )
 
@@ -242,8 +246,15 @@ internal class CoreRuntime(
             }
         }
 
-    fun triggerMediaRequestSyncAsync(): Job? =
-        launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+    fun triggerMediaRequestSyncAsync(): Job? {
+        if (!mediaRequestsEnabled) return null
+        return launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+    }
+
+    fun triggerReportedIssueSyncAsync(): Job? {
+        if (!reportedIssuesEnabled) return null
+        return launchReportedIssueSyncAsync(mediaRequestSyncTriggerScope, reportedIssueSyncService)
+    }
 }
 
 private fun launchMediaRequestSyncAsync(
@@ -255,6 +266,20 @@ private fun launchMediaRequestSyncAsync(
         syncService.syncAll().onLeft { err ->
             if (err !is MiruError.Conflict) {
                 coreRuntimeLogger.warn("Background media request sync trigger failed: {}", err.message)
+            }
+        }
+    }
+}
+
+private fun launchReportedIssueSyncAsync(
+    scope: CoroutineScope?,
+    syncService: ReportedIssueSyncService?,
+): Job? {
+    if (scope == null || syncService == null) return null
+    return scope.launch {
+        syncService.syncAll().onLeft { err ->
+            if (err !is MiruError.Conflict) {
+                coreRuntimeLogger.warn("Background reported issue sync trigger failed: {}", err.message)
             }
         }
     }
@@ -394,6 +419,7 @@ private fun buildCoreRuntime(
                 mediaServerRepository = persistenceRuntime.mediaServerRepository,
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
+                allowTriageByConfig = appConfig.requests.allowTriage,
             )
         val mediaRequestTriageService =
             MediaRequestTriageService(
@@ -404,18 +430,21 @@ private fun buildCoreRuntime(
                 authAccountRepository = persistenceRuntime.accountRepository,
                 queryService = mediaRequestQueryService,
                 onMutationCompleted = { analyticsRuntime.invalidateCaches() },
+                allowTriageByConfig = appConfig.requests.allowTriage,
             )
+        val usesManagedRealtimeKeyProvider: (String) -> Boolean = { serverId ->
+            mediaServerRegistry.runtimeForServerId(serverId)?.usesManagedRealtimeCredential() == true ||
+                mediaServerRegistry.runtimes.any { runtime ->
+                    runtime.cachedServerIdOrNull() == serverId && runtime.usesManagedRealtimeCredential()
+                }
+        }
         val mediaRequestConfigService =
             MediaRequestConfigService(
                 sourceRegistry = canonicalRequestSourceRegistry,
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
-                usesManagedRealtimeKeyProvider = { serverId ->
-                    mediaServerRegistry.runtimeForServerId(serverId)?.usesManagedRealtimeCredential() == true ||
-                        mediaServerRegistry.runtimes.any { runtime ->
-                            runtime.cachedServerIdOrNull() == serverId && runtime.usesManagedRealtimeCredential()
-                        }
-                },
+                usesManagedRealtimeKeyProvider = usesManagedRealtimeKeyProvider,
                 onConfigChanged = { analyticsRuntime.invalidateCaches() },
+                allowTriageByConfig = appConfig.requests.allowTriage,
             )
         val zombieRequestService =
             ZombieRequestService(
@@ -443,6 +472,9 @@ private fun buildCoreRuntime(
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
                 seerrIntegrationEnabled = integrationRuntime?.seerrEnabled == true,
+                externalIntegrationService = integrationRuntime?.externalIntegrationService,
+                mediaRequestsEnabled = appConfig.requests.enabled,
+                reportedIssuesEnabled = appConfig.issues.enabled,
             )
         val reportedIssueSyncService =
             ReportedIssueSyncService(
@@ -468,6 +500,28 @@ private fun buildCoreRuntime(
             CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-requests-sync-trigger"))
                 .also { cleanup.registerScope("media-requests-sync-trigger-scope", it) }
 
+        val serverIntegrationConfigService =
+            ServerIntegrationConfigService(
+                requestSourceRegistry = canonicalRequestSourceRegistry,
+                issueSourceRegistry = canonicalIssueSourceRegistry,
+                mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+                reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
+                transactionRunner = persistenceRuntime.transactionRunner,
+                usesManagedRealtimeKeyProvider = usesManagedRealtimeKeyProvider,
+                onConfigChanged = { analyticsRuntime.invalidateCaches() },
+                onRequestsEnabled = {
+                    if (appConfig.requests.enabled) {
+                        launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+                    }
+                },
+                onIssuesEnabled = {
+                    if (appConfig.issues.enabled) {
+                        launchReportedIssueSyncAsync(mediaRequestSyncTriggerScope, reportedIssueSyncService)
+                    }
+                },
+                allowTriageByConfig = appConfig.requests.allowTriage,
+            )
+
         val onboarding =
             createCoreOnboardingBundle(
                 appConfig = appConfig,
@@ -477,7 +531,9 @@ private fun buildCoreRuntime(
                 mediaInfrastructure = mediaInfrastructure,
                 jellyfinQuickConnectServiceOverride = jellyfinQuickConnectServiceOverride,
                 onMediaRequestSourceActivated = {
-                    launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+                    if (appConfig.requests.enabled) {
+                        launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+                    }
                 },
                 cleanup = cleanup,
             )
@@ -515,7 +571,7 @@ private fun buildCoreRuntime(
                 analyticsRuntime = analyticsRuntime,
                 mediaInfrastructure = mediaInfrastructure,
                 mediaRequestContextResolver = mediaRequestContextResolver,
-                reportedIssueQueryService = reportedIssueQueryService,
+                reportedIssueQueryService = reportedIssueQueryService.takeIf { appConfig.issues.enabled },
             )
         val operations =
             createCoreOperationsBundle(
@@ -541,6 +597,7 @@ private fun buildCoreRuntime(
             )
         val (notificationPolicyService, accountNotificationPreferencesService) =
             createNotificationAdminAndPreferenceServices(
+                appConfig = appConfig,
                 persistenceRuntime = persistenceRuntime,
                 canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
                 canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
@@ -585,7 +642,7 @@ private fun buildCoreRuntime(
             metricsRuntime = operations.metricsRuntime,
             userNotificationBus = notifications.bus,
             userNotificationEmitter = notifications.emitter,
-            notificationRouterLifecycle = notifications.emitter,
+            notificationRouterLifecycle = notifications.emitter as? PolicyEnforcingNotificationEmitter,
             notificationRouterScope = notifications.routerScope,
             webPushService = notifications.webPushService,
             webPushDispatcher = notifications.webPushDispatcher,
@@ -594,12 +651,15 @@ private fun buildCoreRuntime(
             webPushPosterCloseable = notifications.webPushPosterCloseable,
             webPushScope = notifications.webPushScope,
             mediaRequestSyncTriggerScope = mediaRequestSyncTriggerScope,
+            mediaRequestsEnabled = appConfig.requests.enabled,
+            reportedIssuesEnabled = appConfig.issues.enabled,
             canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
             mediaRequestSyncService = mediaRequestSyncService,
             mediaRequestQueryService = mediaRequestQueryService,
             mediaRequestTriageService = mediaRequestTriageService,
             mediaRequestConfigService = mediaRequestConfigService,
+            serverIntegrationConfigService = serverIntegrationConfigService,
             zombieRequestService = zombieRequestService,
             requestFunnelService = requestFunnelService,
             reportedIssueSyncService = reportedIssueSyncService,
@@ -778,7 +838,7 @@ private fun createCoreCatalogBundle(
     analyticsRuntime: AnalyticsRuntime,
     mediaInfrastructure: MediaServerInfrastructure,
     mediaRequestContextResolver: MediaSeerrContextResolver,
-    reportedIssueQueryService: ReportedIssueQueryService,
+    reportedIssueQueryService: ReportedIssueQueryService?,
 ): CoreCatalogBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
     val sectionAccessChecker = mediaInfrastructure.sectionAccessChecker
@@ -902,10 +962,11 @@ private fun createCoreSyncServices(
         sessionCleanupServiceOverride = authRuntime.sessionCleanupService,
         onAutomatedJobFailed = onAutomatedJobFailed,
         extraScheduledJobs =
-            listOf(
-                createMediaRequestsSyncJobDefinition(mediaRequestSyncService),
-                createReportedIssuesSyncJobDefinition(reportedIssueSyncService),
-            ) + integrationRuntime?.scheduledJobs.orEmpty(),
+            buildList {
+                if (appConfig.requests.enabled) add(createMediaRequestsSyncJobDefinition(mediaRequestSyncService))
+                if (appConfig.issues.enabled) add(createReportedIssuesSyncJobDefinition(reportedIssueSyncService))
+                addAll(integrationRuntime?.scheduledJobs.orEmpty())
+            },
     ) {
         authRuntime.emailLinker.relinkAll().fold(
             ifLeft = { error ->

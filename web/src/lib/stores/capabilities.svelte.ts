@@ -5,7 +5,11 @@ export const DEFAULT_SYSTEM_FEATURES: Readonly<SystemFeatureFlagsDto> = Object.f
 	seerrIntegration: false,
 	tautulliCompatApi: false,
 	music: false,
-	liveTv: false
+	liveTv: false,
+	notifications: false,
+	mediaRequests: false,
+	reportedIssues: false,
+	mediaRequestTriage: false
 });
 
 function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
@@ -15,16 +19,25 @@ function isSystemFeatureFlags(value: unknown): value is SystemFeatureFlagsDto {
 		typeof candidate.seerrIntegration === 'boolean' &&
 		typeof candidate.tautulliCompatApi === 'boolean' &&
 		(candidate.music === undefined || typeof candidate.music === 'boolean') &&
-		(candidate.liveTv === undefined || typeof candidate.liveTv === 'boolean')
+		(candidate.liveTv === undefined || typeof candidate.liveTv === 'boolean') &&
+		(candidate.notifications === undefined || typeof candidate.notifications === 'boolean') &&
+		(candidate.mediaRequests === undefined || typeof candidate.mediaRequests === 'boolean') &&
+		(candidate.reportedIssues === undefined || typeof candidate.reportedIssues === 'boolean') &&
+		(candidate.mediaRequestTriage === undefined || typeof candidate.mediaRequestTriage === 'boolean')
 	);
 }
 
 function normalizeFeatures(value: SystemFeatureFlagsDto): SystemFeatureFlagsDto {
+	const mediaRequests = value.mediaRequests ?? true;
 	return {
 		seerrIntegration: Boolean(value.seerrIntegration),
 		tautulliCompatApi: Boolean(value.tautulliCompatApi),
 		music: Boolean(value.music),
-		liveTv: Boolean(value.liveTv)
+		liveTv: Boolean(value.liveTv),
+		notifications: value.notifications ?? true,
+		mediaRequests,
+		reportedIssues: value.reportedIssues ?? true,
+		mediaRequestTriage: mediaRequests && (value.mediaRequestTriage ?? true)
 	};
 }
 
@@ -33,7 +46,11 @@ function sameFeatures(a: SystemFeatureFlagsDto, b: SystemFeatureFlagsDto): boole
 		a.seerrIntegration === b.seerrIntegration &&
 		a.tautulliCompatApi === b.tautulliCompatApi &&
 		a.music === b.music &&
-		a.liveTv === b.liveTv
+		a.liveTv === b.liveTv &&
+		a.notifications === b.notifications &&
+		a.mediaRequests === b.mediaRequests &&
+		a.reportedIssues === b.reportedIssues &&
+		a.mediaRequestTriage === b.mediaRequestTriage
 	);
 }
 
@@ -46,6 +63,10 @@ export class CapabilitiesStore {
 	readonly tautulliCompatApiEnabled = $derived(this.features.tautulliCompatApi);
 	readonly musicEnabled = $derived(this.features.music);
 	readonly liveTvEnabled = $derived(this.features.liveTv);
+	readonly notificationsEnabled = $derived(this.features.notifications);
+	readonly mediaRequestsEnabled = $derived(this.features.mediaRequests);
+	readonly reportedIssuesEnabled = $derived(this.features.reportedIssues);
+	readonly mediaRequestTriageEnabled = $derived(this.features.mediaRequestTriage);
 
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so an in-flight request finishing after logout/reset is ignored. */

@@ -1573,9 +1573,16 @@ class AppConfigLoaderTest :
         }
 
         test("parses ENABLE_SEERR_INTEGRATION from env and HOCON and derives enabledFeatures()") {
+            val defaultFeatures =
+                setOf(
+                    MiruFeature.NOTIFICATIONS,
+                    MiruFeature.MEDIA_REQUESTS,
+                    MiruFeature.MEDIA_REQUEST_TRIAGE,
+                    MiruFeature.REPORTED_ISSUES,
+                )
             val defaultConfig = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
             defaultConfig.integrations.seerr.enabled shouldBe false
-            defaultConfig.enabledFeatures() shouldBe emptySet()
+            defaultConfig.enabledFeatures() shouldBe defaultFeatures
 
             val hoconEnabled =
                 ConfigSource.fromHoconString(
@@ -1591,7 +1598,8 @@ class AppConfigLoaderTest :
             val fromHocon = AppConfigLoader.load(env = baseSqliteEnv(), hocon = hoconEnabled).shouldBeRight()
             fromHocon.integrations.seerr.enabled shouldBe true
             fromHocon.tautulliCompat.enabled shouldBe true
-            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.TAUTULLI_COMPAT, MiruFeature.SEERR_INTEGRATION)
+            fromHocon.enabledFeatures() shouldBe
+                (defaultFeatures + setOf(MiruFeature.TAUTULLI_COMPAT, MiruFeature.SEERR_INTEGRATION))
 
             val envOverridesHocon =
                 AppConfigLoader
@@ -1606,14 +1614,14 @@ class AppConfigLoaderTest :
                         hocon = hoconEnabled,
                     ).shouldBeRight()
             envOverridesHocon.integrations.seerr.enabled shouldBe false
-            envOverridesHocon.enabledFeatures() shouldBe emptySet()
+            envOverridesHocon.enabledFeatures() shouldBe defaultFeatures
 
             val envSeerrOnly =
                 AppConfigLoader
                     .load(env = baseSqliteEnv(mapOf("ENABLE_SEERR_INTEGRATION" to "true")))
                     .shouldBeRight()
             envSeerrOnly.integrations.seerr.enabled shouldBe true
-            envSeerrOnly.enabledFeatures() shouldBe setOf(MiruFeature.SEERR_INTEGRATION)
+            envSeerrOnly.enabledFeatures() shouldBe (defaultFeatures + MiruFeature.SEERR_INTEGRATION)
 
             val invalid =
                 AppConfigLoader
@@ -1622,11 +1630,142 @@ class AppConfigLoaderTest :
             invalid.fieldErrors shouldContainKey "ENABLE_SEERR_INTEGRATION"
         }
 
+        test("parses deployment notifications, requests, triage, issues, and declarative SEERR_* flags") {
+            val defaultConfig = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaultConfig.notifications.enabled shouldBe true
+            defaultConfig.requests.enabled shouldBe true
+            defaultConfig.requests.allowTriage shouldBe true
+            defaultConfig.issues.enabled shouldBe true
+
+            // Turning ENABLE_MEDIA_REQUESTS=false also drops MEDIA_REQUEST_TRIAGE from enabledFeatures()
+            val disabled =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_NOTIFICATIONS" to "false",
+                                    "ENABLE_MEDIA_REQUESTS" to "false",
+                                    "MEDIA_REQUESTS_ALLOW_TRIAGE" to "true",
+                                    "ENABLE_REPORTED_ISSUES" to "false",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            disabled.notifications.enabled shouldBe false
+            disabled.requests.enabled shouldBe false
+            disabled.issues.enabled shouldBe false
+            disabled.enabledFeatures() shouldBe emptySet()
+
+            // Declarative Seerr config with secret redaction when ENABLE_SEERR_INTEGRATION=true
+            val seerrKey = TestCredentials.apiKey(prefix = "seerr")
+            val declared =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_SEERR_INTEGRATION" to "true",
+                                    "SEERR_URL" to "http://seerr.svc:5055/",
+                                    "SEERR_API_KEY" to seerrKey,
+                                    "SEERR_EXTERNAL_URL" to "https://requests.example.com/",
+                                    "SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS" to "true",
+                                    "SEERR_REQUESTS_ENABLED" to "true",
+                                    "SEERR_ISSUES_ENABLED" to "false",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            declared.integrations.seerr.enabled shouldBe true
+            declared.integrations.seerr.isDeclared shouldBe true
+            declared.integrations.seerr.url shouldBe "http://seerr.svc:5055"
+            declared.integrations.seerr.externalUrl shouldBe "https://requests.example.com"
+            declared.integrations.seerr.showExternalUrlToViewers shouldBe true
+            declared.integrations.seerr.requestsEnabled shouldBe true
+            declared.integrations.seerr.issuesEnabled shouldBe false
+            declared.toString() shouldNotContain seerrKey
+            val declaredIntegration = declared.integrations.declaredIntegrations().values.single()
+            declaredIntegration.baseUrl shouldBe "http://seerr.svc:5055"
+            declaredIntegration.secret shouldBe seerrKey
+            declaredIntegration.enabled shouldBe true
+            declaredIntegration.toString() shouldNotContain seerrKey
+
+            // Fail-fast validations on declarative Seerr env vars
+            AppConfigLoader
+                .load(
+                    env =
+                        baseSqliteEnv(
+                            mapOf(
+                                "ENABLE_SEERR_INTEGRATION" to "true",
+                                "SEERR_URL" to "http://seerr.svc:5055",
+                            ),
+                        ),
+                ).shouldBeLeft()
+                .fieldErrors shouldContainKey "SEERR_API_KEY"
+
+            AppConfigLoader
+                .load(
+                    env =
+                        baseSqliteEnv(
+                            mapOf(
+                                "ENABLE_SEERR_INTEGRATION" to "true",
+                                "SEERR_API_KEY" to seerrKey,
+                            ),
+                        ),
+                ).shouldBeLeft()
+                .fieldErrors shouldContainKey "SEERR_URL"
+
+            AppConfigLoader
+                .load(
+                    env =
+                        baseSqliteEnv(
+                            mapOf(
+                                "ENABLE_SEERR_INTEGRATION" to "false",
+                                "SEERR_URL" to "http://seerr.svc:5055",
+                                "SEERR_API_KEY" to seerrKey,
+                            ),
+                        ),
+                ).shouldBeLeft()
+                .fieldErrors shouldContainKey "SEERR_URL"
+
+            AppConfigLoader
+                .load(
+                    env =
+                        baseSqliteEnv(
+                            mapOf(
+                                "ENABLE_SEERR_INTEGRATION" to "true",
+                                "SEERR_URL" to "http://seerr.svc:5055",
+                                "SEERR_API_KEY" to seerrKey,
+                                "SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS" to "true",
+                            ),
+                        ),
+                ).shouldBeLeft()
+                .fieldErrors shouldContainKey "SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS"
+
+            AppConfigLoader
+                .load(
+                    env =
+                        baseSqliteEnv(
+                            mapOf(
+                                "ENABLE_SEERR_INTEGRATION" to "true",
+                                "SEERR_URL" to "http://user:pass@seerr.svc:5055",
+                                "SEERR_API_KEY" to seerrKey,
+                            ),
+                        ),
+                ).shouldBeLeft()
+                .fieldErrors shouldContainKey "SEERR_URL"
+        }
+
         test("parses ENABLE_MUSIC and ENABLE_LIVE_TV flags and gates declared server types") {
+            val defaultFeatures =
+                setOf(
+                    MiruFeature.NOTIFICATIONS,
+                    MiruFeature.MEDIA_REQUESTS,
+                    MiruFeature.MEDIA_REQUEST_TRIAGE,
+                    MiruFeature.REPORTED_ISSUES,
+                )
             val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
             defaults.mediaServers.features.music shouldBe false
             defaults.mediaServers.features.liveTv shouldBe false
-            defaults.enabledFeatures() shouldBe emptySet()
+            defaults.enabledFeatures() shouldBe defaultFeatures
 
             val hocon =
                 ConfigSource.fromHoconString(
@@ -1644,7 +1783,7 @@ class AppConfigLoaderTest :
             val fromHocon = AppConfigLoader.load(env = baseSqliteEnv(), hocon = hocon).shouldBeRight()
             fromHocon.mediaServers.features.music shouldBe true
             fromHocon.mediaServers.features.liveTv shouldBe true
-            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.MUSIC, MiruFeature.LIVE_TV)
+            fromHocon.enabledFeatures() shouldBe (defaultFeatures + setOf(MiruFeature.MUSIC, MiruFeature.LIVE_TV))
 
             // Rejects disabled music/live TV server types with actionable env flag error
             val naviUsername = TestCredentials.username(prefix = "navi")

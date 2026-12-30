@@ -77,13 +77,8 @@ test.describe('Reported media issues queue, detail drawer, MediaDetails card & R
 			});
 			expect(putRes.ok).toBe(true);
 
-			// Trigger reported issues sync and wait until the 3 seeded issues (2 open, 1 resolved) appear
-			const syncRes = await fetch(`${miru.baseUrl}/api/v1/admin/issues/sync`, {
-				method: 'POST',
-				headers: { Cookie: adminCookie }
-			});
-			expect(syncRes.ok).toBe(true);
-
+			// Wait for the automatic baseline issues sync triggered on Seerr save to populate
+			// the 3 seeded issues (2 open, 1 resolved).
 			await expect
 				.poll(
 					async () => {

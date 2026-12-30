@@ -192,13 +192,16 @@ class NotificationPolicyServicesTest :
             )
 
         test("NotificationCapabilityContext resolves active gates accurately") {
+            var seerrReqEnabled = true
             val reqProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } answers { seerrReqEnabled }
                     every { source } returns CanonicalSourceRef("seerr", "int-1", "Seerr")
                 }
             val issueProvider =
                 mockk<CanonicalIssueProvider> {
-                    every { source } returns CanonicalSourceRef("silo", "srv-1", "Silo")
+                    every { isEnabled } returns true
+                    every { source } returns CanonicalSourceRef("silo", "srv-1", "Silo", serverId = "srv-1")
                 }
             val reqRegistry =
                 object : CanonicalRequestSourceRegistry {
@@ -216,7 +219,7 @@ class NotificationPolicyServicesTest :
 
                     override suspend fun availability() = CanonicalSourceAvailability(1, 1).right()
                 }
-            var reqSettings = emptyList<MediaRequestSourceSettingsRecord>()
+            val reqSettings = emptyList<MediaRequestSourceSettingsRecord>()
             val reqRepo =
                 mockk<MediaRequestRepository> {
                     coEvery { findAllSourceSettings() } answers { reqSettings.right() }
@@ -237,16 +240,8 @@ class NotificationPolicyServicesTest :
                     NotificationCapabilityGate.REPORTED_ISSUES,
                 )
 
-            // Paused request source (syncEnabled = false) deactivates MEDIA_REQUESTS hint
-            reqSettings =
-                listOf(
-                    MediaRequestSourceSettingsRecord(
-                        sourceType = "seerr",
-                        sourceInstanceId = "int-1",
-                        syncEnabled = false,
-                        updatedAtMs = 1_000L,
-                    ),
-                )
+            // Paused external request source (provider.isEnabled = false) deactivates MEDIA_REQUESTS hint
+            seerrReqEnabled = false
             ctx.resolveActiveGates().shouldBeRight() shouldBe
                 setOf(
                     NotificationCapabilityGate.NONE,

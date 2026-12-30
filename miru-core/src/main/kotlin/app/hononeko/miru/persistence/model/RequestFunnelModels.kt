@@ -72,6 +72,7 @@ data class RequestFunnelFilter(
     val fromMs: Long? = null,
     val serverId: String? = null,
     val mediaType: ExternalMediaType? = null,
+    val activeSources: Set<Pair<String, String>>? = null,
 )
 
 /**
@@ -170,6 +171,7 @@ data class PersonalRequestFunnelFilter(
     val accountId: String,
     val linkedMediaUserIds: Set<String>,
     val fromMs: Long? = null,
+    val activeSources: Set<Pair<String, String>>? = null,
 )
 
 /**

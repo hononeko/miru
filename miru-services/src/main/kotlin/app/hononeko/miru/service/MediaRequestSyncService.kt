@@ -10,8 +10,10 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -161,7 +163,15 @@ class MediaRequestSyncService(
             }
 
             val actorContext = buildActorContext().bind()
-            val preSyncRecordsById = mediaRequestRepository.findAll().bind().associateBy { it.id }
+            val allSourceSettings = mediaRequestRepository.findAllSourceSettings().bind()
+            val activeSourceKeys = activeRequestSourceKeys(providers, allSourceSettings)
+            val preSyncRecordsById =
+                mediaRequestRepository
+                    .findAll()
+                    .bind()
+                    .asSequence()
+                    .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
+                    .associateBy { it.id }
             val requestChangeTracker = SyncRequestChangeTracker(preSyncRecordsById = preSyncRecordsById)
             for (provider in providers) {
                 val source = provider.source
@@ -182,7 +192,7 @@ class MediaRequestSyncService(
                 onSyncCompleted()
             }
             if (requestChangeTracker.nonBaselineSyncedIds.isNotEmpty()) {
-                notifyRequestChangesBestEffort(requestChangeTracker, actorContext)
+                notifyRequestChangesBestEffort(requestChangeTracker, actorContext, activeSourceKeys)
             }
 
             val nonSkipped = outcomes.filterNot { it.skipped }
@@ -216,9 +226,14 @@ class MediaRequestSyncService(
             val source = provider.source
             val existingStatus = mediaRequestRepository.findSourceStatus(source.providerType, source.instanceId).bind()
             val sourceSettings = mediaRequestRepository.findSourceSettings(source.providerType, source.instanceId).bind()
-            if (sourceSettings?.syncEnabled == false) {
-                // Keep the last known upstream status & counts intact while sync is locally paused;
-                // read-time overlays in MediaRequestQueryService / MediaRequestConfigService render DISABLED.
+            val locallyEnabled =
+                if (source.serverId != null) {
+                    provider.isEnabled && sourceSettings?.syncEnabled != false
+                } else {
+                    provider.isEnabled
+                }
+            if (!locallyEnabled) {
+                markDisabledSourceBaselineRequired(provider, existingStatus, sourceSettings).bind()
                 return@either MediaRequestSourceSyncOutcome(
                     sourceType = source.providerType,
                     sourceInstanceId = source.instanceId,
@@ -304,25 +319,19 @@ class MediaRequestSyncService(
 
             val activeExternalIds = records.mapTo(HashSet(records.size)) { it.externalRequestId }
             val statusRecord = buildSyncedStatusRecord(provider, status, syncedAtMs)
-
             val prunedCount =
-                transactionRunner
-                    .withTransaction("media_requests_sync_source") {
-                        if (records.isNotEmpty()) {
-                            mediaRequestRepository.upsertBatch(records).map {}.bind()
-                        }
-                        val pruned =
-                            mediaRequestRepository
-                                .pruneNotInForSource(
-                                    sourceType = source.providerType,
-                                    sourceInstanceId = source.instanceId,
-                                    activeExternalIds = activeExternalIds,
-                                ).bind()
-                        mediaRequestRepository.upsertSourceStatus(statusRecord).map {}.bind()
-                        pruned
-                    }.bind()
+                persistSyncedRequests(
+                    provider = provider,
+                    records = records,
+                    activeExternalIds = activeExternalIds,
+                    statusRecord = statusRecord,
+                    clearBaselineRequired = sourceSettings?.baselineRequired == true,
+                ).bind()
 
-            val isBaseline = existingStatus?.lastSyncedAtMs == null || existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY
+            val isBaseline =
+                existingStatus?.lastSyncedAtMs == null ||
+                    existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY ||
+                    sourceSettings?.baselineRequired == true
             requestChangeTracker.recordSyncedSource(
                 source.providerType, source.instanceId, source.displayName, isBaseline, records, existingByExternalId,
             )
@@ -338,6 +347,57 @@ class MediaRequestSyncService(
                 prunedCount = prunedCount,
                 pagesFetched = pagesFetched,
             )
+        }
+
+    private suspend fun persistSyncedRequests(
+        provider: CanonicalRequestProvider,
+        records: List<MediaRequestCacheRecord>,
+        activeExternalIds: Set<String>,
+        statusRecord: MediaRequestSourceStatusRecord,
+        clearBaselineRequired: Boolean,
+    ): Either<MiruError, Int> =
+        transactionRunner.withTransaction("media_requests_sync_source") {
+            val source = provider.source
+            if (records.isNotEmpty()) {
+                mediaRequestRepository.upsertBatch(records).map {}.bind()
+            }
+            val pruned =
+                mediaRequestRepository
+                    .pruneNotInForSource(
+                        sourceType = source.providerType,
+                        sourceInstanceId = source.instanceId,
+                        activeExternalIds = activeExternalIds,
+                    ).bind()
+            mediaRequestRepository.upsertSourceStatus(statusRecord).map {}.bind()
+            if (clearBaselineRequired) {
+                mediaRequestRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
+            }
+            pruned
+        }
+
+    private suspend fun markDisabledSourceBaselineRequired(
+        provider: CanonicalRequestProvider,
+        existingStatus: MediaRequestSourceStatusRecord?,
+        sourceSettings: MediaRequestSourceSettingsRecord?,
+    ): Either<MiruError, Unit> =
+        either {
+            if (existingStatus?.lastSyncedAtMs != null && sourceSettings?.baselineRequired != true) {
+                val source = provider.source
+                mediaRequestRepository
+                    .upsertSourceSettings(
+                        MediaRequestSourceSettingsRecord(
+                            sourceType = source.providerType,
+                            sourceInstanceId = source.instanceId,
+                            serverId = sourceSettings?.serverId ?: source.serverId,
+                            syncEnabled = sourceSettings?.syncEnabled ?: false,
+                            allowTriage = sourceSettings?.allowTriage ?: true,
+                            showExternalUrlToViewers = sourceSettings?.showExternalUrlToViewers ?: false,
+                            baselineRequired = true,
+                            updatedAtMs = clock(),
+                        ),
+                    ).map {}
+                    .bind()
+            }
         }
 
     private fun buildSyncedStatusRecord(
@@ -741,6 +801,7 @@ class MediaRequestSyncService(
     private suspend fun notifyRequestChangesBestEffort(
         tracker: SyncRequestChangeTracker,
         actorContext: MediaRequestActorContext,
+        activeSourceKeys: Set<Pair<String, String>>,
     ) {
         val afterRecords =
             Either
@@ -756,7 +817,9 @@ class MediaRequestSyncService(
                                 mediaRequestSyncLogger.warn("Failed to load synced media requests for notifications: {}", err.message)
                                 return
                             },
-                            ifRight = { it },
+                            ifRight = { records ->
+                                records.filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
+                            },
                         )
                     },
                 )

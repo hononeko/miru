@@ -88,3 +88,33 @@ tests:
             ports:
               - port: 9191
                 protocol: TCP
+
+  - it: enables Seerr egress automatically on port 5055 when integrations.seerr.enabled is true
+    set:
+      integrations:
+        seerr:
+          enabled: true
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 5055
+                protocol: TCP
+
+  - it: omits Seerr egress when networkPolicy.egress.seerr.enabled is explicitly false
+    set:
+      integrations:
+        seerr:
+          enabled: true
+      networkPolicy:
+        egress:
+          seerr:
+            enabled: false
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 5055
+                protocol: TCP

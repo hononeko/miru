@@ -20,7 +20,7 @@ class SeerrConfigTest :
                 SeerrConfigSpec.secretFieldName shouldBe "apiKey"
                 SeerrConfigSpec.secretDisplayName shouldBe "Seerr API key"
                 SeerrConfigSpec.allowedConfigKeys shouldBe
-                    setOf("externalUrl", "showExternalUrlToViewers", "allowTriage")
+                    setOf("externalUrl", "showExternalUrlToViewers", "requestsEnabled", "issuesEnabled", "allowTriage")
 
                 val normalized =
                     SeerrConfigSpec
@@ -85,11 +85,29 @@ class SeerrConfigTest :
                     .shouldBeLeft()
                     .fieldErrors shouldContainKey "allowTriage"
 
-                val disabledTriage =
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("requestsEnabled" to JsonPrimitive("false"))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "requestsEnabled"
+
+                SeerrConfigSpec
+                    .validateConfigObject(JsonObject(mapOf("issuesEnabled" to JsonPrimitive(0))))
+                    .shouldBeLeft()
+                    .fieldErrors shouldContainKey "issuesEnabled"
+
+                // Legacy allowTriage is accepted on input but omitted from persisted JSON
+                val legacyTriage =
                     SeerrConfigSpec
-                        .validateConfigObject(JsonObject(mapOf("allowTriage" to JsonPrimitive(false))))
-                        .shouldBeRight()
-                disabledTriage.toString() shouldBe """{"allowTriage":false}"""
+                        .validateConfigObject(
+                            JsonObject(
+                                mapOf(
+                                    "allowTriage" to JsonPrimitive(false),
+                                    "requestsEnabled" to JsonPrimitive(false),
+                                    "issuesEnabled" to JsonPrimitive(true),
+                                ),
+                            ),
+                        ).shouldBeRight()
+                legacyTriage.toString() shouldBe """{"requestsEnabled":false}"""
             }
         }
 
@@ -143,15 +161,41 @@ class SeerrConfigTest :
                     )
                 cleared shouldBe "{}"
                 SeerrConfigJson.parse(cleared) shouldBe
-                    SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = true)
-
-                val triageOff =
-                    SeerrConfigJson.serialize(
-                        SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = false),
+                    SeerrConfigSettings(
+                        externalUrl = null,
+                        showExternalUrlToViewers = false,
+                        requestsEnabled = true,
+                        issuesEnabled = true,
                     )
-                triageOff shouldBe """{"allowTriage":false}"""
-                SeerrConfigJson.parse(triageOff) shouldBe
-                    SeerrConfigSettings(externalUrl = null, showExternalUrlToViewers = false, allowTriage = false)
+
+                val featuresOff =
+                    SeerrConfigJson.serialize(
+                        SeerrConfigSettings(
+                            externalUrl = null,
+                            showExternalUrlToViewers = false,
+                            requestsEnabled = false,
+                            issuesEnabled = false,
+                        ),
+                    )
+                featuresOff shouldBe """{"requestsEnabled":false,"issuesEnabled":false}"""
+                val parsedOff = SeerrConfigJson.parse(featuresOff)
+                parsedOff shouldBe
+                    SeerrConfigSettings(
+                        externalUrl = null,
+                        showExternalUrlToViewers = false,
+                        requestsEnabled = false,
+                        issuesEnabled = false,
+                    )
+                parsedOff.anyFeatureEnabled shouldBe false
+
+                // Legacy paused record (enabled = false with neither feature flag in JSON) stays paused
+                SeerrConfigJson.parse("{}", recordEnabled = false) shouldBe
+                    SeerrConfigSettings(requestsEnabled = false, issuesEnabled = false)
+                SeerrConfigJson.parse(null, recordEnabled = false) shouldBe
+                    SeerrConfigSettings(requestsEnabled = false, issuesEnabled = false)
+                // Explicit feature flag overrides recordEnabled fallback
+                SeerrConfigJson.parse("""{"requestsEnabled":true,"issuesEnabled":false}""", recordEnabled = false) shouldBe
+                    SeerrConfigSettings(requestsEnabled = true, issuesEnabled = false)
             }
         }
 

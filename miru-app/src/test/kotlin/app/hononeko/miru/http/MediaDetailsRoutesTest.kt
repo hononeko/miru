@@ -3254,7 +3254,19 @@ class MediaDetailsRoutesTest :
                             )
 
                         override suspend fun listSources() =
-                            arrow.core.Either.Right(emptyList<app.hononeko.miru.requests.CanonicalRequestProvider>())
+                            arrow.core.Either.Right(
+                                listOf(
+                                    io.mockk.mockk<app.hononeko.miru.requests.CanonicalRequestProvider>(relaxed = true) {
+                                        io.mockk.every { isEnabled } returns true
+                                        io.mockk.every { source } returns
+                                            app.hononeko.miru.canonical.CanonicalSourceRef(
+                                                providerType = "seerr",
+                                                instanceId = "int-seerr-1",
+                                                displayName = "Seerr",
+                                            )
+                                    },
+                                ),
+                            )
 
                         override suspend fun findSource(
                             providerType: String,

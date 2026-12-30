@@ -9,6 +9,7 @@ import type {
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { toastsStore } from '$stores/toasts.svelte';
 import IssuesPage from './+page.svelte';
 
@@ -238,6 +239,17 @@ describe('Issues page', () => {
 		reactivePageState.url.href = 'http://localhost/issues';
 		window.history.replaceState({}, '', '/issues');
 		authStore.loading = false;
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'admin-1',
 			username: 'admin',
@@ -252,6 +264,7 @@ describe('Issues page', () => {
 
 	afterEach(() => {
 		window.history.replaceState({}, '', '/issues');
+		capabilitiesStore.reset();
 		vi.restoreAllMocks();
 		cleanup();
 		clearRouteCache();

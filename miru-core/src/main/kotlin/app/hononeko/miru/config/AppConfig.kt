@@ -1,6 +1,10 @@
 package app.hononeko.miru.config
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.DeclaredExternalIntegration
+import app.hononeko.miru.integration.IntegrationType
+import app.hononeko.miru.integration.SeerrConfigJson
+import app.hononeko.miru.integration.SeerrConfigSettings
 
 data class ServerConfig(
     val host: String,
@@ -46,6 +50,10 @@ enum class MiruFeature(
     SEERR_INTEGRATION("Seerr integration", "ENABLE_SEERR_INTEGRATION"),
     MUSIC("Music", "ENABLE_MUSIC"),
     LIVE_TV("Live TV", "ENABLE_LIVE_TV"),
+    NOTIFICATIONS("Notifications", "ENABLE_NOTIFICATIONS"),
+    MEDIA_REQUESTS("Media requests", "ENABLE_MEDIA_REQUESTS"),
+    MEDIA_REQUEST_TRIAGE("Inline request triage", "MEDIA_REQUESTS_ALLOW_TRIAGE"),
+    REPORTED_ISSUES("Reported issues", "ENABLE_REPORTED_ISSUES"),
     ;
 
     fun disabledError(): MiruError.Conflict = MiruError.Conflict("$displayName is disabled")
@@ -55,13 +63,63 @@ data class TautulliCompatConfig(
     val enabled: Boolean = false,
 )
 
+data class NotificationsConfig(
+    val enabled: Boolean = true,
+)
+
+data class MediaRequestsConfig(
+    val enabled: Boolean = true,
+    val allowTriage: Boolean = true,
+)
+
+data class ReportedIssuesConfig(
+    val enabled: Boolean = true,
+)
+
 data class SeerrIntegrationConfig(
     val enabled: Boolean = false,
-)
+    val url: String? = null,
+    val apiKey: String? = null,
+    val externalUrl: String? = null,
+    val showExternalUrlToViewers: Boolean = false,
+    val requestsEnabled: Boolean = true,
+    val issuesEnabled: Boolean = true,
+    val isDeclared: Boolean = false,
+) {
+    fun toDeclaredIntegrationOrNull(): DeclaredExternalIntegration? {
+        if (!enabled || !isDeclared) return null
+        val baseUrl = url?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val settings =
+            SeerrConfigSettings(
+                externalUrl = externalUrl,
+                showExternalUrlToViewers = externalUrl != null && showExternalUrlToViewers,
+                requestsEnabled = requestsEnabled,
+                issuesEnabled = issuesEnabled,
+            )
+        return DeclaredExternalIntegration(
+            type = IntegrationType.SEERR,
+            baseUrl = baseUrl,
+            secret = apiKey,
+            enabled = settings.anyFeatureEnabled,
+            configJson = SeerrConfigJson.serialize(settings),
+        )
+    }
+
+    override fun toString(): String =
+        "SeerrIntegrationConfig(enabled=$enabled, url=$url, " +
+            "apiKey=${if (apiKey != null) "***" else "null"}, externalUrl=$externalUrl, " +
+            "showExternalUrlToViewers=$showExternalUrlToViewers, requestsEnabled=$requestsEnabled, " +
+            "issuesEnabled=$issuesEnabled, isDeclared=$isDeclared)"
+}
 
 data class IntegrationsConfig(
     val seerr: SeerrIntegrationConfig = SeerrIntegrationConfig(),
-)
+) {
+    fun declaredIntegrations(): Map<IntegrationType, DeclaredExternalIntegration> =
+        buildMap {
+            seerr.toDeclaredIntegrationOrNull()?.let { put(IntegrationType.SEERR, it) }
+        }
+}
 
 data class UpdateCheckConfig(
     val enabled: Boolean = true,
@@ -96,6 +154,9 @@ data class AppConfig(
     val guardrails: GuardrailsConfig = GuardrailsConfig(),
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
     val integrations: IntegrationsConfig = IntegrationsConfig(),
+    val notifications: NotificationsConfig = NotificationsConfig(),
+    val requests: MediaRequestsConfig = MediaRequestsConfig(),
+    val issues: ReportedIssuesConfig = ReportedIssuesConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
     val analytics: AnalyticsConfig = AnalyticsConfig(),
@@ -113,5 +174,9 @@ data class AppConfig(
             if (integrations.seerr.enabled) add(MiruFeature.SEERR_INTEGRATION)
             if (mediaServers.features.music) add(MiruFeature.MUSIC)
             if (mediaServers.features.liveTv) add(MiruFeature.LIVE_TV)
+            if (notifications.enabled) add(MiruFeature.NOTIFICATIONS)
+            if (requests.enabled) add(MiruFeature.MEDIA_REQUESTS)
+            if (requests.enabled && requests.allowTriage) add(MiruFeature.MEDIA_REQUEST_TRIAGE)
+            if (issues.enabled) add(MiruFeature.REPORTED_ISSUES)
         }
 }

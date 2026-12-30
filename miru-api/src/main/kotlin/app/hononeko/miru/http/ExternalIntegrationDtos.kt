@@ -10,13 +10,17 @@ data class SeerrConfigResponse(
     val baseUrl: String? = null,
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
+    val requestsEnabled: Boolean = true,
+    val issuesEnabled: Boolean = true,
     val allowTriage: Boolean = true,
     val enabled: Boolean,
     val hasApiKey: Boolean,
     val encryptionKeyConfigured: Boolean,
+    val envManaged: Boolean = false,
     val createdAtMs: Long? = null,
     val updatedAtMs: Long? = null,
     val cachedRequestCount: Long,
+    val cachedIssueCount: Long = 0L,
 )
 
 @Serializable
@@ -26,11 +30,14 @@ data class UpsertSeerrConfigRequest(
     val enabled: Boolean = true,
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
+    val requestsEnabled: Boolean? = null,
+    val issuesEnabled: Boolean? = null,
     val allowTriage: Boolean = true,
 ) {
     override fun toString(): String =
         "UpsertSeerrConfigRequest(baseUrl=$baseUrl, externalUrl=$externalUrl, " +
-            "showExternalUrlToViewers=$showExternalUrlToViewers, allowTriage=$allowTriage, " +
+            "showExternalUrlToViewers=$showExternalUrlToViewers, requestsEnabled=$requestsEnabled, " +
+            "issuesEnabled=$issuesEnabled, allowTriage=$allowTriage, " +
             "apiKey=${if (apiKey != null) "***" else "null"}, enabled=$enabled)"
 }
 
@@ -56,13 +63,17 @@ fun SeerrConfigStatus.toDto(): SeerrConfigResponse =
         baseUrl = baseUrl,
         externalUrl = externalUrl,
         showExternalUrlToViewers = showExternalUrlToViewers,
+        requestsEnabled = requestsEnabled,
+        issuesEnabled = issuesEnabled,
         allowTriage = allowTriage,
         enabled = enabled,
         hasApiKey = hasApiKey,
         encryptionKeyConfigured = encryptionKeyConfigured,
+        envManaged = envManaged,
         createdAtMs = createdAtMs,
         updatedAtMs = updatedAtMs,
         cachedRequestCount = cachedRequestCount,
+        cachedIssueCount = cachedIssueCount,
     )
 
 fun ExternalIntegrationTestResult.toDto(): ExternalIntegrationTestResponse =

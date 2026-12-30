@@ -101,6 +101,7 @@ internal fun createIntegrationRuntime(
     sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { sectionAccessChecker },
     onCacheInvalidated: () -> Unit = {},
     onRequestSourceActivated: () -> Unit = {},
+    onIssueSourceActivated: () -> Unit = {},
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime =
     createIntegrationRuntime(
@@ -119,6 +120,7 @@ internal fun createIntegrationRuntime(
         sectionAccessCheckerProvider = sectionAccessCheckerProvider,
         onCacheInvalidated = onCacheInvalidated,
         onRequestSourceActivated = onRequestSourceActivated,
+        onIssueSourceActivated = onIssueSourceActivated,
         modules = modules,
     )
 
@@ -139,6 +141,7 @@ internal fun createIntegrationRuntime(
     sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     onCacheInvalidated: () -> Unit = {},
     onRequestSourceActivated: () -> Unit = {},
+    onIssueSourceActivated: () -> Unit = {},
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime {
     val enabledFeatures = appConfig.enabledFeatures()
@@ -148,6 +151,7 @@ internal fun createIntegrationRuntime(
             repository = externalIntegrationRepository,
             encryptionKey = appConfig.security.encryptionKey,
             configSpecs = configSpecs,
+            declaredIntegrations = appConfig.integrations.declaredIntegrations(),
         )
     val context =
         ExternalIntegrationModuleContext(
@@ -170,6 +174,7 @@ internal fun createIntegrationRuntime(
             sectionAccessCheckerProvider = sectionAccessCheckerProvider,
             onCacheInvalidated = onCacheInvalidated,
             onRequestSourceActivated = onRequestSourceActivated,
+            onIssueSourceActivated = onIssueSourceActivated,
         )
 
     val activeIntegrations = linkedMapOf<IntegrationType, ActivatedExternalIntegration>()

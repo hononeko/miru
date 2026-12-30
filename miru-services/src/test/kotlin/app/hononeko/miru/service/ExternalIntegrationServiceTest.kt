@@ -347,4 +347,69 @@ class ExternalIntegrationServiceTest :
                 .shouldBeInstanceOf<MiruError.ValidationError>()
                 .fieldErrors shouldContainKey "secret"
         }
+
+        test(
+            "declarative env-managed overlay resolves without encryption key, " +
+                "reuses DB row id losslessly, and blocks mutations with 409",
+        ) {
+            val repo = InMemoryExternalIntegrationRepository()
+            val envSecret = TestCredentials.apiKey(prefix = "seerr-env")
+            val declared =
+                app.hononeko.miru.integration.DeclaredExternalIntegration(
+                    type = IntegrationType.SEERR,
+                    baseUrl = "http://seerr.local:5055",
+                    secret = envSecret,
+                    enabled = true,
+                    configJson = """{"externalUrl":"https://requests.example.com","showExternalUrlToViewers":true,"issuesEnabled":false}""",
+                )
+            val service =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = null,
+                    dnsResolver = lanDnsResolver,
+                    declaredIntegrations = mapOf(IntegrationType.SEERR to declared),
+                )
+
+            service.isEnvManaged(IntegrationType.SEERR) shouldBe true
+
+            // No DB row -> synthetic stable id "env:seerr"
+            val summary = service.get(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
+            summary.id shouldBe "env:seerr"
+            summary.envManaged shouldBe true
+            summary.baseUrl shouldBe "http://seerr.local:5055"
+            summary.hasSecret shouldBe true
+            summary.createdAtMs.shouldBeNull()
+
+            // Resolves plaintext secret directly without requiring MIRU_ENCRYPTION_KEY
+            val resolved = service.resolve(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
+            resolved.secret shouldBe envSecret
+            resolved.envManaged shouldBe true
+            service.list().shouldBeRight().single().envManaged shouldBe true
+
+            // When a pre-existing DB row exists, env overlay reuses its ID losslessly for source_instance_id stability
+            repo.upsert(
+                ExternalIntegrationRecord(
+                    id = "legacy-db-seerr-id",
+                    integrationType = IntegrationType.SEERR,
+                    baseUrl = "http://old-seerr:5055",
+                    encryptedSecret = "unused-cipher",
+                    configJson = "{}",
+                    enabled = false,
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 2_000L,
+                ),
+            ).shouldBeRight()
+            service.get(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull().id shouldBe "legacy-db-seerr-id"
+            service.resolve(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull().secret shouldBe envSecret
+
+            // Mutations rejected with 409 Conflict
+            service
+                .upsert(IntegrationType.SEERR, ExternalIntegrationUpsertInput(baseUrl = "http://other:5055"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            service
+                .delete(IntegrationType.SEERR)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+        }
     })

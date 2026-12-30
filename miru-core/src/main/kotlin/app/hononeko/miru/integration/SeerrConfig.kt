@@ -14,13 +14,17 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
 /**
- * Non-secret Seerr settings stored inside `external_integrations.config_json` (MRU-264).
+ * Non-secret Seerr settings stored inside `external_integrations.config_json` (MRU-264 / MRU-369).
  */
 data class SeerrConfigSettings(
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
-    val allowTriage: Boolean = true,
-)
+    val requestsEnabled: Boolean = true,
+    val issuesEnabled: Boolean = true,
+) {
+    val anyFeatureEnabled: Boolean
+        get() = requestsEnabled || issuesEnabled
+}
 
 /**
  * Explicit schema & allowlist validator for Seerr's `external_integrations.config_json` payload.
@@ -28,6 +32,8 @@ data class SeerrConfigSettings(
 object SeerrConfigSpec : ExternalIntegrationConfigSpec {
     internal const val KEY_EXTERNAL_URL = "externalUrl"
     internal const val KEY_SHOW_EXTERNAL_URL_TO_VIEWERS = "showExternalUrlToViewers"
+    internal const val KEY_REQUESTS_ENABLED = "requestsEnabled"
+    internal const val KEY_ISSUES_ENABLED = "issuesEnabled"
     internal const val KEY_ALLOW_TRIAGE = "allowTriage"
 
     override val type: IntegrationType = IntegrationType.SEERR
@@ -35,7 +41,13 @@ object SeerrConfigSpec : ExternalIntegrationConfigSpec {
     override val secretFieldName: String = "apiKey"
     override val secretDisplayName: String = "Seerr API key"
     override val allowedConfigKeys: Set<String> =
-        setOf(KEY_EXTERNAL_URL, KEY_SHOW_EXTERNAL_URL_TO_VIEWERS, KEY_ALLOW_TRIAGE)
+        setOf(
+            KEY_EXTERNAL_URL,
+            KEY_SHOW_EXTERNAL_URL_TO_VIEWERS,
+            KEY_REQUESTS_ENABLED,
+            KEY_ISSUES_ENABLED,
+            KEY_ALLOW_TRIAGE,
+        )
 
     override fun validateConfigObject(obj: JsonObject): Either<MiruError.ValidationError, JsonObject> =
         either {
@@ -65,49 +77,43 @@ object SeerrConfigSpec : ExternalIntegrationConfigSpec {
                         )
                 }
 
-            val showToViewersElement = obj[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS]
             val showToViewers =
-                when (showToViewersElement) {
-                    null, JsonNull -> false
-                    is JsonPrimitive ->
-                        if (showToViewersElement.isString) {
-                            raise(
-                                MiruError.ValidationError(
-                                    message = "Invalid Seerr showExternalUrlToViewers configuration",
-                                    fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
-                                ),
-                            )
-                        } else {
-                            showToViewersElement.booleanOrNull
-                                ?: raise(
-                                    MiruError.ValidationError(
-                                        message = "Invalid Seerr showExternalUrlToViewers configuration",
-                                        fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
-                                    ),
-                                )
-                        }
-                    else ->
-                        raise(
-                            MiruError.ValidationError(
-                                message = "Invalid Seerr showExternalUrlToViewers configuration",
-                                fieldErrors = mapOf(KEY_SHOW_EXTERNAL_URL_TO_VIEWERS to "must be a boolean"),
-                            ),
-                        )
-                }
-
-            val allowTriage =
                 parseBooleanField(
-                    element = obj[KEY_ALLOW_TRIAGE],
-                    fieldName = KEY_ALLOW_TRIAGE,
+                    element = obj[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS],
+                    fieldName = KEY_SHOW_EXTERNAL_URL_TO_VIEWERS,
+                    defaultValue = false,
+                ).bind()
+
+            val requestsEnabled =
+                parseBooleanField(
+                    element = obj[KEY_REQUESTS_ENABLED],
+                    fieldName = KEY_REQUESTS_ENABLED,
                     defaultValue = true,
                 ).bind()
+
+            val issuesEnabled =
+                parseBooleanField(
+                    element = obj[KEY_ISSUES_ENABLED],
+                    fieldName = KEY_ISSUES_ENABLED,
+                    defaultValue = true,
+                ).bind()
+
+            // Legacy key tolerated for rolling-update safety; validated for type but no longer persisted.
+            parseBooleanField(
+                element = obj[KEY_ALLOW_TRIAGE],
+                fieldName = KEY_ALLOW_TRIAGE,
+                defaultValue = true,
+            ).map {}.bind()
 
             if (normalizedExternalUrl != null) {
                 normalized[KEY_EXTERNAL_URL] = JsonPrimitive(normalizedExternalUrl)
                 normalized[KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] = JsonPrimitive(showToViewers)
             }
-            if (!allowTriage) {
-                normalized[KEY_ALLOW_TRIAGE] = JsonPrimitive(false)
+            if (!requestsEnabled) {
+                normalized[KEY_REQUESTS_ENABLED] = JsonPrimitive(false)
+            }
+            if (!issuesEnabled) {
+                normalized[KEY_ISSUES_ENABLED] = JsonPrimitive(false)
             }
             JsonObject(normalized)
         }
@@ -156,24 +162,48 @@ object SeerrConfigSpec : ExternalIntegrationConfigSpec {
  * cannot reactivate unexpectedly.
  */
 object SeerrConfigJson {
-    fun parse(configJson: String?): SeerrConfigSettings {
-        val trimmed = configJson?.trim()?.takeIf { it.isNotEmpty() } ?: return SeerrConfigSettings()
+    /**
+     * Parses Seerr non-secret settings from [configJson]. When [recordEnabled] is `false` and a
+     * legacy row does not explicitly record `requestsEnabled` or `issuesEnabled`, both feature
+     * flags default to `false` so previously paused Seerr configs remain paused after upgrade.
+     */
+    fun parse(
+        configJson: String?,
+        recordEnabled: Boolean = true,
+    ): SeerrConfigSettings {
+        val trimmed = configJson?.trim()?.takeIf { it.isNotEmpty() }
         val obj =
-            Either
-                .catch { MiruJson.parseToJsonElement(trimmed) }
-                .getOrNull() as? JsonObject
-                ?: return SeerrConfigSettings()
+            trimmed?.let { raw ->
+                Either
+                    .catch { MiruJson.parseToJsonElement(raw) }
+                    .getOrNull() as? JsonObject
+            }
+        val legacyPausedDefault =
+            !recordEnabled &&
+                obj?.containsKey(SeerrConfigSpec.KEY_REQUESTS_ENABLED) != true &&
+                obj?.containsKey(SeerrConfigSpec.KEY_ISSUES_ENABLED) != true
+        val defaultFeatureEnabled = !legacyPausedDefault
+
+        if (obj == null) {
+            return SeerrConfigSettings(
+                requestsEnabled = defaultFeatureEnabled,
+                issuesEnabled = defaultFeatureEnabled,
+            )
+        }
 
         val rawExternalUrl = (obj[SeerrConfigSpec.KEY_EXTERNAL_URL] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val externalUrl = MediaServerExternalUrl.validate(rawExternalUrl).getOrNull()
         val rawShowToViewers =
             (obj[SeerrConfigSpec.KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] as? JsonPrimitive)?.booleanOrNull == true
-        val rawAllowTriage =
-            (obj[SeerrConfigSpec.KEY_ALLOW_TRIAGE] as? JsonPrimitive)?.booleanOrNull ?: true
+        val rawRequestsEnabled =
+            (obj[SeerrConfigSpec.KEY_REQUESTS_ENABLED] as? JsonPrimitive)?.booleanOrNull ?: defaultFeatureEnabled
+        val rawIssuesEnabled =
+            (obj[SeerrConfigSpec.KEY_ISSUES_ENABLED] as? JsonPrimitive)?.booleanOrNull ?: defaultFeatureEnabled
         return SeerrConfigSettings(
             externalUrl = externalUrl,
             showExternalUrlToViewers = externalUrl != null && rawShowToViewers,
-            allowTriage = rawAllowTriage,
+            requestsEnabled = rawRequestsEnabled,
+            issuesEnabled = rawIssuesEnabled,
         )
     }
 
@@ -185,8 +215,11 @@ object SeerrConfigJson {
             fields[SeerrConfigSpec.KEY_EXTERNAL_URL] = JsonPrimitive(normalizedExternalUrl)
             fields[SeerrConfigSpec.KEY_SHOW_EXTERNAL_URL_TO_VIEWERS] = JsonPrimitive(settings.showExternalUrlToViewers)
         }
-        if (!settings.allowTriage) {
-            fields[SeerrConfigSpec.KEY_ALLOW_TRIAGE] = JsonPrimitive(false)
+        if (!settings.requestsEnabled) {
+            fields[SeerrConfigSpec.KEY_REQUESTS_ENABLED] = JsonPrimitive(false)
+        }
+        if (!settings.issuesEnabled) {
+            fields[SeerrConfigSpec.KEY_ISSUES_ENABLED] = JsonPrimitive(false)
         }
         return JsonObject(fields).toString()
     }

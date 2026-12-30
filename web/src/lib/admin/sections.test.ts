@@ -63,6 +63,22 @@ describe('shared ADMIN_SECTIONS registry', () => {
 			'backups',
 			'import'
 		]);
+
+		const withoutNotifications = getVisibleAdminSections({
+			seerrIntegrationEnabled: false,
+			hasCapabilityIntegrationServer: true,
+			notificationsEnabled: false
+		});
+		expect(withoutNotifications.map((s) => s.id)).toEqual([
+			'servers',
+			'api-keys',
+			'guardrails',
+			'webhooks',
+			'integrations',
+			'tasks',
+			'backups',
+			'import'
+		]);
 	});
 
 	it('parses and resolves active sections from query params, hashes, and liveHash', () => {
@@ -95,6 +111,13 @@ describe('shared ADMIN_SECTIONS registry', () => {
 				seerrIntegrationEnabled: false
 			})
 		).toBe('tasks');
+
+		expect(
+			resolveActiveAdminSection(new URL('http://localhost/admin#notifications'), {
+				seerrIntegrationEnabled: false,
+				notificationsEnabled: false
+			})
+		).toBe('servers');
 
 		expect(
 			resolveActiveAdminSection(new URL('http://localhost/admin#servers'), {

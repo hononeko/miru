@@ -145,7 +145,7 @@
 				'admin:console',
 				'admin:bundles',
 				'admin:server-libraries:',
-				'admin:integrations:requests-config',
+				'admin:integrations:servers',
 				'admin:requests:',
 				'admin:issues:'
 			)
@@ -194,7 +194,7 @@
 				'admin:console',
 				'admin:bundles',
 				'admin:server-libraries:',
-				'admin:integrations:requests-config',
+				'admin:integrations:servers',
 				'admin:requests:',
 				'admin:issues:'
 			)

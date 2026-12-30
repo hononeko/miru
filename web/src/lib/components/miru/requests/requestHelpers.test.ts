@@ -143,7 +143,7 @@ describe('requestHelpers', () => {
 		expect(readOnlyReasonForSource('silo', false)).not.toContain('unscoped');
 		expect(readOnlyReasonForSource('silo', true)).toContain('Admin → Servers');
 		expect(readOnlyReasonForSource('silo', true)).toContain('unscoped admin API key');
-		expect(readOnlyReasonForSource('silo', true, true)).toContain('Admin → Integrations');
+		expect(readOnlyReasonForSource('silo', true, true)).toContain('MEDIA_REQUESTS_ALLOW_TRIAGE=false');
 		expect(readOnlyReasonForSource('seerr', false)).toContain('view-only in Miru');
 		expect(formatEventTypeLabel('status_changed')).toBe('Status changed');
 	});

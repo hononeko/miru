@@ -14,6 +14,8 @@ import arrow.core.left
 interface CanonicalIssueProvider {
     val source: CanonicalSourceRef
     val capabilities: CanonicalIssueCapabilities
+    val isEnabled: Boolean
+        get() = true
 
     suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus>
 

@@ -52,7 +52,7 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await mockPlex?.stop();
 	});
 
-	test('admin configures Seerr, auto-syncs baseline requests, triages inline and via detail sheet, and toggles view-only mode', async ({
+	test('admin configures Seerr, auto-syncs baseline requests, triages inline and via detail sheet, and toggles per-integration requests flag', async ({
 		page
 	}) => {
 		test.setTimeout(90_000);
@@ -71,7 +71,7 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await expect(page.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
 
 		await page.getByRole('button', { name: 'Save Settings' }).click();
-		await expect(page.getByTestId('seerr-notice')).toContainText('Seerr settings saved');
+		await expect(page.getByText('Seerr settings saved')).toBeVisible();
 
 		// Wait for the automatic baseline sync triggered by saveConfig(enabled=true) to populate cache
 		await expect
@@ -191,24 +191,40 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await page.keyboard.press('Escape');
 		await expect(page.getByTestId('request-detail-sheet-body')).toHaveCount(0);
 
-		// 8. Toggle Allow inline triage off in Admin -> Integrations -> verify /requests becomes view-only
+		// 8. Toggle Enable requests off in Admin -> Integrations -> verify /requests hides Seerr requests & sidebar link disappears
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
-		const triageSwitch = page.getByRole('switch', { name: /Allow inline triage actions/i });
-		await expect(triageSwitch).toHaveAttribute('aria-checked', 'true');
-		await triageSwitch.click();
-		await expect(triageSwitch).toHaveAttribute('aria-checked', 'false');
+		await expect(page.getByRole('switch', { name: /Allow inline triage actions/i })).toHaveCount(0);
+		const requestsSwitch = page.getByRole('switch', { name: /Enable requests/i });
+		await expect(requestsSwitch).toHaveAttribute('aria-checked', 'true');
+		await requestsSwitch.click();
+		await expect(requestsSwitch).toHaveAttribute('aria-checked', 'false');
 		await page.getByRole('button', { name: 'Save Settings' }).click();
-		await expect(page.getByTestId('seerr-notice')).toBeVisible();
+		await expect(page.getByText('Seerr settings saved')).toBeVisible();
 
 		await page.goto(`${miru.baseUrl}/requests?view=in_progress`);
-		await expect(page.getByTestId('requests-readonly-callout')).toContainText('Inline triage actions are paused');
-		await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0);
+		await expect(page.getByText('No active request sources')).toBeVisible();
+		await expect(
+			page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: /Requests/i })
+		).toHaveCount(0);
 
-		// Re-enable inline triage so state stays clean
+		// Re-enable requests so state stays clean for subsequent test
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
-		await page.getByRole('switch', { name: /Allow inline triage actions/i }).click();
+		await page.getByRole('switch', { name: /Enable requests/i }).click();
 		await page.getByRole('button', { name: 'Save Settings' }).click();
-		await expect(page.getByTestId('seerr-notice')).toBeVisible();
+		await expect(page.getByText('Seerr settings saved')).toBeVisible();
+		await expect
+			.poll(
+				async () => {
+					const res = await fetch(`${miru.baseUrl}/api/v1/admin/requests/summary`, {
+						headers: { Cookie: adminCookie }
+					});
+					if (!res.ok) return false;
+					const json = (await res.json()) as { hasSources: boolean };
+					return json.hasSources;
+				},
+				{ timeout: 15_000 }
+			)
+			.toBe(true);
 	});
 
 	test('surfaces Request Funnel, Zombie Requests CSV export, and enforces non-admin RBAC on /requests, /profile, and MediaDetailsModal', async ({

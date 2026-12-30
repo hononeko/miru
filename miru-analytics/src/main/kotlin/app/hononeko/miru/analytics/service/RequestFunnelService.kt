@@ -21,7 +21,7 @@ import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
-import app.hononeko.miru.persistence.model.effectiveEnabledRequestSourceCount
+import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -356,11 +356,11 @@ class RequestFunnelService(
         nowMs: Long,
     ): Either<MiruError, PersonalRequestFunnelResult> =
         either {
-            val (sourcesConfigured, sourcesEnabled, providerNames) = resolveSourceAvailability().bind()
-            if (!sourcesConfigured) {
+            val availability = resolveSourceAvailability().bind()
+            if (!availability.sourcesConfigured || availability.activeSources.isEmpty()) {
                 return@either PersonalRequestFunnelResult.empty(
                     range = range,
-                    seerrConfigured = false,
+                    seerrConfigured = availability.sourcesConfigured,
                     seerrEnabled = false,
                     hasAnyRequests = false,
                 )
@@ -372,6 +372,7 @@ class RequestFunnelService(
                     accountId = principal.accountId,
                     linkedMediaUserIds = principal.linkedMediaUserIds.toSet(),
                     fromMs = fromMs,
+                    activeSources = availability.activeSources,
                 )
             val report = mediaRequestRepository.analyzePersonalRequestFunnel(personalFilter).bind()
 
@@ -379,7 +380,7 @@ class RequestFunnelService(
                 return@either PersonalRequestFunnelResult.empty(
                     range = range,
                     seerrConfigured = true,
-                    seerrEnabled = sourcesEnabled,
+                    seerrEnabled = availability.sourcesEnabled,
                     hasAnyRequests = report.hasAnyRequests,
                 )
             }
@@ -392,7 +393,7 @@ class RequestFunnelService(
                         val srcType = candidate.sourceType?.lowercase(Locale.ROOT)
                         val srcName =
                             if (srcType != null && candidate.sourceInstanceId != null) {
-                                providerNames[srcType to candidate.sourceInstanceId]
+                                availability.providerNames[srcType to candidate.sourceInstanceId]
                                     ?: srcType.replaceFirstChar { it.titlecase(Locale.ROOT) }
                             } else {
                                 srcType?.replaceFirstChar { it.titlecase(Locale.ROOT) }
@@ -416,7 +417,7 @@ class RequestFunnelService(
 
             PersonalRequestFunnelResult(
                 seerrConfigured = true,
-                seerrEnabled = sourcesEnabled,
+                seerrEnabled = availability.sourcesEnabled,
                 hasAnyRequests = true,
                 range = range.wireValue,
                 requestedCount = report.requestedCount,
@@ -460,8 +461,8 @@ class RequestFunnelService(
         nowMs: Long,
     ): Either<MiruError, RequestFunnelResult> =
         either {
-            val (sourcesConfigured, sourcesEnabled, _) = resolveSourceAvailability().bind()
-            if (!sourcesConfigured) {
+            val availability = resolveSourceAvailability().bind()
+            if (!availability.sourcesConfigured) {
                 val emptyBuckets = RequestFunnelReportRecord.EMPTY_BUCKETS.map { it.toResult() }
                 return@either RequestFunnelResult(
                     seerrConfigured = false,
@@ -476,20 +477,21 @@ class RequestFunnelService(
                 )
             }
 
-            val cachedCount = mediaRequestRepository.count().bind()
+            val cachedCount = countActiveRequests(availability.activeSources).bind()
             val fromMs = params.range.days?.let { days -> nowMs - days.toLong() * MILLIS_PER_DAY }
             val funnelFilter =
                 RequestFunnelFilter(
                     fromMs = fromMs,
                     serverId = normalizedServerId,
                     mediaType = params.mediaType,
+                    activeSources = availability.activeSources,
                 )
             val report = mediaRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
 
             val s = report.stages
             RequestFunnelResult(
                 seerrConfigured = true,
-                seerrEnabled = sourcesEnabled,
+                seerrEnabled = availability.sourcesEnabled,
                 cachedRequestCount = cachedCount,
                 range = params.range.wireValue,
                 mediaType = params.mediaType?.wireValue,
@@ -523,8 +525,8 @@ class RequestFunnelService(
         nowMs: Long,
     ): Either<MiruError, RequestFunnelRequestersResult> =
         either {
-            val (sourcesConfigured, sourcesEnabled, _) = resolveSourceAvailability().bind()
-            if (!sourcesConfigured) {
+            val availability = resolveSourceAvailability().bind()
+            if (!availability.sourcesConfigured) {
                 return@either RequestFunnelRequestersResult(
                     seerrConfigured = false,
                     seerrEnabled = false,
@@ -537,13 +539,14 @@ class RequestFunnelService(
                 )
             }
 
-            val cachedCount = mediaRequestRepository.count().bind()
+            val cachedCount = countActiveRequests(availability.activeSources).bind()
             val fromMs = params.range.days?.let { days -> nowMs - days.toLong() * MILLIS_PER_DAY }
             val funnelFilter =
                 RequestFunnelFilter(
                     fromMs = fromMs,
                     serverId = normalizedServerId,
                     mediaType = params.mediaType,
+                    activeSources = availability.activeSources,
                 )
             val report = mediaRequestRepository.analyzeRequestFunnel(funnelFilter).bind()
 
@@ -587,7 +590,7 @@ class RequestFunnelService(
 
             RequestFunnelRequestersResult(
                 seerrConfigured = true,
-                seerrEnabled = sourcesEnabled,
+                seerrEnabled = availability.sourcesEnabled,
                 cachedRequestCount = cachedCount,
                 range = params.range.wireValue,
                 mediaType = params.mediaType?.wireValue,
@@ -595,6 +598,22 @@ class RequestFunnelService(
                 totalRequesters = sorted.size,
                 requesters = paged,
             )
+        }
+
+    private suspend fun countActiveRequests(
+        activeSources: Set<Pair<String, String>>,
+    ): Either<MiruError, Long> =
+        either {
+            if (activeSources.isEmpty()) {
+                0L
+            } else {
+                val bySource = mediaRequestRepository.countBySource().bind()
+                if (bySource.isEmpty()) {
+                    mediaRequestRepository.count().bind()
+                } else {
+                    bySource.filterKeys { it in activeSources }.values.sum()
+                }
+            }
         }
 
     private suspend fun ensureUnifiedSourceActive(): Either<MiruError, Unit> =
@@ -605,7 +624,14 @@ class RequestFunnelService(
             }
         }
 
-    private suspend fun resolveSourceAvailability(): Either<MiruError, Triple<Boolean, Boolean, Map<Pair<String, String>, String>>> =
+    private data class ResolvedFunnelSourceAvailability(
+        val sourcesConfigured: Boolean,
+        val sourcesEnabled: Boolean,
+        val activeSources: Set<Pair<String, String>>,
+        val providerNames: Map<Pair<String, String>, String>,
+    )
+
+    private suspend fun resolveSourceAvailability(): Either<MiruError, ResolvedFunnelSourceAvailability> =
         either {
             val availability = canonicalRequestSourceRegistry.availability().bind()
             if (!availability.hasAnySource) {
@@ -623,17 +649,17 @@ class RequestFunnelService(
                 } else {
                     emptyList()
                 }
-            val effectiveEnabledSources =
-                effectiveEnabledRequestSourceCount(
-                    availability = availability,
-                    providers = providers,
-                    sourceSettings = sourceSettings,
-                )
+            val activeSources = activeRequestSourceKeys(providers, sourceSettings)
             val providerNames =
                 providers.associate {
                     (it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId) to it.source.displayName
                 }
-            Triple(availability.configuredSourceCount > 0, effectiveEnabledSources > 0, providerNames)
+            ResolvedFunnelSourceAvailability(
+                sourcesConfigured = availability.configuredSourceCount > 0,
+                sourcesEnabled = activeSources.isNotEmpty(),
+                activeSources = activeSources,
+                providerNames = providerNames,
+            )
         }
 
     private fun sortRequesters(

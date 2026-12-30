@@ -194,7 +194,7 @@ export class ToastsStore {
 		return this.timersPaused;
 	}
 
-	bindAccount(accountId: string | null): void {
+	bindAccount(accountId: string | null, options?: { syncServerPush?: boolean }): void {
 		const normalized = accountId?.trim() || null;
 		if (this.accountId !== normalized) {
 			if (this.accountId !== null) {
@@ -204,7 +204,7 @@ export class ToastsStore {
 			this.seenServerIds = readSeenIds(normalized);
 			this.seenServerIdSet = new Set(this.seenServerIds);
 		}
-		this.browserNotifications.bindAccount(normalized);
+		this.browserNotifications.bindAccount(normalized, options);
 		if (normalized) {
 			this.attachVisibilitySync();
 		}

@@ -732,9 +732,9 @@
 					</h2>
 					<p class="text-xs text-fg-secondary text-pretty">
 						{#if linkedCount > 0}
-							Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} powering your personal history, stats, highlights{capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer ? ', requests,' : ''} and Year in Review.
+							Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} powering your personal history, stats, highlights{capabilitiesStore.mediaRequestsEnabled && (capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer) ? ', requests,' : ''} and Year in Review.
 						{:else if authStore.isAdmin}
-							Link your media server profile to power your personal history, stats, highlights{capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer ? ', requests,' : ''} and Year in Review.
+							Link your media server profile to power your personal history, stats, highlights{capabilitiesStore.mediaRequestsEnabled && (capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer) ? ', requests,' : ''} and Year in Review.
 						{:else}
 							Your account is not linked to a media server profile yet. Ask a server administrator to link your profile.
 						{/if}

@@ -53,7 +53,9 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type IssuesQueryPayload = {
@@ -255,6 +257,7 @@
 
 	const issuesQuery = createMiruQuery<IssuesQueryPayload>(() => {
 		const isAdmin = authStore.isAdmin;
+		const featureEnabled = capabilitiesStore.loaded && capabilitiesStore.reportedIssuesEnabled;
 		const currentStatus = status;
 		const currentSource = sourceParam || undefined;
 		const currentServerId = serverIdParam || undefined;
@@ -264,8 +267,8 @@
 		const pageNum = currentPage;
 		const sig = filterSignature;
 		return {
-			key: isAdmin ? queryKeys.adminIssuesList(sig) : null,
-			enabled: isAdmin && !authStore.loading,
+			key: isAdmin && featureEnabled ? queryKeys.adminIssuesList(sig) : null,
+			enabled: isAdmin && !authStore.loading && featureEnabled,
 			cache: false,
 			keepPreviousData: true,
 			fallbackError: "Couldn't load reported issues. Check your connection and try again.",
@@ -475,6 +478,13 @@
 		description="Only Miru administrators can view reported media and playback issues."
 		action={{ label: 'Go to Profile', href: '/profile' }}
 	/>
+{:else if !authStore.loading && capabilitiesStore.loaded && !capabilitiesStore.reportedIssuesEnabled}
+	<EmptyState
+		icon={Flag}
+		title="Reported issues are disabled"
+		description="This Miru deployment has reported issues turned off via ENABLE_REPORTED_ISSUES=false."
+		action={{ label: 'Open Admin', href: '/admin#servers' }}
+	/>
 {:else}
 	<div class="flex flex-col gap-5" data-testid="issues-page">
 		<PageHeader title="Issues" subtitle={headerSubtitle}>
@@ -645,7 +655,7 @@
 					Try again
 				</Button>
 			</div>
-		{:else if issuesQuery.loading && !data}
+		{:else if (!capabilitiesStore.loaded || issuesQuery.loading) && !data}
 			<div role="status" aria-busy="true" class="flex flex-col gap-3">
 				<span class="sr-only">Loading reported issues…</span>
 				<Skeleton rounded="lg" class="h-11 w-80 max-w-full sm:h-9" />
@@ -665,11 +675,17 @@
 				{/each}
 			</div>
 		{:else if data && sources.length === 0}
+			{@const hasIntegrationsPage =
+				capabilitiesStore.seerrIntegrationEnabled || serversStore.hasReportedIssueServer}
 			<EmptyState
 				icon={Flag}
-				title="No issue sources connected"
-				description="Connect a Silo server or configure Seerr in Admin to monitor reported media and playback issues in Miru."
-				action={{ label: 'Open Admin', href: '/admin?section=integrations', variant: 'primary' }}
+				title="No active issue sources"
+				description="Enable issues on a connected integration or connect Silo or Seerr in Admin to monitor reported media and playback issues in Miru."
+				action={{
+					label: hasIntegrationsPage ? 'Open Integrations' : 'Open Servers',
+					href: hasIntegrationsPage ? '/admin#integrations' : '/admin#servers',
+					variant: 'primary'
+				}}
 			/>
 		{:else if data}
 			<!-- Status Tabs -->

@@ -309,6 +309,7 @@ class ExposedMediaRequestRepository(
                 it[syncEnabled] = settings.syncEnabled
                 it[allowTriage] = settings.allowTriage
                 it[showExternalUrlToViewers] = settings.showExternalUrlToViewers
+                it[baselineRequired] = settings.baselineRequired
                 it[updatedAtMs] = settings.updatedAtMs
             }
             settings.copy(sourceType = normType)
@@ -323,6 +324,21 @@ class ExposedMediaRequestRepository(
             MediaRequestSourceSettingsTable.deleteWhere {
                 (MediaRequestSourceSettingsTable.sourceType eq normType) and
                     (MediaRequestSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
+            } > 0
+        }
+
+    override suspend fun clearBaselineRequired(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("media_request_source_settings_clear_baseline") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            MediaRequestSourceSettingsTable.update({
+                (MediaRequestSourceSettingsTable.sourceType eq normType) and
+                    (MediaRequestSourceSettingsTable.sourceInstanceId eq sourceInstanceId) and
+                    (MediaRequestSourceSettingsTable.baselineRequired eq true)
+            }) {
+                it[baselineRequired] = false
             } > 0
         }
 
@@ -603,5 +619,6 @@ internal fun ResultRow.toMediaRequestSourceSettingsRecord(): MediaRequestSourceS
         syncEnabled = this[MediaRequestSourceSettingsTable.syncEnabled],
         allowTriage = this[MediaRequestSourceSettingsTable.allowTriage],
         showExternalUrlToViewers = this[MediaRequestSourceSettingsTable.showExternalUrlToViewers],
+        baselineRequired = this[MediaRequestSourceSettingsTable.baselineRequired],
         updatedAtMs = this[MediaRequestSourceSettingsTable.updatedAtMs],
     )

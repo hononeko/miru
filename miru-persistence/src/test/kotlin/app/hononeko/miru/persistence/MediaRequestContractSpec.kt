@@ -774,4 +774,64 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
             serverRepo.delete(siloId).shouldBeRight()
             serverRepo.delete(plexId).shouldBeRight()
         }
+
+        test("V87 media_request_source_settings baseline_required round-trip, clearBaselineRequired, and countBySource") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val repo = ExposedMediaRequestRepository(handle)
+            val serverId = "mr-v87-silo"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = serverId,
+                        name = "V87 Silo",
+                        serverType = "SILO",
+                        machineId = "mr-v87-mach",
+                        baseUrl = "http://silo-v87.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            val saved =
+                repo
+                    .upsertSourceSettings(
+                        MediaRequestSourceSettingsRecord(
+                            sourceType = "silo",
+                            sourceInstanceId = serverId,
+                            serverId = serverId,
+                            syncEnabled = true,
+                            showExternalUrlToViewers = true,
+                            baselineRequired = true,
+                            updatedAtMs = 5_000L,
+                        ),
+                    ).shouldBeRight()
+            saved.baselineRequired shouldBe true
+            repo.findSourceSettings("silo", serverId).shouldBeRight()?.baselineRequired shouldBe true
+
+            repo.clearBaselineRequired("silo", serverId).shouldBeRight() shouldBe true
+            repo.findSourceSettings("silo", serverId).shouldBeRight()?.baselineRequired shouldBe false
+            repo.clearBaselineRequired("silo", serverId).shouldBeRight() shouldBe false
+
+            repo
+                .upsertOne(
+                    MediaRequestCacheRecord(
+                        id = "mr-v87-rec",
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        serverId = serverId,
+                        externalRequestId = "ext-v87",
+                        requestStatus = CanonicalRequestStatus.PENDING,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        title = "V87 Film",
+                        requestedAtMs = 1_000L,
+                        syncedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+            repo.countBySource().shouldBeRight()["silo" to serverId] shouldBe 1L
+
+            serverRepo.delete(serverId).shouldBeRight()
+            repo.findSourceSettings("silo", serverId).shouldBeRight().shouldBeNull()
+        }
     }

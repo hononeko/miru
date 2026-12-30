@@ -50,6 +50,7 @@ import app.hononeko.miru.http.plexOAuthRoutes
 import app.hononeko.miru.http.resolveWebContentSecurityPolicy
 import app.hononeko.miru.http.respondError
 import app.hononeko.miru.http.scheduledJobRoutes
+import app.hononeko.miru.http.serverIntegrationRoutes
 import app.hononeko.miru.http.serverRoutes
 import app.hononeko.miru.http.staticWebRoutes
 import app.hononeko.miru.http.streamControlRoutes
@@ -359,6 +360,7 @@ internal fun createServerRuntime(
             statsCacheHandle.disarm()
             cleanup.registerBundle(analyticsRuntime)
             val requestSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+            val issueSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
             val integrationRuntime =
                 createIntegrationRuntime(
                     appConfig = appConfig,
@@ -369,6 +371,7 @@ internal fun createServerRuntime(
                     sectionAccessChecker = mediaInfra.sectionAccessChecker,
                     onCacheInvalidated = { statsCache.invalidateAll() },
                     onRequestSourceActivated = { requestSyncTrigger.get()?.invoke() },
+                    onIssueSourceActivated = { issueSyncTrigger.get()?.invoke() },
                 )
             cleanup.registerBundle(integrationRuntime)
 
@@ -409,6 +412,7 @@ internal fun createServerRuntime(
                 )
             cleanup.registerBundle(coreRuntime)
             requestSyncTrigger.set { coreRuntime.triggerMediaRequestSyncAsync() }
+            issueSyncTrigger.set { coreRuntime.triggerReportedIssueSyncAsync() }
 
             val importRuntime =
                 createImportRuntime(
@@ -623,6 +627,7 @@ internal fun Application.installProductionMiruModule(
                 mediaRequestTriageService = coreRuntime.mediaRequestTriageService,
                 mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
                 mediaRequestConfigService = coreRuntime.mediaRequestConfigService,
+                serverIntegrationConfigService = coreRuntime.serverIntegrationConfigService,
                 reportedIssueQueryService = coreRuntime.reportedIssueQueryService,
                 reportedIssueSyncService = coreRuntime.reportedIssueSyncService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
@@ -865,23 +870,17 @@ private fun Routing.registerAuthenticatedRoutes(
         leadershipState = leadershipState,
         appVersion = appVersion,
     )
-    streaming.webPushService?.let {
-        webPushRoutes(
-            webPushService = it,
-            webPushDispatcher = streaming.webPushDispatcher,
-            probeRateLimiter = auth.adminProbeRateLimiter,
-            leadershipState = leadershipState,
-        )
-    }
-    val policyService = streaming.notificationPolicyService
-    val preferencesService = streaming.accountNotificationPreferencesService
-    if (policyService != null && preferencesService != null) {
-        notificationRoutes(
-            notificationPolicyService = policyService,
-            accountNotificationPreferencesService = preferencesService,
-            leadershipState = leadershipState,
-        )
-    }
+    webPushRoutes(
+        webPushService = streaming.webPushService,
+        webPushDispatcher = streaming.webPushDispatcher,
+        probeRateLimiter = auth.adminProbeRateLimiter,
+        leadershipState = leadershipState,
+    )
+    notificationRoutes(
+        notificationPolicyService = streaming.notificationPolicyService,
+        accountNotificationPreferencesService = streaming.accountNotificationPreferencesService,
+        leadershipState = leadershipState,
+    )
     registerMediaAndStreamingRoutes(
         config = config,
         appVersion = appVersion,
@@ -1017,6 +1016,12 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             zombieRequestService = integrations.zombieRequestService,
             requestFunnelService = integrations.requestFunnelService,
             probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
+            leadershipState = leadershipState,
+        )
+    }
+    integrations.serverIntegrationConfigService?.let {
+        serverIntegrationRoutes(
+            serverIntegrationConfigService = it,
             leadershipState = leadershipState,
         )
     }

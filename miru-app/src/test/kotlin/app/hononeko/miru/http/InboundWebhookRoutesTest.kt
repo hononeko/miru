@@ -25,13 +25,25 @@ import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
+import app.hononeko.miru.StartupCleanupStack
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.InboundWebhookRuntimeComponents
 import app.hononeko.miru.runtime.OperationsRouteDeps
+import app.hononeko.miru.runtime.PersistenceRuntime
+import app.hononeko.miru.runtime.createInboundWebhookRuntimeComponents
 import app.hononeko.miru.service.GenericInboundWebhookClassifier
 import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.MediaRequestSyncService
+import app.hononeko.miru.service.MediaRequestSyncSummary
+import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.ReportedIssueSyncSummary
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
@@ -70,6 +82,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 private fun signInboundRawBody(
     secret: String,
@@ -610,5 +623,77 @@ class InboundWebhookRoutesTest :
 
             events.shouldContainExactly("relay:start(coordinatorAccepted=true)", "relay:stop", "handler:completed")
             components.toCloseable().close()
+        }
+
+        test("createInboundWebhookRuntimeComponents wires both topic handlers to syncAllAfterActive") {
+            val requestsCalled = CompletableDeferred<Boolean>()
+            val issuesCalled = CompletableDeferred<Boolean>()
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            val persistenceRuntime =
+                mockk<PersistenceRuntime> {
+                    every { inboundWebhookRepository } returns ExposedInboundWebhookRepository(db)
+                }
+            val requestSync =
+                mockk<MediaRequestSyncService> {
+                    coEvery { syncAllAfterActive(any()) } coAnswers {
+                        val predicate = firstArg<() -> Boolean>()
+                        requestsCalled.complete(predicate())
+                        MediaRequestSyncSummary().right()
+                    }
+                }
+            val issueSync =
+                mockk<ReportedIssueSyncService> {
+                    coEvery { syncAllAfterActive(any()) } coAnswers {
+                        val predicate = firstArg<() -> Boolean>()
+                        issuesCalled.complete(predicate())
+                        ReportedIssueSyncSummary().right()
+                    }
+                }
+            val cleanup = StartupCleanupStack()
+            val appConfig =
+                AppConfig(
+                    server = ServerConfig(host = "127.0.0.1", port = 8080),
+                    database = DatabaseConfig.Sqlite(":memory:"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret(seed = "runtime-wire")),
+                )
+            val components =
+                createInboundWebhookRuntimeComponents(
+                    appConfig = appConfig,
+                    persistenceRuntime = persistenceRuntime,
+                    mediaRequestSyncService = requestSync,
+                    reportedIssueSyncService = issueSync,
+                    leadershipState = MutableLeadershipState(initialLeader = true),
+                    triggerRelayBus = TriggerRelayBus.Noop,
+                    metricsTelemetry = null,
+                    cleanup = cleanup,
+                )
+            val lifecycle = components.toLeaderManagedLifecycle()
+            lifecycle.start()
+            try {
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
+                        endpointId = "ep-req",
+                        topic = InboundWebhookTopic.MEDIA_REQUESTS,
+                        receivedAtMs = 1L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
+                        endpointId = "ep-iss",
+                        topic = InboundWebhookTopic.REPORTED_ISSUES,
+                        receivedAtMs = 2L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
+
+                withTimeout(10.seconds) {
+                    requestsCalled.await() shouldBe true
+                    issuesCalled.await() shouldBe true
+                }
+            } finally {
+                lifecycle.stop()
+                components.toCloseable().close()
+                db.close()
+            }
         }
     })

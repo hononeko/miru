@@ -60,18 +60,19 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 
 		// 1. Configure Seerr in Admin -> Integrations and verify Test + Save triggers automatic baseline sync
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
-		await expect(page.getByTestId('seerr-integration-panel')).toBeVisible();
+		const seerrPanel = page.getByTestId('seerr-integration-panel');
+		await expect(seerrPanel).toBeVisible();
 
-		await page.getByLabel('Base URL').fill(mockSeerr.baseUrl);
-		await page.getByLabel('API Key').fill(mockSeerr.apiKey);
-		await page.getByLabel('External URL (optional)').fill('https://seerr.example.test');
-		await page.getByRole('switch', { name: /Show.*Open in Seerr.*links to non-admin viewers/i }).click();
+		await seerrPanel.getByLabel('Base URL').fill(mockSeerr.baseUrl);
+		await seerrPanel.getByLabel('API Key').fill(mockSeerr.apiKey);
+		await seerrPanel.getByLabel('External URL (optional)').fill('https://seerr.example.test');
+		await seerrPanel.getByRole('switch', { name: /Show.*Open in Seerr.*links to non-admin viewers/i }).click();
 
-		await page.getByRole('button', { name: 'Test Connection' }).click();
-		await expect(page.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
+		await seerrPanel.getByRole('button', { name: 'Test Connection' }).click();
+		await expect(seerrPanel.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
 
-		await page.getByRole('button', { name: 'Save Settings' }).click();
-		await expect(page.getByText('Seerr settings saved')).toBeVisible();
+		await seerrPanel.getByRole('button', { name: 'Save Settings' }).click();
+		await expect(seerrPanel.getByText('Seerr settings saved')).toBeVisible();
 
 		// Wait for the automatic baseline sync triggered by saveConfig(enabled=true) to populate cache
 		await expect

@@ -215,6 +215,8 @@ class InboundTriggerCoordinator(
         }
     }
 
+    fun isRunning(): Boolean = synchronized(stateLock) { running }
+
     internal fun trackedKeyCount(): Int = synchronized(stateLock) { entries.size }
 
     private fun resolveEffectiveKey(

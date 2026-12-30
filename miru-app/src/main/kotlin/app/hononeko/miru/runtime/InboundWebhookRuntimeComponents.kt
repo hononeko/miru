@@ -60,26 +60,30 @@ internal fun createInboundWebhookRuntimeComponents(
 ): InboundWebhookRuntimeComponents {
     val metricsListener =
         metricsTelemetry?.inboundWebhookMetricsListener() ?: InboundWebhookMetricsListener.Noop
-    val handlers =
-        buildMap<InboundWebhookTopic, List<InboundWebhookHandler>> {
-            if (appConfig.requests.enabled) {
-                put(
-                    InboundWebhookTopic.MEDIA_REQUESTS,
-                    listOf(InboundWebhookHandler { mediaRequestSyncService.syncAll().map {} }),
-                )
-            }
-            if (appConfig.issues.enabled) {
-                put(
-                    InboundWebhookTopic.REPORTED_ISSUES,
-                    listOf(InboundWebhookHandler { reportedIssueSyncService.syncAll().map {} }),
-                )
-            }
-        }
     val coordinator =
         InboundTriggerCoordinator(
-            initialHandlers = handlers,
             metricsListener = metricsListener,
         )
+    if (appConfig.requests.enabled) {
+        coordinator.registerHandler(
+            InboundWebhookTopic.MEDIA_REQUESTS,
+            InboundWebhookHandler {
+                mediaRequestSyncService
+                    .syncAllAfterActive(shouldProceedAfterWait = coordinator::isRunning)
+                    .map {}
+            },
+        )
+    }
+    if (appConfig.issues.enabled) {
+        coordinator.registerHandler(
+            InboundWebhookTopic.REPORTED_ISSUES,
+            InboundWebhookHandler {
+                reportedIssueSyncService
+                    .syncAllAfterActive(shouldProceedAfterWait = coordinator::isRunning)
+                    .map {}
+            },
+        )
+    }
     val unregisterRelayListener =
         triggerRelayBus.addTriggerListener { trigger -> coordinator.submit(trigger) }
     cleanup.register("inbound-trigger-relay-unsubscribe", unregisterRelayListener)

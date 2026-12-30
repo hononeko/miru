@@ -68,7 +68,13 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.persistence.repository.resolveOptionalServerId
 
 private class InMemoryMediaRequestRepository(
@@ -3019,6 +3025,83 @@ class MediaRequestServicesTest :
                 )
             svc.syncAll().shouldBeRight()
             notifications shouldHaveSize 0
+        }
+
+        test("syncAllAfterActive waits for in-flight sync, fetches new requests, and honors cancellation") {
+            val repo = InMemoryMediaRequestRepository()
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val firstSyncEntered = CompletableDeferred<Unit>()
+            val releaseFirstSync = CompletableDeferred<Unit>()
+            val listCallCount = AtomicInteger(0)
+            val provider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "default", "Seerr"),
+                    statusResult = CanonicalRequestSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right(),
+                    pages = mapOf(null to CanonicalPage(listOf(canonicalReq("req-1", title = "Initial"))).right()),
+                )
+            val gatedRegistry =
+                object : CanonicalRequestSourceRegistry {
+                    override suspend fun listSources(): Either<MiruError, List<CanonicalRequestProvider>> {
+                        if (listCallCount.incrementAndGet() == 1) {
+                            firstSyncEntered.complete(Unit)
+                            releaseFirstSync.await()
+                        }
+                        return listOf(provider).right()
+                    }
+
+                    override suspend fun findSource(
+                        providerType: String,
+                        instanceId: String,
+                    ) = provider.right()
+
+                    override suspend fun availability() =
+                        CanonicalSourceAvailability(1, 1, emptyList()).right()
+                }
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = gatedRegistry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+
+            coroutineScope {
+                val activeSync = async { svc.syncAll() }
+                firstSyncEntered.await()
+
+                // While activeSync holds syncMutex, regular syncAll fails fast with Conflict
+                svc.syncAll().shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                // New request arrives upstream after activeSync started; webhook calls syncAllAfterActive
+                provider.pages =
+                    mapOf(
+                        null to
+                            CanonicalPage(
+                                listOf(
+                                    canonicalReq("req-1", title = "Initial"),
+                                    canonicalReq("req-2", title = "Webhook Arrived"),
+                                ),
+                            ).right(),
+                    )
+                val cancelledWaiter = launch { svc.syncAllAfterActive() }
+                val webhookFollowUp = async { svc.syncAllAfterActive() }
+                val stoppingWaiter = async { svc.syncAllAfterActive(shouldProceedAfterWait = { false }) }
+                yield()
+
+                // Cancelling one waiter unblocks cleanly without corrupting syncMutex
+                cancelledWaiter.cancel()
+                cancelledWaiter.join()
+
+                releaseFirstSync.complete(Unit)
+                activeSync.await().shouldBeRight()
+                val followUpSummary = webhookFollowUp.await().shouldBeRight()
+                followUpSummary.syncedCount shouldBe 2
+                stoppingWaiter.await().shouldBeRight().skippedReason.shouldNotBeNull()
+            }
+
+            repo.records.values.map { it.externalRequestId } shouldContainExactlyInAnyOrder listOf("req-1", "req-2")
+            listCallCount.get() shouldBe 2
         }
     })
 

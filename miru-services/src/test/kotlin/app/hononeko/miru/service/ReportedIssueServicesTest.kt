@@ -64,7 +64,13 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class InMemoryReportedIssueRepository(
     private val entityMeta: Map<Long, ReportedIssueEntityMetadata> = emptyMap(),
@@ -1280,5 +1286,92 @@ class ReportedIssueServicesTest :
                 CanonicalIssueSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right()
             svc.syncAll().shouldBeRight()
             notifications shouldHaveSize 0
+        }
+
+        test("syncAllAfterActive waits for in-flight sync, fetches new issues, and honors cancellation") {
+            val repo = InMemoryReportedIssueRepository()
+            val firstSyncEntered = CompletableDeferred<Unit>()
+            val releaseFirstSync = CompletableDeferred<Unit>()
+            val listCallCount = AtomicInteger(0)
+            val initialIssue =
+                CanonicalMediaIssue(
+                    externalId = "iss-1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.VIDEO,
+                    target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, title = "Initial"),
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            val arrivedIssue =
+                CanonicalMediaIssue(
+                    externalId = "iss-2",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, title = "Webhook Arrived"),
+                    createdAtMs = 2_000L,
+                    updatedAtMs = 2_000L,
+                )
+            val provider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("seerr", "default", "Seerr"),
+                    statusResult = CanonicalIssueSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right(),
+                    items = listOf(initialIssue),
+                )
+            val gatedRegistry =
+                object : CanonicalIssueSourceRegistry {
+                    override suspend fun listSources(): Either<MiruError, List<CanonicalIssueProvider>> {
+                        if (listCallCount.incrementAndGet() == 1) {
+                            firstSyncEntered.complete(Unit)
+                            releaseFirstSync.await()
+                        }
+                        return listOf(provider).right()
+                    }
+
+                    override suspend fun findSource(
+                        providerType: String,
+                        instanceId: String,
+                    ) = provider.right()
+
+                    override suspend fun availability() =
+                        CanonicalSourceAvailability(1, 1, emptyList()).right()
+                }
+            val graphRepo = mockk<MediaGraphReadRepository>()
+            coEvery { graphRepo.resolveMediaEntityIdsByExternalGuids(any(), any()) } returns emptyMap<String, Long>().right()
+            coEvery { graphRepo.resolveMediaEntityIdsByRatingKeys(any(), any()) } returns emptyMap<String, Long>().right()
+            val svc =
+                ReportedIssueSyncService(
+                    sourceRegistry = gatedRegistry,
+                    reportedIssueRepository = repo,
+                    mediaGraphReadRepository = graphRepo,
+                    userRepository = mockUserRepo(),
+                    authAccountRepository = mockAccountRepo(),
+                )
+
+            coroutineScope {
+                val activeSync = async { svc.syncAll() }
+                firstSyncEntered.await()
+
+                // While activeSync holds syncMutex, regular syncAll fails fast with Conflict
+                svc.syncAll().shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                // New issue arrives upstream after activeSync started; webhook calls syncAllAfterActive
+                provider.items = listOf(initialIssue, arrivedIssue)
+                val cancelledWaiter = launch { svc.syncAllAfterActive() }
+                val webhookFollowUp = async { svc.syncAllAfterActive() }
+                val stoppingWaiter = async { svc.syncAllAfterActive(shouldProceedAfterWait = { false }) }
+                yield()
+
+                cancelledWaiter.cancel()
+                cancelledWaiter.join()
+
+                releaseFirstSync.complete(Unit)
+                activeSync.await().shouldBeRight()
+                val followUpSummary = webhookFollowUp.await().shouldBeRight()
+                followUpSummary.syncedCount shouldBe 2
+                stoppingWaiter.await().shouldBeRight().skippedReason.shouldNotBeNull()
+            }
+
+            repo.records.values.map { it.externalIssueId } shouldContainExactly listOf("iss-1", "iss-2")
+            listCallCount.get() shouldBe 2
         }
     })

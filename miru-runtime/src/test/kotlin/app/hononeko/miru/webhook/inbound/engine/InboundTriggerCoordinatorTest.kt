@@ -104,9 +104,11 @@ class InboundTriggerCoordinatorTest :
                     )
 
                 // Submitting while stopped returns NOT_RUNNING cleanly
+                coordinator.isRunning() shouldBe false
                 coordinator.submit(sampleTrigger(receivedAtMs = 1L)) shouldBe TriggerSubmissionResult.NOT_RUNNING
 
                 coordinator.start()
+                coordinator.isRunning() shouldBe true
                 // Submit continuous trickle every 500ms during the 2s debounce window
                 coordinator.submit(sampleTrigger(receivedAtMs = 100L)) shouldBe TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(500.milliseconds)
@@ -140,6 +142,7 @@ class InboundTriggerCoordinatorTest :
                 coordinator.trackedKeyCount() shouldBe 0
 
                 coordinator.stop()
+                coordinator.isRunning() shouldBe false
             }
         }
 
@@ -214,6 +217,7 @@ class InboundTriggerCoordinatorTest :
                 coordinator.trackedKeyCount() shouldBe 0
 
                 coordinator.stop()
+                coordinator.isRunning() shouldBe false
             }
         }
 
@@ -270,6 +274,7 @@ class InboundTriggerCoordinatorTest :
                 coordinator.trackedKeyCount() shouldBe 0
 
                 coordinator.stop()
+                coordinator.isRunning() shouldBe false
             }
         }
 
@@ -398,6 +403,7 @@ class InboundTriggerCoordinatorTest :
                 runCurrent()
                 attempts.get() shouldBe 2
                 coordinator.stop()
+                coordinator.isRunning() shouldBe false
             }
         }
 

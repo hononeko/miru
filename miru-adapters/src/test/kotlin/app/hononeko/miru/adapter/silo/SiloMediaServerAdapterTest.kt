@@ -939,51 +939,57 @@ class SiloMediaServerAdapterTest :
             cooldownSleeps shouldContainExactly listOf(2_000L, 250L)
         }
 
-        test("reuses episode count from SEASON scan for the subsequent EPISODE count without extra HTTP calls") {
+        test("fetchSectionCounts counts shows, seasons, and episodes in a single episode pass without mutable cache state") {
             val recorded = mutableListOf<HttpRequestData>()
-            var nowMs = 50_000L
             val engine =
                 MockEngine { req ->
                     recorded += req
-                    respondJson(
-                        """{"items":[""" +
-                            """{"content_id":"ep-1","type":"episode","title":"E1",""" +
-                            """"series_id":"s-1","season_number":1},""" +
-                            """{"content_id":"ep-2","type":"episode","title":"E2",""" +
-                            """"series_id":"s-1","season_number":1},""" +
-                            """{"content_id":"ep-3","type":"episode","title":"E3",""" +
-                            """"series_id":"s-1","season_number":2}""" +
-                            """],"page":{"has_more":false}}""",
-                    )
+                    if (req.url.parameters["type"] == "series") {
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"s-1","type":"series","title":"Show 1"},""" +
+                                """{"content_id":"s-2","type":"series","title":"Empty Show"}""" +
+                                """],"page":{"has_more":false}}""",
+                        )
+                    } else {
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"ep-1","type":"episode","title":"E1",""" +
+                                """"series_id":"s-1","season_number":1},""" +
+                                """{"content_id":"ep-2","type":"episode","title":"E2",""" +
+                                """"series_id":"s-1","season_number":1},""" +
+                                """{"content_id":"ep-3","type":"episode","title":"E3",""" +
+                                """"series_id":"s-1","season_number":2}""" +
+                                """],"page":{"has_more":false}}""",
+                        )
+                    }
                 }
             val adapter =
                 SiloMediaServerAdapter(
                     config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
                     httpClient = createSiloHttpClient(engine = engine),
-                    clockMs = { nowMs },
                 )
 
-            adapter.fetchLibraryCount("2", LibraryItemType.SEASON).shouldBeRight() shouldBe 2
-            recorded shouldHaveSize 1
-
-            // Immediate EPISODE count consumes the cached snapshot with 0 additional HTTP requests
-            adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
-            recorded shouldHaveSize 1
-
-            // Next EPISODE count fetches fresh once snapshot is consumed
-            nowMs += 1_000L
-            adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
+            val showSection =
+                app.hononeko.miru.adapter.LibrarySectionInfo(
+                    sectionKey = "2",
+                    title = "TV",
+                    type = LibrarySectionType.SHOW,
+                )
+            val counts = adapter.fetchSectionCounts(showSection).shouldBeRight()
+            counts.itemCount shouldBe 2
+            counts.childCount shouldBe 2
+            counts.leafCount shouldBe 3
             recorded shouldHaveSize 2
 
-            // Expired SEASON snapshot is ignored after TTL elapses
+            // Direct fetchLibraryCount calls are stateless (no hidden 60s single-use cache)
             adapter.fetchLibraryCount("2", LibraryItemType.SEASON).shouldBeRight() shouldBe 2
             recorded shouldHaveSize 3
-            nowMs += 61_000L
             adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
             recorded shouldHaveSize 4
         }
 
-        test("advances cursor checkpoint by mapped item count when an unmappable DTO is skipped") {
+        test("fetchLibraryItems offset fallback is stateless and skips unmappable DTOs accurately") {
             val cursorsSeen = mutableListOf<String?>()
             val (adapter, _) =
                 buildAdapter { req ->
@@ -1013,7 +1019,124 @@ class SiloMediaServerAdapterTest :
                 adapter.fetchLibraryItems("1", start = 1, size = 2, itemType = LibraryItemType.MOVIE).shouldBeRight()
             page2.items shouldHaveSize 1
             page2.items.single().ratingKey shouldBe "movie-2"
-            cursorsSeen shouldContainExactly listOf(null, "cur-page-2")
+            cursorsSeen shouldContainExactly listOf(null, null, "cur-page-2")
+        }
+
+        test("fetchLibraryItemsPage iterates opaque cursors with null totalSize, guards empty pages and self-loops") {
+            val eventBus = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 4)
+            val cursorsSeen = mutableListOf<String?>()
+            val (adapter, recorded) =
+                buildAdapter { req ->
+                    if (req.url.parameters["content_ids"] != null) {
+                        respondJson("""{"items":[{"content_id":"m-changed","type":"movie","title":"Changed"}]}""")
+                    } else {
+                        val cursor = req.url.parameters["cursor"]
+                        cursorsSeen += cursor
+                        when (req.url.parameters["library_id"]) {
+                            "1" ->
+                                when (cursor) {
+                                    null ->
+                                        respondJson(
+                                            """{"items":[{"content_id":"m-1","type":"movie","title":"One"}],""" +
+                                                """"page":{"has_more":true,"next_cursor":"c2"}}""",
+                                        )
+                                    "c2" ->
+                                        respondJson(
+                                            """{"items":[{"content_id":"","type":"movie","title":"Broken"}],""" +
+                                                """"page":{"has_more":true,"next_cursor":"c3"}}""",
+                                        )
+                                    "c3" ->
+                                        respondJson(
+                                            """{"items":[{"content_id":"m-2","type":"movie","title":"Two"}],""" +
+                                                """"page":{"has_more":false}}""",
+                                        )
+                                    else -> error("Unexpected cursor $cursor")
+                                }
+                            "empty-more" ->
+                                respondJson("""{"items":[],"page":{"has_more":true,"next_cursor":"never-follow"}}""")
+                            "loop" ->
+                                respondJson(
+                                    """{"items":[{"content_id":"m-loop","type":"movie","title":"Loop"}],""" +
+                                        """"page":{"has_more":true,"next_cursor":"same"}}""",
+                                )
+                            else -> respondJson("""{"items":[],"page":{"has_more":false}}""")
+                        }
+                    }
+                }
+
+            adapter.capabilities.hasFastSectionCounts shouldBe false
+
+            val p1 = adapter.fetchLibraryItemsPage("1", cursor = null, size = 1, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            p1.totalSize.shouldBeNull()
+            p1.items.map { it.ratingKey } shouldContainExactly listOf("m-1")
+            p1.nextCursor shouldBe "silo:v1:c2"
+
+            // Page containing only an unmappable DTO still advances nextCursor when raw items are non-empty
+            val p2 = adapter.fetchLibraryItemsPage("1", cursor = p1.nextCursor, size = 1, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            p2.items.shouldBeEmpty()
+            p2.nextCursor shouldBe "silo:v1:c3"
+
+            val p3 = adapter.fetchLibraryItemsPage("1", cursor = p2.nextCursor, size = 1, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            p3.items.map { it.ratingKey } shouldContainExactly listOf("m-2")
+            p3.nextCursor.shouldBeNull()
+            cursorsSeen shouldContainExactly listOf(null, "c2", "c3")
+
+            // Empty page terminates even when upstream sets has_more = true
+            val emptyPage =
+                adapter.fetchLibraryItemsPage("empty-more", cursor = null, size = 10, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            emptyPage.items.shouldBeEmpty()
+            emptyPage.nextCursor.shouldBeNull()
+
+            // Self-looping cursor fails fast with UpstreamUnavailable instead of looping or silently truncating
+            val loopErr =
+                adapter
+                    .fetchLibraryItemsPage("loop", cursor = "silo:v1:same", size = 10, itemType = LibraryItemType.MOVIE)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            loopErr.provider shouldBe "silo"
+
+            // Unsupported catalog types return empty cursor page without HTTP calls
+            val callsBeforeUnsupported = recorded.size
+            val unsupported =
+                adapter.fetchLibraryItemsPage("1", cursor = null, size = 10, itemType = LibraryItemType.ALBUM).shouldBeRight()
+            unsupported.items.shouldBeEmpty()
+            unsupported.nextCursor.shouldBeNull()
+            recorded.size shouldBe callsBeforeUnsupported
+
+            // Invalid cursors fail without HTTP calls
+            adapter.fetchLibraryItemsPage("1", cursor = "bad", size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItemsPage("1", cursor = "silo:v1:   ", size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            recorded.size shouldBe callsBeforeUnsupported
+
+            // fetchRecentLibraryItemsPage merges pending changed IDs and preserves nextCursor from page 1
+            val recentAdapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient =
+                        createSiloHttpClient(
+                            engine =
+                                MockEngine { req ->
+                                    if (req.url.parameters["content_ids"] != null) {
+                                        respondJson("""{"items":[{"content_id":"m-changed","type":"movie","title":"Changed"}]}""")
+                                    } else {
+                                        respondJson(
+                                            """{"items":[{"content_id":"m-1","type":"movie","title":"One"}],""" +
+                                                """"page":{"has_more":true,"next_cursor":"c2"}}""",
+                                        )
+                                    }
+                                },
+                        ),
+                    eventSource = eventBus,
+                )
+            recentAdapter.onTimelineEvent(MediaServerEvent.TimelineEvent(itemId = "m-changed", sectionId = "1", metadataState = "created"))
+            // size = 1 with 1 changed item + 1 basePage item keeps all items so nextCursor never skips a dropped tail item
+            val recent =
+                recentAdapter.fetchRecentLibraryItemsPage("1", cursor = null, size = 1, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            recent.items.map { it.ratingKey } shouldContainExactly listOf("m-changed", "m-1")
+            recent.nextCursor shouldBe "silo:v1:c2"
+            recent.totalSize.shouldBeNull()
         }
 
         test("retries artwork 429s, refreshes expired posters on 401/403/410, and follows 301/307 redirects") {

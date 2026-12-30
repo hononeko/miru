@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
 import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -29,6 +30,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.sql.ResultSet
+import java.util.Locale
 
 class ExposedLibraryAnalyticsRepository(
     private val readDatabase: Database,
@@ -211,6 +213,72 @@ class ExposedLibraryAnalyticsRepository(
                     0L to 0L
                 }
             }
+        }
+
+    override suspend fun summarizeCachedSectionStats(
+        serverId: String,
+        sectionKey: String,
+        sectionType: String,
+    ): Either<MiruError.PersistenceError, CachedSectionStatsRecord> =
+        readDatabase.exposedReadQuery("library_summarize_cached_section_stats") {
+            val dialect = SqlDialectOps.forDatabase(readDatabase)
+            val normalizedType = sectionType.trim().lowercase(Locale.ROOT)
+            val (itemCountSql, childCountSql) = cachedSectionCountExpressions(normalizedType)
+            val query =
+                buildSql(dialect) {
+                    append(
+                        """
+                        SELECT
+                            COUNT(*) AS total_rows,
+                            $itemCountSql AS item_count,
+                            $childCountSql AS child_count,
+                            COALESCE(SUM(CASE WHEN file_size_bytes > 0 THEN file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+                            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
+                        FROM media_items_cache
+                        WHERE server_id = :serverId AND section_key = :sectionKey
+                        """.trimIndent(),
+                    )
+                    bind("serverId", serverId)
+                    bind("sectionKey", sectionKey)
+                }
+            query.query(this, dialect) { rs ->
+                if (rs.next()) {
+                    CachedSectionStatsRecord(
+                        itemCount = rs.getInt("item_count"),
+                        childCount = rs.getInt("child_count"),
+                        leafCount = rs.getInt("total_rows"),
+                        totalSizeBytes = rs.getLong("total_size_bytes"),
+                        totalDurationMs = rs.getLong("total_duration_ms"),
+                    )
+                } else {
+                    CachedSectionStatsRecord(0, 0, 0, 0L, 0L)
+                }
+            }
+        }
+
+    private fun cachedSectionCountExpressions(normalizedType: String): Pair<String, String> =
+        when (normalizedType) {
+            "show" -> {
+                val gpExpr = "TRIM(grandparent_rating_key)"
+                val gpPresent = "NULLIF(TRIM(COALESCE(grandparent_rating_key, '')), '') IS NOT NULL"
+                val itemSql = "COUNT(DISTINCT CASE WHEN $gpPresent THEN $gpExpr END)"
+                val seasonKey = "CAST(LENGTH($gpExpr) AS TEXT) || ':' || $gpExpr || ':' || CAST(parent_index AS TEXT)"
+                val childSql = "COUNT(DISTINCT CASE WHEN $gpPresent AND parent_index IS NOT NULL THEN $seasonKey END)"
+                itemSql to childSql
+            }
+
+            "artist" -> {
+                val gpPresent = "NULLIF(TRIM(COALESCE(grandparent_rating_key, '')), '') IS NOT NULL"
+                val itemSql = "COUNT(DISTINCT CASE WHEN $gpPresent THEN TRIM(grandparent_rating_key) END)"
+                val artistExpr =
+                    "LOWER(COALESCE(NULLIF(TRIM(grandparent_rating_key), ''), NULLIF(TRIM(grandparent_title), ''), ''))"
+                val albumPresent = "NULLIF(TRIM(COALESCE(parent_title, '')), '') IS NOT NULL"
+                val albumKey = "CAST(LENGTH($artistExpr) AS TEXT) || ':' || $artistExpr || ':' || LOWER(TRIM(parent_title))"
+                val childSql = "COUNT(DISTINCT CASE WHEN $albumPresent THEN $albumKey END)"
+                itemSql to childSql
+            }
+
+            else -> "COUNT(*)" to "0"
         }
 
     override suspend fun summarizeStaleMediaBySection(

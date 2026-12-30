@@ -64,12 +64,30 @@ class DelegatingMediaServerAdapter(
                 itemType: LibraryItemType?,
             ): Either<MiruError, Int> = notConfiguredError().left()
 
+            override suspend fun fetchSectionCounts(
+                section: LibrarySectionInfo,
+            ): Either<MiruError, LibrarySectionCounts> = notConfiguredError().left()
+
             override suspend fun fetchLibraryItems(
                 sectionKey: String,
                 start: Int,
                 size: Int,
                 itemType: LibraryItemType?,
             ): Either<MiruError, LibraryItemsPage> = notConfiguredError().left()
+
+            override suspend fun fetchLibraryItemsPage(
+                sectionKey: String,
+                cursor: String?,
+                size: Int,
+                itemType: LibraryItemType?,
+            ): Either<MiruError, LibraryCursorPage> = notConfiguredError().left()
+
+            override suspend fun fetchRecentLibraryItemsPage(
+                sectionKey: String,
+                cursor: String?,
+                size: Int,
+                itemType: LibraryItemType?,
+            ): Either<MiruError, LibraryCursorPage> = notConfiguredError().left()
 
             override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
                 notConfiguredError().left()

@@ -68,6 +68,7 @@ object MediaServerAdapterContractSpec {
     ) = funSpec {
         include(healthAndSessionsContract(label, harness))
         include(usersAndLibrariesContract(label, harness))
+        include(cursorPaginationContract(label, harness))
         include(detailsArtworkAndTerminationContract(label, harness))
         include(historyExportContract(label, harness))
         include(errorMappingContract(label, harness))
@@ -315,6 +316,48 @@ object MediaServerAdapterContractSpec {
                 catalog.fetchRecentLibraryItems(targetSection, start = -1, size = 10)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 catalog.fetchRecentLibraryItems(targetSection, start = 0, size = 0)
+                    .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                recorded().size shouldBe callsBeforeBad
+            }
+        }
+    }
+
+    private fun cursorPaginationContract(
+        label: String,
+        harness: Harness,
+    ) = funSpec {
+        val caps = harness.expectedCapabilities
+        if (caps.supportsLibraries) {
+            val isMusicOnly = MediaType.MOVIE !in caps.supportedMediaTypes && MediaType.ARTIST in caps.supportedMediaTypes
+            test("[$label] fetchLibraryItemsPage and fetchRecentLibraryItemsPage validate opaque cursors and match totalSize contract") {
+                val (adapter, recorded) = harness.createHealthyAdapter()
+                val catalog = adapter.libraryCatalog.shouldNotBeNull()
+                val targetSection = if (isMusicOnly) harness.musicSectionKey else harness.showsSectionKey
+                val itemType = if (isMusicOnly) LibraryItemType.ALBUM else LibraryItemType.EPISODE
+
+                val page = catalog.fetchLibraryItemsPage(targetSection, cursor = null, size = 2, itemType = itemType).shouldBeRight()
+                page.items.isNotEmpty() shouldBe true
+                when {
+                    !harness.supportsExactTotalCount -> page.totalSize.shouldBeNull()
+                    isMusicOnly -> (page.totalSize.shouldNotBeNull() >= page.items.size) shouldBe true
+                    else -> page.totalSize shouldBe 25
+                }
+
+                val recentPage =
+                    catalog.fetchRecentLibraryItemsPage(targetSection, cursor = null, size = 2, itemType = itemType).shouldBeRight()
+                recentPage.items.isNotEmpty() shouldBe true
+                if (!harness.supportsExactTotalCount) {
+                    recentPage.totalSize.shouldBeNull()
+                }
+
+                val callsBeforeBad = recorded().size
+                catalog.fetchLibraryItemsPage("", cursor = null, size = 10)
+                    .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                catalog.fetchLibraryItemsPage(targetSection, cursor = "not-a-valid-cursor", size = 10)
+                    .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                catalog.fetchLibraryItemsPage(targetSection, cursor = null, size = 0)
+                    .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                catalog.fetchRecentLibraryItemsPage(targetSection, cursor = "not-a-valid-cursor", size = 10)
                     .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
                 recorded().size shouldBe callsBeforeBad
             }

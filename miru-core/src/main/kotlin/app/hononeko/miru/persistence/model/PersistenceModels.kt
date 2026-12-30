@@ -774,6 +774,15 @@ data class SectionStaleSummaryRecord(
     val neverPlayedCount: Int,
 )
 
+/** Aggregate counts and media totals derived from `media_items_cache` for a single section. */
+data class CachedSectionStatsRecord(
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+    val totalSizeBytes: Long,
+    val totalDurationMs: Long,
+)
+
 data class StorageRoiBucketRecord(
     val serverId: String,
     val sectionKey: String,

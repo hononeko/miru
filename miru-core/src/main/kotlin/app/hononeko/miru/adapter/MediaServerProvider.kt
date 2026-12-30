@@ -257,6 +257,8 @@ data class MediaServerCapabilities(
     val supportsPlaybackProgress: Boolean = true,
     val supportsUserIdentity: Boolean = true,
     val serverSideImageScaling: Boolean = true,
+    /** Whether [LibraryCatalogCapability.fetchLibraryCount] is cheap (metadata-only) rather than a full catalog walk. */
+    val hasFastSectionCounts: Boolean = true,
     val historyExportMode: HistoryExportMode = HistoryExportMode.NONE,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
     val supportsMediaRequests: Boolean = false,
@@ -421,6 +423,7 @@ object MediaServerProviderCatalog {
                 MediaServerCapabilities.FULL.copy(
                     supportsMediaChildren = false,
                     serverSideImageScaling = false,
+                    hasFastSectionCounts = false,
                     historyExportMode = HistoryExportMode.PER_PLAY_LOG,
                     supportedMediaTypes = MediaServerCapabilities.VOD_MEDIA_TYPES + MediaType.TRACK + MediaType.LIVE_TV,
                     supportsMediaRequests = true,
@@ -634,6 +637,7 @@ object MediaServerProviderCatalog {
             supportsPlaybackProgress = false,
             supportsUserIdentity = descriptor?.capabilities?.supportsUserIdentity ?: false,
             serverSideImageScaling = false,
+            hasFastSectionCounts = false,
             historyExportMode = HistoryExportMode.NONE,
             supportedMediaTypes = mediaTypes,
             supportsMediaRequests = false,

@@ -7,6 +7,7 @@ import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.LibraryCursorPage
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
@@ -28,6 +29,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -345,6 +347,45 @@ private class InMemoryLibraryRepository : StubLibraryRepository() {
         val totalSize = matching.sumOf { (it.tech.fileSizeBytes ?: 0L).coerceAtLeast(0L) }
         val totalDuration = matching.sumOf { (it.durationMs ?: 0L).coerceAtLeast(0L) }
         return (totalSize to totalDuration).right()
+    }
+
+    override suspend fun summarizeCachedSectionStats(
+        serverId: String,
+        sectionKey: String,
+        sectionType: String,
+    ): Either<MiruError.PersistenceError, CachedSectionStatsRecord> {
+        val matching = items.values.filter { it.serverId == serverId && it.sectionKey == sectionKey }
+        val totalSize = matching.sumOf { (it.tech.fileSizeBytes ?: 0L).coerceAtLeast(0L) }
+        val totalDuration = matching.sumOf { (it.durationMs ?: 0L).coerceAtLeast(0L) }
+        return when (sectionType.lowercase()) {
+            "show" -> {
+                val gps = matching.mapNotNull { it.grandparentRatingKey?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+                val seasons =
+                    matching
+                        .mapNotNull { item ->
+                            val gp = item.grandparentRatingKey?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                            val season = item.parentIndex ?: return@mapNotNull null
+                            gp to season
+                        }.toSet()
+                CachedSectionStatsRecord(gps.size, seasons.size, matching.size, totalSize, totalDuration).right()
+            }
+            "artist" -> {
+                val gps = matching.mapNotNull { it.grandparentRatingKey?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+                val albums =
+                    matching
+                        .mapNotNull { item ->
+                            val album = item.parentTitle?.trim()?.takeIf(String::isNotEmpty)?.lowercase() ?: return@mapNotNull null
+                            val artist =
+                                (item.grandparentRatingKey?.trim()?.takeIf(String::isNotEmpty)
+                                    ?: item.grandparentTitle?.trim()?.takeIf(String::isNotEmpty))
+                                    .orEmpty()
+                                    .lowercase()
+                            artist to album
+                        }.toSet()
+                CachedSectionStatsRecord(gps.size, albums.size, matching.size, totalSize, totalDuration).right()
+            }
+            else -> CachedSectionStatsRecord(matching.size, 0, matching.size, totalSize, totalDuration).right()
+        }
     }
 
     override suspend fun findUnsnapshottedNonEmptySectionKeys(
@@ -2565,6 +2606,812 @@ class LibraryStatsCollectorTest :
                     summary.mode shouldBe LibrarySyncMode.FAST
                     summary.syncedSections shouldBe 1
                     adapter.itemsCalls.shouldBeEmpty()
+                }
+            }
+        }
+
+        test("MRU-377: deep sync derives counts without fetchLibraryCount for !hasFastSectionCounts and movies on fast servers") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val movie = movieItem("m-1", sectionKey = "1", sizeBytes = 5_000L, durationMs = 2_000L)
+                    val fastMovieAdapter =
+                        FakeMediaServerAdapter(
+                            capabilities = MediaServerCapabilities.FULL.copy(hasFastSectionCounts = true),
+                            sectionsResult = listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right(),
+                            countHandler = { _, _ -> error("Movie deep sync must not pre-call fetchLibraryCount") },
+                            itemsHandler = { _, start, _, _ ->
+                                LibraryItemsPage(totalSize = 1, offset = start, items = listOf(movie)).right()
+                            },
+                        )
+                    val fastCollector =
+                        LibraryStatsCollector(
+                            adapter = fastMovieAdapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+                    fastCollector.syncDeep("1").shouldBeRight().totalItemsSynced shouldBe 1
+                    fastMovieAdapter.countCalls.shouldBeEmpty()
+
+                    // Now test a cursor-native !hasFastSectionCounts server across movies, shows, empty, and audiobooks
+                    val cursorCalls = mutableListOf<Triple<String, LibraryItemType?, String?>>()
+                    val shows =
+                        listOf(
+                            LibraryItemInfo("s-1", "2", MediaType.SHOW, "Show 1"),
+                            LibraryItemInfo("s-empty", "2", MediaType.SHOW, "Show With Zero Episodes"),
+                        )
+                    val episodes =
+                        listOf(
+                            movieItem("ep-1", "2", 100L, 1_000L).copy(
+                                mediaType = MediaType.EPISODE,
+                                grandparentRatingKey = "s-1",
+                                parentIndex = 1,
+                                index = 1,
+                            ),
+                            movieItem("ep-2", "2", 200L, 1_000L).copy(
+                                mediaType = MediaType.EPISODE,
+                                grandparentRatingKey = "s-1",
+                                parentIndex = 1,
+                                index = 2,
+                            ),
+                            movieItem("ep-3", "2", 300L, 1_000L).copy(
+                                mediaType = MediaType.EPISODE,
+                                grandparentRatingKey = "s-1",
+                                parentIndex = null,
+                                index = 3,
+                            ),
+                            movieItem("ep-orphan", "2", 400L, 1_000L).copy(
+                                mediaType = MediaType.EPISODE,
+                                grandparentRatingKey = null,
+                                parentIndex = 2,
+                                index = 1,
+                            ),
+                        )
+                    val sections =
+                        listOf(
+                            LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                            LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW),
+                            LibrarySectionInfo("3", "Empty Photos", LibrarySectionType.PHOTO),
+                            LibrarySectionInfo("4", "Audiobooks", LibrarySectionType.ARTIST, count = 27),
+                        )
+                    val siloLikeAdapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() = sections.right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) =
+                                error("Deep sync must never call fetchLibraryCount when hasFastSectionCounts=false")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("Deep sync must use cursor pagination")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> {
+                                cursorCalls += Triple(sectionKey, itemType, cursor)
+                                return when (sectionKey to itemType) {
+                                    "1" to null -> LibraryCursorPage(listOf(movie), nextCursor = null).right()
+                                    "2" to LibraryItemType.SHOW -> LibraryCursorPage(shows, nextCursor = null).right()
+                                    "2" to LibraryItemType.EPISODE ->
+                                        if (cursor == null) {
+                                            LibraryCursorPage(episodes.take(2), nextCursor = "ep-p2").right()
+                                        } else {
+                                            LibraryCursorPage(episodes.drop(2), nextCursor = null).right()
+                                        }
+                                    "3" to null -> LibraryCursorPage(emptyList(), nextCursor = null).right()
+                                    "4" to LibraryItemType.ARTIST -> LibraryCursorPage(emptyList(), nextCursor = null).right()
+                                    "4" to LibraryItemType.TRACK -> LibraryCursorPage(emptyList(), nextCursor = null).right()
+                                    else -> error("Unexpected call: $sectionKey / $itemType")
+                                }
+                            }
+                        }
+
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = siloLikeAdapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            pageSize = 2,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                            featurePolicy = MediaFeaturePolicy.ALL_ENABLED,
+                        )
+                    val summary = collector.syncDeep().shouldBeRight()
+                    summary.syncedSections shouldBe 4
+                    summary.totalItemsSynced shouldBe 5
+
+                    // Each catalog stream walked exactly once
+                    cursorCalls shouldContainExactly
+                        listOf(
+                            Triple("1", null, null),
+                            Triple("2", LibraryItemType.SHOW, null),
+                            Triple("2", LibraryItemType.EPISODE, null),
+                            Triple("2", LibraryItemType.EPISODE, "ep-p2"),
+                            Triple("3", null, null),
+                            Triple("4", LibraryItemType.ARTIST, null),
+                            Triple("4", LibraryItemType.TRACK, null),
+                        )
+
+                    val showSec = harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull()
+                    showSec.itemCount shouldBe 2
+                    showSec.childCount shouldBe 1
+                    showSec.leafCount shouldBe 4
+                    val emptySec = harness.libraryRepository.findSection(harness.serverId, "3").shouldBeRight().shouldNotBeNull()
+                    emptySec.itemCount shouldBe 0
+                    emptySec.leafCount shouldBe 0
+                    val audioSec = harness.libraryRepository.findSection(harness.serverId, "4").shouldBeRight().shouldNotBeNull()
+                    audioSec.itemCount shouldBe 0
+                    audioSec.childCount shouldBe 0
+                    audioSec.leafCount shouldBe 27
+                }
+            }
+        }
+
+        test("MRU-377: incremental sync on !hasFastSectionCounts derives counts from cache without full count walks") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val baseSec = 1_700_000_000L
+                    harness.clockMs.set(baseSec * 1_000L)
+                    val shows =
+                        listOf(
+                            LibraryItemInfo("s-1", "2", MediaType.SHOW, "Show 1"),
+                            LibraryItemInfo("s-empty", "2", MediaType.SHOW, "Empty Show"),
+                        )
+                    val ep1 =
+                        movieItem("ep-1", "2", 100L, 1_000L, addedAtSec = baseSec - 10_000L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-1",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    val ep2 =
+                        movieItem("ep-2", "2", 250L, 2_000L, addedAtSec = baseSec + 100L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-1",
+                            parentIndex = 2,
+                            index = 1,
+                        )
+                    var recentItems = listOf(ep1)
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) =
+                                error("Incremental sync must never call fetchLibraryCount when hasFastSectionCounts=false")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("Must use cursor pagination")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                when (itemType) {
+                                    LibraryItemType.SHOW -> LibraryCursorPage(shows, nextCursor = null).right()
+                                    else -> LibraryCursorPage(recentItems, nextCursor = null).right()
+                                }
+                            override suspend fun fetchRecentLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                LibraryCursorPage(recentItems, nextCursor = null).right()
+                        }
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    collector.syncDeep("2").shouldBeRight()
+                    harness.clockMs.addAndGet(600_000L)
+
+                    // No-op incremental sync keeps itemCount=2 (including 0-episode show) and creates 0 snapshots
+                    val unchanged = collector.syncTimelineIncremental("2").shouldBeRight()
+                    unchanged.snapshotsCreated shouldBe 0
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+
+                    // Adding ep-2 in Season 2 updates childCount and leafCount from media_items_cache and writes 1 snapshot
+                    recentItems = listOf(ep2, ep1)
+                    harness.clockMs.addAndGet(600_000L)
+                    val changed = collector.syncTimelineIncremental("2").shouldBeRight()
+                    changed.snapshotsCreated shouldBe 1
+                    val updated = harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull()
+                    updated.itemCount shouldBe 2
+                    updated.childCount shouldBe 2
+                    updated.leafCount shouldBe 2
+                    updated.totalSizeBytes shouldBe 350L
+                }
+            }
+        }
+
+        test("MRU-377: cursor cycle aborts deep sync without pruning cached items or corrupting snapshots") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    var cycleMode = false
+                    val m1 = movieItem("m-1", sizeBytes = 100L)
+                    val m2 = movieItem("m-2", sizeBytes = 200L)
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) = error("unused")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                if (!cycleMode) {
+                                    LibraryCursorPage(listOf(m1, m2), nextCursor = null).right()
+                                } else {
+                                    when (cursor) {
+                                        null -> LibraryCursorPage(listOf(m1), nextCursor = "c1").right()
+                                        "c1" -> LibraryCursorPage(listOf(m2), nextCursor = "c2").right()
+                                        "c2" -> LibraryCursorPage(listOf(m1), nextCursor = "c1").right()
+                                        else -> error("Infinite loop reached cursor=$cursor")
+                                    }
+                                }
+                        }
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    collector.syncDeep("1").shouldBeRight()
+                    val beforeSnapshots = harness.libraryRepository.findSnapshots(harness.serverId, "1").shouldBeRight()
+                    beforeSnapshots shouldHaveSize 1
+
+                    cycleMode = true
+                    harness.clockMs.addAndGet(30_000L)
+                    collector.syncDeep("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    harness.libraryRepository.findSnapshots(harness.serverId, "1").shouldBeRight() shouldBe beforeSnapshots
+                    harness.libraryRepository
+                        .findRecentlyAdded(harness.serverId, "1", limit = 10)
+                        .shouldBeRight()
+                        .map { it.ratingKey }
+                        .toSet() shouldBe setOf("m-1", "m-2")
+                }
+            }
+        }
+
+        test("MRU-377: empty mapped pages advance cursor in deep and incremental syncs, and endless empty pages abort safely") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val m1 = movieItem("m-1", sizeBytes = 100L, addedAtSec = 1_700_000_000L)
+                    val m2 = movieItem("m-2", sizeBytes = 200L, addedAtSec = 1_700_000_100L)
+                    var endlessEmptyMode = false
+                    var emptyCounter = 0
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) = error("unused")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                if (endlessEmptyMode) {
+                                    emptyCounter++
+                                    LibraryCursorPage(emptyList(), nextCursor = "empty-$emptyCounter").right()
+                                } else {
+                                    when (cursor) {
+                                        null -> LibraryCursorPage(emptyList(), nextCursor = "p2").right()
+                                        "p2" -> LibraryCursorPage(listOf(m1, m2), nextCursor = null).right()
+                                        else -> error("Unexpected cursor $cursor")
+                                    }
+                                }
+                            override suspend fun fetchRecentLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                when (cursor) {
+                                    null -> LibraryCursorPage(emptyList(), nextCursor = "inc-p2").right()
+                                    "inc-p2" ->
+                                        LibraryCursorPage(
+                                            listOf(movieItem("m-3", sizeBytes = 300L, addedAtSec = 1_700_000_200L)),
+                                            nextCursor = null,
+                                        ).right()
+                                    else -> error("Unexpected cursor $cursor")
+                                }
+                        }
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            incrementalMaxPages = 2,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    // Deep sync continues past empty mapped page 1 and syncs m-1 and m-2 from page 2
+                    val deep = collector.syncDeep("1").shouldBeRight()
+                    deep.totalItemsSynced shouldBe 2
+                    deep.prunedItems shouldBe 0
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+
+                    // Incremental sync also continues past empty mapped page 1 and picks up m-3 on page 2
+                    harness.clockMs.addAndGet(600_000L)
+                    val inc = collector.syncTimelineIncremental("1").shouldBeRight()
+                    inc.totalItemsSynced shouldBe 1
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().itemCount shouldBe 3
+
+                    // Endless distinct-cursor empty pages abort cleanly with UpstreamUnavailable without pruning
+                    endlessEmptyMode = true
+                    harness.clockMs.addAndGet(30_000L)
+                    collector.syncDeep("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    emptyCounter shouldBe 16
+                    harness.libraryRepository
+                        .findRecentlyAdded(harness.serverId, "1", limit = 10)
+                        .shouldBeRight()
+                        .map { it.ratingKey }
+                        .toSet() shouldBe setOf("m-1", "m-2", "m-3")
+                }
+            }
+        }
+
+        test("MRU-377: incremental sync counts newly added shows accurately alongside empty shows and on cold restart") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val baseSec = 1_700_000_000L
+                    harness.clockMs.set(baseSec * 1_000L)
+                    val shows =
+                        listOf(
+                            LibraryItemInfo("s-1", "2", MediaType.SHOW, "Show 1"),
+                            LibraryItemInfo("s-empty", "2", MediaType.SHOW, "Empty Show"),
+                        )
+                    val ep1 =
+                        movieItem("ep-1", "2", 100L, 1_000L, addedAtSec = baseSec - 10_000L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-1",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    val epNewShow =
+                        movieItem("ep-new-show", "2", 200L, 2_000L, addedAtSec = baseSec + 100L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-3",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    val epEmptyShow =
+                        movieItem("ep-empty-show", "2", 300L, 3_000L, addedAtSec = baseSec + 200L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-empty",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    var recentItems = listOf(ep1)
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) = error("unused")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                if (itemType == LibraryItemType.SHOW) {
+                                    LibraryCursorPage(shows, nextCursor = null).right()
+                                } else {
+                                    LibraryCursorPage(listOf(ep1), nextCursor = null).right()
+                                }
+                            override suspend fun fetchRecentLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> = LibraryCursorPage(recentItems, nextCursor = null).right()
+                        }
+
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+                    // Deep sync: s-1 (populated) + s-empty (empty) => itemCount = 2
+                    collector.syncDeep("2").shouldBeRight()
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+
+                    // Adding an episode for a brand-new 3rd show s-3 => itemCount becomes 3 (not hidden by s-empty!)
+                    recentItems = listOf(epNewShow, ep1)
+                    harness.clockMs.addAndGet(600_000L)
+                    collector.syncTimelineIncremental("2").shouldBeRight().snapshotsCreated shouldBe 1
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 3
+                    harness.libraryRepository.findSnapshots(harness.serverId, "2").shouldBeRight().first().itemCount shouldBe 3
+
+                    // Adding an episode for previously-empty s-empty => s-empty leaves tracked empty set, itemCount stays 3
+                    recentItems = listOf(epEmptyShow, epNewShow, ep1)
+                    harness.clockMs.addAndGet(600_000L)
+                    collector.syncTimelineIncremental("2").shouldBeRight()
+                    val afterEmptyPopulated = harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull()
+                    afterEmptyPopulated.itemCount shouldBe 3
+                    afterEmptyPopulated.leafCount shouldBe 3
+                }
+            }
+        }
+
+        test("MRU-377: cold restart disambiguates empty shows and fast count sync invalidates EmptyParentTracker") {
+            runTest {
+                val baseSec = 1_700_000_000L
+                val ep1 =
+                    movieItem("ep-1", "2", 100L, 1_000L, addedAtSec = baseSec - 10_000L).copy(
+                        mediaType = MediaType.EPISODE,
+                        grandparentRatingKey = "s-1",
+                        parentIndex = 1,
+                        index = 1,
+                    )
+                val epNewShow =
+                    movieItem("ep-new-show", "2", 200L, 2_000L, addedAtSec = baseSec + 100L).copy(
+                        mediaType = MediaType.EPISODE,
+                        grandparentRatingKey = "s-3",
+                        parentIndex = 1,
+                        index = 1,
+                    )
+                val epEmptyShow =
+                    movieItem("ep-empty-show", "2", 300L, 3_000L, addedAtSec = baseSec + 200L).copy(
+                        mediaType = MediaType.EPISODE,
+                        grandparentRatingKey = "s-empty",
+                        parentIndex = 1,
+                        index = 1,
+                    )
+                suspend fun seedColdShow(
+                    harness: CollectorHarness,
+                    snapId: String,
+                    itemCount: Int,
+                ) {
+                    harness.libraryRepository
+                        .upsertSection(
+                            LibrarySectionRecord(harness.serverId, "2", "TV Shows", "show", itemCount, 1, 1, 100L, 1_000L, 1_000L, 1_000L),
+                        ).shouldBeRight()
+                    harness.libraryRepository
+                        .insertSnapshot(LibrarySnapshotRecord(snapId, harness.serverId, "2", 1_000L, itemCount, 1, 1, 100L, 1_000L, "{}"))
+                        .shouldBeRight()
+                    harness.libraryRepository
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = harness.serverId,
+                                    ratingKey = "ep-1",
+                                    sectionKey = "2",
+                                    mediaType = "episode",
+                                    title = "Pilot",
+                                    grandparentRatingKey = "s-1",
+                                    parentIndex = 1,
+                                    mediaIndex = 1,
+                                    addedAtMs = (baseSec - 10_000L) * 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                        ).shouldBeRight()
+                }
+                var coldRecent = listOf(epNewShow, ep1)
+                var remoteShowCount = 3
+                val parentCountCalls = mutableListOf<LibraryItemType?>()
+                val coldAdapter =
+                    object : MediaServerAdapter, LibraryCatalogCapability {
+                        override val serverType: String = "silo"
+                        override val declaredCapabilities: MediaServerCapabilities =
+                            MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                        override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                        override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                        override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                            error("unused")
+                        override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                        override suspend fun fetchLibrarySections() =
+                            listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right()
+                        override suspend fun fetchLibraryCount(
+                            sectionKey: String,
+                            itemType: LibraryItemType?,
+                        ): Either<MiruError, Int> {
+                            if (itemType != LibraryItemType.SHOW) error("Must not walk episodes/seasons, got $itemType")
+                            parentCountCalls += itemType
+                            return remoteShowCount.right()
+                        }
+                        override suspend fun fetchLibraryItems(
+                            sectionKey: String,
+                            start: Int,
+                            size: Int,
+                            itemType: LibraryItemType?,
+                        ): Either<MiruError, LibraryItemsPage> = error("unused")
+                        override suspend fun fetchLibraryItemsPage(
+                            sectionKey: String,
+                            cursor: String?,
+                            size: Int,
+                            itemType: LibraryItemType?,
+                        ): Either<MiruError, LibraryCursorPage> = error("unused")
+                        override suspend fun fetchRecentLibraryItemsPage(
+                            sectionKey: String,
+                            cursor: String?,
+                            size: Int,
+                            itemType: LibraryItemType?,
+                        ): Either<MiruError, LibraryCursorPage> = LibraryCursorPage(coldRecent, nextCursor = null).right()
+                    }
+                suspend fun runColdCase(
+                    snapId: String,
+                    existingItems: Int,
+                    recent: List<LibraryItemInfo>,
+                    remoteCount: Int,
+                ): Pair<Int, List<LibraryItemType?>> {
+                    coldRecent = recent
+                    remoteShowCount = remoteCount
+                    parentCountCalls.clear()
+                    return createCollectorHarness().use { h ->
+                        seedColdShow(h, snapId, existingItems)
+                        val c =
+                            LibraryStatsCollector(
+                                adapter = coldAdapter,
+                                serverIdProvider = { h.serverId.right() },
+                                libraryRepository = h.libraryRepository,
+                                scope = this,
+                                clock = { (baseSec + 600L) * 1_000L },
+                                enablePeriodicLoop = false,
+                            )
+                        c.syncTimelineIncremental("2").shouldBeRight()
+                        h.libraryRepository.findSection(h.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount to
+                            parentCountCalls.toList()
+                    }
+                }
+                // Case C1: existing=2, before=1, after=2, new 3rd show => queries SHOW count (3), saves 3
+                runColdCase("snap-c1", 2, listOf(epNewShow, ep1), 3) shouldBe (3 to listOf(LibraryItemType.SHOW))
+                // Case C2: existing=2, before=1, after=2, existing empty show gets first ep => queries SHOW count (2), saves 2
+                runColdCase("snap-c2", 2, listOf(epEmptyShow, ep1), 2) shouldBe (2 to listOf(LibraryItemType.SHOW))
+                // Case A: cold restart with NO empty shows (existing=1, before=1) adding 2nd show => 0 fetchLibraryCount calls
+                runColdCase("snap-a", 1, listOf(epNewShow, ep1), 99) shouldBe (2 to emptyList())
+            }
+        }
+
+        test("MRU-377: fast count sync invalidates EmptyParentTracker so incremental sync keeps discovered empty shows") {
+            runTest {
+                val baseSec = 1_700_000_000L
+                val ep1 =
+                    movieItem("ep-1", "2", 100L, 1_000L, addedAtSec = baseSec - 10_000L).copy(
+                        mediaType = MediaType.EPISODE,
+                        grandparentRatingKey = "s-1",
+                        parentIndex = 1,
+                        index = 1,
+                    )
+                // Case B + invalidation: deep scan (0 empty shows) -> fast sync finds 2nd empty show (itemCount=2)
+                // -> incremental sync adds ep to existing show => itemCount stays 2 with 0 extra fetchLibraryCount calls
+                createCollectorHarness().use { fh ->
+                    var fastCountCalls = 0
+                    val fastThenIncAdapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right()
+                            override suspend fun fetchLibraryCount(
+                                sectionKey: String,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, Int> {
+                                fastCountCalls++
+                                return if (itemType == LibraryItemType.SHOW) 2.right() else 1.right()
+                            }
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                if (itemType == LibraryItemType.SHOW) {
+                                    LibraryCursorPage(listOf(LibraryItemInfo("s-1", "2", MediaType.SHOW, "Show 1")), null).right()
+                                } else {
+                                    LibraryCursorPage(listOf(ep1), null).right()
+                                }
+                            override suspend fun fetchRecentLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                LibraryCursorPage(
+                                    listOf(ep1.copy(ratingKey = "ep-1b", addedAtEpochSeconds = baseSec + 300L), ep1),
+                                    nextCursor = null,
+                                ).right()
+                        }
+                    val fhCollector =
+                        LibraryStatsCollector(
+                            adapter = fastThenIncAdapter,
+                            serverIdProvider = { fh.serverId.right() },
+                            libraryRepository = fh.libraryRepository,
+                            scope = this,
+                            clock = { (baseSec + 600L) * 1_000L },
+                            enablePeriodicLoop = false,
+                        )
+                    fhCollector.syncDeep("2").shouldBeRight()
+                    fh.libraryRepository.findSection(fh.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 1
+                    fhCollector.syncFastCounts("2").shouldBeRight()
+                    fh.libraryRepository.findSection(fh.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+                    val countCallsAfterFast = fastCountCalls
+                    fhCollector.syncTimelineIncremental("2").shouldBeRight()
+                    fastCountCalls shouldBe countCallsAfterFast
+                    fh.libraryRepository.findSection(fh.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+                }
+            }
+        }
+
+        test("MRU-377: failed or incomplete parent metadata walk on deep sync preserves existing show count") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    var parentFailureMode = "ok"
+                    val shows =
+                        listOf(
+                            LibraryItemInfo("s-1", "2", MediaType.SHOW, "Show 1"),
+                            LibraryItemInfo("s-empty", "2", MediaType.SHOW, "Empty Show"),
+                        )
+                    val ep1 =
+                        movieItem("ep-1", "2", 100L, 1_000L).copy(
+                            mediaType = MediaType.EPISODE,
+                            grandparentRatingKey = "s-1",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) = error("unused")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                when {
+                                    itemType == LibraryItemType.SHOW && parentFailureMode == "error" ->
+                                        MiruError.UpstreamUnavailable("silo", "series endpoint failed").left()
+                                    itemType == LibraryItemType.SHOW && parentFailureMode == "cycle" ->
+                                        when (cursor) {
+                                            null -> LibraryCursorPage(listOf(shows.first()), nextCursor = "loop").right()
+                                            else -> LibraryCursorPage(listOf(shows.first()), nextCursor = "loop").right()
+                                        }
+                                    itemType == LibraryItemType.SHOW -> LibraryCursorPage(shows, nextCursor = null).right()
+                                    else -> LibraryCursorPage(listOf(ep1), nextCursor = null).right()
+                                }
+                        }
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    collector.syncDeep("2").shouldBeRight()
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+
+                    // Error during parent SHOW fetch keeps itemCount = 2 instead of shrinking to 1
+                    parentFailureMode = "error"
+                    harness.clockMs.addAndGet(30_000L)
+                    collector.syncDeep("2").shouldBeRight()
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+                    harness.libraryRepository.findSnapshots(harness.serverId, "2").shouldBeRight().first().itemCount shouldBe 2
+
+                    // Repeated cursor during parent SHOW fetch also keeps itemCount = 2 without double-counting
+                    parentFailureMode = "cycle"
+                    harness.clockMs.addAndGet(30_000L)
+                    collector.syncDeep("2").shouldBeRight()
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+                    harness.libraryRepository.findSnapshots(harness.serverId, "2").shouldBeRight().first().itemCount shouldBe 2
                 }
             }
         }

@@ -3,6 +3,7 @@ package app.hononeko.miru.library.collector
 import app.hononeko.miru.adapter.LibraryCatalogCapability
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibrarySectionCounts
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -483,22 +484,29 @@ internal suspend fun fetchSectionParentMetadata(
     parentItemType: LibraryItemType,
     pageSize: Int,
     logger: Logger,
+    provider: String = "media_server",
     maxEntries: Int = DEFAULT_MAX_PARENT_METADATA_ENTRIES,
-): Map<String, ShowEnrichedMetadata> {
+    maxConsecutiveEmptyPages: Int = MAX_CONSECUTIVE_EMPTY_CURSOR_PAGES,
+): ParentMetadataResult {
     val result = LinkedHashMap<String, ShowEnrichedMetadata>()
+    val seenParentKeys = CompactRatingKeySet()
+    val trackedParentKeys = LinkedHashSet<String>()
+    var trackedParentOverflow = false
+    val cursorTracker = LibraryCursorTracker(provider = provider, maxConsecutiveEmptyPages = maxConsecutiveEmptyPages)
     val stringPool = HashMap<String, String>()
     fun dedup(value: String): String = stringPool.getOrPut(value) { value }
     fun dedupList(values: List<String>): List<String> =
         if (values.isEmpty()) emptyList() else values.map(::dedup)
 
+    var distinctParentCount = 0
     var capWarned = false
-    var start = 0
+    var cursor: String? = null
     while (true) {
         val page =
             catalog
-                .fetchLibraryItems(
+                .fetchLibraryItemsPage(
                     sectionKey = sectionKey,
-                    start = start,
+                    cursor = cursor,
                     size = pageSize,
                     itemType = parentItemType,
                 ).fold(
@@ -509,14 +517,27 @@ internal suspend fun fetchSectionParentMetadata(
                             kv("sectionKey", sectionKey),
                             error.message,
                         )
-                        return result
+                        return ParentMetadataResult(
+                            metadataByKey = result,
+                            distinctParentCount = distinctParentCount,
+                            fetchSucceeded = false,
+                        )
                     },
                     ifRight = { it },
                 )
         val items = page.items
-        if (items.isEmpty()) break
         for (item in items) {
             val key = item.ratingKey.trim()
+            if (key.isEmpty()) continue
+            if (seenParentKeys.add(key)) {
+                distinctParentCount++
+                if (!trackedParentOverflow && trackedParentKeys.size < EmptyParentTracker.DEFAULT_MAX_KEYS_PER_SECTION) {
+                    trackedParentKeys.add(key)
+                } else {
+                    trackedParentOverflow = true
+                    trackedParentKeys.clear()
+                }
+            }
             val showGuids =
                 MediaProviderGuid.normalizeAll(
                     item.externalGuids + listOfNotNull(item.providerGuid),
@@ -525,7 +546,7 @@ internal suspend fun fetchSectionParentMetadata(
                 MediaProviderGuid.selectPrimary(showGuids)
                     ?: item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
             val hasShowGuids = showGuid != null || showGuids.isNotEmpty()
-            if (key.isEmpty() || (!item.hasEnrichedFields() && !hasShowGuids)) continue
+            if (!item.hasEnrichedFields() && !hasShowGuids) continue
             if (key !in result && result.size >= maxEntries) {
                 if (!capWarned) {
                     capWarned = true
@@ -548,11 +569,31 @@ internal suspend fun fetchSectionParentMetadata(
                     externalGuids = dedupList(showGuids),
                 )
         }
-        val nextStart = start + items.size
-        if (nextStart >= page.totalSize) break
-        start = nextStart
+        val nextCursor =
+            cursorTracker.nextCursor(rawNextCursor = page.nextCursor, pageWasEmpty = items.isEmpty()).fold(
+                ifLeft = { error ->
+                    logger.warn(
+                        "Parent {} metadata pagination aborted for section {} ({}); continuing leaf sync with partial parent metadata",
+                        parentItemType.name.lowercase(),
+                        kv("sectionKey", sectionKey),
+                        error.message,
+                    )
+                    return ParentMetadataResult(
+                        metadataByKey = result,
+                        distinctParentCount = distinctParentCount,
+                        fetchSucceeded = false,
+                    )
+                },
+                ifRight = { it },
+            ) ?: break
+        cursor = nextCursor
     }
-    return result
+    return ParentMetadataResult(
+        metadataByKey = result,
+        distinctParentCount = distinctParentCount,
+        fetchSucceeded = true,
+        parentKeys = if (trackedParentOverflow) null else trackedParentKeys,
+    )
 }
 
 internal suspend fun loadInheritedShowMetadata(
@@ -616,44 +657,10 @@ internal fun buildIncrementalPageItems(
     return uniquePageItems
 }
 
-internal data class SectionCounts(
-    val itemCount: Int,
-    val childCount: Int,
-    val leafCount: Int,
-) {
-    val isNonEmpty: Boolean
-        get() = itemCount > 0 || childCount > 0 || leafCount > 0
-}
-
 internal suspend fun fetchSectionCounts(
     catalog: LibraryCatalogCapability,
     section: LibrarySectionInfo,
-): Either<MiruError, SectionCounts> =
-    either {
-        when (section.type) {
-            LibrarySectionType.MOVIE,
-            LibrarySectionType.PHOTO,
-            LibrarySectionType.OTHER,
-            -> {
-                val count = catalog.fetchLibraryCount(section.sectionKey).bind()
-                SectionCounts(itemCount = count, childCount = 0, leafCount = count)
-            }
-
-            LibrarySectionType.SHOW -> {
-                val shows = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
-                val seasons = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SEASON).bind()
-                val episodes = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.EPISODE).bind()
-                SectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
-            }
-
-            LibrarySectionType.ARTIST -> {
-                val artists = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ARTIST).bind()
-                val albums = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ALBUM).bind()
-                val tracks = catalog.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.TRACK).bind()
-                SectionCounts(itemCount = artists, childCount = albums, leafCount = tracks)
-            }
-        }
-    }
+): Either<MiruError, LibrarySectionCounts> = catalog.fetchSectionCounts(section)
 
 internal fun buildUserLibraryAccessRecords(
     serverId: String,

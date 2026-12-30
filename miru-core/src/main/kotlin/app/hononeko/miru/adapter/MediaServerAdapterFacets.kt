@@ -6,6 +6,8 @@ import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -19,6 +21,37 @@ interface LibraryCatalogCapability {
         sectionKey: String,
         itemType: LibraryItemType? = null,
     ): Either<MiruError, Int>
+
+    /**
+     * Fetches item, child, and leaf counts for [section]. Servers without cheap per-type count
+     * endpoints (e.g., Silo) override this to avoid redundant catalog walks across hierarchy types.
+     */
+    suspend fun fetchSectionCounts(section: LibrarySectionInfo): Either<MiruError, LibrarySectionCounts> =
+        either {
+            when (section.type) {
+                LibrarySectionType.MOVIE,
+                LibrarySectionType.PHOTO,
+                LibrarySectionType.OTHER,
+                -> {
+                    val count = fetchLibraryCount(section.sectionKey).bind()
+                    LibrarySectionCounts(itemCount = count, childCount = 0, leafCount = count)
+                }
+
+                LibrarySectionType.SHOW -> {
+                    val shows = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
+                    val seasons = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SEASON).bind()
+                    val episodes = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.EPISODE).bind()
+                    LibrarySectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
+                }
+
+                LibrarySectionType.ARTIST -> {
+                    val artists = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ARTIST).bind()
+                    val albums = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ALBUM).bind()
+                    val tracks = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.TRACK).bind()
+                    LibrarySectionCounts(itemCount = artists, childCount = albums, leafCount = tracks)
+                }
+            }
+        }
 
     suspend fun fetchLibraryItems(
         sectionKey: String,
@@ -34,6 +67,42 @@ interface LibraryCatalogCapability {
         itemType: LibraryItemType? = null,
     ): Either<MiruError, LibraryItemsPage> =
         fetchLibraryItems(sectionKey = sectionKey, start = start, size = size, itemType = itemType)
+
+    /**
+     * Fetches one sequential page of library items using an opaque adapter-owned [cursor].
+     * Defaults to bridging offset-based [fetchLibraryItems] for offset-native servers.
+     */
+    suspend fun fetchLibraryItemsPage(
+        sectionKey: String,
+        cursor: String? = null,
+        size: Int = 100,
+        itemType: LibraryItemType? = null,
+    ): Either<MiruError, LibraryCursorPage> =
+        fetchOffsetItemsAsCursorPage(
+            sectionKey = sectionKey,
+            cursor = cursor,
+            size = size,
+            itemType = itemType,
+            fetchPage = ::fetchLibraryItems,
+        )
+
+    /**
+     * Fetches one sequential page of recently added library items using an opaque adapter-owned
+     * [cursor]. Defaults to bridging offset-based [fetchRecentLibraryItems] for offset-native servers.
+     */
+    suspend fun fetchRecentLibraryItemsPage(
+        sectionKey: String,
+        cursor: String? = null,
+        size: Int = 100,
+        itemType: LibraryItemType? = null,
+    ): Either<MiruError, LibraryCursorPage> =
+        fetchOffsetItemsAsCursorPage(
+            sectionKey = sectionKey,
+            cursor = cursor,
+            size = size,
+            itemType = itemType,
+            fetchPage = ::fetchRecentLibraryItems,
+        )
 
     suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
         Either.Right(emptyList())
@@ -189,3 +258,52 @@ fun interface MediaRequestsCapability {
 fun interface MediaIssuesCapability {
     fun bindMediaIssues(source: CanonicalSourceRef): CanonicalIssueProvider
 }
+
+private const val OFFSET_CURSOR_PREFIX = "offset:"
+
+private suspend fun fetchOffsetItemsAsCursorPage(
+    sectionKey: String,
+    cursor: String?,
+    size: Int,
+    itemType: LibraryItemType?,
+    fetchPage: suspend (
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        itemType: LibraryItemType?,
+    ) -> Either<MiruError, LibraryItemsPage>,
+): Either<MiruError, LibraryCursorPage> =
+    either {
+        val start =
+            if (cursor == null || cursor.isBlank()) {
+                0
+            } else {
+                val parsed =
+                    cursor
+                        .trim()
+                        .takeIf { it.startsWith(OFFSET_CURSOR_PREFIX) }
+                        ?.removePrefix(OFFSET_CURSOR_PREFIX)
+                        ?.toIntOrNull()
+                        ?.takeIf { it >= 0 }
+                ensure(parsed != null) {
+                    MiruError.ValidationError(
+                        message = "Invalid library pagination cursor",
+                        fieldErrors = mapOf("cursor" to "must be an opaque library cursor token"),
+                    )
+                }
+                parsed
+            }
+        val page = fetchPage(sectionKey, start, size, itemType).bind()
+        val nextStart = start.toLong() + page.items.size
+        val nextCursor =
+            if (page.items.isNotEmpty() && nextStart < page.totalSize.toLong()) {
+                "$OFFSET_CURSOR_PREFIX$nextStart"
+            } else {
+                null
+            }
+        LibraryCursorPage(
+            items = page.items,
+            nextCursor = nextCursor,
+            totalSize = page.totalSize,
+        )
+    }

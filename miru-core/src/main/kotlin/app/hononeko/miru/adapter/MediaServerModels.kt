@@ -315,6 +315,32 @@ data class LibraryItemsPage(
     val items: List<LibraryItemInfo>,
 )
 
+/**
+ * One page of catalog items returned by [LibraryCatalogCapability.fetchLibraryItemsPage] or
+ * [LibraryCatalogCapability.fetchRecentLibraryItemsPage].
+ *
+ * [nextCursor] is an opaque adapter-owned token for sequential iteration, or `null` when no more
+ * pages remain. [totalSize] is populated when the upstream server exposes an exact count cheaply
+ * and `null` on cursor-native servers.
+ */
+data class LibraryCursorPage(
+    val items: List<LibraryItemInfo>,
+    val nextCursor: String? = null,
+    val totalSize: Int? = null,
+)
+
+/**
+ * Section item/child/leaf counts (`movies`, `shows/seasons/episodes`, or `artists/albums/tracks`).
+ */
+data class LibrarySectionCounts(
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+) {
+    val isNonEmpty: Boolean
+        get() = itemCount > 0 || childCount > 0 || leafCount > 0
+}
+
 data class MediaTechnicalSpecs(
     val videoResolution: String? = null,
     val videoCodec: String? = null,

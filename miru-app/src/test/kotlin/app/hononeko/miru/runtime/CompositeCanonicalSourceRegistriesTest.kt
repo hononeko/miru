@@ -259,6 +259,7 @@ class CompositeCanonicalSourceRegistriesTest :
                     MediaServerCapabilities.FULL.copy(
                         supportsMediaChildren = false,
                         serverSideImageScaling = false,
+                        hasFastSectionCounts = false,
                         historyExportMode = app.hononeko.miru.adapter.HistoryExportMode.PER_PLAY_LOG,
                         supportedMediaTypes =
                             MediaServerCapabilities.VOD_MEDIA_TYPES +

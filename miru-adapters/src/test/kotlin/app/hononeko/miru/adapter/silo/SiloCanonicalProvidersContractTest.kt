@@ -42,6 +42,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -928,5 +929,101 @@ class SiloCanonicalProvidersContractTest :
                     ),
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("Silo issues probeQueueReadAccess drains response body on 200, 403, and 503 and caches probe state with TTL") {
+            listOf(HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.ServiceUnavailable).forEach { probeStatus ->
+                val probeChannel = ByteReadChannel("""{"items":[{"id":"iss-1"}]}""")
+                val adapter =
+                    buildSiloAdapter { req ->
+                        when (req.url.encodedPath) {
+                            "/api/v2/admin/issues/counts" ->
+                                respondJson("""{"enabled":true,"open":1,"resolved":0,"dismissed":0}""")
+                            "/api/v2/admin/issues" ->
+                                respond(
+                                    content = probeChannel,
+                                    status = probeStatus,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            else -> respond("", HttpStatusCode.NotFound)
+                        }
+                    }.first
+                val outcome = adapter.bindMediaIssues(siloSource()).fetchStatus()
+                when (probeStatus) {
+                    HttpStatusCode.OK -> outcome.shouldBeRight().accessMode shouldBe CanonicalAccessMode.FULL
+                    HttpStatusCode.Forbidden -> outcome.shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
+                    else -> outcome.shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                }
+                probeChannel.isClosedForRead shouldBe true
+            }
+
+            // Shared SiloKeyScopeState caches probe outcomes, flips immediately on 403, and re-probes after TTL or close().
+            var nowMs = 1_000L
+            val requestProbeCalls = AtomicInteger(0)
+            val issueProbeCalls = AtomicInteger(0)
+            var requestWriteAllowed = false
+            var issueQueueAllowed = false
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/requests/counts" ->
+                            respondJson("""{"requests_enabled":true,"needs_approval":1,"in_progress":0,"failed":0,"done":0}""")
+                        "/api/v2/admin/request-settings" -> {
+                            requestProbeCalls.incrementAndGet()
+                            if (requestWriteAllowed) respondJson("""{"enabled":true}""") else respond("", HttpStatusCode.Forbidden)
+                        }
+                        "/api/v2/admin/requests/req-101/approve" -> respond("", HttpStatusCode.Forbidden)
+                        "/api/v2/admin/issues/counts" ->
+                            respondJson("""{"enabled":true,"open":1,"resolved":0,"dismissed":0}""")
+                        "/api/v2/admin/issues" -> {
+                            if (req.url.parameters["limit"] == "1") {
+                                issueProbeCalls.incrementAndGet()
+                            }
+                            if (issueQueueAllowed) respondJson("""{"items":[]}""") else respond("", HttpStatusCode.Forbidden)
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                )
+            val requests = adapter.bindMediaRequests(siloSource())
+            val issues = adapter.bindMediaIssues(siloSource())
+
+            requests.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            requests.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            requestProbeCalls.get() shouldBe 1
+
+            issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
+            issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
+            issueProbeCalls.get() shouldBe 1
+
+            // After TTL expires, upgraded key is picked up without restart.
+            requestWriteAllowed = true
+            issueQueueAllowed = true
+            nowMs += DEFAULT_SCOPE_PROBE_TTL_MS
+            requests.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.FULL
+            issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.FULL
+            requestProbeCalls.get() shouldBe 2
+            issueProbeCalls.get() shouldBe 2
+
+            // Live 403 on write immediately downgrades cached request scope to READ_ONLY.
+            requests.applyDecision(CanonicalRequestDecision.Approve("req-101")).shouldBeLeft()
+            requests.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            requestProbeCalls.get() shouldBe 2
+
+            // Live 403 on queue read immediately downgrades cached issue scope to COUNTS_ONLY.
+            issueQueueAllowed = false
+            issues.fetchIssuesPage().shouldBeLeft()
+            issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
+            issueProbeCalls.get() shouldBe 2
+
+            // close() clears cached scope state so next call re-probes immediately.
+            adapter.close()
+            issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
+            issueProbeCalls.get() shouldBe 3
         }
     })

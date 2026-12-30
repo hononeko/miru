@@ -38,6 +38,7 @@ import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.deriveSiloSeriesId
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import arrow.core.Either
@@ -66,12 +67,10 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.slf4j.LoggerFactory
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 private const val SILO_MAX_PAGE_LIMIT = 200
 private const val MAX_CURSOR_PAGES = 500
@@ -79,7 +78,6 @@ private const val MAX_CURSOR_CACHE_ENTRIES = 64
 private const val MAX_SECTION_CACHE_ENTRIES = 256
 private const val CATALOG_CURSOR_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val EPISODE_COUNT_CACHE_TTL_MS = 60_000L
-private const val LIBRARIES_FORBIDDEN_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
 private const val CONTENT_IDS_BATCH_SIZE = 50
 internal const val MAX_CONCURRENT_PROFILE_FETCHES = 8
@@ -98,7 +96,6 @@ private const val HISTORY_CURSOR_PREFIX = "silo:v1:"
 private const val ARTWORK_ACCEPT_HEADER = "image/jpeg, image/png, image/webp, image/*;q=0.8"
 private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/png, image/*;q=0.8"
 private const val DEFAULT_ARTWORK_CONTENT_TYPE = "image/jpeg"
-private const val ITEM_POSTERS_PREFIX = "/api/v2/item-posters/"
 private val ARTWORK_REDIRECT_STATUSES =
     setOf(
         HttpStatusCode.MovedPermanently,
@@ -136,7 +133,7 @@ class SiloMediaServerAdapter(
     private val config: SiloConfig,
     httpClient: HttpClient = createSiloHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
-    private val clockMs: () -> Long = System::currentTimeMillis,
+    clockMs: () -> Long = System::currentTimeMillis,
     sleepMs: suspend (Long) -> Unit = { delay(it) },
 ) : MediaServerAdapter,
     LibraryCatalogCapability,
@@ -151,10 +148,20 @@ class SiloMediaServerAdapter(
     override val declaredCapabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
 
     override fun bindMediaRequests(source: CanonicalSourceRef): CanonicalRequestProvider =
-        SiloMediaRequestsAdapter(source = source, baseUrl = baseUrl, sharedHttp = sharedHttp)
+        SiloMediaRequestsAdapter(
+            source = source,
+            baseUrl = baseUrl,
+            sharedHttp = sharedHttp,
+            keyScopeState = keyScopeState,
+        )
 
     override fun bindMediaIssues(source: CanonicalSourceRef): CanonicalIssueProvider =
-        SiloMediaIssuesAdapter(source = source, baseUrl = baseUrl, sharedHttp = sharedHttp)
+        SiloMediaIssuesAdapter(
+            source = source,
+            baseUrl = baseUrl,
+            sharedHttp = sharedHttp,
+            keyScopeState = keyScopeState,
+        )
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')
@@ -235,7 +242,18 @@ class SiloMediaServerAdapter(
             defaultTtlMs = EPISODE_COUNT_CACHE_TTL_MS,
             clock = clockMs,
         )
-    private val librariesForbiddenUntilMs = AtomicLong(0L)
+    private val keyScopeState = SiloKeyScopeState(clockMs = clockMs)
+    private val userRosterCache = SiloUserRosterCache(clockMs = clockMs)
+    private val signedPosterCache = SiloSignedPosterCache(clockMs = clockMs)
+
+    /** Releases cached roster, signed artwork, and key-scope state held by this adapter instance. */
+    fun close() {
+        userRosterCache.clear()
+        signedPosterCache.clear()
+        keyScopeState.clear()
+    }
+
+    internal fun signedPosterCacheSize(): Int = signedPosterCache.size()
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -272,6 +290,7 @@ class SiloMediaServerAdapter(
 
     override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
         either {
+            val posterCacheGen = signedPosterCache.currentGeneration()
             val snapshots = mutableListOf<ActiveStreamSnapshot>()
             forEachCursorPage(
                 itemsOf = SiloSessionCollectionDto::items,
@@ -288,61 +307,33 @@ class SiloMediaServerAdapter(
                 },
             ) { pageItems ->
                 for (dto in pageItems) {
-                    SiloMapper.mapSession(dto)?.let { snapshots += it }
+                    SiloMapper.mapSession(dto)?.let { snapshot ->
+                        signedPosterCache.putIfSafe(snapshot.media.ratingKey, snapshot.media.thumbPath, posterCacheGen)
+                        snapshots += snapshot
+                    }
                 }
             }.bind()
             snapshots
         }
 
     override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
-        either {
-            val users = mutableListOf<MediaUser>()
-            streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
-                users +=
-                    SiloMapper.mapUsersAndProfiles(
-                        users = pageUsers,
-                        profilesByUserId = profilesByUserId,
-                        skippedAccountIds = failedAccountIds,
-                    )
-            }.map {}.bind()
-            users
-        }
+        userRosterCache.getOrFetch(::fetchUserRosterSnapshot).map { it.users }
 
     override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
-        either {
-            val users = mutableListOf<MediaUser>()
-            val summary =
-                streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
-                    users +=
-                        SiloMapper.mapUsersAndProfiles(
-                            users = pageUsers,
-                            profilesByUserId = profilesByUserId,
-                            skippedAccountIds = failedAccountIds,
-                        )
-                }.bind()
-            MediaUserRoster(users = users, complete = summary.complete)
+        userRosterCache.getOrFetch(::fetchUserRosterSnapshot).map { snapshot ->
+            MediaUserRoster(users = snapshot.users, complete = snapshot.complete)
         }
 
     override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
-        either {
-            val access = mutableListOf<MediaUserLibraryAccess>()
-            streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
-                access +=
-                    SiloMapper.mapUserLibraryAccess(
-                        users = pageUsers,
-                        profilesByUserId = profilesByUserId,
-                        skippedAccountIds = failedAccountIds,
-                    )
-            }.map {}.bind()
-            access
-        }
+        userRosterCache.getOrFetch(::fetchUserRosterSnapshot).map { it.libraryAccess }
 
     override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
         either {
             val sections =
-                if (clockMs() < librariesForbiddenUntilMs.get()) {
+                if (keyScopeState.isDenied(SiloScopeCapability.LIBRARIES_READ)) {
                     fetchLibrarySectionsFromInsights().bind()
                 } else {
+                    val scopeGen = keyScopeState.currentGeneration()
                     val primary =
                         executeJsonGet<SiloLibraryCollectionDto>(
                             url = "$baseUrl/api/v2/libraries",
@@ -353,14 +344,15 @@ class SiloMediaServerAdapter(
                         ifLeft = { err ->
                             // Scoped `admin:monitor:read` keys cannot read `/api/v2/libraries`, so fall back to
                             // `/api/v2/admin/insights/library`, which is admitted by `admin:monitor:read`.
-                            if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
-                                librariesForbiddenUntilMs.set(clockMs() + LIBRARIES_FORBIDDEN_CACHE_TTL_MS)
+                            if (err.isSiloForbiddenScopeError()) {
+                                keyScopeState.recordIfGeneration(scopeGen, SiloScopeCapability.LIBRARIES_READ, allowed = false)
                                 fetchLibrarySectionsFromInsights().bind()
                             } else {
                                 raise(err)
                             }
                         },
                         ifRight = {
+                            keyScopeState.recordIfGeneration(scopeGen, SiloScopeCapability.LIBRARIES_READ, allowed = true)
                             val mapped = SiloMapper.mapLibrarySections(it.items)
                             mapped.forEach { sec ->
                                 if (sec.type != LibrarySectionType.OTHER) {
@@ -460,6 +452,7 @@ class SiloMediaServerAdapter(
                 catalogCursors.remove(cacheKey)
             }
 
+            val posterCacheGen = signedPosterCache.currentGeneration()
             if (start == 0 || checkpoint?.nextOffset == start) {
                 val page =
                     fetchAdminCatalogPage(
@@ -470,6 +463,7 @@ class SiloMediaServerAdapter(
                         includePeople = includePeople,
                     ).bind()
                 val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
+                mapped.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
                 val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
                 val hasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != checkpoint?.cursor
                 if (hasMore && mapped.isNotEmpty()) {
@@ -504,7 +498,10 @@ class SiloMediaServerAdapter(
                     ).bind()
                 for (dto in page.items) {
                     if (seen >= start && collected.size < size) {
-                        SiloMapper.mapLibraryItem(sectionKey, dto)?.let { collected += it }
+                        SiloMapper.mapLibraryItem(sectionKey, dto)?.let { item ->
+                            signedPosterCache.putIfSafe(item.ratingKey, item.thumbPath, posterCacheGen)
+                            collected += item
+                        }
                     }
                     seen++
                 }
@@ -562,6 +559,7 @@ class SiloMediaServerAdapter(
                 return@either fetchLibraryItems(sectionKey, start = 0, size = size, itemType = itemType).bind()
             }
 
+            val posterCacheGen = signedPosterCache.currentGeneration()
             val siloType = mapSiloCatalogType(itemType)
             val includePeople = siloType != SILO_TYPE_EPISODE
             val changedItems =
@@ -570,6 +568,7 @@ class SiloMediaServerAdapter(
                     .orEmpty()
                     .filter { dto -> siloType == null || dto.type.trim().equals(siloType, ignoreCase = true) }
                     .mapNotNull { dto -> SiloMapper.mapLibraryItem(sectionKey, dto) }
+            changedItems.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
 
             val basePage = fetchLibraryItems(sectionKey, start = 0, size = size, itemType = itemType).bind()
             if (changedItems.isEmpty()) {
@@ -611,13 +610,20 @@ class SiloMediaServerAdapter(
                     null
                 }
 
+            val posterCacheGen = signedPosterCache.currentGeneration()
             val sectionId = item.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
             val sectionTitle = sectionId?.let { sectionTitleById.get(it) }
-            SiloMapper.mapMediaItemDetails(
-                item = item,
-                parentSeries = parentSeries,
-                librarySectionTitle = sectionTitle,
-            )
+            val details =
+                SiloMapper.mapMediaItemDetails(
+                    item = item,
+                    parentSeries = parentSeries,
+                    librarySectionTitle = sectionTitle,
+                )
+            signedPosterCache.putIfSafe(details.ratingKey, details.thumbPath, posterCacheGen)
+            parentSeries?.let { series ->
+                signedPosterCache.putIfSafe(series.contentId.trim(), series.posterUrl, posterCacheGen)
+            }
+            details
         }
 
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
@@ -643,9 +649,9 @@ class SiloMediaServerAdapter(
     ): String {
         val encoded = URLEncoder.encode(ratingKey.trim(), StandardCharsets.UTF_8)
         return if (isBackdrop) {
-            "$ITEM_POSTERS_PREFIX$encoded?kind=backdrop"
+            "$SILO_ITEM_POSTERS_PREFIX$encoded?kind=backdrop"
         } else {
-            "$ITEM_POSTERS_PREFIX$encoded"
+            "$SILO_ITEM_POSTERS_PREFIX$encoded"
         }
     }
 
@@ -664,32 +670,14 @@ class SiloMediaServerAdapter(
     ): Either<MiruError, ArtworkData> =
         either {
             validateArtworkParams(path = path, width = width, height = height).bind()
-
-            val syntheticContentId = extractUnsignedPosterContentId(path)
-            val targetPath =
-                if (syntheticContentId != null) {
-                    resolveFreshPosterPath(syntheticContentId).bind()
-                        ?: raise(MiruError.NotFound(resource = "Artwork", id = path))
-                } else {
-                    path
-                }
-
             val acceptHeader = if (options.preferWebp) ARTWORK_WEBP_ACCEPT_HEADER else ARTWORK_ACCEPT_HEADER
-            val primaryAttempt = fetchArtworkBytes(targetPath, acceptHeader)
-
-            if (primaryAttempt is Either.Left &&
-                syntheticContentId == null &&
-                isRefreshableSignedPosterError(primaryAttempt.value)
-            ) {
-                val signedContentId = extractSignedPosterContentId(path)
-                if (signedContentId != null) {
-                    val refreshedPath = resolveFreshPosterPath(signedContentId).getOrNull()
-                    if (refreshedPath != null && refreshedPath != targetPath) {
-                        return@either fetchArtworkBytes(refreshedPath, acceptHeader).bind()
-                    }
-                }
-            }
-            primaryAttempt.bind()
+            signedPosterCache
+                .fetchPoster(
+                    requestedPath = path,
+                    acceptHeader = acceptHeader,
+                    fetchCatalogItem = { id -> fetchCatalogItemById(id, includePeople = false) },
+                    fetchBytes = ::fetchArtworkBytes,
+                ).bind()
         }
 
     override suspend fun terminateSession(
@@ -832,12 +820,14 @@ class SiloMediaServerAdapter(
         )
 
     private fun mapPlaybackHistoryError(error: MiruError): MiruError =
-        if (error is MiruError.UpstreamAuthError && error.message.contains("403")) {
+        if (error.isSiloForbiddenScopeError()) {
             MiruError.UpstreamAuthError(
                 provider = PROVIDER_NAME,
                 message =
                     "Silo denied access to watch history (HTTP 403): the API key lacks the 'admin:monitor:read' " +
                         "scope or is profile-bound. Update the API key in Silo and reconnect this server.",
+                reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
+                httpStatusCode = HttpStatusCode.Forbidden.value,
             )
         } else {
             error
@@ -907,6 +897,28 @@ class SiloMediaServerAdapter(
     ) {
         insightTitleCountBySection.put(sectionKey, count)
     }
+
+    private suspend fun fetchUserRosterSnapshot(): Either<MiruError, SiloUserRosterSnapshot> =
+        either {
+            val users = mutableListOf<MediaUser>()
+            val libraryAccess = mutableListOf<MediaUserLibraryAccess>()
+            val summary =
+                streamUsersWithProfiles { pageUsers, profilesByUserId, failedAccountIds ->
+                    users +=
+                        SiloMapper.mapUsersAndProfiles(
+                            users = pageUsers,
+                            profilesByUserId = profilesByUserId,
+                            skippedAccountIds = failedAccountIds,
+                        )
+                    libraryAccess +=
+                        SiloMapper.mapUserLibraryAccess(
+                            users = pageUsers,
+                            profilesByUserId = profilesByUserId,
+                            skippedAccountIds = failedAccountIds,
+                        )
+                }.bind()
+            SiloUserRosterSnapshot(users = users, libraryAccess = libraryAccess, complete = summary.complete)
+        }
 
     private suspend fun streamUsersWithProfiles(
         onPage: (
@@ -1130,42 +1142,6 @@ class SiloMediaServerAdapter(
             results
         }
 
-    private suspend fun resolveFreshPosterPath(contentId: String): Either<MiruError, String?> =
-        either {
-            val item = fetchCatalogItemById(contentId, includePeople = false).bind()
-            val direct = sanitizeRelativePosterPath(item?.posterUrl)
-            if (direct != null) return@either direct
-            val seriesId =
-                when {
-                    item != null && SiloMapper.mapMediaType(item.type) == MediaType.EPISODE ->
-                        item.seriesId?.trim()?.takeIf { it.isNotEmpty() && it != contentId }
-                            ?: deriveSiloSeriesId(contentId)
-
-                    item == null -> deriveSiloSeriesId(contentId)
-                    else -> null
-                }
-            seriesId?.let { parentId ->
-                fetchCatalogItemById(parentId, includePeople = false)
-                    .bind()
-                    ?.posterUrl
-                    ?.let(::sanitizeRelativePosterPath)
-            }
-        }
-
-    private fun sanitizeRelativePosterPath(raw: String?): String? =
-        raw?.trim()?.takeIf { it.startsWith("/") && !it.startsWith("//") }
-
-    private fun isRefreshableSignedPosterError(error: MiruError): Boolean =
-        when (error) {
-            is MiruError.NotFound,
-            is MiruError.UpstreamAuthError,
-            -> true
-
-            is MiruError.UpstreamUnavailable ->
-                error.httpStatusCode == HttpStatusCode.Gone.value || error.message.contains("HTTP 410")
-            else -> false
-        }
-
     private suspend fun fetchArtworkBytes(
         path: String,
         acceptHeader: String,
@@ -1227,7 +1203,7 @@ class SiloMediaServerAdapter(
         busyAttempt: Int,
     ): Long? {
         if (response.status != HttpStatusCode.ServiceUnavailable ||
-            !path.startsWith(ITEM_POSTERS_PREFIX) ||
+            !path.startsWith(SILO_ITEM_POSTERS_PREFIX) ||
             busyAttempt >= MAX_ARTWORK_BUSY_RETRIES
         ) {
             return null
@@ -1357,20 +1333,6 @@ class SiloMediaServerAdapter(
             LibraryItemType.EPISODE -> SILO_TYPE_EPISODE
             else -> null
         }
-
-    private fun extractUnsignedPosterContentId(path: String): String? {
-        if (!path.startsWith(ITEM_POSTERS_PREFIX)) return null
-        if (path.substringAfter('?', missingDelimiterValue = "").contains("sig=")) return null
-        return extractSignedPosterContentId(path)
-    }
-
-    private fun extractSignedPosterContentId(path: String): String? {
-        if (!path.startsWith(ITEM_POSTERS_PREFIX)) return null
-        val remainder = path.removePrefix(ITEM_POSTERS_PREFIX)
-        val rawId = remainder.substringBefore('?').trim()
-        val decoded = Either.catch { URLDecoder.decode(rawId, StandardCharsets.UTF_8) }.getOrNull()?.trim() ?: return null
-        return decoded.takeIf { it.isNotEmpty() && '/' !in it }
-    }
 
     private fun validateId(
         id: String,

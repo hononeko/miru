@@ -109,6 +109,7 @@ class SiloMediaServerProvider(
             adapter = concreteAdapter,
             notificationSource = listener,
             onClose = {
+                concreteAdapter.close()
                 Either.catch { wsClient?.close() }.onLeft { err ->
                     siloProviderLogger.debug("Failed to close Silo WebSocket client: {}", err.message)
                 }

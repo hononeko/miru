@@ -13,6 +13,13 @@ import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.TranscodeCauseInput
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.domain.error.UpstreamAuthReason
+import app.hononeko.miru.domain.error.UpstreamFailureReason
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
@@ -1800,5 +1807,447 @@ class SiloMediaServerAdapterTest :
             page.offset shouldBe 2
             page.items.map { it.ratingKey } shouldContainExactly listOf("m-3")
             page.totalSize shouldBe 3
+        }
+
+        test("coalesces back-to-back and concurrent user roster calls, expires after TTL, and clears on close or error") {
+            var nowMs = 1_000L
+            val userCalls = AtomicInteger(0)
+            val profileCalls = AtomicInteger(0)
+            val shouldFail = AtomicInteger(0)
+            val gate = CompletableDeferred<Unit>()
+            var blockFirstFetch = true
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" -> {
+                            userCalls.incrementAndGet()
+                            if (blockFirstFetch) {
+                                blockFirstFetch = false
+                                gate.await()
+                            }
+                            if (shouldFail.get() == 1) {
+                                respond("", status = HttpStatusCode.ServiceUnavailable)
+                            } else {
+                                respondJson(
+                                    """{"items":[{"id":"u-1","username":"alice","role":"admin","enabled":true}],""" +
+                                        """"page":{"has_more":false}}""",
+                                )
+                            }
+                        }
+
+                        "/api/v2/admin/users/u-1/profiles" -> {
+                            profileCalls.incrementAndGet()
+                            respondJson("""{"items":[{"id":"p-1","name":"Alice","is_primary":true}]}""")
+                        }
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                )
+
+            // Concurrent callers share one singleflight upstream pass.
+            coroutineScope {
+                val rosterDeferred = async { adapter.fetchUserRoster() }
+                val usersDeferred = async { adapter.fetchUsers() }
+                val accessDeferred = async { adapter.fetchUserLibraryAccess() }
+                delay(20)
+                gate.complete(Unit)
+                rosterDeferred.await().shouldBeRight().complete shouldBe true
+                usersDeferred.await().shouldBeRight().map { it.externalId } shouldContainExactly listOf("p-1")
+                accessDeferred.await().shouldBeRight().map { it.externalUserId } shouldContainExactly listOf("p-1")
+            }
+            userCalls.get() shouldBe 1
+            profileCalls.get() shouldBe 1
+
+            // Sequential back-to-back calls within TTL hit cache.
+            nowMs += DEFAULT_USER_ROSTER_CACHE_TTL_MS - 1L
+            adapter.fetchUserRoster().shouldBeRight().users shouldHaveSize 1
+            adapter.fetchUsers().shouldBeRight() shouldHaveSize 1
+            adapter.fetchUserLibraryAccess().shouldBeRight() shouldHaveSize 1
+            userCalls.get() shouldBe 1
+            profileCalls.get() shouldBe 1
+
+            // Past TTL triggers a fresh pass.
+            nowMs += 1L
+            adapter.fetchUsers().shouldBeRight() shouldHaveSize 1
+            userCalls.get() shouldBe 2
+            profileCalls.get() shouldBe 2
+
+            // Error evicts cached snapshot so the next call retries immediately.
+            nowMs += DEFAULT_USER_ROSTER_CACHE_TTL_MS
+            shouldFail.set(1)
+            adapter.fetchUserRoster().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            shouldFail.set(0)
+            adapter.fetchUserRoster().shouldBeRight().complete shouldBe true
+            userCalls.get() shouldBe 4
+
+            // close() clears cached snapshot.
+            adapter.close()
+            adapter.fetchUserLibraryAccess().shouldBeRight() shouldHaveSize 1
+            userCalls.get() shouldBe 5
+        }
+
+        test("incomplete user roster coalesces concurrent callers without caching for subsequent retries") {
+            val failProfile = AtomicInteger(1)
+            val partialUserCalls = AtomicInteger(0)
+            var blockPartial = true
+            val partialGate = CompletableDeferred<Unit>()
+            val (partialAdapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" -> {
+                            partialUserCalls.incrementAndGet()
+                            if (blockPartial) {
+                                blockPartial = false
+                                partialGate.await()
+                            }
+                            respondJson(
+                                """{"items":[""" +
+                                    """{"id":"u-1","username":"alice","role":"admin","enabled":true},""" +
+                                    """{"id":"u-2","username":"bob","role":"user","enabled":true}""" +
+                                    """],"page":{"has_more":false}}""",
+                            )
+                        }
+
+                        "/api/v2/admin/users/u-1/profiles" ->
+                            respondJson("""{"items":[{"id":"p-1","name":"Alice","is_primary":true}]}""")
+
+                        "/api/v2/admin/users/u-2/profiles" ->
+                            if (failProfile.get() == 1) {
+                                respond("", status = HttpStatusCode.ServiceUnavailable)
+                            } else {
+                                respondJson("""{"items":[{"id":"p-2","name":"Bob","is_primary":true}]}""")
+                            }
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            coroutineScope {
+                val r1 = async { partialAdapter.fetchUserRoster() }
+                val r2 = async { partialAdapter.fetchUserRoster() }
+                delay(20)
+                partialGate.complete(Unit)
+                val (res1, res2) = awaitAll(r1, r2)
+                res1.shouldBeRight().complete shouldBe false
+                res2.shouldBeRight().complete shouldBe false
+            }
+            partialUserCalls.get() shouldBe 1
+
+            // Subsequent call retries immediately and recovers to complete = true.
+            failProfile.set(0)
+            val recovered = partialAdapter.fetchUserRoster().shouldBeRight()
+            recovered.complete shouldBe true
+            recovered.users.map { it.externalId } shouldContainExactly listOf("p-1", "p-2")
+            partialUserCalls.get() shouldBe 2
+        }
+
+        test("SiloUserRosterCache isolates follower cancellation and lets active follower recover when leader cancels") {
+            val cache = SiloUserRosterCache(ttlMs = 30_000L)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val calls = AtomicInteger(0)
+            val expectedSnapshot = SiloUserRosterSnapshot(users = emptyList(), libraryAccess = emptyList(), complete = true)
+
+            coroutineScope {
+                val leader =
+                    async {
+                        cache.getOrFetch {
+                            calls.incrementAndGet()
+                            started.complete(Unit)
+                            release.await()
+                            arrow.core.Either.Right(expectedSnapshot)
+                        }
+                    }
+                started.await()
+                val follower = async { cache.getOrFetch { arrow.core.Either.Right(expectedSnapshot) } }
+                delay(15)
+                follower.cancel(CancellationException("follower gone"))
+                release.complete(Unit)
+                leader.await().shouldBeRight() shouldBe expectedSnapshot
+            }
+            calls.get() shouldBe 1
+
+            // Leader cancellation wakes active follower to retry and succeed.
+            cache.clear()
+            val leader2Started = CompletableDeferred<Unit>()
+            val leader2Hold = CompletableDeferred<Unit>()
+            val retryCalls = AtomicInteger(0)
+            coroutineScope {
+                val leader2 =
+                    async {
+                        cache.getOrFetch {
+                            retryCalls.incrementAndGet()
+                            leader2Started.complete(Unit)
+                            leader2Hold.await()
+                            arrow.core.Either.Right(expectedSnapshot)
+                        }
+                    }
+                leader2Started.await()
+                val follower2 =
+                    async {
+                        cache.getOrFetch {
+                            retryCalls.incrementAndGet()
+                            arrow.core.Either.Right(expectedSnapshot)
+                        }
+                    }
+                delay(15)
+                leader2.cancel(CancellationException("leader aborted"))
+                follower2.await().shouldBeRight() shouldBe expectedSnapshot
+            }
+            retryCalls.get() shouldBe 2
+        }
+
+        test("caches signed poster paths from sessions, library items, recent items, and details and self-heals on expiry") {
+            var nowMs = 5_000L
+            val catalogLookups = AtomicInteger(0)
+            var v1Status = HttpStatusCode.OK
+            val eventBus = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 4)
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/sessions" ->
+                            respondJson(
+                                """{"items":[{"session_id":"s-1","media_item_id":"sess-1","media_title":"S",""" +
+                                    """"media_type":"movie","poster_url":"/api/v2/item-posters/sess-1?sig=v1"}]}""",
+                            )
+
+                        "/api/v2/admin/catalog/items" ->
+                            when {
+                                req.url.parameters["content_ids"] == "det-1" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"det-1","type":"episode","title":"Ep","series_id":"ser-1",""" +
+                                            """"library_ids":["lib-1"]}]}""",
+                                    )
+
+                                req.url.parameters["content_ids"] == "ser-1" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"ser-1","type":"series","title":"Show",""" +
+                                            """"poster_url":"/api/v2/item-posters/ser-1?sig=ser-v1"}]}""",
+                                    )
+
+                                req.url.parameters["content_ids"] == "rec-1" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"rec-1","type":"movie","title":"Recent",""" +
+                                            """"poster_url":"/api/v2/item-posters/rec-1?sig=rec-v1"}]}""",
+                                    )
+
+                                req.url.parameters["content_ids"] == "sess-1" -> {
+                                    catalogLookups.incrementAndGet()
+                                    respondJson(
+                                        """{"items":[{"content_id":"sess-1","type":"movie","title":"S",""" +
+                                            """"poster_url":"/api/v2/item-posters/sess-1?sig=v2"}]}""",
+                                    )
+                                }
+
+                                req.url.parameters["library_id"] == "lib-1" ->
+                                    respondJson(
+                                        """{"items":[""" +
+                                            """{"content_id":"lib-item-1","type":"movie","title":"Lib1",""" +
+                                            """"poster_url":"/api/v2/item-posters/lib-item-1?sig=lib-v1"},""" +
+                                            """{"content_id":"bad-item","type":"movie","title":"Bad",""" +
+                                            """"poster_url":"/api/v2/../secret"}""" +
+                                            """],"page":{"has_more":false}}""",
+                                    )
+
+                                else -> respondJson("""{"items":[]}""")
+                            }
+
+                        "/api/v2/item-posters/sess-1" ->
+                            when (req.url.parameters["sig"]) {
+                                "v1" -> respond(byteArrayOf(1), v1Status, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                "v2" -> respond(byteArrayOf(2), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                else -> respond("", HttpStatusCode.NotFound)
+                            }
+
+                        "/api/v2/item-posters/lib-item-1" ->
+                            respond(byteArrayOf(3), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+
+                        "/api/v2/item-posters/rec-1" ->
+                            respond(byteArrayOf(4), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+
+                        "/api/v2/item-posters/ser-1" ->
+                            respond(byteArrayOf(5), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    eventSource = eventBus,
+                    clockMs = { nowMs },
+                )
+
+            adapter.fetchActiveSessions().shouldBeRight()
+            adapter.fetchLibraryItems("lib-1", start = 0, size = 10).shouldBeRight()
+            adapter.onTimelineEvent(
+                MediaServerEvent.TimelineEvent(itemId = "rec-1", sectionId = "lib-1", metadataState = "created"),
+            )
+            adapter.fetchRecentLibraryItems("lib-1", start = 0, size = 10).shouldBeRight()
+            adapter.fetchMediaDetails("det-1").shouldBeRight()
+
+            // Unsafe path must not have been cached.
+            adapter.signedPosterCacheSize() shouldBe 5
+
+            // All cached synthetic paths serve without any catalog lookup.
+            adapter.fetchArtwork(adapter.mediaArtworkPath("sess-1")).shouldBeRight().bytes shouldBe byteArrayOf(1)
+            adapter.fetchArtwork(adapter.mediaArtworkPath("lib-item-1")).shouldBeRight().bytes shouldBe byteArrayOf(3)
+            adapter.fetchArtwork(adapter.mediaArtworkPath("rec-1")).shouldBeRight().bytes shouldBe byteArrayOf(4)
+            adapter.fetchArtwork(adapter.mediaArtworkPath("det-1")).shouldBeRight().bytes shouldBe byteArrayOf(5)
+            adapter.fetchArtwork(adapter.mediaArtworkPath("ser-1")).shouldBeRight().bytes shouldBe byteArrayOf(5)
+            catalogLookups.get() shouldBe 0
+
+            // Expired cached signed path (410, 403, 401, 404) evicts, refreshes via catalog, updates cache, and retries once.
+            v1Status = HttpStatusCode.Gone
+            adapter.fetchArtwork(adapter.mediaArtworkPath("sess-1")).shouldBeRight().bytes shouldBe byteArrayOf(2)
+            catalogLookups.get() shouldBe 1
+
+            // Refreshed v2 path is now cached; next fetch hits zero catalog lookups.
+            adapter.fetchArtwork(adapter.mediaArtworkPath("sess-1")).shouldBeRight().bytes shouldBe byteArrayOf(2)
+            catalogLookups.get() shouldBe 1
+
+            // Explicit expired signed path tries fresh cached v2 without hitting catalog.
+            adapter.fetchArtwork("/api/v2/item-posters/sess-1?sig=v1").shouldBeRight().bytes shouldBe byteArrayOf(2)
+            catalogLookups.get() shouldBe 1
+
+            // TTL expiry and close() evict cached paths.
+            nowMs += SIGNED_POSTER_CACHE_TTL_MS
+            adapter.fetchArtwork(adapter.mediaArtworkPath("sess-1")).shouldBeRight().bytes shouldBe byteArrayOf(2)
+            catalogLookups.get() shouldBe 2
+
+            adapter.close()
+            adapter.signedPosterCacheSize() shouldBe 0
+        }
+
+        test("SiloSignedPosterCache bounds memory via LRU eviction and refreshes cached entries on 401/403/404/410") {
+            val cache = SiloSignedPosterCache(maxEntries = 3)
+            val gen = cache.currentGeneration()
+            cache.putIfSafe("id-1", "/api/v2/item-posters/id-1?sig=1", gen)
+            cache.putIfSafe("id-2", "/api/v2/item-posters/id-2?sig=2", gen)
+            cache.putIfSafe("id-3", "/api/v2/item-posters/id-3?sig=3", gen)
+            cache.putIfSafe("id-4", "/api/v2/item-posters/id-4?sig=4", gen)
+            cache.size() shouldBe 3
+
+            val refreshStatuses =
+                listOf(
+                    HttpStatusCode.Unauthorized,
+                    HttpStatusCode.Forbidden,
+                    HttpStatusCode.NotFound,
+                    HttpStatusCode.Gone,
+                )
+            refreshStatuses.forEach { status ->
+                val itemId = "exp-${status.value}"
+                val lookups = AtomicInteger(0)
+                val (adapter, _) =
+                    buildAdapter { req ->
+                        when (req.url.encodedPath) {
+                            "/api/v2/admin/sessions" ->
+                                respondJson(
+                                    """{"items":[{"session_id":"s-1","media_item_id":"$itemId","media_title":"T",""" +
+                                        """"media_type":"movie","poster_url":"/api/v2/item-posters/$itemId?sig=old"}]}""",
+                                )
+                            "/api/v2/admin/catalog/items" -> {
+                                lookups.incrementAndGet()
+                                respondJson(
+                                    """{"items":[{"content_id":"$itemId","type":"movie","title":"T",""" +
+                                        """"poster_url":"/api/v2/item-posters/$itemId?sig=new"}]}""",
+                                )
+                            }
+                            "/api/v2/item-posters/$itemId" ->
+                                if (req.url.parameters["sig"] == "old") {
+                                    respond("", status = status)
+                                } else {
+                                    respond(byteArrayOf(9), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                                }
+                            else -> respond("", status = HttpStatusCode.NotFound)
+                        }
+                    }
+                adapter.fetchActiveSessions().shouldBeRight()
+                adapter.fetchArtwork(adapter.mediaArtworkPath(itemId)).shouldBeRight().bytes shouldBe byteArrayOf(9)
+                lookups.get() shouldBe 1
+            }
+        }
+
+        test("uses structured status/reason checks for 403 scope detection and re-probes libraries after TTL expiry") {
+            MiruError
+                .UpstreamAuthError(
+                    provider = "silo",
+                    message = "denied without numeric code",
+                    reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
+                ).isSiloForbiddenScopeError() shouldBe true
+            MiruError
+                .UpstreamAuthError(
+                    provider = "silo",
+                    message = "HTTP 403 mentioned in prose",
+                    reason = UpstreamAuthReason.INVALID_CREDENTIALS,
+                    httpStatusCode = HttpStatusCode.Unauthorized.value,
+                ).isSiloForbiddenScopeError() shouldBe false
+            MiruError
+                .UpstreamUnavailable(
+                    provider = "silo",
+                    message = "HTTP 410 mentioned in prose",
+                    reason = UpstreamFailureReason.CLIENT_ERROR,
+                    httpStatusCode = HttpStatusCode.BadRequest.value,
+                ).httpStatusCode shouldBe HttpStatusCode.BadRequest.value
+
+            var nowMs = 1_000L
+            var keyUpgraded = false
+            var librariesCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/libraries" -> {
+                            librariesCalls++
+                            if (keyUpgraded) {
+                                respondJson("""{"items":[{"id":"10","name":"Movies","type":"movies","enabled":true}]}""")
+                            } else {
+                                respond("", status = HttpStatusCode.Forbidden)
+                            }
+                        }
+
+                        "/api/v2/admin/insights/library" ->
+                            respondJson("""{"libraries":[{"library_id":"10","name":"Movies","titles":5}]}""")
+
+                        "/api/v2/admin/playback-history/capabilities" ->
+                            respond("", status = HttpStatusCode.Forbidden)
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                )
+
+            // Playback history 403 preserves structured reason and status code.
+            val histErr =
+                adapter
+                    .fetchPlaybackHistoryCapabilities()
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+            histErr.reason shouldBe UpstreamAuthReason.INSUFFICIENT_SCOPE
+            histErr.httpStatusCode shouldBe HttpStatusCode.Forbidden.value
+
+            // Scoped key hits 403 once and stays on insights during TTL.
+            adapter.fetchLibrarySections().shouldBeRight() shouldHaveSize 1
+            librariesCalls shouldBe 1
+            nowMs += DEFAULT_SCOPE_PROBE_TTL_MS - 1L
+            adapter.fetchLibrarySections().shouldBeRight() shouldHaveSize 1
+            librariesCalls shouldBe 1
+
+            // After TTL expiry, key upgrade to unscoped admin takes effect without restart.
+            keyUpgraded = true
+            nowMs += 1L
+            adapter.fetchLibrarySections().shouldBeRight().single().count.shouldBeNull()
+            librariesCalls shouldBe 2
         }
     })

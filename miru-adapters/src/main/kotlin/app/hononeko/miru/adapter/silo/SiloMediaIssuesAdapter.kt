@@ -37,6 +37,7 @@ internal class SiloMediaIssuesAdapter(
     override val source: CanonicalSourceRef,
     private val baseUrl: String,
     private val sharedHttp: MediaServerHttpClient,
+    private val keyScopeState: SiloKeyScopeState = SiloKeyScopeState(),
 ) : CanonicalIssueProvider {
     override val capabilities: CanonicalIssueCapabilities = CAPABILITIES
 
@@ -149,34 +150,27 @@ internal class SiloMediaIssuesAdapter(
 
     private suspend fun probeQueueReadAccess(): Either<MiruError, Boolean> =
         either {
-            val response =
-                sharedHttp
-                    .executeRaw(
-                        url = "$baseUrl/api/v2/admin/issues",
-                        method = HttpMethod.Get,
-                        operation = "probe reported issues queue access",
-                        notFoundResource = "Silo reported issues",
-                    ) {
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                        parameter("limit", 1)
-                    }.bind()
-            when {
-                response.status.value in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX -> true
-                response.status == HttpStatusCode.Forbidden -> false
-                else ->
-                    raise(
-                        sharedHttp.mapStatusError(
-                            status = response.status,
-                            operation = "probe reported issues queue access",
-                            notFoundResource = "Silo reported issues",
-                        ),
-                    )
-            }
+            keyScopeState.get(SiloScopeCapability.ISSUES_QUEUE_READ)?.let { return@either it }
+            val scopeGen = keyScopeState.currentGeneration()
+            val allowed =
+                probeSiloAccess(
+                    sharedHttp = sharedHttp,
+                    url = "$baseUrl/api/v2/admin/issues",
+                    operation = "probe reported issues queue access",
+                    notFoundResource = "Silo reported issues",
+                    deniedStatuses = ISSUES_QUEUE_DENIED_STATUSES,
+                ) {
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    parameter("limit", 1)
+                }.bind()
+            keyScopeState.recordIfGeneration(scopeGen, SiloScopeCapability.ISSUES_QUEUE_READ, allowed)
+            allowed
         }
 
     private fun mapQueueStatus(status: HttpStatusCode): MiruError? =
         when (status) {
-            HttpStatusCode.Forbidden ->
+            HttpStatusCode.Forbidden -> {
+                keyScopeState.markDenied(SiloScopeCapability.ISSUES_QUEUE_READ)
                 MiruError.UpstreamAuthError(
                     provider = SiloMediaServerAdapter.PROVIDER_NAME,
                     message = "Silo denied access to reported issues queue (HTTP 403)",
@@ -184,6 +178,7 @@ internal class SiloMediaIssuesAdapter(
                     reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
                     httpStatusCode = status.value,
                 )
+            }
             HttpStatusCode.BadRequest,
             HttpStatusCode.UnprocessableEntity,
             ->
@@ -194,8 +189,7 @@ internal class SiloMediaIssuesAdapter(
         }
 
     companion object {
-        private const val HTTP_SUCCESS_MIN = 200
-        private const val HTTP_SUCCESS_MAX = 299
+        private val ISSUES_QUEUE_DENIED_STATUSES = setOf(HttpStatusCode.Forbidden)
 
         val CAPABILITIES: CanonicalIssueCapabilities =
             CanonicalIssueCapabilities(

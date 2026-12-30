@@ -98,6 +98,7 @@ describe('JellystatImportPanel', () => {
 							historySkippedDuplicate: 0,
 							historySkippedSemanticDuplicate: 0,
 							historySkippedShort: 1,
+							historySkippedUnsupportedMedia: 1,
 							malformedRows: 0
 						},
 						report: {
@@ -107,24 +108,26 @@ describe('JellystatImportPanel', () => {
 							detectedFormat: 'JSONL',
 							usersDiscovered: 2,
 							usersUpserted: isDryRun ? 0 : 2,
-							historyRowsRead: 5,
+							historyRowsRead: 6,
 							historyImported: 3,
 							historyUpgraded: 1,
 							historySkippedDuplicate: 0,
 							historySkippedSemanticDuplicate: 0,
 							historySkippedShort: 1,
+							historySkippedUnsupportedMedia: 1,
 							malformedRows: 0,
 							users: [
 								{
 									userId: 'u-1',
 									externalUserId: 'ext-1',
 									username: 'Alice',
-									playsRead: 5,
+									playsRead: 6,
 									playsImported: 3,
 									playsUpgraded: 1,
 									playsSkippedExactDuplicate: 0,
 									playsSkippedSemanticDuplicate: 0,
 									playsSkippedShort: 1,
+									playsSkippedUnsupportedMedia: 1,
 									malformedPlays: 0
 								}
 							],
@@ -212,6 +215,7 @@ describe('JellystatImportPanel', () => {
 		expect(screen.getAllByText('JSONL').length).toBeGreaterThan(0);
 		expect(screen.getAllByText('Would Upgrade').length).toBeGreaterThan(0);
 		expect(screen.getByText('Skipped Short')).toBeTruthy();
+		expect(screen.getByText('Skipped Unsupported')).toBeTruthy();
 		expect(screen.getAllByText('Alice').length).toBeGreaterThan(0);
 		expect(runPayloads[0]?.dryRun).toBe(true);
 		expect(runPayloads[0]?.serverId).toBe('srv-jf-2');

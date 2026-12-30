@@ -6,6 +6,7 @@ import app.hononeko.miru.importer.core.CanonicalImportOptions
 import app.hononeko.miru.importer.core.CanonicalImportRecord
 import app.hononeko.miru.importer.core.CanonicalImportTargetServer
 import app.hononeko.miru.importer.core.CanonicalPlaceholderServerRequest
+import app.hononeko.miru.importer.port.DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES
 import app.hononeko.miru.importer.port.DEFAULT_JELLYSTAT_MIN_PLAY_DURATION_SECONDS
 import app.hononeko.miru.importer.port.DEFAULT_JELLYSTAT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.importer.port.JellystatDirectImporter
@@ -34,11 +35,13 @@ private const val PROGRESS_ROW_INTERVAL = 250
  * optionally `.gz`) strictly into persistence-free [CanonicalImportRecord] DTOs and delegating
  * ingestion to [CanonicalHistoryImportPort].
  */
+@Suppress("LongParameterList")
 class JellystatImporterService(
     private val importPort: CanonicalHistoryImportPort,
     private val fallbackBaseUrl: String = "http://localhost:8096",
     private val defaultWatchedThresholdPercent: Int = DEFAULT_JELLYSTAT_WATCHED_THRESHOLD_PERCENT,
     private val defaultMinPlayDurationSeconds: Int = DEFAULT_JELLYSTAT_MIN_PLAY_DURATION_SECONDS,
+    private val maxUncompressedBytes: Long = DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : JellystatDirectImporter {
     private val logger = LoggerFactory.getLogger(JellystatImporterService::class.java)
@@ -75,12 +78,12 @@ class JellystatImporterService(
 
             val warnings = mutableListOf<String>()
             val nowMs = clock()
-            val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
-            val minPlayDurationSec = options.minPlayDurationSeconds.coerceAtLeast(0)
+            val thresholdPercent = (options.watchedThresholdPercent ?: defaultWatchedThresholdPercent).coerceIn(1, 100)
+            val minPlayDurationSec = (options.minPlayDurationSeconds ?: defaultMinPlayDurationSeconds).coerceAtLeast(0)
             val batchSize = options.batchSize.coerceAtLeast(1)
 
             // Pass 1: index compact metadata maps (users, items, seasons, episodes) + discover ServerIds.
-            val (metadata, pass1Stats) = indexMetadataPass(file, warnings, onProgress).bind()
+            val (metadata, pass1Stats) = indexMetadataPass(file, warnings, maxUncompressedBytes, onProgress).bind()
             var malformedRows = pass1Stats.malformedRecords
 
             val allServers = importPort.listTargetServers().bind()
@@ -105,6 +108,7 @@ class JellystatImporterService(
             var skippedDupSoFar = 0
             var skippedSemanticSoFar = 0
             var skippedShortSoFar = 0
+            var skippedUnsupportedSoFar = 0
             var lastReportedRows = 0
             val usersIndexed = metadata.usersById.size
             val metadataIndexed =
@@ -122,6 +126,7 @@ class JellystatImporterService(
                         historySkippedDuplicate = skippedDupSoFar,
                         historySkippedSemanticDuplicate = skippedSemanticSoFar,
                         historySkippedShort = skippedShortSoFar,
+                        historySkippedUnsupportedMedia = skippedUnsupportedSoFar,
                         malformedRows = malformedRows,
                     ),
                 )
@@ -180,7 +185,11 @@ class JellystatImporterService(
                             val pass2Warnings = mutableListOf<String>()
                             val pass2Stats =
                                 JellystatBackupReader
-                                    .streamRows(path = file, warnings = pass2Warnings) { table, row ->
+                                    .streamRows(
+                                        path = file,
+                                        warnings = pass2Warnings,
+                                        maxUncompressedBytes = maxUncompressedBytes,
+                                    ) { table, row ->
                                         either {
                                             if (table != "jf_playback_activity") return@either true
                                             rowsRead++
@@ -229,6 +238,7 @@ class JellystatImporterService(
                     }.bind()
 
             skippedShortSoFar = portResult.playsSkippedShort
+            skippedUnsupportedSoFar = portResult.playsSkippedUnsupportedMedia
             for (portWarning in portResult.warnings) {
                 warnings.addJellystatWarning(portWarning)
             }
@@ -236,7 +246,7 @@ class JellystatImporterService(
 
             logger.info(
                 "Jellystat import completed (dryRun={}, format={}, serverId={}, users={}, rowsRead={}, imported={}, " +
-                    "upgraded={}, skipped={}, skippedSemantic={}, skippedShort={}, malformed={})",
+                    "upgraded={}, skipped={}, skippedSemantic={}, skippedShort={}, skippedUnsupported={}, malformed={})",
                 options.dryRun,
                 pass1Stats.format,
                 serverId,
@@ -247,6 +257,7 @@ class JellystatImporterService(
                 portResult.playsSkippedDuplicate,
                 portResult.playsSkippedSemanticDuplicate,
                 portResult.playsSkippedShort,
+                portResult.playsSkippedUnsupportedMedia,
                 totalMalformed,
             )
 
@@ -264,6 +275,7 @@ class JellystatImporterService(
                     historySkippedDuplicate = portResult.playsSkippedDuplicate,
                     historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
                     historySkippedShort = portResult.playsSkippedShort,
+                    historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
                     malformedRows = totalMalformed,
                     users =
                         portResult.userSummaries.map { summary ->
@@ -278,6 +290,7 @@ class JellystatImporterService(
                                 playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
                                 playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
                                 playsSkippedShort = summary.playsSkippedShort,
+                                playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
                                 malformedPlays = summary.malformedPlays,
                             )
                         },
@@ -294,6 +307,7 @@ class JellystatImporterService(
                     historySkippedDuplicate = report.historySkippedDuplicate,
                     historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
                     historySkippedShort = report.historySkippedShort,
+                    historySkippedUnsupportedMedia = report.historySkippedUnsupportedMedia,
                     malformedRows = report.malformedRows,
                 ),
             )
@@ -311,6 +325,14 @@ class JellystatImporterService(
                 val server =
                     importPort.findTargetServerById(requestedServerId).bind()
                         ?: raise(MiruError.NotFound("MediaServer", requestedServerId))
+                ensure(server.serverType.equals("jellyfin", ignoreCase = true)) {
+                    MiruError.ValidationError(
+                        message =
+                            "Target server '${server.name}' is type '${server.serverType}'; " +
+                                "Jellystat imports require a Jellyfin server",
+                        fieldErrors = mapOf("serverId" to "must reference a Jellyfin server"),
+                    )
+                }
                 return@either server.id
             }
             if (suggestedServerId != null) {
@@ -352,10 +374,11 @@ class JellystatImporterService(
             file: Path,
             exportedAtMs: Long,
             existingUsersByCompactId: Map<String, String> = emptyMap(),
+            maxUncompressedBytes: Long = DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES,
             warnings: MutableList<String> = mutableListOf(),
         ): Either<MiruError, List<CanonicalImportRecord>> =
             either {
-                val (metadata, _) = indexMetadataPass(file, warnings, onProgress = {}).bind()
+                val (metadata, _) = indexMetadataPass(file, warnings, maxUncompressedBytes, onProgress = {}).bind()
                 val records = mutableListOf<CanonicalImportRecord>()
                 records +=
                     CanonicalImportRecord.Manifest(
@@ -379,7 +402,11 @@ class JellystatImporterService(
 
                 val pass2Warnings = mutableListOf<String>()
                 JellystatBackupReader
-                    .streamRows(path = file, warnings = pass2Warnings) { table, row ->
+                    .streamRows(
+                        path = file,
+                        warnings = pass2Warnings,
+                        maxUncompressedBytes = maxUncompressedBytes,
+                    ) { table, row ->
                         either {
                             if (table != "jf_playback_activity") return@either true
                             val mapped =
@@ -412,6 +439,7 @@ class JellystatImporterService(
 private suspend fun indexMetadataPass(
     file: Path,
     warnings: MutableList<String>,
+    maxUncompressedBytes: Long,
     onProgress: (JellystatImportProgress) -> Unit,
 ): Either<MiruError, Pair<JellystatMetadataIndex, JellystatStreamStats>> =
     either {
@@ -429,7 +457,11 @@ private suspend fun indexMetadataPass(
 
         val stats =
             JellystatBackupReader
-                .streamRows(path = file, warnings = warnings) { table, row ->
+                .streamRows(
+                    path = file,
+                    warnings = warnings,
+                    maxUncompressedBytes = maxUncompressedBytes,
+                ) { table, row ->
                     either {
                         when (table) {
                             "jf_users" -> indexUser(row, usersById).bind()

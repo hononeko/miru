@@ -30,6 +30,10 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
@@ -565,6 +569,224 @@ class JellystatImporterTest :
                     err.shouldBeInstanceOf<MiruError.ValidationError>()
                     err.message shouldContain "Multiple Jellyfin servers"
                 }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("rejects gzip bombs exceeding maxUncompressedBytes with PayloadTooLarge") {
+            val tempDir = Files.createTempDirectory("miru-jellystat-bomb-test-")
+            try {
+                val payload =
+                    buildString {
+                        appendLine("""{"type":"row","table":"jf_users","data":{"Id":"u-1","Name":"Alice"}}""")
+                        append(
+                            """{"type":"row","table":"jf_playback_activity","data":{"Id":"1",""" +
+                                """"UserId":"u-1","NowPlayingItemId":"m-1","NowPlayingItemName":"${"a".repeat(2_048)}",""" +
+                                """"ActivityDateInserted":"$MOVIE_STOP_ISO"}}""",
+                        )
+                    }
+                val gzFile = writeGzip(tempDir.resolve("bomb.jsonl.gz"), payload)
+
+                val directErr =
+                    JellystatBackupReader
+                        .streamRows(
+                            path = gzFile,
+                            warnings = mutableListOf(),
+                            maxUncompressedBytes = 512L,
+                        ) { _, _ -> arrow.core.Either.Right(true) }
+                        .shouldBeLeft()
+                directErr.shouldBeInstanceOf<MiruError.PayloadTooLarge>()
+
+                val dbHandle =
+                    DatabaseFactory
+                        .createAndMigrate(DatabaseConfig.Sqlite(tempDir.resolve("miru.db").toString()))
+                        .shouldBeRight()
+                dbHandle.use { handle ->
+                    val port =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = ExposedMediaServerRepository(handle),
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
+                        )
+                    val service = JellystatImporterService(importPort = port, maxUncompressedBytes = 512L)
+                    service
+                        .import(gzFile, JellystatImportOptions(dryRun = true))
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.PayloadTooLarge>()
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("rejects explicit non-Jellyfin serverId and reports unsupported media and SeriesName fallback") {
+            val tempDir = Files.createTempDirectory("miru-jellystat-review-test-")
+            try {
+                val dbHandle =
+                    DatabaseFactory
+                        .createAndMigrate(DatabaseConfig.Sqlite(tempDir.resolve("miru.db").toString()))
+                        .shouldBeRight()
+                dbHandle.use { handle ->
+                    val serverRepo = ExposedMediaServerRepository(handle)
+                    serverRepo
+                        .upsert(
+                            MediaServerRecord(
+                                id = "plex-1",
+                                name = "Home Plex",
+                                serverType = "plex",
+                                machineId = "plex-machine-1",
+                                baseUrl = "http://plex:32400",
+                                encryptedToken = null,
+                                createdAtMs = 1L,
+                                updatedAtMs = 1L,
+                            ),
+                        ).shouldBeRight()
+                    serverRepo
+                        .upsert(
+                            MediaServerRecord(
+                                id = "jf-1",
+                                name = "Home JF",
+                                serverType = "jellyfin",
+                                machineId = "jf-machine-1",
+                                baseUrl = "http://jf:8096",
+                                encryptedToken = null,
+                                createdAtMs = 1L,
+                                updatedAtMs = 1L,
+                            ),
+                        ).shouldBeRight()
+                    val port =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = serverRepo,
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
+                            historyReadRepository = ExposedHistoryReadRepository(handle),
+                            featurePolicy = MediaFeaturePolicy.NONE,
+                        )
+                    val service = JellystatImporterService(importPort = port, defaultMinPlayDurationSeconds = 90)
+                    val backup =
+                        Files.writeString(
+                            tempDir.resolve("review.jsonl"),
+                            buildString {
+                                appendLine("""{"type":"row","table":"jf_users","data":{"Id":"u1","Name":"Alice"}}""")
+                                // SeriesName-only row with no EpisodeId and no NowPlayingItemType
+                                appendLine(
+                                    """{"type":"row","table":"jf_playback_activity","data":{"Id":"s-1",""" +
+                                        """"UserId":"u1","NowPlayingItemId":"ep-raw",""" +
+                                        """"NowPlayingItemName":"Pilot","SeriesName":"Orphan Show",""" +
+                                        """"PlaybackDuration":1800,"ActivityDateInserted":"$MOVIE_STOP_ISO"}}""",
+                                )
+                                // Unsupported audio track (MUSIC disabled)
+                                appendLine(
+                                    """{"type":"row","table":"jf_playback_activity","data":{"Id":"a-1",""" +
+                                        """"UserId":"u1","NowPlayingItemId":"tr-1",""" +
+                                        """"NowPlayingItemName":"Song","NowPlayingItemType":"Audio",""" +
+                                        """"PlaybackDuration":240,"ActivityDateInserted":"$MOVIE_STOP_ISO"}}""",
+                                )
+                                // Short movie (60s < service default 90s when option minPlayDurationSeconds is null)
+                                appendLine(
+                                    """{"type":"row","table":"jf_playback_activity","data":{"Id":"m-short",""" +
+                                        """"UserId":"u1","NowPlayingItemId":"mv-1",""" +
+                                        """"NowPlayingItemName":"Trailer","NowPlayingItemType":"Movie",""" +
+                                        """"PlaybackDuration":60,"ActivityDateInserted":"$MOVIE_STOP_ISO"}}""",
+                                )
+                            },
+                        )
+
+                    val badServer =
+                        service.import(backup, JellystatImportOptions(dryRun = true, serverId = "plex-1")).shouldBeLeft()
+                    badServer.shouldBeInstanceOf<MiruError.ValidationError>()
+                    badServer.fieldErrors["serverId"] shouldBe "must reference a Jellyfin server"
+
+                    val canonicalPlays =
+                        JellystatImporterService
+                            .translateToCanonical(backup, exportedAtMs = 1_700_000_000_000L)
+                            .shouldBeRight()
+                            .filterIsInstance<CanonicalImportRecord.Play>()
+                    canonicalPlays.single { it.sourcePlayId == "s-1" }.media.mediaType shouldBe "episode"
+
+                    val report = service.import(backup, JellystatImportOptions(dryRun = true, serverId = "jf-1")).shouldBeRight()
+                    report.historyImported shouldBe 1
+                    report.historySkippedShort shouldBe 1
+                    report.historySkippedUnsupportedMedia shouldBe 1
+                    report.users.single().playsSkippedUnsupportedMedia shouldBe 1
+                }
+            } finally {
+                tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("legacy JSON reader handles escapes, non-array metadata, malformed rows, and syntax errors") {
+            val tempDir = Files.createTempDirectory("miru-jellystat-legacy-edge-test-")
+            try {
+                val trickyLegacy =
+                    Files.writeString(
+                        tempDir.resolve("tricky.json"),
+                        """
+                        [
+                          {
+                            "version": "1.0",
+                            "nested": {"a": [1, true, null, "x\"y\\z"]},
+                            "flag": false,
+                            "list": [1, 2, {"k": "v"}],
+                            "jf_users": [
+                              null,
+                              {"Id": "u1", "Name": "A\u0042\n\t\r\b\f\/\"\\"}
+                            ]
+                          },
+                          {"jf_playback_activity": [{bad json}, {"Id": "1", "NowPlayingItemName": "Ok"}]}
+                        ]
+                        """.trimIndent(),
+                    )
+                val warnings = mutableListOf<String>()
+                val rows = mutableListOf<Pair<String, String?>>()
+                val stats =
+                    JellystatBackupReader
+                        .streamRows(trickyLegacy, warnings) { table, row ->
+                            rows += table to row.stringOrNull("Name")
+                            arrow.core.Either.Right(true)
+                        }.shouldBeRight()
+                stats.malformedRecords shouldBe 1
+                rows.single { it.first == "jf_users" }.second shouldContain "AB"
+
+                val badInputs =
+                    listOf(
+                        "[123]",
+                        "[{123: []}]",
+                        """[{"jf_users" []}]""",
+                        """[{"jf_users": [{"Id": "u1"""",
+                        """[{"unterminated""",
+                        """[{"\u12""",
+                        """[{"\uZZZZ": []}]""",
+                    )
+                badInputs.forEachIndexed { idx, content ->
+                    val f = Files.writeString(tempDir.resolve("bad-$idx.json"), content)
+                    JellystatBackupReader
+                        .streamRows(f, mutableListOf()) { _, _ -> arrow.core.Either.Right(true) }
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.ValidationError>()
+                }
+
+                // Cooperative cancellation during drain inside oversized record
+                val cancelledFile =
+                    Files.writeString(
+                        tempDir.resolve("cancel.jsonl"),
+                        """{"type":"row","table":"jf_users","data":{"Name":"${"x".repeat(20_000)}"}}""",
+                    )
+                var threwCancellation = false
+                val job =
+                    launch(Dispatchers.Default) {
+                        cancel("stop")
+                        try {
+                            JellystatBackupReader.streamRows(cancelledFile, mutableListOf()) { _, _ ->
+                                arrow.core.Either.Right(true)
+                            }
+                        } catch (_: CancellationException) {
+                            threwCancellation = true
+                        }
+                    }
+                job.join()
+                threwCancellation shouldBe true
             } finally {
                 tempDir.toFile().deleteRecursively()
             }

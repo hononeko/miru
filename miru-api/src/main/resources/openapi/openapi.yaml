@@ -15505,6 +15505,8 @@ components:
           type: integer
         historySkippedShort:
           type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
         malformedRows:
           type: integer
 
@@ -15544,6 +15546,8 @@ components:
         playsSkippedSemanticDuplicate:
           type: integer
         playsSkippedShort:
+          type: integer
+        playsSkippedUnsupportedMedia:
           type: integer
         malformedPlays:
           type: integer
@@ -15586,6 +15590,8 @@ components:
         historySkippedSemanticDuplicate:
           type: integer
         historySkippedShort:
+          type: integer
+        historySkippedUnsupportedMedia:
           type: integer
         malformedRows:
           type: integer

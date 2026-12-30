@@ -239,6 +239,7 @@ internal fun createImportRuntime(
                 importPort = importPort,
                 defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
                 defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
             )
         val jellystatImportJobManager =
             JellystatImportJobManager(

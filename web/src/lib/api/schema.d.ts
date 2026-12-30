@@ -5063,6 +5063,7 @@ export interface components {
             historySkippedDuplicate?: number;
             historySkippedSemanticDuplicate?: number;
             historySkippedShort?: number;
+            historySkippedUnsupportedMedia?: number;
             malformedRows?: number;
         };
         /** @enum {string} */
@@ -5078,6 +5079,7 @@ export interface components {
             playsSkippedExactDuplicate: number;
             playsSkippedSemanticDuplicate: number;
             playsSkippedShort?: number;
+            playsSkippedUnsupportedMedia?: number;
             malformedPlays: number;
         };
         JellystatImportReport: {
@@ -5093,6 +5095,7 @@ export interface components {
             historySkippedDuplicate: number;
             historySkippedSemanticDuplicate?: number;
             historySkippedShort?: number;
+            historySkippedUnsupportedMedia?: number;
             malformedRows: number;
             users?: components["schemas"]["JellystatImportUserReport"][];
             warnings: string[];

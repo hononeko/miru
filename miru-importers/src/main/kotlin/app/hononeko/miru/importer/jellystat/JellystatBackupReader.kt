@@ -1,12 +1,15 @@
 package app.hononeko.miru.importer.jellystat
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.port.DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES
 import app.hononeko.miru.importer.port.JellystatBackupFormat
+import app.hononeko.miru.importer.port.jellystatUploadTooLarge
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -33,6 +36,12 @@ private const val SNIFF_BUFFER_BYTES = 4 * 1024
 private const val MAX_JSON_ESCAPE_HEX_DIGITS = 4
 private const val RADIX_HEX = 16
 private const val MAX_JELLYSTAT_KEY_CHARS = 1_024
+private const val CANCELLATION_CHECK_INTERVAL = 4_096
+
+private class UncompressedLimitExceededException(
+    val maxBytes: Long,
+    val bytesRead: Long,
+) : IOException("Decompressed Jellystat backup exceeded limit of $maxBytes bytes")
 
 internal data class JellystatStreamStats(
     val format: JellystatBackupFormat,
@@ -75,7 +84,8 @@ object JellystatBackupReader {
             streamRowsInternal(
                 path = path,
                 allowGzip = allowGzip,
-                maxInputBytes = maxBytes,
+                maxUncompressedBytes = maxBytes,
+                truncateAtLimit = true,
                 warnings = mutableListOf(),
                 onRow = { table, row ->
                     if (table == "jf_playback_activity") {
@@ -99,13 +109,15 @@ object JellystatBackupReader {
         path: Path,
         warnings: MutableList<String>,
         allowGzip: Boolean = true,
+        maxUncompressedBytes: Long = DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES,
         onRow: suspend (tableName: String, row: JsonObject) -> Either<MiruError, Boolean>,
     ): Either<MiruError, JellystatStreamStats> =
         withContext(Dispatchers.IO) {
             streamRowsInternal(
                 path = path,
                 allowGzip = allowGzip,
-                maxInputBytes = null,
+                maxUncompressedBytes = maxUncompressedBytes,
+                truncateAtLimit = false,
                 warnings = warnings,
                 onRow = onRow,
             )
@@ -114,24 +126,33 @@ object JellystatBackupReader {
     private suspend fun streamRowsInternal(
         path: Path,
         allowGzip: Boolean,
-        maxInputBytes: Long?,
+        maxUncompressedBytes: Long,
+        truncateAtLimit: Boolean,
         warnings: MutableList<String>,
         onRow: suspend (tableName: String, row: JsonObject) -> Either<MiruError, Boolean>,
     ): Either<MiruError, JellystatStreamStats> =
         either {
             try {
-                openBufferedInput(path, allowGzip = allowGzip, maxUncompressedBytes = maxInputBytes).bind().use { input ->
+                openBufferedInput(
+                    path = path,
+                    allowGzip = allowGzip,
+                    maxUncompressedBytes = maxUncompressedBytes,
+                    truncateAtLimit = truncateAtLimit,
+                ).bind().use { input ->
                     val format = sniffFormat(input).bind()
                     val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+                    val job = currentCoroutineContext()[Job]
                     val malformed =
                         when (format) {
-                            JellystatBackupFormat.JSONL -> streamJsonl(reader, warnings, onRow).bind()
-                            JellystatBackupFormat.LEGACY_JSON -> LegacyJsonArrayStreamer(reader, warnings).stream(onRow).bind()
+                            JellystatBackupFormat.JSONL -> streamJsonl(reader, warnings, job, onRow).bind()
+                            JellystatBackupFormat.LEGACY_JSON -> LegacyJsonArrayStreamer(reader, warnings, job).stream(onRow).bind()
                         }
                     JellystatStreamStats(format = format, malformedRecords = malformed)
                 }
             } catch (ex: CancellationException) {
                 throw ex
+            } catch (ex: UncompressedLimitExceededException) {
+                raise(jellystatUploadTooLarge(ex.maxBytes, receivedBytes = ex.bytesRead))
             } catch (ex: IOException) {
                 raise(
                     MiruError.ValidationError(
@@ -145,7 +166,8 @@ object JellystatBackupReader {
     private fun openBufferedInput(
         path: Path,
         allowGzip: Boolean,
-        maxUncompressedBytes: Long? = null,
+        maxUncompressedBytes: Long? = DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES,
+        truncateAtLimit: Boolean = false,
     ): Either<MiruError, BufferedInputStream> =
         either {
             val exists = Files.isRegularFile(path)
@@ -185,7 +207,9 @@ object JellystatBackupReader {
                 } else {
                     raw
                 }
-            val bounded = maxUncompressedBytes?.let { BoundedInputStream(decoded, it) } ?: decoded
+            val bounded =
+                maxUncompressedBytes?.let { BoundedInputStream(decoded, it, truncateAtLimit = truncateAtLimit) }
+                    ?: decoded
             BufferedInputStream(bounded, SNIFF_BUFFER_BYTES)
         }
 
@@ -250,6 +274,7 @@ object JellystatBackupReader {
     private suspend fun streamJsonl(
         reader: BufferedReader,
         warnings: MutableList<String>,
+        job: Job?,
         onRow: suspend (tableName: String, row: JsonObject) -> Either<MiruError, Boolean>,
     ): Either<MiruError, Int> =
         either {
@@ -259,7 +284,7 @@ object JellystatBackupReader {
 
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val readResult = readBoundedLine(reader, lineBuf, MAX_JELLYSTAT_RECORD_CHARS).bind()
+                val readResult = readBoundedLine(reader, lineBuf, MAX_JELLYSTAT_RECORD_CHARS, job).bind()
                 if (readResult == BoundedLineResult.EOF) break
                 lineNumber++
                 if (readResult == BoundedLineResult.OVERFLOW) {
@@ -309,13 +334,19 @@ object JellystatBackupReader {
         reader: Reader,
         dest: StringBuilder,
         maxChars: Int,
+        job: Job?,
     ): Either<MiruError, BoundedLineResult> =
         either {
             dest.setLength(0)
             var overflowed = false
             var drained = 0
+            var charsSinceCheck = 0
             var readAny = false
             while (true) {
+                if (++charsSinceCheck >= CANCELLATION_CHECK_INTERVAL) {
+                    charsSinceCheck = 0
+                    job?.ensureActive()
+                }
                 val chInt = reader.read()
                 if (chInt < 0) {
                     return@either when {
@@ -355,11 +386,18 @@ object JellystatBackupReader {
 private class BoundedInputStream(
     private val delegate: InputStream,
     private val maxBytes: Long,
+    private val truncateAtLimit: Boolean,
 ) : InputStream() {
     private var bytesRead: Long = 0L
 
     override fun read(): Int {
-        if (bytesRead >= maxBytes) return -1
+        if (bytesRead >= maxBytes) {
+            if (truncateAtLimit) return -1
+            val probe = delegate.read()
+            if (probe < 0) return -1
+            bytesRead++
+            throw UncompressedLimitExceededException(maxBytes = maxBytes, bytesRead = bytesRead)
+        }
         val b = delegate.read()
         if (b >= 0) bytesRead++
         return b
@@ -371,7 +409,13 @@ private class BoundedInputStream(
         len: Int,
     ): Int {
         val remaining = maxBytes - bytesRead
-        if (remaining <= 0L) return -1
+        if (remaining <= 0L) {
+            if (truncateAtLimit) return -1
+            val probe = delegate.read()
+            if (probe < 0) return -1
+            bytesRead++
+            throw UncompressedLimitExceededException(maxBytes = maxBytes, bytesRead = bytesRead)
+        }
         val read = delegate.read(b, off, minOf(len.toLong(), remaining).toInt())
         if (read > 0) bytesRead += read
         return read
@@ -390,9 +434,11 @@ private class BoundedInputStream(
 private class LegacyJsonArrayStreamer(
     private val reader: Reader,
     private val warnings: MutableList<String>,
+    private val job: Job?,
 ) {
     private var pushback: Int = -1
     private var malformed: Int = 0
+    private var charsSinceCheck: Int = 0
     private val objectBuf = StringBuilder()
 
     suspend fun stream(
@@ -734,6 +780,10 @@ private class LegacyJsonArrayStreamer(
             val ch = pushback
             pushback = -1
             return ch
+        }
+        if (++charsSinceCheck >= CANCELLATION_CHECK_INTERVAL) {
+            charsSinceCheck = 0
+            job?.ensureActive()
         }
         return reader.read()
     }

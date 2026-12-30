@@ -161,14 +161,18 @@ fun Route.adminImportRoutes(
                                     multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                                     maxUploadBytes = maxUploadBytes,
                                 ) {
-                                    val created =
-                                        if (tempDir != null) {
-                                            Files.createDirectories(tempDir)
-                                            Files.createTempFile(tempDir, "miru-tautulli-", ".db")
-                                        } else {
-                                            Files.createTempFile("miru-tautulli-", ".db")
-                                        }
-                                    created.also { tempFile = it }
+                                    Either.Right(
+                                        run {
+                                            val created =
+                                                if (tempDir != null) {
+                                                    Files.createDirectories(tempDir)
+                                                    Files.createTempFile(tempDir, "miru-tautulli-", ".db")
+                                                } else {
+                                                    Files.createTempFile("miru-tautulli-", ".db")
+                                                }
+                                            created.also { tempFile = it }
+                                        },
+                                    )
                                 }
                             val result =
                                 either {
@@ -706,7 +710,7 @@ internal suspend fun readMultipartUpload(
     multipart: MultiPartData,
     maxUploadBytes: Long,
     uploadTooLarge: (Long) -> MiruError.PayloadTooLarge = ::tautulliUploadTooLarge,
-    tempFileSupplier: () -> Path,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedMultipartUpload> {
     var tempFile: Path? = null
     var bytesWritten = 0L
@@ -737,11 +741,15 @@ internal suspend fun readMultipartUpload(
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
                             hasFilePart = true
-                            val target = tempFileSupplier()
-                            tempFile = target
-                            copyPartWithLimit(part, target, maxUploadBytes, uploadTooLarge).fold(
+                            tempFileSupplier().fold(
                                 ifLeft = { uploadError = it },
-                                ifRight = { bytesWritten = it },
+                                ifRight = { target ->
+                                    tempFile = target
+                                    copyPartWithLimit(part, target, maxUploadBytes, uploadTooLarge).fold(
+                                        ifLeft = { uploadError = it },
+                                        ifRight = { bytesWritten = it },
+                                    )
+                                },
                             )
                         }
                     }

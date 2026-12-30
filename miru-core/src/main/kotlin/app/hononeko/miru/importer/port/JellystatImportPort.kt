@@ -97,6 +97,7 @@ data class JellystatImportProgress(
     val historySkippedDuplicate: Int = 0,
     val historySkippedSemanticDuplicate: Int = 0,
     val historySkippedShort: Int = 0,
+    val historySkippedUnsupportedMedia: Int = 0,
     val malformedRows: Int = 0,
 )
 
@@ -112,6 +113,7 @@ data class JellystatImportUserReport(
     val playsSkippedExactDuplicate: Int,
     val playsSkippedSemanticDuplicate: Int,
     val playsSkippedShort: Int = 0,
+    val playsSkippedUnsupportedMedia: Int = 0,
     val malformedPlays: Int,
 )
 
@@ -129,6 +131,7 @@ data class JellystatImportReport(
     val historySkippedDuplicate: Int,
     val historySkippedSemanticDuplicate: Int = 0,
     val historySkippedShort: Int = 0,
+    val historySkippedUnsupportedMedia: Int = 0,
     val malformedRows: Int,
     val users: List<JellystatImportUserReport> = emptyList(),
     val warnings: List<String>,
@@ -150,8 +153,8 @@ data class JellystatImportJobResponse(
 data class JellystatImportOptions(
     val dryRun: Boolean = false,
     val serverId: String? = null,
-    val watchedThresholdPercent: Int = DEFAULT_JELLYSTAT_WATCHED_THRESHOLD_PERCENT,
-    val minPlayDurationSeconds: Int = DEFAULT_JELLYSTAT_MIN_PLAY_DURATION_SECONDS,
+    val watchedThresholdPercent: Int? = null,
+    val minPlayDurationSeconds: Int? = null,
     val batchSize: Int = DEFAULT_JELLYSTAT_BATCH_SIZE,
     val upgradeSparsePlays: Boolean = true,
     val deduplicateExistingPlays: Boolean = true,

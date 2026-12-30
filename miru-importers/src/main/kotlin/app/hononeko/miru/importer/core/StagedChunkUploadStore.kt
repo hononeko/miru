@@ -9,6 +9,7 @@ import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -167,10 +168,18 @@ class StagedChunkUploadStore(
 
             val tempFile =
                 withContext(Dispatchers.IO) {
-                    Files.createDirectories(stagingDir)
-                    val suffix = if (parsedEncoding == UploadEncoding.GZIP) spec.gzipSuffix else spec.plainSuffix
-                    Files.createTempFile(stagingDir, "${spec.filePrefix}$uploadId-", suffix)
-                }
+                    Either
+                        .catch {
+                            Files.createDirectories(stagingDir)
+                            val suffix = if (parsedEncoding == UploadEncoding.GZIP) spec.gzipSuffix else spec.plainSuffix
+                            Files.createTempFile(stagingDir, "${spec.filePrefix}$uploadId-", suffix)
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create ${spec.displayLabel} staged upload file: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
+                        }
+                }.bind()
 
             val entry =
                 StagedUploadEntry(
@@ -524,17 +533,34 @@ class StagedChunkUploadStore(
             val gzPath = entry.gzFile ?: raise(MiruError.NotFound(spec.resourceName, entry.uploadId))
             val decompressedPath =
                 withContext(Dispatchers.IO) {
-                    Files.createTempFile(stagingDir, "${spec.filePrefix}${entry.uploadId}-", spec.plainSuffix)
+                    Either
+                        .catch {
+                            Files.createTempFile(stagingDir, "${spec.filePrefix}${entry.uploadId}-", spec.plainSuffix)
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create decompressed ${spec.displayLabel} staging file: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
+                        }
+                }.bind()
+            var transferred = false
+            try {
+                val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
+                if (decompressResult is Either.Left) {
+                    removeAndDeleteEntry(entry)
+                    raise(decompressResult.value)
                 }
-            val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
-            if (decompressResult is Either.Left) {
-                deleteFileQuietly(decompressedPath)
-                removeAndDeleteEntry(entry)
-                raise(decompressResult.value)
+                entry.plainFile = decompressedPath
+                entry.gzFile = null
+                transferred = true
+                deleteFileQuietly(gzPath)
+            } finally {
+                if (!transferred) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFileQuietly(decompressedPath)
+                    }
+                }
             }
-            entry.plainFile = decompressedPath
-            entry.gzFile = null
-            deleteFileQuietly(gzPath)
         }
 
     private sealed interface ChunkWriteOutcome {
@@ -606,6 +632,12 @@ class StagedChunkUploadStore(
                     ChunkWriteOutcome.Success(chunkBytes)
                 }
             } catch (ex: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    Either
+                        .catch {
+                            FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
+                        }.fold(ifLeft = {}, ifRight = {})
+                }
                 throw ex
             } catch (ex: IOException) {
                 Either

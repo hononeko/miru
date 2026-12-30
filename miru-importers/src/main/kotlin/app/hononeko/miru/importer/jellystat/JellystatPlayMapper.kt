@@ -245,7 +245,7 @@ internal object JellystatPlayMapper {
             "audio", "music", "track" -> "track"
             "video", "musicvideo", "trailer" -> "clip"
             "tvchannel", "livetvchannel", "program", "livetvprogram", "channel" -> "live_tv"
-            else -> "unknown"
+            else -> if (!row.stringOrNull("SeriesName").isNullOrBlank()) "episode" else "unknown"
         }
     }
 

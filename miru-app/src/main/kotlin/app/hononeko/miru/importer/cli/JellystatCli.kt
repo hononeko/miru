@@ -8,7 +8,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.nio.file.Path
 
-private const val JELLYSTAT_SUMMARY_LABEL_WIDTH = 25
+private const val JELLYSTAT_SUMMARY_LABEL_WIDTH = 28
 
 /**
  * CLI entrypoint for importing playback history from a Jellystat backup
@@ -135,6 +135,7 @@ object JellystatCli {
                     "historySkippedDuplicate:" to report.historySkippedDuplicate,
                     "historySkippedSemantic:" to report.historySkippedSemanticDuplicate,
                     "historySkippedShort:" to report.historySkippedShort,
+                    "historySkippedUnsupported:" to report.historySkippedUnsupportedMedia,
                     "malformedRows:" to report.malformedRows,
                 ),
         )

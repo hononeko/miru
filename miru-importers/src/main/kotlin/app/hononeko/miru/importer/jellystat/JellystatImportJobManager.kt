@@ -39,6 +39,8 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.util.UUID
@@ -154,11 +156,13 @@ class JellystatImportJobManager(
     override suspend fun finalizeUpload(uploadId: String): Either<MiruError, FinalizeJellystatUploadResponse> =
         uploadStore
             .finalizeUpload(uploadId) { stagedPath ->
-                either {
-                    val format = JellystatBackupReader.detectFormat(stagedPath, allowGzip = false).bind()
-                    val firstServerId = JellystatBackupReader.peekFirstServerId(stagedPath, allowGzip = false)
-                    val suggested = jellystatImporterService.suggestTargetServerId(firstServerId)
-                    format to suggested
+                withContext(Dispatchers.IO) {
+                    either {
+                        val format = JellystatBackupReader.detectFormat(stagedPath, allowGzip = false).bind()
+                        val firstServerId = JellystatBackupReader.peekFirstServerId(stagedPath, allowGzip = false)
+                        val suggested = jellystatImporterService.suggestTargetServerId(firstServerId)
+                        format to suggested
+                    }
                 }
             }.map { finalized ->
                 FinalizeJellystatUploadResponse(
@@ -266,6 +270,7 @@ class JellystatImportJobManager(
                             historySkippedDuplicate = report.historySkippedDuplicate,
                             historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
                             historySkippedShort = report.historySkippedShort,
+                            historySkippedUnsupportedMedia = report.historySkippedUnsupportedMedia,
                             malformedRows = report.malformedRows,
                         )
                     },

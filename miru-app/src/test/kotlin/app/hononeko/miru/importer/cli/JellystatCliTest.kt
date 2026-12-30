@@ -72,6 +72,8 @@ class JellystatCliTest :
                 dryCode shouldBe 0
                 dryOut shouldContain "Jellystat DRY-RUN complete:"
                 dryOut shouldContain "historyImported:"
+                dryOut shouldContain "historySkippedShort:"
+                dryOut shouldContain "historySkippedUnsupported:"
                 dryOut shouldContain "1"
 
                 val (commitCode, commitOut, _) =

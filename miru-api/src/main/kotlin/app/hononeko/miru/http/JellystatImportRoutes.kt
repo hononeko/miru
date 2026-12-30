@@ -29,6 +29,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -260,14 +263,24 @@ private suspend fun io.ktor.server.routing.RoutingContext.handleDirectJellystatU
                 maxUploadBytes = maxUploadBytes,
                 uploadTooLarge = { max -> jellystatUploadTooLarge(max) },
             ) {
-                val created =
-                    if (tempDir != null) {
-                        Files.createDirectories(tempDir)
-                        Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
-                    } else {
-                        Files.createTempFile("miru-jellystat-", ".backup")
-                    }
-                created.also { tempFile = it }
+                withContext(Dispatchers.IO) {
+                    Either
+                        .catch {
+                            val created =
+                                if (tempDir != null) {
+                                    Files.createDirectories(tempDir)
+                                    Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
+                                } else {
+                                    Files.createTempFile("miru-jellystat-", ".backup")
+                                }
+                            created.also { tempFile = it }
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create temporary Jellystat upload file: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
+                        }
+                }
             }
         val result =
             either {
@@ -300,7 +313,9 @@ private suspend fun io.ktor.server.routing.RoutingContext.handleDirectJellystatU
     } finally {
         lease?.release()
         tempFile?.let { path ->
-            Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+            withContext(NonCancellable + Dispatchers.IO) {
+                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+            }
         }
     }
 }

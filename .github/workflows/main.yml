@@ -577,7 +577,7 @@ jobs:
         id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      - name: Resolve last release report baseline
+      - name: Fetch previous report and release history
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -585,74 +585,119 @@ jobs:
           LAST_TAG: ${{ needs.version.outputs.last_tag }}
         run: |
           set -euo pipefail
-          baseline_tag="$LAST_TAG"
           head_sha=$(git rev-parse HEAD)
 
-          # When re-running on a commit already tagged as the latest release,
-          # compare against the preceding stable release rather than against itself.
-          if [ -n "$baseline_tag" ] && git rev-parse --verify "${baseline_tag}^{commit}" >/dev/null 2>&1; then
-            tag_sha=$(git rev-parse "${baseline_tag}^{commit}")
-            if [ "$tag_sha" = "$head_sha" ]; then
-              if git rev-parse --verify "${baseline_tag}^" >/dev/null 2>&1; then
-                baseline_tag=$(git tag --merged "${baseline_tag}^" --sort=-v:refname \
+          # Separate the release tag on HEAD itself (if any, e.g. manual dispatch on a tagged commit)
+          # from the last stable release strictly before HEAD used as the release baseline.
+          current_release_tag=""
+          current_release_date=""
+          baseline_tag=""
+          if [ -n "$LAST_TAG" ] && git rev-parse --verify "${LAST_TAG}^{commit}" >/dev/null 2>&1; then
+            last_tag_sha=$(git rev-parse "${LAST_TAG}^{commit}")
+            if [ "$last_tag_sha" = "$head_sha" ]; then
+              current_release_tag="$LAST_TAG"
+              current_release_date=$(git for-each-ref --format='%(creatordate:iso-strict)' "refs/tags/${LAST_TAG}")
+              if git rev-parse --verify "${LAST_TAG}^" >/dev/null 2>&1; then
+                baseline_tag=$(git tag --merged "${LAST_TAG}^" --sort=-v:refname \
                   | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
-              else
-                baseline_tag=""
-              fi
-            fi
-          else
-            baseline_tag=""
-          fi
-
-          if [ -z "$baseline_tag" ]; then
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "No previous stable release tag found; skipping deltas."
-            exit 0
-          fi
-
-          baseline_sha=$(git rev-parse "${baseline_tag}^{commit}")
-          prior_tag=""
-          if git rev-parse --verify "${baseline_tag}^" >/dev/null 2>&1; then
-            prior_tag=$(git tag --merged "${baseline_tag}^" --sort=-v:refname \
-              | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
-          fi
-
-          if [ -n "$prior_tag" ]; then
-            release_range="${prior_tag}..${baseline_sha}"
-          else
-            release_range="$baseline_sha"
-          fi
-          release_commits=$(git rev-list "$release_range")
-
-          baseline_file="$RUNNER_TEMP/reports/baseline-summary.json"
-          live_file="$RUNNER_TEMP/reports/live-summary.json"
-          rm -f "$baseline_file" "$live_file"
-
-          if [ -n "$PAGES_URL" ] && curl -fsSL --max-time 15 -H "Cache-Control: no-cache" \
-            "${PAGES_URL%/}/summary.json?_=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" -o "$live_file"; then
-            if jq -e '.schemaVersion and .totals' "$live_file" >/dev/null 2>&1; then
-              live_prev_tag=$(jq -r '.previous.releaseTag // empty' "$live_file")
-              live_commit=$(jq -r '.commit // empty' "$live_file")
-              if [ "$live_prev_tag" = "$baseline_tag" ]; then
-                cp "$live_file" "$baseline_file"
-                echo "Reusing carried-forward baseline for release $baseline_tag from published summary.json."
-              elif [ -n "$live_commit" ] && [ "$live_commit" != "$head_sha" ] \
-                && grep -qxF "$live_commit" <<<"$release_commits"; then
-                cp "$live_file" "$baseline_file"
-                echo "Using published summary.json (${live_commit:0:7}) as baseline for release $baseline_tag."
               fi
             else
-              echo "::warning::Fetched published summary.json failed validation; falling back to Actions artifacts."
+              baseline_tag="$LAST_TAG"
             fi
           fi
 
-          # Fallback when live Pages summary.json belongs to a newer commit than baseline_tag
-          # (e.g. an older commit was released via cd.yml) or Pages has not yet recorded the release.
-          if [ ! -f "$baseline_file" ]; then
-            if ! artifacts_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=quality-summary&per_page=100" \
-              --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | {run_id: .workflow_run.id, sha: .workflow_run.head_sha, created_at}' \
-              2>/dev/null | jq -s 'sort_by(.created_at) | reverse'); then
-              artifacts_json='[]'
+          prev_summary_file="$RUNNER_TEMP/reports/previous-summary.json"
+          releases_file="$RUNNER_TEMP/reports/releases-history.json"
+          new_releases_dir="$RUNNER_TEMP/reports/new-releases"
+          rm -rf "$prev_summary_file" "$releases_file" "$new_releases_dir"
+          mkdir -p "$new_releases_dir"
+
+          cache_bust="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [ -n "$PAGES_URL" ]; then
+            if curl -fsSL --max-time 15 -H "Cache-Control: no-cache" \
+              "${PAGES_URL%/}/summary.json?_=${cache_bust}" -o "$prev_summary_file"; then
+              if ! jq -e '.schemaVersion and .totals' "$prev_summary_file" >/dev/null 2>&1; then
+                rm -f "$prev_summary_file"
+                echo "::warning::Fetched published summary.json failed validation; skipping commit deltas."
+              fi
+            else
+              rm -f "$prev_summary_file"
+              echo "No previous published summary.json found."
+            fi
+
+            if curl -fsSL --max-time 15 -H "Cache-Control: no-cache" \
+              "${PAGES_URL%/}/releases.json?_=${cache_bust}" -o "$releases_file"; then
+              if ! jq -e '.schemaVersion and (.releases | type == "array")' "$releases_file" >/dev/null 2>&1; then
+                rm -f "$releases_file"
+                echo "::warning::Fetched published releases.json failed validation; starting fresh release ledger."
+              fi
+            else
+              rm -f "$releases_file"
+              echo "No previous published releases.json found; initializing release ledger."
+            fi
+          fi
+
+          # Collect any stable release tags strictly newer than the newest archived release
+          # (or bootstrap with baseline_tag when releases.json is still empty).
+          newest_recorded_tag=""
+          if [ -f "$releases_file" ]; then
+            newest_recorded_tag=$(jq -r '.releases[0].tag // empty' "$releases_file")
+          fi
+
+          missing_tags=()
+          if [ -n "$newest_recorded_tag" ]; then
+            all_tags=$(git tag --merged HEAD --sort=-v:refname | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ { print }')
+            while IFS= read -r tag; do
+              [ -z "$tag" ] && continue
+              [ "$tag" = "$newest_recorded_tag" ] && break
+              [ "$tag" = "$current_release_tag" ] && continue
+              if ! jq -e --arg t "$tag" 'any(.releases[]; .tag == $t)' "$releases_file" >/dev/null 2>&1; then
+                missing_tags+=("$tag")
+              fi
+            done <<< "$all_tags"
+          elif [ -n "$baseline_tag" ]; then
+            missing_tags+=("$baseline_tag")
+          fi
+
+          live_commit=""
+          if [ -f "$prev_summary_file" ]; then
+            live_commit=$(jq -r '.commit // empty' "$prev_summary_file")
+          fi
+
+          artifacts_loaded=false
+          artifacts_json='[]'
+
+          for tag in "${missing_tags[@]}"; do
+            tag_sha=$(git rev-parse "${tag}^{commit}")
+            tag_date=$(git for-each-ref --format='%(creatordate:iso-strict)' "refs/tags/${tag}")
+            prior_tag=""
+            if git rev-parse --verify "${tag}^" >/dev/null 2>&1; then
+              prior_tag=$(git tag --merged "${tag}^" --sort=-v:refname \
+                | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found=1 }')
+            fi
+            if [ -n "$prior_tag" ]; then
+              release_range="${prior_tag}..${tag_sha}"
+            else
+              release_range="$tag_sha"
+            fi
+            release_commits=$(git rev-list "$release_range")
+
+            out_release="$new_releases_dir/${tag}.json"
+            if [ -n "$live_commit" ] && [ "$live_commit" != "$head_sha" ] \
+              && grep -qxF "$live_commit" <<<"$release_commits"; then
+              jq -n --arg tag "$tag" --arg releasedAt "$tag_date" --slurpfile s "$prev_summary_file" \
+                '{tag: $tag, releasedAt: $releasedAt, summary: $s[0]}' > "$out_release"
+              echo "Archived release $tag from published summary.json (${live_commit:0:7})."
+              continue
+            fi
+
+            if [ "$artifacts_loaded" = "false" ]; then
+              if ! artifacts_json=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=quality-summary&per_page=100" \
+                --jq '.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main") | {run_id: .workflow_run.id, sha: .workflow_run.head_sha, created_at}' \
+                2>/dev/null | jq -s 'sort_by(.created_at) | reverse'); then
+                artifacts_json='[]'
+              fi
+              artifacts_loaded=true
             fi
 
             match=$(printf '%s\n' "$release_commits" | jq -Rrs \
@@ -665,27 +710,34 @@ jobs:
 
             if [ -n "$match" ]; then
               IFS=$'\t' read -r run_id matched_sha <<<"$match"
-              extract_dir="$RUNNER_TEMP/reports/baseline-artifact"
+              extract_dir="$RUNNER_TEMP/reports/release-artifact-${tag}"
               rm -rf "$extract_dir"
               if gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n quality-summary -D "$extract_dir" 2>/dev/null \
                 && [ -f "$extract_dir/summary.json" ] \
                 && jq -e '.schemaVersion and .totals' "$extract_dir/summary.json" >/dev/null 2>&1; then
-                cp "$extract_dir/summary.json" "$baseline_file"
-                echo "Resolved baseline for release $baseline_tag from run #$run_id (${matched_sha:0:7})."
+                jq -n --arg tag "$tag" --arg releasedAt "$tag_date" --slurpfile s "$extract_dir/summary.json" \
+                  '{tag: $tag, releasedAt: $releasedAt, summary: $s[0]}' > "$out_release"
+                echo "Archived release $tag from quality-summary artifact on run #$run_id (${matched_sha:0:7})."
               else
-                echo "::warning::Could not extract valid summary.json from run #$run_id; skipping deltas."
+                echo "::warning::Could not extract valid summary.json for release $tag from run #$run_id."
               fi
             else
-              echo "No quality report baseline found for release $baseline_tag; skipping deltas."
+              echo "No quality-summary snapshot found for release $tag."
             fi
-          fi
+          done
 
-          echo "tag=$baseline_tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$baseline_tag"
+            echo "current_release_tag=$current_release_tag"
+            echo "current_release_date=$current_release_date"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build static quality report
         env:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
           BASELINE_TAG: ${{ steps.baseline.outputs.tag }}
+          CURRENT_RELEASE_TAG: ${{ steps.baseline.outputs.current_release_tag }}
+          CURRENT_RELEASE_DATE: ${{ steps.baseline.outputs.current_release_date }}
         run: |
           set -euo pipefail
           args=(
@@ -702,15 +754,25 @@ jobs:
             --detekt-dir "$RUNNER_TEMP/reports/detekt"
             --codeql-json "$RUNNER_TEMP/reports/codeql.json"
             --lint-checks-json "$RUNNER_TEMP/reports/lint-checks/lint-checks.json"
+            --add-release-dir "$RUNNER_TEMP/reports/new-releases"
             --web-dir web
             --out-dir "$RUNNER_TEMP/site"
             --summary-md "$GITHUB_STEP_SUMMARY"
             --pages-url "$PAGES_URL"
           )
-          if [ -n "$BASELINE_TAG" ] && [ -f "$RUNNER_TEMP/reports/baseline-summary.json" ]; then
+          if [ -f "$RUNNER_TEMP/reports/previous-summary.json" ]; then
+            args+=(--previous-summary "$RUNNER_TEMP/reports/previous-summary.json")
+          fi
+          if [ -f "$RUNNER_TEMP/reports/releases-history.json" ]; then
+            args+=(--releases-json "$RUNNER_TEMP/reports/releases-history.json")
+          fi
+          if [ -n "$BASELINE_TAG" ]; then
+            args+=(--baseline-tag "$BASELINE_TAG")
+          fi
+          if [ -n "$CURRENT_RELEASE_TAG" ]; then
             args+=(
-              --previous-summary "$RUNNER_TEMP/reports/baseline-summary.json"
-              --baseline-tag "$BASELINE_TAG"
+              --current-release-tag "$CURRENT_RELEASE_TAG"
+              --current-release-date "$CURRENT_RELEASE_DATE"
             )
           fi
           node .github/scripts/build-test-report.mjs "${args[@]}"

@@ -89,9 +89,42 @@ function extractCoverageCounter(counter) {
 	};
 }
 
-function baselineLabelOf(previous) {
-	if (!previous || typeof previous !== 'object') return '';
-	return previous.releaseTag || previous.shortCommit || '';
+function formatShortDate(iso) {
+	if (!iso || typeof iso !== 'string') return '—';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+	return d.toISOString().slice(0, 10);
+}
+
+export function compareSemverDesc(a, b) {
+	const parse = (tag) => {
+		const match = String(tag ?? '')
+			.trim()
+			.match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+		if (!match) return null;
+		return {
+			major: Number.parseInt(match[1], 10),
+			minor: Number.parseInt(match[2], 10),
+			patch: Number.parseInt(match[3], 10),
+			pre: match[4] ?? ''
+		};
+	};
+	const pa = parse(a);
+	const pb = parse(b);
+	if (pa && pb) {
+		if (pa.major !== pb.major) return pb.major - pa.major;
+		if (pa.minor !== pb.minor) return pb.minor - pa.minor;
+		if (pa.patch !== pb.patch) return pb.patch - pa.patch;
+		if (pa.pre !== pb.pre) {
+			if (!pa.pre) return -1;
+			if (!pb.pre) return 1;
+			return pb.pre.localeCompare(pa.pre);
+		}
+		return 0;
+	}
+	if (pa) return -1;
+	if (pb) return 1;
+	return String(b ?? '').localeCompare(String(a ?? ''));
 }
 
 function extractBaseline(raw, releaseTagOverride = '') {
@@ -100,7 +133,8 @@ function extractBaseline(raw, releaseTagOverride = '') {
 	}
 	const releaseTag =
 		(typeof releaseTagOverride === 'string' && releaseTagOverride.trim()) ||
-		(typeof raw.releaseTag === 'string' ? raw.releaseTag.trim() : '');
+		(typeof raw.releaseTag === 'string' ? raw.releaseTag.trim() : '') ||
+		(typeof raw.tag === 'string' ? raw.tag.trim() : '');
 	const commit = typeof raw.commit === 'string' ? raw.commit : '';
 	const shortCommit =
 		typeof raw.shortCommit === 'string' && raw.shortCommit ? raw.shortCommit : commit ? commit.slice(0, 7) : '';
@@ -148,8 +182,11 @@ function extractBaseline(raw, releaseTagOverride = '') {
 				}))
 		: [];
 
+	const releasedAt = typeof raw.releasedAt === 'string' ? raw.releasedAt : '';
+
 	return {
 		...(releaseTag ? { releaseTag } : {}),
+		...(releasedAt ? { releasedAt } : {}),
 		commit,
 		shortCommit,
 		generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : '',
@@ -165,6 +202,100 @@ function extractBaseline(raw, releaseTagOverride = '') {
 		scanTotals,
 		scans
 	};
+}
+
+export function extractReleaseEntry(raw, { tag = '', releasedAt = '' } = {}) {
+	const resolvedTag = (typeof tag === 'string' && tag.trim()) || (typeof raw?.tag === 'string' ? raw.tag.trim() : '');
+	if (!resolvedTag) return null;
+	const base = extractBaseline(raw, resolvedTag);
+	if (!base) return null;
+	const resolvedDate =
+		(typeof releasedAt === 'string' && releasedAt.trim()) ||
+		base.releasedAt ||
+		base.generatedAt ||
+		'';
+	return {
+		tag: resolvedTag,
+		commit: base.commit,
+		shortCommit: base.shortCommit,
+		releasedAt: resolvedDate,
+		generatedAt: base.generatedAt,
+		totals: base.totals,
+		suites: base.suites,
+		coverage: base.coverage,
+		scanTotals: base.scanTotals,
+		scans: base.scans,
+		previousTag: null,
+		deltas: null
+	};
+}
+
+export function mergeReleaseHistory(existingHistory, additions = [], { repository = 'hononeko/miru', updatedAt = '' } = {}) {
+	const byTag = new Map();
+
+	const existingReleases = Array.isArray(existingHistory?.releases) ? existingHistory.releases : [];
+	for (const item of existingReleases) {
+		const normalized = extractReleaseEntry(item);
+		if (normalized) byTag.set(normalized.tag, normalized);
+	}
+
+	for (const item of additions) {
+		if (!item || typeof item !== 'object') continue;
+		const source = item.summary && typeof item.summary === 'object' ? item.summary : item;
+		const normalized = extractReleaseEntry(source, {
+			tag: item.tag ?? source.tag ?? '',
+			releasedAt: item.releasedAt ?? source.releasedAt ?? ''
+		});
+		if (normalized) byTag.set(normalized.tag, normalized);
+	}
+
+	const releases = Array.from(byTag.values()).sort((a, b) => compareSemverDesc(a.tag, b.tag));
+	for (let i = 0; i < releases.length; i += 1) {
+		const curr = releases[i];
+		const prev = releases[i + 1] ?? null;
+		curr.previousTag = prev ? prev.tag : null;
+		curr.deltas = prev ? computeDeltas(curr, prev) : null;
+	}
+
+	return {
+		schemaVersion: 1,
+		updatedAt: updatedAt || new Date().toISOString(),
+		repository,
+		releases
+	};
+}
+
+export function resolveReleaseBaseline(releaseHistory, baselineTag = '', currentCommit = '', fallbackSummary = null) {
+	const tag = typeof baselineTag === 'string' ? baselineTag.trim() : '';
+	const releases = Array.isArray(releaseHistory?.releases) ? releaseHistory.releases : [];
+
+	if (tag) {
+		const matched = releases.find((r) => r && r.tag === tag);
+		if (matched && (!currentCommit || !matched.commit || matched.commit !== currentCommit)) {
+			return extractBaseline(matched, matched.tag);
+		}
+		if (
+			fallbackSummary?.previousRelease &&
+			typeof fallbackSummary.previousRelease === 'object' &&
+			fallbackSummary.previousRelease.releaseTag === tag
+		) {
+			if (
+				!currentCommit ||
+				!fallbackSummary.previousRelease.commit ||
+				fallbackSummary.previousRelease.commit !== currentCommit
+			) {
+				return extractBaseline(fallbackSummary.previousRelease, tag);
+			}
+		}
+		return null;
+	}
+
+	for (const entry of releases) {
+		if (!entry || !entry.tag) continue;
+		if (currentCommit && entry.commit && entry.commit === currentCommit) continue;
+		return extractBaseline(entry, entry.tag);
+	}
+	return null;
 }
 
 export function resolveBaseline(previousData, currentCommit = '', options = {}) {
@@ -191,12 +322,17 @@ export function resolveBaseline(previousData, currentCommit = '', options = {}) 
 	if (currentCommit && previousData.commit && previousData.commit === currentCommit) {
 		if (previousData.previous && typeof previousData.previous === 'object') {
 			if (!previousData.previous.commit || previousData.previous.commit !== currentCommit) {
-				return extractBaseline(previousData.previous);
+				const extracted = extractBaseline(previousData.previous);
+				if (extracted) delete extracted.releaseTag;
+				return extracted;
 			}
 		}
 		return null;
 	}
-	return extractBaseline(previousData);
+	// Strip any legacy releaseTag when resolving pure commit-over-commit baseline
+	const extracted = extractBaseline(previousData);
+	if (extracted) delete extracted.releaseTag;
+	return extracted;
 }
 
 export function computeDeltas(current, baseline) {
@@ -661,22 +797,26 @@ export function buildBadges(summary) {
 
 export function renderMarkdownSummary(summary, pagesUrl) {
 	const lines = [];
-	const deltas = summary.deltas;
-	const baselineLabel = baselineLabelOf(summary.previous);
+	const primaryDeltas = summary.deltas ?? summary.releaseDeltas;
+	const commitLabel = summary.previous?.shortCommit || '';
+	const releaseLabel = summary.previousRelease?.releaseTag || '';
 	lines.push('### Published Quality & Test Report');
 	lines.push('');
 	if (pagesUrl) {
 		lines.push(`- **Report:** ${pagesUrl}`);
 	}
 	if (summary.shortCommit) {
-		const vsLabel = baselineLabel ? ` (vs \`${baselineLabel}\`)` : '';
-		lines.push(`- **Commit:** \`${summary.shortCommit}\`${vsLabel}`);
+		const vsParts = [];
+		if (commitLabel) vsParts.push(`vs \`${commitLabel}\``);
+		if (releaseLabel) vsParts.push(`vs \`${releaseLabel}\``);
+		const vsSuffix = vsParts.length > 0 ? ` (${vsParts.join(' · ')})` : '';
+		lines.push(`- **Commit:** \`${summary.shortCommit}\`${vsSuffix}`);
 	}
 	lines.push('');
 	lines.push('| Suite | Specs | Passed | Skipped | Failed | Duration |');
 	lines.push('| :--- | ---: | ---: | ---: | ---: | ---: |');
 	for (const suite of summary.suites) {
-		const sd = deltas?.suites?.[suite.id];
+		const sd = primaryDeltas?.suites?.[suite.id];
 		const specsLabel = withDeltaInt(formatNumber(suite.suitesCount), sd?.suitesCount);
 		const passedBase = withDeltaInt(formatNumber(suite.passed), sd?.passed);
 		const passedLabel =
@@ -687,14 +827,14 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 			`| ${suite.label} | ${specsLabel} | ${passedLabel} | ${skippedLabel} | ${failedLabel} | ${formatDuration(suite.durationMs)} |`
 		);
 	}
-	const td = deltas?.totals;
+	const td = primaryDeltas?.totals;
 	lines.push(
 		`| **Total** | ${boldWithDeltaInt(formatNumber(summary.totals.suites), td?.suites)} | ${boldWithDeltaInt(formatNumber(summary.totals.passed), td?.passed)} | ${boldWithDeltaInt(formatNumber(summary.totals.skipped), td?.skipped)} | ${boldWithDeltaInt(formatNumber(summary.totals.failed), td?.failed)} | — |`
 	);
 
 	if (summary.coverage) {
 		const c = summary.coverage;
-		const cd = deltas?.coverage;
+		const cd = primaryDeltas?.coverage;
 		lines.push('');
 		lines.push(
 			`**Backend Coverage (Kover):** Line ${boldWithDeltaPct(`${c.line.percent.toFixed(1)}%`, cd?.line?.percent)} (${formatNumber(c.line.covered)}/${formatNumber(c.line.total)}) · ` +
@@ -704,6 +844,27 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 		);
 	}
 
+	if (summary.previousRelease && summary.releaseDeltas && summary.deltas) {
+		const rd = summary.releaseDeltas;
+		const parts = [];
+		const testsDelta = formatDeltaInt(rd.totals?.passed);
+		parts.push(`Tests ${testsDelta ? `**${testsDelta.slice(1, -1)}**` : '**0**'}`);
+		if (rd.coverage?.line) {
+			const lineDelta = formatDeltaPercent(rd.coverage.line.percent);
+			parts.push(`Line ${lineDelta ? `**${lineDelta.slice(1, -1)}**` : '**0.0%**'}`);
+		}
+		if (rd.coverage?.branch) {
+			const branchDelta = formatDeltaPercent(rd.coverage.branch.percent);
+			parts.push(`Branch ${branchDelta ? `**${branchDelta.slice(1, -1)}**` : '**0.0%**'}`);
+		}
+		if (rd.scanTotals) {
+			const scanDelta = formatDeltaInt(rd.scanTotals.findings);
+			parts.push(`Findings ${scanDelta ? `**${scanDelta.slice(1, -1)}**` : '**0**'}`);
+		}
+		lines.push('');
+		lines.push(`**Since \`${releaseLabel}\`:** ${parts.join(' · ')}`);
+	}
+
 	if (Array.isArray(summary.scans) && summary.scans.length > 0) {
 		lines.push('');
 		lines.push('#### Static Analysis & Security');
@@ -711,7 +872,7 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 		lines.push('| Scanner | Scope | Findings | Status |');
 		lines.push('| :--- | :--- | ---: | :--- |');
 		for (const scan of summary.scans) {
-			const findingsCell = withDeltaInt(scan.findingsLabel, deltas?.scans?.[scan.id]?.findings);
+			const findingsCell = withDeltaInt(scan.findingsLabel, primaryDeltas?.scans?.[scan.id]?.findings);
 			lines.push(
 				`| ${scan.label} | ${scan.scope || '—'} | ${findingsCell} | ${scan.status === 'passed' ? 'Clean' : 'Failed'} |`
 			);
@@ -753,7 +914,7 @@ function renderFontFaceCss(bundledFonts) {
 		.join('\n\t\t');
 }
 
-function renderDeltaHtml(delta, { kind = 'int', polarity = 'positive-good', baselineLabel = '' } = {}) {
+function renderDeltaHtml(delta, { kind = 'int', polarity = 'positive-good', baselineLabel = '', mode = '' } = {}) {
 	const text = kind === 'percent' ? formatDeltaPercent(delta) : formatDeltaInt(delta);
 	if (!text) return '';
 	let tone = 'delta-neutral';
@@ -765,34 +926,71 @@ function renderDeltaHtml(delta, { kind = 'int', polarity = 'positive-good', base
 		tone = delta < 0 ? 'delta-pos' : 'delta-neg';
 	}
 	const rawDelta = text.slice(1, -1);
-	const titleText = baselineLabel ? `${rawDelta} vs ${baselineLabel}` : `${rawDelta} vs previous release`;
-	return ` <span class="delta ${tone}" title="${escapeHtml(titleText)}">${escapeHtml(text)}</span>`;
+	const titleText = baselineLabel ? `${rawDelta} vs ${baselineLabel}` : `${rawDelta} vs previous`;
+	const modeAttr = mode ? ` data-delta-mode="${escapeHtml(mode)}"` : '';
+	return ` <span class="delta ${tone}"${modeAttr} title="${escapeHtml(titleText)}">${escapeHtml(text)}</span>`;
 }
 
-export function renderHtml(summary, assets = {}) {
+export function renderHtml(summary, assets = {}, releaseHistory = null) {
 	const repo = summary.repository || 'hononeko/miru';
 	const repoUrl = `https://github.com/${repo}`;
 	const commitUrl = summary.commit ? `${repoUrl}/commit/${summary.commit}` : repoUrl;
-	const deltas = summary.deltas;
-	const prevReleaseTag = summary.previous?.releaseTag || '';
+	const commitDeltas = summary.deltas;
+	const releaseDeltas = summary.releaseDeltas;
+	const hasCommitBaseline = Boolean(summary.previous && commitDeltas);
+	const hasReleaseBaseline = Boolean(summary.previousRelease && releaseDeltas);
+	const hasDualBaselines = hasCommitBaseline && hasReleaseBaseline;
+	const defaultBaseline = hasCommitBaseline ? 'commit' : hasReleaseBaseline ? 'release' : '';
+
 	const prevCommit = summary.previous?.commit;
 	const prevShortCommit = summary.previous?.shortCommit || '';
-	const baselineLabel = baselineLabelOf(summary.previous);
-	const baselineUrl = prevReleaseTag
-		? `${repoUrl}/releases/tag/${encodeURIComponent(prevReleaseTag)}`
-		: prevCommit
-			? `${repoUrl}/commit/${prevCommit}`
-			: null;
-	const baselineTitle =
-		prevReleaseTag && prevShortCommit
-			? ` title="Release ${escapeHtml(prevReleaseTag)} (${escapeHtml(prevShortCommit)})"`
-			: '';
-	const prevBaselineHtml = baselineLabel
-		? baselineUrl
-			? ` <span class="meta-vs">(vs <a href="${escapeHtml(baselineUrl)}"${baselineTitle}>${escapeHtml(baselineLabel)}</a>)</span>`
-			: ` <span class="meta-vs">(vs ${escapeHtml(baselineLabel)})</span>`
+	const prevCommitUrl = prevCommit ? `${repoUrl}/commit/${prevCommit}` : null;
+	const commitVsHtml = hasCommitBaseline && prevShortCommit
+		? prevCommitUrl
+			? ` <span class="meta-vs" data-delta-mode="commit">(vs <a href="${escapeHtml(prevCommitUrl)}">${escapeHtml(prevShortCommit)}</a>)</span>`
+			: ` <span class="meta-vs" data-delta-mode="commit">(vs ${escapeHtml(prevShortCommit)})</span>`
 		: '';
-	const deltaHtml = (delta, opts) => renderDeltaHtml(delta, { baselineLabel, ...opts });
+
+	const prevReleaseTag = summary.previousRelease?.releaseTag || '';
+	const prevReleaseShort = summary.previousRelease?.shortCommit || '';
+	const prevReleaseUrl = prevReleaseTag ? `${repoUrl}/releases/tag/${encodeURIComponent(prevReleaseTag)}` : null;
+	const prevReleaseTitle =
+		prevReleaseTag && prevReleaseShort
+			? ` title="Release ${escapeHtml(prevReleaseTag)} (${escapeHtml(prevReleaseShort)})"`
+			: '';
+	const releaseVsHtml = hasReleaseBaseline && prevReleaseTag
+		? ` <span class="meta-vs" data-delta-mode="release">(vs <a href="${escapeHtml(prevReleaseUrl)}"${prevReleaseTitle}>${escapeHtml(prevReleaseTag)}</a>)</span>`
+		: '';
+	const prevBaselineHtml = `${commitVsHtml}${releaseVsHtml}`;
+
+	const baselineToggleHtml = hasDualBaselines
+		? `<div class="baseline-toggle" role="group" aria-label="Delta comparison baseline">
+			<button type="button" class="baseline-btn" data-set-baseline="commit" aria-pressed="true">vs commit</button>
+			<button type="button" class="baseline-btn" data-set-baseline="release" aria-pressed="false">vs ${escapeHtml(prevReleaseTag)}</button>
+		</div>`
+		: '';
+
+	const deltaHtml = (commitDelta, releaseDelta, opts) => {
+		const parts = [];
+		if (hasCommitBaseline) {
+			const h = renderDeltaHtml(commitDelta, {
+				baselineLabel: prevShortCommit,
+				mode: hasDualBaselines ? 'commit' : '',
+				...opts
+			});
+			if (h) parts.push(h);
+		}
+		if (hasReleaseBaseline) {
+			const h = renderDeltaHtml(releaseDelta, {
+				baselineLabel: prevReleaseTag,
+				mode: hasDualBaselines ? 'release' : '',
+				...opts
+			});
+			if (h) parts.push(h);
+		}
+		return parts.join('');
+	};
+
 	const koverLink = summary.coverage?.reportPath ? `./${summary.coverage.reportPath}` : null;
 	const e2eSuite = summary.suites.find((s) => s.id === 'e2e');
 	const playwrightLink = e2eSuite?.reportPath ? `./${e2eSuite.reportPath}` : null;
@@ -815,7 +1013,8 @@ export function renderHtml(summary, assets = {}) {
 
 	const suiteRows = summary.suites
 		.map((s) => {
-			const sd = deltas?.suites?.[s.id];
+			const sdC = commitDeltas?.suites?.[s.id];
+			const sdR = releaseDeltas?.suites?.[s.id];
 			let reportHref = s.reportPath ? `./${s.reportPath}` : null;
 			let reportLabel = 'Playwright';
 			if (s.id === 'backend-unit' && koverLink) {
@@ -834,10 +1033,10 @@ export function renderHtml(summary, assets = {}) {
 					<div class="suite-name">${escapeHtml(s.label)}</div>
 					<div class="sub">${escapeHtml(s.description)}</div>
 				</td>
-				<td class="num muted col-files" data-label="Files">${formatNumber(s.suitesCount)}${deltaHtml(sd?.suitesCount, { polarity: 'neutral' })}</td>
-				<td class="num ok" data-label="Passed"><span class="num-line">${formatNumber(s.passed)}${deltaHtml(sd?.passed, { polarity: 'positive-good' })}</span>${passedExtra}</td>
-				<td class="num muted col-skipped" data-label="Skipped">${formatNumber(s.skipped)}${deltaHtml(sd?.skipped, { polarity: 'negative-good' })}</td>
-				<td class="num ${s.failed > 0 ? 'fail' : 'muted'} col-failed" data-label="Failed">${formatNumber(s.failed)}${deltaHtml(sd?.failed, { polarity: 'negative-good' })}</td>
+				<td class="num muted col-files" data-label="Files">${formatNumber(s.suitesCount)}${deltaHtml(sdC?.suitesCount, sdR?.suitesCount, { polarity: 'neutral' })}</td>
+				<td class="num ok" data-label="Passed"><span class="num-line">${formatNumber(s.passed)}${deltaHtml(sdC?.passed, sdR?.passed, { polarity: 'positive-good' })}</span>${passedExtra}</td>
+				<td class="num muted col-skipped" data-label="Skipped">${formatNumber(s.skipped)}${deltaHtml(sdC?.skipped, sdR?.skipped, { polarity: 'negative-good' })}</td>
+				<td class="num ${s.failed > 0 ? 'fail' : 'muted'} col-failed" data-label="Failed">${formatNumber(s.failed)}${deltaHtml(sdC?.failed, sdR?.failed, { polarity: 'negative-good' })}</td>
 				<td class="num muted" data-label="Duration">${escapeHtml(formatDuration(s.durationMs))}</td>
 				<td class="col-report" data-label="Report">${linkCell}</td>
 			</tr>`;
@@ -847,19 +1046,20 @@ export function renderHtml(summary, assets = {}) {
 	const coverageSection = summary.coverage
 		? (() => {
 				const c = summary.coverage;
-				const cd = deltas?.coverage;
+				const cdC = commitDeltas?.coverage;
+				const cdR = releaseDeltas?.coverage;
 				const metrics = [
-					{ name: 'Lines', data: c.line, delta: cd?.line?.percent },
-					{ name: 'Branches', data: c.branch, delta: cd?.branch?.percent },
-					{ name: 'Instructions', data: c.instruction, delta: cd?.instruction?.percent },
-					{ name: 'Methods', data: c.method, delta: cd?.method?.percent },
-					{ name: 'Classes', data: c.class, delta: cd?.class?.percent }
+					{ name: 'Lines', data: c.line, deltaC: cdC?.line?.percent, deltaR: cdR?.line?.percent },
+					{ name: 'Branches', data: c.branch, deltaC: cdC?.branch?.percent, deltaR: cdR?.branch?.percent },
+					{ name: 'Instructions', data: c.instruction, deltaC: cdC?.instruction?.percent, deltaR: cdR?.instruction?.percent },
+					{ name: 'Methods', data: c.method, deltaC: cdC?.method?.percent, deltaR: cdR?.method?.percent },
+					{ name: 'Classes', data: c.class, deltaC: cdC?.class?.percent, deltaR: cdR?.class?.percent }
 				];
 				const metricCells = metrics
 					.map(
 						(m) => `<div class="cov-item">
 						<div class="cov-label">${escapeHtml(m.name)}</div>
-						<div class="cov-metric"><strong class="cov-pct">${m.data.percent.toFixed(1)}%</strong>${deltaHtml(m.delta, { kind: 'percent', polarity: 'positive-good-strict' })}</div>
+						<div class="cov-metric"><strong class="cov-pct">${m.data.percent.toFixed(1)}%</strong>${deltaHtml(m.deltaC, m.deltaR, { kind: 'percent', polarity: 'positive-good-strict' })}</div>
 						<div class="bar" aria-hidden="true"><span style="width:${Math.min(100, Math.max(0, m.data.percent))}%"></span></div>
 						<div class="cov-ratio">${formatNumber(m.data.covered)} / ${formatNumber(m.data.total)}</div>
 					</div>`
@@ -940,7 +1140,7 @@ export function renderHtml(summary, assets = {}) {
 									<div class="sub">${escapeHtml(scan.description)}</div>
 								</td>
 								<td class="col-scope muted" data-label="Scope">${escapeHtml(scan.scope || '—')}</td>
-								<td class="num ${clean ? 'ok' : 'fail'}" data-label="Findings">${formatNumber(scan.findings)}${deltaHtml(deltas?.scans?.[scan.id]?.findings, { polarity: 'negative-good' })}</td>
+								<td class="num ${clean ? 'ok' : 'fail'}" data-label="Findings">${formatNumber(scan.findings)}${deltaHtml(commitDeltas?.scans?.[scan.id]?.findings, releaseDeltas?.scans?.[scan.id]?.findings, { polarity: 'negative-good' })}</td>
 								<td class="col-status" data-label="Status">${statusHtml}</td>
 							</tr>`;
 						})
@@ -970,6 +1170,126 @@ export function renderHtml(summary, assets = {}) {
 				})()
 			: '';
 
+	const releaseList = Array.isArray(releaseHistory?.releases) ? releaseHistory.releases : [];
+	const renderReleaseRow = (r) => {
+		const tagUrl = `${repoUrl}/releases/tag/${encodeURIComponent(r.tag)}`;
+		const rCommitUrl = r.commit ? `${repoUrl}/commit/${r.commit}` : null;
+		const rCommitHtml = r.shortCommit
+			? rCommitUrl
+				? `<a href="${escapeHtml(rCommitUrl)}">${escapeHtml(r.shortCommit)}</a>`
+				: escapeHtml(r.shortCommit)
+			: '';
+		const vsText = r.previousTag ? `vs ${escapeHtml(r.previousTag)}` : 'Baseline';
+		const subParts = [rCommitHtml, vsText].filter(Boolean).join(' &middot; ');
+		const dateText = formatShortDate(r.releasedAt || r.generatedAt);
+		const rd = r.deltas;
+		const testsPass = r.totals?.passed ?? 0;
+		const testsFail = r.totals?.failed ?? 0;
+		const testsDelta = renderDeltaHtml(rd?.totals?.passed, {
+			baselineLabel: r.previousTag || '',
+			polarity: 'positive-good'
+		});
+		const linePct = r.coverage?.line ? `${r.coverage.line.percent.toFixed(1)}%` : '—';
+		const lineDelta = r.coverage?.line
+			? renderDeltaHtml(rd?.coverage?.line?.percent, {
+					kind: 'percent',
+					baselineLabel: r.previousTag || '',
+					polarity: 'positive-good-strict'
+				})
+			: '';
+		const lineRatio = r.coverage?.line
+			? `<div class="sub-note">${formatNumber(r.coverage.line.covered)} / ${formatNumber(r.coverage.line.total)}</div>`
+			: '';
+		const branchPct = r.coverage?.branch ? `${r.coverage.branch.percent.toFixed(1)}%` : '—';
+		const branchDelta = r.coverage?.branch
+			? renderDeltaHtml(rd?.coverage?.branch?.percent, {
+					kind: 'percent',
+					baselineLabel: r.previousTag || '',
+					polarity: 'positive-good-strict'
+				})
+			: '';
+		const hasScans = r.scanTotals && r.scanTotals.checks > 0;
+		const scanFindings = r.scanTotals?.findings ?? 0;
+		const scanClean = hasScans && scanFindings === 0 && (r.scanTotals?.failed ?? 0) === 0;
+		const scanCell = hasScans
+			? `${formatNumber(scanFindings)}${renderDeltaHtml(rd?.scanTotals?.findings, {
+					baselineLabel: r.previousTag || '',
+					polarity: 'negative-good'
+				})}`
+			: '—';
+		return `<tr>
+			<td class="suite-cell" data-label="Release">
+				<div class="suite-name"><a class="release-tag" href="${escapeHtml(tagUrl)}">${escapeHtml(r.tag)}</a></div>
+				<div class="sub">${subParts}</div>
+			</td>
+			<td class="col-date muted" data-label="Date"><time datetime="${escapeHtml(r.releasedAt || r.generatedAt || '')}">${escapeHtml(dateText)}</time></td>
+			<td class="num ${testsFail > 0 ? 'fail' : 'ok'}" data-label="Tests"><span class="num-line">${formatNumber(testsPass)}${testsDelta}</span>${testsFail > 0 ? `<div class="sub-note">${formatNumber(testsFail)} failed</div>` : ''}</td>
+			<td class="num" data-label="Line %"><span class="num-line">${linePct}${lineDelta}</span>${lineRatio}</td>
+			<td class="num muted" data-label="Branch %"><span class="num-line">${branchPct}${branchDelta}</span></td>
+			<td class="num ${hasScans ? (scanClean ? 'ok' : 'fail') : 'muted'}" data-label="Findings">${scanCell}</td>
+		</tr>`;
+	};
+
+	const releasesSection =
+		releaseList.length > 0
+			? (() => {
+					const recentReleases = releaseList.slice(0, 10);
+					const olderReleases = releaseList.slice(10);
+					const recentRows = recentReleases.map(renderReleaseRow).join('\n');
+					const olderHtml =
+						olderReleases.length > 0
+							? `<details class="pkg-details">
+								<summary>
+									<span class="summary-left">${ICONS.chevron} <span>Earlier releases</span></span>
+									<span class="summary-count">${formatNumber(olderReleases.length)} ${olderReleases.length === 1 ? 'release' : 'releases'}</span>
+								</summary>
+								<div class="pkg-body">
+									<div class="table-wrap">
+										<table class="ledger-table releases-table">
+											<thead>
+												<tr>
+													<th scope="col">Release</th>
+													<th scope="col">Date</th>
+													<th scope="col" class="num">Tests</th>
+													<th scope="col" class="num">Line %</th>
+													<th scope="col" class="num">Branch %</th>
+													<th scope="col" class="num">Findings</th>
+												</tr>
+											</thead>
+											<tbody>${olderReleases.map(renderReleaseRow).join('\n')}</tbody>
+										</table>
+									</div>
+								</div>
+							</details>`
+							: '';
+
+					return `<section class="section" aria-labelledby="releases-heading">
+						<div class="section-head">
+							<div>
+								<h2 id="releases-heading">Release History</h2>
+								<p class="section-sub">Release-over-release test counts, backend Kover coverage, and scan findings carried forward across stable releases.</p>
+							</div>
+						</div>
+						<div class="table-wrap">
+							<table class="ledger-table releases-table">
+								<thead>
+									<tr>
+										<th scope="col">Release</th>
+										<th scope="col">Date</th>
+										<th scope="col" class="num">Tests</th>
+										<th scope="col" class="num">Line %</th>
+										<th scope="col" class="num">Branch %</th>
+										<th scope="col" class="num">Findings</th>
+									</tr>
+								</thead>
+								<tbody>${recentRows}</tbody>
+							</table>
+						</div>
+						${olderHtml}
+					</section>`;
+				})()
+			: '';
+
 	const thirdProofBox =
 		Array.isArray(summary.scans) && summary.scans.length > 0
 			? (() => {
@@ -981,18 +1301,18 @@ export function renderHtml(summary, assets = {}) {
 						: `${summary.scans.length} security & static gates`;
 					return `<div class="proof-box">
 						<div class="proof-label">Static &amp; CVE Scans</div>
-						<div class="proof-value ${clean ? 'ok' : 'fail'}">${formatNumber(findings)}${deltaHtml(deltas?.scanTotals?.findings, { polarity: 'negative-good' })}</div>
+						<div class="proof-value ${clean ? 'ok' : 'fail'}">${formatNumber(findings)}${deltaHtml(commitDeltas?.scanTotals?.findings, releaseDeltas?.scanTotals?.findings, { polarity: 'negative-good' })}</div>
 						<div class="proof-sub">${escapeHtml(clean ? subText : `${formatNumber(findings)} findings across ${summary.scans.length} gates`)}</div>
 					</div>`;
 				})()
 			: `<div class="proof-box">
 				<div class="proof-label">Backend Branch Coverage</div>
-				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%${deltaHtml(deltas?.coverage?.branch?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%${deltaHtml(commitDeltas?.coverage?.branch?.percent, releaseDeltas?.coverage?.branch?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
 				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
 			</div>`;
 
 	return `<!doctype html>
-<html lang="en">
+<html lang="en"${defaultBaseline ? ` data-baseline="${defaultBaseline}"` : ''}>
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1006,6 +1326,14 @@ export function renderHtml(summary, assets = {}) {
 				var saved = localStorage.getItem('miru-report-theme');
 				if (saved === 'light' || saved === 'dark') {
 					document.documentElement.setAttribute('data-theme', saved);
+				}
+				${
+					hasDualBaselines
+						? `var savedBaseline = localStorage.getItem('miru-report-baseline');
+				if (savedBaseline === 'commit' || savedBaseline === 'release') {
+					document.documentElement.setAttribute('data-baseline', savedBaseline);
+				}`
+						: ''
 				}
 			} catch (e) {}
 		})();
@@ -1658,6 +1986,60 @@ export function renderHtml(summary, assets = {}) {
 			color: var(--mast-muted);
 		}
 
+		:root[data-baseline="commit"] [data-delta-mode="release"],
+		:root[data-baseline="release"] [data-delta-mode="commit"] {
+			display: none;
+		}
+
+		.baseline-toggle {
+			display: inline-flex;
+			align-items: center;
+			padding: 2px;
+			border-radius: var(--radius-md);
+			border: 1px solid var(--mast-border);
+			background: var(--mast-surface);
+			gap: 2px;
+		}
+
+		.baseline-btn {
+			display: inline-flex;
+			align-items: center;
+			height: 24px;
+			padding: 0 9px;
+			border: 0;
+			border-radius: 5px;
+			background: transparent;
+			color: var(--mast-muted);
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-weight: 600;
+			cursor: pointer;
+			transition: background-color 140ms ease, color 140ms ease;
+		}
+
+		.baseline-btn:hover {
+			color: var(--mast-text);
+			background: var(--mast-ghost-hover);
+		}
+
+		.baseline-btn[aria-pressed="true"] {
+			background: var(--mast-btn-bg);
+			color: var(--mast-btn-fg);
+		}
+
+		.release-tag {
+			font-family: var(--font-mono);
+			font-weight: 700;
+			color: var(--tabby-ink);
+		}
+
+		.col-date {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+		}
+
 		.inline-link {
 			display: inline-flex;
 			align-items: center;
@@ -1951,7 +2333,8 @@ export function renderHtml(summary, assets = {}) {
 			}
 
 			.suites-table thead,
-			.scans-table thead {
+			.scans-table thead,
+			.releases-table thead {
 				display: none;
 			}
 
@@ -1961,7 +2344,10 @@ export function renderHtml(summary, assets = {}) {
 			.suites-table tr,
 			.scans-table,
 			.scans-table tbody,
-			.scans-table tr {
+			.scans-table tr,
+			.releases-table,
+			.releases-table tbody,
+			.releases-table tr {
 				display: block;
 				width: 100%;
 			}
@@ -1975,7 +2361,8 @@ export function renderHtml(summary, assets = {}) {
 				border-bottom: 1px solid var(--border);
 			}
 
-			.scans-table tbody tr {
+			.scans-table tbody tr,
+			.releases-table tbody tr {
 				display: grid;
 				grid-template-columns: repeat(2, minmax(0, 1fr));
 				gap: 8px 12px;
@@ -1984,7 +2371,8 @@ export function renderHtml(summary, assets = {}) {
 			}
 
 			.suites-table tbody tr:last-child,
-			.scans-table tbody tr:last-child {
+			.scans-table tbody tr:last-child,
+			.releases-table tbody tr:last-child {
 				border-bottom: none;
 			}
 
@@ -2000,7 +2388,9 @@ export function renderHtml(summary, assets = {}) {
 			.ledger-table.suites-table tfoot td,
 			.ledger-table.scans-table td,
 			.ledger-table.scans-table td.num,
-			.ledger-table.scans-table td.col-status {
+			.ledger-table.scans-table td.col-status,
+			.ledger-table.releases-table td,
+			.ledger-table.releases-table td.num {
 				display: block;
 				padding: 0;
 				border: 0;
@@ -2009,7 +2399,8 @@ export function renderHtml(summary, assets = {}) {
 				white-space: normal;
 			}
 
-			.suites-table .num-line {
+			.suites-table .num-line,
+			.releases-table .num-line {
 				justify-content: flex-start;
 			}
 
@@ -2018,14 +2409,16 @@ export function renderHtml(summary, assets = {}) {
 			}
 
 			.suites-table tbody tr:hover td,
-			.scans-table tbody tr:hover td {
+			.scans-table tbody tr:hover td,
+			.releases-table tbody tr:hover td {
 				background: transparent;
 			}
 
 			.suites-table .suite-cell,
 			.suites-table tfoot td:first-child,
 			.scans-table .suite-cell,
-			.scans-table .col-scope {
+			.scans-table .col-scope,
+			.releases-table .suite-cell {
 				grid-column: 1 / -1;
 				margin-bottom: 2px;
 			}
@@ -2033,7 +2426,9 @@ export function renderHtml(summary, assets = {}) {
 			.suites-table td.num::before,
 			.scans-table td.num::before,
 			.scans-table td.col-status::before,
-			.scans-table td.col-scope::before {
+			.scans-table td.col-scope::before,
+			.releases-table td.num::before,
+			.releases-table td.col-date::before {
 				content: attr(data-label);
 				display: block;
 				font-family: var(--font-heading);
@@ -2094,6 +2489,7 @@ export function renderHtml(summary, assets = {}) {
 					<div class="meta-row">
 						<span class="status-pill ${statusClass}">${statusIcon}<span>${escapeHtml(statusBadge)}</span></span>
 						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a>${prevBaselineHtml}</span>` : ''}
+						${baselineToggleHtml}
 						${summary.runUrl ? `<span>workflow <a href="${escapeHtml(summary.runUrl)}">Main Validation</a></span>` : ''}
 						<time datetime="${escapeHtml(summary.generatedAt)}">${escapeHtml(formattedTime)}</time>
 					</div>
@@ -2110,18 +2506,18 @@ export function renderHtml(summary, assets = {}) {
 		<section class="proof-bar" aria-label="Verification summary">
 			<div class="proof-box">
 				<div class="proof-label">Automated Tests</div>
-				<div class="proof-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}${deltaHtml(deltas?.totals?.passed, { polarity: 'positive-good' })}</div>
+				<div class="proof-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}${deltaHtml(commitDeltas?.totals?.passed, releaseDeltas?.totals?.passed, { polarity: 'positive-good' })}</div>
 				<div class="proof-sub">${formatNumber(summary.totals.failed)} failed across ${summary.suites.length} suites</div>
 			</div>
 			<div class="proof-box">
 				<div class="proof-label">Backend Line Coverage</div>
-				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%${deltaHtml(deltas?.coverage?.line?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%${deltaHtml(commitDeltas?.coverage?.line?.percent, releaseDeltas?.coverage?.line?.percent, { kind: 'percent', polarity: 'positive-good-strict' })}` : '—'}</div>
 				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.line.covered)} / ${formatNumber(summary.coverage.line.total)} lines (Kover)` : 'Unavailable'}</div>
 			</div>
 			${thirdProofBox}
 			<div class="proof-box">
 				<div class="proof-label">E2E &amp; Accessibility</div>
-				<div class="proof-value">${e2eSuite ? `${formatNumber(e2eSuite.passed)}${deltaHtml(deltas?.suites?.e2e?.passed, { polarity: 'positive-good' })}` : '—'}</div>
+				<div class="proof-value">${e2eSuite ? `${formatNumber(e2eSuite.passed)}${deltaHtml(commitDeltas?.suites?.e2e?.passed, releaseDeltas?.suites?.e2e?.passed, { polarity: 'positive-good' })}` : '—'}</div>
 				<div class="proof-sub">${e2eSuite ? `${formatNumber(e2eSuite.suitesCount)} Playwright + Axe specs` : 'Unavailable'}</div>
 			</div>
 		</section>
@@ -2150,10 +2546,10 @@ export function renderHtml(summary, assets = {}) {
 					<tfoot>
 						<tr>
 							<td>Total</td>
-							<td class="num" data-label="Files">${formatNumber(summary.totals.suites)}${deltaHtml(deltas?.totals?.suites, { polarity: 'neutral' })}</td>
-							<td class="num ${allPassed ? 'ok' : ''}" data-label="Passed">${formatNumber(summary.totals.passed)}${deltaHtml(deltas?.totals?.passed, { polarity: 'positive-good' })}</td>
-							<td class="num muted" data-label="Skipped">${formatNumber(summary.totals.skipped)}${deltaHtml(deltas?.totals?.skipped, { polarity: 'negative-good' })}</td>
-							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}" data-label="Failed">${formatNumber(summary.totals.failed)}${deltaHtml(deltas?.totals?.failed, { polarity: 'negative-good' })}</td>
+							<td class="num" data-label="Files">${formatNumber(summary.totals.suites)}${deltaHtml(commitDeltas?.totals?.suites, releaseDeltas?.totals?.suites, { polarity: 'neutral' })}</td>
+							<td class="num ${allPassed ? 'ok' : ''}" data-label="Passed">${formatNumber(summary.totals.passed)}${deltaHtml(commitDeltas?.totals?.passed, releaseDeltas?.totals?.passed, { polarity: 'positive-good' })}</td>
+							<td class="num muted" data-label="Skipped">${formatNumber(summary.totals.skipped)}${deltaHtml(commitDeltas?.totals?.skipped, releaseDeltas?.totals?.skipped, { polarity: 'negative-good' })}</td>
+							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}" data-label="Failed">${formatNumber(summary.totals.failed)}${deltaHtml(commitDeltas?.totals?.failed, releaseDeltas?.totals?.failed, { polarity: 'negative-good' })}</td>
 							<td class="num muted" data-label="Duration">—</td>
 							<td class="col-report"></td>
 						</tr>
@@ -2166,10 +2562,13 @@ export function renderHtml(summary, assets = {}) {
 
 		${scansSection}
 
+		${releasesSection}
+
 		<footer>
 			<span>Published automatically from GitHub Actions on <code>main</code> &middot; Hononeko</span>
 			<div class="footer-links">
 				<a href="./summary.json">summary.json</a>
+				<a href="./releases.json">releases.json</a>
 				<a href="./badges/tests.json">badges/tests.json</a>
 				<a href="./badges/coverage.json">badges/coverage.json</a>
 				${Array.isArray(summary.scans) && summary.scans.length > 0 ? '<a href="./badges/security.json">badges/security.json</a>' : ''}
@@ -2209,6 +2608,27 @@ export function renderHtml(summary, assets = {}) {
 				mq.addEventListener('change', syncThemeUi);
 			}
 			syncThemeUi();
+
+			var baselineBtns = document.querySelectorAll('[data-set-baseline]');
+			function syncBaselineUi() {
+				var active = root.getAttribute('data-baseline') || 'commit';
+				for (var i = 0; i < baselineBtns.length; i += 1) {
+					var mode = baselineBtns[i].getAttribute('data-set-baseline');
+					baselineBtns[i].setAttribute('aria-pressed', mode === active ? 'true' : 'false');
+				}
+			}
+			if (baselineBtns.length > 0) {
+				for (var i = 0; i < baselineBtns.length; i += 1) {
+					baselineBtns[i].addEventListener('click', function (e) {
+						var next = e.currentTarget.getAttribute('data-set-baseline');
+						if (next !== 'commit' && next !== 'release') return;
+						root.setAttribute('data-baseline', next);
+						try { localStorage.setItem('miru-report-baseline', next); } catch (err) {}
+						syncBaselineUi();
+					});
+				}
+				syncBaselineUi();
+			}
 
 			var filterInput = document.getElementById('pkg-filter');
 			var tbody = document.getElementById('pkg-tbody');
@@ -2383,21 +2803,45 @@ export function buildReport(options) {
 	const runId = options.runId ?? process.env.GITHUB_RUN_ID ?? '';
 	const runUrl = options.runUrl ?? (runId ? `${serverUrl}/${repository}/actions/runs/${runId}` : '');
 
-	let previous = null;
+	const generatedAt = options.generatedAt ?? new Date().toISOString();
+
+	let rawPrevious = null;
 	if (options.previousSummary && fs.existsSync(options.previousSummary)) {
 		try {
-			const rawPrevious = JSON.parse(fs.readFileSync(options.previousSummary, 'utf8'));
-			previous = resolveBaseline(rawPrevious, commit, {
-				baselineTag: options.baselineTag ?? ''
-			});
+			rawPrevious = JSON.parse(fs.readFileSync(options.previousSummary, 'utf8'));
 		} catch {
-			previous = null;
+			rawPrevious = null;
+		}
+	}
+	const previous = resolveBaseline(rawPrevious, commit);
+
+	let existingReleaseHistory = null;
+	if (options.releasesJson && fs.existsSync(options.releasesJson)) {
+		try {
+			existingReleaseHistory = JSON.parse(fs.readFileSync(options.releasesJson, 'utf8'));
+		} catch {
+			existingReleaseHistory = null;
+		}
+	}
+
+	const releaseAdditions = [];
+	if (options.addReleaseDir && fs.existsSync(options.addReleaseDir)) {
+		const files = walkFiles(options.addReleaseDir, (_full, name) => name.endsWith('.json'));
+		for (const file of files) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+				if (parsed && typeof parsed === 'object') {
+					releaseAdditions.push(parsed);
+				}
+			} catch {
+				// Ignore malformed release snapshot files
+			}
 		}
 	}
 
 	const summary = {
 		schemaVersion: 1,
-		generatedAt: options.generatedAt ?? new Date().toISOString(),
+		generatedAt,
 		repository,
 		commit,
 		shortCommit: commit ? commit.slice(0, 7) : '',
@@ -2408,24 +2852,51 @@ export function buildReport(options) {
 		scans,
 		scanTotals,
 		previous,
-		deltas: null
+		deltas: null,
+		previousRelease: null,
+		releaseDeltas: null
 	};
+
+	const currentReleaseTag =
+		typeof options.currentReleaseTag === 'string' ? options.currentReleaseTag.trim() : '';
+	if (currentReleaseTag) {
+		releaseAdditions.push({
+			tag: currentReleaseTag,
+			releasedAt: options.currentReleaseDate || generatedAt,
+			summary
+		});
+	}
+
+	const releaseHistory = mergeReleaseHistory(existingReleaseHistory, releaseAdditions, {
+		repository,
+		updatedAt: generatedAt
+	});
+
+	const previousRelease = resolveReleaseBaseline(
+		releaseHistory,
+		options.baselineTag ?? '',
+		commit,
+		rawPrevious
+	);
 	summary.deltas = computeDeltas(summary, previous);
+	summary.previousRelease = previousRelease;
+	summary.releaseDeltas = computeDeltas(summary, previousRelease);
 
 	const badges = buildBadges(summary);
 
 	fs.writeFileSync(path.join(outDir, '.nojekyll'), '');
 	fs.writeFileSync(path.join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+	fs.writeFileSync(path.join(outDir, 'releases.json'), `${JSON.stringify(releaseHistory, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'tests.json'), `${JSON.stringify(badges.tests, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'coverage.json'), `${JSON.stringify(badges.coverage, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'security.json'), `${JSON.stringify(badges.security, null, 2)}\n`);
-	fs.writeFileSync(path.join(outDir, 'index.html'), renderHtml(summary, assets));
+	fs.writeFileSync(path.join(outDir, 'index.html'), renderHtml(summary, assets, releaseHistory));
 
 	if (options.summaryMd) {
 		fs.appendFileSync(options.summaryMd, renderMarkdownSummary(summary, options.pagesUrl));
 	}
 
-	return { summary, badges, assets };
+	return { summary, releaseHistory, badges, assets };
 }
 
 function parseArgs(argv) {
@@ -2498,6 +2969,22 @@ function parseArgs(argv) {
 				opts.baselineTag = next;
 				i += 1;
 				break;
+			case '--releases-json':
+				opts.releasesJson = next;
+				i += 1;
+				break;
+			case '--add-release-dir':
+				opts.addReleaseDir = next;
+				i += 1;
+				break;
+			case '--current-release-tag':
+				opts.currentReleaseTag = next;
+				i += 1;
+				break;
+			case '--current-release-date':
+				opts.currentReleaseDate = next;
+				i += 1;
+				break;
 			case '--out-dir':
 				opts.outDir = next;
 				i += 1;
@@ -2534,15 +3021,19 @@ function parseArgs(argv) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const options = parseArgs(process.argv.slice(2));
-	const { summary } = buildReport(options);
-	const testDelta = formatDeltaInt(summary.deltas?.totals?.passed);
-	const covDelta = formatDeltaPercent(summary.deltas?.coverage?.line?.percent);
-	const baselineLabel = baselineLabelOf(summary.previous);
+	const { summary, releaseHistory } = buildReport(options);
+	const primaryDeltas = summary.deltas ?? summary.releaseDeltas;
+	const testDelta = formatDeltaInt(primaryDeltas?.totals?.passed);
+	const covDelta = formatDeltaPercent(primaryDeltas?.coverage?.line?.percent);
+	const vsParts = [];
+	if (summary.previous?.shortCommit) vsParts.push(`vs ${summary.previous.shortCommit}`);
+	if (summary.previousRelease?.releaseTag) vsParts.push(`vs ${summary.previousRelease.releaseTag}`);
 	console.log(
 		`Generated quality report: ${summary.totals.passed}/${summary.totals.tests} tests${testDelta ? ` ${testDelta}` : ''} across ${summary.suites.length} suites` +
 			(summary.coverage
 				? `, ${summary.coverage.line.percent.toFixed(1)}%${covDelta ? ` ${covDelta}` : ''} line coverage`
 				: '') +
-			(baselineLabel ? ` (vs ${baselineLabel})` : '')
+			(vsParts.length > 0 ? ` (${vsParts.join(', ')})` : '') +
+			(releaseHistory.releases.length > 0 ? `, ${releaseHistory.releases.length} releases archived` : '')
 	);
 }

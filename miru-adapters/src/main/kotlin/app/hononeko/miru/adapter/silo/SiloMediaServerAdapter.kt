@@ -452,7 +452,6 @@ class SiloMediaServerAdapter(
             val posterCacheGen = signedPosterCache.currentGeneration()
             val page = fetchAdminCatalogPage(sectionKey, siloType, limit, rawCursor, siloType != SILO_TYPE_EPISODE).bind()
             val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
-            mapped.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
             val rawNextCursor =
                 page.page
                     ?.takeIf { it.hasMore && page.items.isNotEmpty() }
@@ -462,6 +461,7 @@ class SiloMediaServerAdapter(
             if (rawNextCursor != null && rawNextCursor == rawCursor) {
                 raise(MiruError.UpstreamUnavailable(PROVIDER_NAME, "Silo catalog pagination returned a repeated cursor"))
             }
+            mapped.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
             LibraryCursorPage(mapped, rawNextCursor?.let { "$CATALOG_CURSOR_PREFIX$it" }, totalSize = null)
         }
 

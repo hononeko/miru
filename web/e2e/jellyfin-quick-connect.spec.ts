@@ -40,8 +40,11 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await expect(serversSection).not.toContainText('JELLYFIN_URL');
 
 		// 1. Non-admin approval is rejected cleanly
-		await serversSection.getByRole('button', { name: 'Connect Jellyfin' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 		const dialog = page.getByRole('dialog');
+		await expect(dialog.getByRole('heading', { name: 'Add Media Server' })).toBeVisible();
+		await dialog.getByRole('radio', { name: /^Jellyfin/i }).click();
+		await dialog.getByRole('button', { name: 'Continue' }).click();
 		await expect(dialog.getByText('Connect Jellyfin Server')).toBeVisible();
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJellyfin.baseUrl);
 		await dialog.getByRole('button', { name: 'Connect', exact: true }).click();

@@ -63,9 +63,11 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		// --- 1. Plex PIN OAuth Wizard ---
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		await expect(serversSection).toContainText('No media servers connected yet');
-		await serversSection.getByRole('button', { name: 'Connect with Plex' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 
 		const dialog = page.getByRole('dialog');
+		await expect(dialog.getByRole('heading', { name: 'Add Media Server' })).toBeVisible();
+		await dialog.getByRole('button', { name: 'Continue' }).click();
 		await expect(dialog.getByText('Connect Plex Media Server')).toBeVisible();
 		await expect(dialog.getByText('Waiting for Plex authorization…')).toBeVisible();
 		await expect(dialog.getByRole('link', { name: 'Open app.plex.tv Sign-In' })).toHaveAttribute(

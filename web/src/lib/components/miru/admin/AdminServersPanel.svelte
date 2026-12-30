@@ -5,7 +5,6 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Info from '@lucide/svelte/icons/info';
-	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
@@ -30,11 +29,7 @@
 	import { formatCount } from '$lib/format/numbers';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { modalBanner } from '$lib/motion';
-	import {
-		isBuiltInProvider,
-		type ServerOnboardingMethod,
-		type ServerProviderType
-	} from '$lib/providers/registry';
+	import { isBuiltInProvider } from '$lib/providers/registry';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { serversStore } from '$stores/servers.svelte';
@@ -113,18 +108,27 @@
 	const hasExtraProviders = $derived(
 		availableProviders.some((p) => !isBuiltInProvider(p.serverType))
 	);
+	const showEmptyServersState = $derived(Boolean(serversResponse && adminServers.length === 0));
+	const addServerDisabledReason = $derived(
+		serversLoading
+			? 'Loading media server configuration'
+			: !serversResponse
+				? 'Media server configuration unavailable'
+				: !encryptionKeyConfigured
+					? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+					: atServerLimit
+						? `Miru monitors up to ${maxServers} servers`
+						: undefined
+	);
 	const highlightBundlesPanel = $derived(
 		typeof window !== 'undefined' &&
 			new URLSearchParams(window.location.search).get('manage') === 'bundles'
 	);
 
-	function openAddServerModal(
-		initialProvider?: ServerProviderType,
-		initialMethod?: ServerOnboardingMethod
-	) {
+	function openAddServerModal() {
 		serverNotice = null;
 		pendingServerNotice = null;
-		addServerMode = { kind: 'add', initialProvider, initialMethod };
+		addServerMode = { kind: 'add' };
 		addServerOpen = true;
 	}
 
@@ -222,24 +226,18 @@
 				<Skeleton inline rounded="md" class="h-5 w-20" />
 			{/if}
 		</div>
-		<Button
-			variant="primary"
-			size="sm"
-			disabled={!serversResponse || !encryptionKeyConfigured || atServerLimit}
-			title={serversLoading
-				? 'Loading media server configuration'
-				: !serversResponse
-					? 'Media server configuration unavailable'
-					: !encryptionKeyConfigured
-						? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-						: atServerLimit
-							? `Miru monitors up to ${maxServers} servers`
-							: undefined}
-			onclick={() => openAddServerModal()}
-		>
-			<Plus class="h-3.5 w-3.5" />
-			Add Server
-		</Button>
+		{#if !showEmptyServersState}
+			<Button
+				variant="primary"
+				size="sm"
+				disabled={!serversResponse || !encryptionKeyConfigured || atServerLimit}
+				title={addServerDisabledReason}
+				onclick={openAddServerModal}
+			>
+				<Plus class="h-3.5 w-3.5" />
+				Add Server
+			</Button>
+		{/if}
 	</div>
 
 	{#if serversError && adminServers.length > 0}
@@ -374,7 +372,7 @@
 			{/each}
 		</div>
 	{:else if serversResponse}
-		<div class="flex flex-col items-center gap-3 p-4">
+		<div class="p-4">
 			<EmptyState
 				compact
 				icon={Server}
@@ -382,48 +380,20 @@
 				description={hasExtraProviders
 					? 'Connect a Plex, Jellyfin, Silo, music, or live TV server to start monitoring streams and playback history.'
 					: 'Connect a Plex, Jellyfin, or Silo server using OAuth, Quick Connect, or an API key / token.'}
-				class="pb-1"
-			/>
-			<div class="flex flex-wrap items-center justify-center gap-2 pb-2">
-				<Button
-					variant="primary"
-					size="sm"
-					disabled={!encryptionKeyConfigured || atServerLimit}
-					onclick={() => openAddServerModal('plex', 'oauth')}
-				>
-					<Link2 class="h-3.5 w-3.5" />
-					Connect with Plex
-				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={!encryptionKeyConfigured || atServerLimit}
-					onclick={() => openAddServerModal('jellyfin', 'quick-connect')}
-				>
-					<Link2 class="h-3.5 w-3.5" />
-					Connect Jellyfin
-				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={!encryptionKeyConfigured || atServerLimit}
-					onclick={() => openAddServerModal('silo', 'manual')}
-				>
-					<Link2 class="h-3.5 w-3.5" />
-					Connect Silo
-				</Button>
-				{#if hasExtraProviders}
+			>
+				<div class="mt-2">
 					<Button
-						variant="outline"
+						variant="primary"
 						size="sm"
 						disabled={!encryptionKeyConfigured || atServerLimit}
-						onclick={() => openAddServerModal()}
+						title={addServerDisabledReason}
+						onclick={openAddServerModal}
 					>
 						<Plus class="h-3.5 w-3.5" />
-						Other Servers
+						Add Server
 					</Button>
-				{/if}
-			</div>
+				</div>
+			</EmptyState>
 		</div>
 	{:else if serversLoading}
 		{@const skeletonRowCount = Math.min(Math.max(serversStore.servers.length, 2), 4)}

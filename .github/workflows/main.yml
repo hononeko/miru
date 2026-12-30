@@ -653,15 +653,12 @@ jobs:
           fi
 
           # Collect any missing stable release tags from HEAD down to the oldest archived release
-          # (retrying interior gaps from earlier transient failures within the 90-day artifact window),
-          # or bootstrap with baseline_tag when releases.json is still empty.
+          # (retrying interior gaps from earlier transient failures against live summary.json and
+          # non-expired Actions artifacts), or bootstrap with baseline_tag when releases.json is empty.
           oldest_recorded_tag=""
           if [ -f "$releases_file" ]; then
             oldest_recorded_tag=$(jq -r '.releases[-1].tag // empty' "$releases_file")
           fi
-
-          now_epoch=$(date -u +%s)
-          artifact_cutoff_epoch=$((now_epoch - 90 * 86400))
 
           missing_tags=()
           if [ -n "$oldest_recorded_tag" ]; then
@@ -671,10 +668,7 @@ jobs:
               [ "$tag" = "$oldest_recorded_tag" ] && break
               [ "$tag" = "$current_release_tag" ] && continue
               if ! jq -e --arg t "$tag" 'any(.releases[]; .tag == $t)' "$releases_file" >/dev/null 2>&1; then
-                tag_epoch=$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/${tag}")
-                if [ -z "$tag_epoch" ] || [ "$tag_epoch" -ge "$artifact_cutoff_epoch" ]; then
-                  missing_tags+=("$tag")
-                fi
+                missing_tags+=("$tag")
               fi
             done <<< "$all_tags"
           elif [ -n "$baseline_tag" ]; then

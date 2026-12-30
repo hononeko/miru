@@ -25,10 +25,18 @@ private const val IPV4_PRIVATE_172_MIN_SECOND = 16
 private const val IPV4_PRIVATE_172_MAX_SECOND = 31
 private const val IPV4_PRIVATE_192_FIRST = 192
 private const val IPV4_PRIVATE_192_SECOND = 168
+private const val IPV6_HEXTET_COUNT = 8
+private const val IPV6_MAX_HEXTET = 0xFFFF
+private const val IPV6_MAX_GROUP_LENGTH = 4
+private const val IPV6_MAPPED_PREFIX_ZEROS = 5
+private const val IPV6_MAPPED_MARKER_INDEX = 5
+private const val IPV6_MAPPED_HIGH_INDEX = 6
 private const val IPV6_ULA_MIN = 0xFC00
 private const val IPV6_ULA_MAX = 0xFDFF
 private const val IPV6_LINK_LOCAL_MIN = 0xFE80
 private const val IPV6_LINK_LOCAL_MAX = 0xFEBF
+private const val BYTE_SHIFT = 8
+private const val BYTE_MASK = 0xFF
 private const val HEX_RADIX = 16
 private val INTERNAL_HOST_SUFFIXES =
     listOf(".local", ".internal", ".lan", ".home", ".home.arpa", ".localdomain", ".svc", ".cluster.local")
@@ -349,12 +357,26 @@ object ReportedIssueDeduplicator {
     }
 
     private fun isPrivateIpv4(host: String): Boolean {
+        val octets = parseIpv4Octets(host) ?: return false
+        return isPrivateIpv4Octets(octets[0], octets[1])
+    }
+
+    private fun parseIpv4Octets(host: String): IntArray? {
         val parts = host.split('.')
-        if (parts.size != IPV4_OCTET_COUNT) return false
-        val octets = parts.map { it.toIntOrNull()?.takeIf { v -> v in 0..IPV4_MAX_OCTET } ?: return false }
-        val first = octets[0]
-        val second = octets[1]
-        return when {
+        if (parts.size != IPV4_OCTET_COUNT) return null
+        val octets = IntArray(IPV4_OCTET_COUNT)
+        for (i in parts.indices) {
+            val value = parts[i].toIntOrNull()?.takeIf { it in 0..IPV4_MAX_OCTET } ?: return null
+            octets[i] = value
+        }
+        return octets
+    }
+
+    private fun isPrivateIpv4Octets(
+        first: Int,
+        second: Int,
+    ): Boolean =
+        when {
             first == 0 -> true
             first == IPV4_PRIVATE_10 -> true
             first == IPV4_LOOPBACK_FIRST -> true
@@ -364,28 +386,64 @@ object ReportedIssueDeduplicator {
             first == IPV4_PRIVATE_192_FIRST && second == IPV4_PRIVATE_192_SECOND -> true
             else -> false
         }
-    }
 
     private fun isPrivateIpv6(rawHost: String): Boolean {
-        val host = rawHost.substringBefore('%').lowercase(Locale.ROOT)
-        if (host == "::" || host == "::1") return true
-        if (host.startsWith("::ffff:")) {
-            val mapped = host.removePrefix("::ffff:")
-            if ('.' in mapped) return isPrivateIpv4(mapped)
+        val hextets = parseIpv6Hextets(rawHost) ?: return false
+        val first = hextets[0]
+        val isAllZeroPrefix = (0 until IPV6_HEXTET_COUNT - 1).all { hextets[it] == 0 }
+        val isMappedIpv4 =
+            (0 until IPV6_MAPPED_PREFIX_ZEROS).all { hextets[it] == 0 } &&
+                hextets[IPV6_MAPPED_MARKER_INDEX] == IPV6_MAX_HEXTET
+        return when {
+            isAllZeroPrefix && (hextets[IPV6_HEXTET_COUNT - 1] == 0 || hextets[IPV6_HEXTET_COUNT - 1] == 1) -> true
+            first in IPV6_ULA_MIN..IPV6_ULA_MAX -> true
+            first in IPV6_LINK_LOCAL_MIN..IPV6_LINK_LOCAL_MAX -> true
+            isMappedIpv4 -> {
+                val mappedHigh = hextets[IPV6_MAPPED_HIGH_INDEX]
+                isPrivateIpv4Octets((mappedHigh ushr BYTE_SHIFT) and BYTE_MASK, mappedHigh and BYTE_MASK)
+            }
+            else -> false
         }
-        val firstGroup = host.substringBefore(':')
-        if (firstGroup.isEmpty()) {
-            // Leading "::" other than ::, ::1, or ::ffff:<ipv4> (e.g., ::0 or expanded zero prefix)
-            return host.split(':').all { it.isEmpty() || it.all { ch -> ch == '0' } }
+    }
+
+    private fun parseIpv6Hextets(rawHost: String): IntArray? {
+        val stripped = rawHost.substringBefore('%').lowercase(Locale.ROOT)
+        val normalized = normalizeEmbeddedIpv4(stripped) ?: return null
+        val halves = normalized.split("::")
+        if (halves.size > 2) return null
+        val left = parseHexGroups(halves[0]) ?: return null
+        if (halves.size == 1) {
+            return if (left.size == IPV6_HEXTET_COUNT) left.toIntArray() else null
         }
-        val firstHextet = firstGroup.toIntOrNull(HEX_RADIX) ?: return false
-        if (firstHextet in IPV6_ULA_MIN..IPV6_ULA_MAX) return true
-        if (firstHextet in IPV6_LINK_LOCAL_MIN..IPV6_LINK_LOCAL_MAX) return true
-        // Expanded loopback (0:0:0:0:0:0:0:1) or unspecified (0:0:0:0:0:0:0:0)
-        val groups = host.split(':')
-        val lastHextet = groups.lastOrNull()?.toIntOrNull(HEX_RADIX)
-        return groups.dropLast(1).all { it.isNotEmpty() && it.toIntOrNull(HEX_RADIX) == 0 } &&
-            (lastHextet == 0 || lastHextet == 1)
+        val right = parseHexGroups(halves[1]) ?: return null
+        val fillZeros = IPV6_HEXTET_COUNT - left.size - right.size
+        if (fillZeros < 1) return null
+        val out = IntArray(IPV6_HEXTET_COUNT)
+        left.forEachIndexed { idx, value -> out[idx] = value }
+        right.forEachIndexed { idx, value -> out[left.size + fillZeros + idx] = value }
+        return out
+    }
+
+    private fun normalizeEmbeddedIpv4(host: String): String? {
+        if ('.' !in host) return host
+        val lastColon = host.lastIndexOf(':')
+        if (lastColon < 0) return null
+        val octets = parseIpv4Octets(host.substring(lastColon + 1)) ?: return null
+        val high = ((octets[0] shl BYTE_SHIFT) or octets[1]).toString(HEX_RADIX)
+        val low = ((octets[2] shl BYTE_SHIFT) or octets[3]).toString(HEX_RADIX)
+        return "${host.substring(0, lastColon + 1)}$high:$low"
+    }
+
+    private fun parseHexGroups(segment: String): List<Int>? {
+        if (segment.isEmpty()) return emptyList()
+        val parts = segment.split(':')
+        val parsed = ArrayList<Int>(parts.size)
+        for (part in parts) {
+            if (part.isEmpty() || part.length > IPV6_MAX_GROUP_LENGTH) return null
+            val value = part.toIntOrNull(HEX_RADIX)?.takeIf { it in 0..IPV6_MAX_HEXTET } ?: return null
+            parsed += value
+        }
+        return parsed
     }
 
     private fun evaluateUrlOriginMatch(

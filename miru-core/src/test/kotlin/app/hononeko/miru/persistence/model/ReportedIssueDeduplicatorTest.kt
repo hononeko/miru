@@ -383,5 +383,32 @@ class ReportedIssueDeduplicatorTest :
                 records = listOf(privateIpv6Silo, publicIpv4Seerr),
                 sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
             ) shouldHaveSize 1
+
+            // Hex-encoded and expanded IPv4-mapped IPv6 addresses decode to their underlying IPv4 ranges
+            for (privateMappedUrl in listOf(
+                "http://[::ffff:c0a8:101]:5055/issues/77", // 192.168.1.1 (compressed hex)
+                "http://[0:0:0:0:0:ffff:c0a8:101]:5055/issues/77", // 192.168.1.1 (expanded hex)
+                "http://[::ffff:10.0.0.5]:5055/issues/77", // 10.0.0.5 (dotted-quad mapped)
+                "http://[0:0:0:0:0:ffff:172.16.0.9]:5055/issues/77", // 172.16.0.9 (expanded dotted-quad)
+                "http://[::1]:5055/issues/77", // loopback
+                "http://[fe80::1]:5055/issues/77", // link-local
+            )) {
+                ReportedIssueDeduplicator.deduplicate(
+                    records = listOf(publicIpv4Silo.copy(id = "silo-mapped-priv", mirroredExternalUrl = privateMappedUrl), publicIpv4Seerr),
+                    sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+                ) shouldHaveSize 1
+            }
+
+            // Public IPv4-mapped IPv6 addresses (hex or dotted-quad) remain isolated from distinct public origins
+            for (publicMappedUrl in listOf(
+                "http://[::ffff:cb00:710a]:5055/issues/77", // 203.0.113.10 (hex)
+                "http://[0:0:0:0:0:ffff:cb00:710a]:5055/issues/77", // 203.0.113.10 (expanded hex)
+                "http://[::ffff:203.0.113.10]:5055/issues/77", // 203.0.113.10 (dotted-quad)
+            )) {
+                ReportedIssueDeduplicator.deduplicate(
+                    records = listOf(publicIpv4Silo.copy(id = "silo-mapped-pub", mirroredExternalUrl = publicMappedUrl), publicIpv4Seerr),
+                    sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+                ) shouldHaveSize 2
+            }
         }
     })

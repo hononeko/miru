@@ -4,17 +4,17 @@ import { api } from '$api/client';
 import type { AdminServerStatusDto } from '$api/types';
 import PlaybackReportingImportPanel from './PlaybackReportingImportPanel.svelte';
 
-function makeJellyfinServer(): AdminServerStatusDto {
+function makeJellyfinServer(id = 'srv-jf-1', name = 'Home Jellyfin'): AdminServerStatusDto {
 	return {
-		id: 'srv-jf-1',
-		slug: 'jellyfin-home',
-		name: 'Home Jellyfin',
+		id,
+		slug: id,
+		name,
 		serverType: 'jellyfin',
 		configured: true,
 		reachable: true,
 		baseUrl: 'http://jellyfin.local:8096',
 		credentialSource: 'STORED_ENCRYPTED',
-		machineId: 'mach-jf-1',
+		machineId: `mach-${id}`,
 		websocketEnabled: true,
 		websocketState: 'CONNECTED',
 		capabilities: {
@@ -198,5 +198,60 @@ describe('PlaybackReportingImportPanel', () => {
 				configurable: true
 			});
 		}
+	});
+
+	it('clears the previous server sparse count while switching servers or on error', async () => {
+		let resolveSecond: ((value: unknown) => void) | null = null;
+		let rejectSecond: ((reason: unknown) => void) | null = null;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (
+			path: string,
+			opts?: { params?: { path?: { serverRef?: string } } }
+		) => {
+			if (path !== '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				throw new Error(`Unexpected GET ${path}`);
+			}
+			const serverRef = opts?.params?.path?.serverRef;
+			if (serverRef === 'srv-jf-1') {
+				return {
+					data: { serverId: 'srv-jf-1', sparseNativePlayCount: 12 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return new Promise((resolve, reject) => {
+				resolveSecond = resolve;
+				rejectSecond = reject;
+			});
+		}) as never);
+
+		render(PlaybackReportingImportPanel, {
+			props: {
+				servers: [
+					makeJellyfinServer('srv-jf-1', 'Home Jellyfin'),
+					makeJellyfinServer('srv-jf-2', 'Office Jellyfin')
+				]
+			}
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText(/basic server history rows/i)).toBeTruthy();
+			expect(screen.getByText('12')).toBeTruthy();
+		});
+
+		const serverSelect = screen.getByLabelText(/Target Jellyfin Server/i);
+		await fireEvent.click(serverSelect);
+		const officeOption = await screen.findByRole('option', { name: /Office Jellyfin/i });
+		await fireEvent.pointerUp(officeOption);
+		expect(serverSelect.textContent).toContain('Office Jellyfin');
+
+		await waitFor(() => {
+			expect(screen.queryByText(/basic server history rows/i)).toBeNull();
+		});
+
+		rejectSecond!(new Error('network error'));
+		await waitFor(() => {
+			expect(screen.queryByText(/basic server history rows/i)).toBeNull();
+		});
+		expect(resolveSecond).toBeTruthy();
 	});
 });

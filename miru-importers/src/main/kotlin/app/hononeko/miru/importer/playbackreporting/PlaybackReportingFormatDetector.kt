@@ -6,7 +6,6 @@ import app.hononeko.miru.importer.port.playbackReportingUploadTooLarge
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -143,51 +142,57 @@ object PlaybackReportingFormatDetector {
         onCancelledError: () -> MiruError = { MiruError.Conflict("Upload was cancelled") },
     ): Either<MiruError, Long> =
         withContext(Dispatchers.IO) {
-            var totalUncompressed = 0L
-            val buffer = ByteArray(DECOMPRESS_BUFFER_SIZE)
-            try {
-                Files.newInputStream(source).buffered().use { rawInput ->
-                    GZIPInputStream(rawInput, DECOMPRESS_BUFFER_SIZE).use { gzipInput ->
-                        Files.newOutputStream(destination).use { output ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                if (isCancelled()) {
-                                    return@withContext Either.Left(onCancelledError())
-                                }
-                                val read = gzipInput.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) continue
+            either {
+                var totalUncompressed = 0L
+                var cancelled = false
+                var exceeded = false
+                val buffer = ByteArray(DECOMPRESS_BUFFER_SIZE)
+                Either
+                    .catch {
+                        Files.newInputStream(source).buffered().use { rawInput ->
+                            GZIPInputStream(rawInput, DECOMPRESS_BUFFER_SIZE).use { gzipInput ->
+                                Files.newOutputStream(destination).use { output ->
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        if (isCancelled()) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        val read = gzipInput.read(buffer)
+                                        if (read < 0) break
+                                        if (read == 0) continue
 
-                                totalUncompressed += read
-                                if (totalUncompressed > maxUncompressedBytes) {
-                                    return@withContext Either.Left(
-                                        playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed),
-                                    )
+                                        totalUncompressed += read
+                                        if (totalUncompressed > maxUncompressedBytes) {
+                                            exceeded = true
+                                            break
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
                                 }
-                                output.write(buffer, 0, read)
                             }
                         }
-                    }
+                    }.mapLeft { ex ->
+                        if (ex is IOException) {
+                            MiruError.ValidationError(
+                                message = "Invalid gzip-compressed Playback Reporting upload: ${ex.message ?: "corrupt gzip stream"}",
+                                fieldErrors = mapOf("file" to "must be a valid gzip stream"),
+                            )
+                        } else {
+                            throw ex
+                        }
+                    }.bind()
+                ensure(!cancelled) { onCancelledError() }
+                ensure(!exceeded) {
+                    playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed)
                 }
-                if (totalUncompressed <= 0L) {
-                    Either.Left(
-                        MiruError.ValidationError(
-                            message = "Uploaded Playback Reporting file is empty",
-                            fieldErrors = mapOf("file" to "must not be empty"),
-                        ),
-                    )
-                } else {
-                    Either.Right(totalUncompressed)
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: IOException) {
-                Either.Left(
+                ensure(totalUncompressed > 0L) {
                     MiruError.ValidationError(
-                        message = "Invalid gzip-compressed Playback Reporting upload: ${ex.message ?: "corrupt gzip stream"}",
-                        fieldErrors = mapOf("file" to "must be a valid gzip stream"),
-                    ),
-                )
+                        message = "Uploaded Playback Reporting file is empty",
+                        fieldErrors = mapOf("file" to "must not be empty"),
+                    )
+                }
+                totalUncompressed
             }
         }
 }

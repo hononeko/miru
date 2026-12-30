@@ -144,6 +144,8 @@
 		key: selectedServerId ? queryKeys.adminImportSparseCount(selectedServerId) : null,
 		enabled: Boolean(selectedServerId),
 		cache: false,
+		keepPreviousData: false,
+		clearOnError: true,
 		fetcher: (signal) => fetchServerSparseNativePlayCount(selectedServerId, signal)
 	}));
 

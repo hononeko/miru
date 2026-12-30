@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 private const val JELLYSTAT_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 
@@ -222,7 +223,7 @@ private suspend fun RoutingContext.handleDirectJellystatUpload(
     importCoordinator: ImportOperationCoordinator,
     tempDir: Path?,
 ) {
-    var tempFile: Path? = null
+    val tempFileRef = AtomicReference<Path?>(null)
     var lease: ImportOperationCoordinator.Lease? = null
     try {
         val result =
@@ -236,7 +237,7 @@ private suspend fun RoutingContext.handleDirectJellystatUpload(
                         maxUploadBytes = maxUploadBytes,
                         uploadTooLarge = { max -> jellystatUploadTooLarge(max) },
                     ) {
-                        createUploadTempFile(tempDir).onRight { tempFile = it }
+                        createUploadTempFile(tempDir, tempFileRef::set)
                     }.bind()
                 executeDirectJellystatImport(
                     directImporter = directImporter,
@@ -250,7 +251,7 @@ private suspend fun RoutingContext.handleDirectJellystatUpload(
         call.respondEither(result)
     } finally {
         lease?.release()
-        tempFile?.let { deleteTempUploadQuietly(it) }
+        tempFileRef.getAndSet(null)?.let { deleteTempUploadQuietly(it) }
     }
 }
 
@@ -292,16 +293,22 @@ private fun validateMultipartHeaders(
         }
     }
 
-private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+private suspend fun createUploadTempFile(
+    tempDir: Path?,
+    onCreated: (Path) -> Unit,
+): Either<MiruError, Path> =
     withContext(Dispatchers.IO) {
         Either
             .catch {
-                if (tempDir != null) {
-                    Files.createDirectories(tempDir)
-                    Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
-                } else {
-                    Files.createTempFile("miru-jellystat-", ".backup")
-                }
+                val created =
+                    if (tempDir != null) {
+                        Files.createDirectories(tempDir)
+                        Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
+                    } else {
+                        Files.createTempFile("miru-jellystat-", ".backup")
+                    }
+                onCreated(created)
+                created
             }.mapLeft { ex ->
                 MiruError.InternalError(
                     "Failed to create temporary Jellystat upload file: ${ex.message ?: "I/O error"}",

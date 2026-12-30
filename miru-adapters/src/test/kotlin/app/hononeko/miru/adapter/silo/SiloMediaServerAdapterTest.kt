@@ -2370,4 +2370,112 @@ class SiloMediaServerAdapterTest :
             ).shouldBeLeft()
             cache.size() shouldBe 1
         }
+
+        test("SiloSignedPosterCache does not leave failed cold misses or failed distinct retries cached on 401/403/404/410") {
+            val failures =
+                listOf(
+                    MiruError.UpstreamAuthError(
+                        provider = "silo",
+                        message = "unauthorized",
+                        httpStatusCode = HttpStatusCode.Unauthorized.value,
+                    ),
+                    MiruError.UpstreamAuthError(
+                        provider = "silo",
+                        message = "forbidden",
+                        httpStatusCode = HttpStatusCode.Forbidden.value,
+                    ),
+                    MiruError.NotFound(resource = "Artwork"),
+                    MiruError.UpstreamUnavailable(
+                        provider = "silo",
+                        message = "gone",
+                        httpStatusCode = HttpStatusCode.Gone.value,
+                    ),
+                )
+
+            failures.forEach { failure ->
+                val cache = SiloSignedPosterCache(maxEntries = 8)
+
+                // Cold miss (including parent series fallback) whose byte fetch fails must not cache either key.
+                cache
+                    .fetchPoster(
+                        requestedPath = "/api/v2/item-posters/ep-cold",
+                        acceptHeader = "image/webp",
+                        fetchCatalogItem = { id ->
+                            if (id == "ep-cold") {
+                                arrow.core.Either.Right(
+                                    SiloAdminCatalogItemDto(contentId = id, type = "episode", seriesId = "ser-cold"),
+                                )
+                            } else {
+                                arrow.core.Either.Right(
+                                    SiloAdminCatalogItemDto(
+                                        contentId = id,
+                                        type = "series",
+                                        posterUrl = "/api/v2/item-posters/$id?sig=broken",
+                                    ),
+                                )
+                            }
+                        },
+                        fetchBytes = { _, _ -> arrow.core.Either.Left(failure) },
+                    ).shouldBeLeft()
+                cache.size() shouldBe 0
+
+                // Synthetic path retry returning a distinct URL that fails must evict the old entry and leave cache empty.
+                val gen = cache.currentGeneration()
+                cache.putIfSafe("syn-1", "/api/v2/item-posters/syn-1?sig=old", gen)
+                cache
+                    .fetchPoster(
+                        requestedPath = "/api/v2/item-posters/syn-1",
+                        acceptHeader = "image/webp",
+                        fetchCatalogItem = { id ->
+                            arrow.core.Either.Right(
+                                SiloAdminCatalogItemDto(
+                                    contentId = id,
+                                    type = "movie",
+                                    posterUrl = "/api/v2/item-posters/$id?sig=distinct-bad",
+                                ),
+                            )
+                        },
+                        fetchBytes = { _, _ -> arrow.core.Either.Left(failure) },
+                    ).shouldBeLeft()
+                cache.size() shouldBe 0
+
+                // Signed path retry returning a distinct URL that fails must not leave it cached.
+                cache
+                    .fetchPoster(
+                        requestedPath = "/api/v2/item-posters/sig-1?sig=expired",
+                        acceptHeader = "image/webp",
+                        fetchCatalogItem = { id ->
+                            arrow.core.Either.Right(
+                                SiloAdminCatalogItemDto(
+                                    contentId = id,
+                                    type = "movie",
+                                    posterUrl = "/api/v2/item-posters/$id?sig=distinct-bad",
+                                ),
+                            )
+                        },
+                        fetchBytes = { _, _ -> arrow.core.Either.Left(failure) },
+                    ).shouldBeLeft()
+                cache.size() shouldBe 0
+            }
+        }
+
+        test("SiloUserRosterCache never refetches across overlapping bursts once a snapshot is cached") {
+            val cache = SiloUserRosterCache(ttlMs = 30_000L)
+            val snapshot = SiloUserRosterSnapshot(users = emptyList(), libraryAccess = emptyList(), complete = true)
+            val fetchCalls = AtomicInteger(0)
+            coroutineScope {
+                val results =
+                    (1..32).map {
+                        async(kotlinx.coroutines.Dispatchers.Default) {
+                            cache.getOrFetch {
+                                fetchCalls.incrementAndGet()
+                                delay(10)
+                                arrow.core.Either.Right(snapshot)
+                            }
+                        }
+                    }.awaitAll()
+                results.forEach { it.shouldBeRight() shouldBe snapshot }
+            }
+            fetchCalls.get() shouldBe 1
+        }
     })

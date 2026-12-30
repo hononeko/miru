@@ -9,7 +9,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import java.util.concurrent.atomic.AtomicReference
 
 internal const val DEFAULT_USER_ROSTER_CACHE_TTL_MS = 30_000L
 private const val ROSTER_CACHE_KEY = "roster"
@@ -41,6 +40,21 @@ internal class SiloUserRosterCache(
     ttlMs: Long = DEFAULT_USER_ROSTER_CACHE_TTL_MS,
     clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private sealed interface AcquireOutcome {
+        data class Cached(
+            val snapshot: SiloUserRosterSnapshot,
+        ) : AcquireOutcome
+
+        data class Join(
+            val deferred: CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>,
+        ) : AcquireOutcome
+
+        data class Lead(
+            val deferred: CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>,
+            val expectedGeneration: Long,
+        ) : AcquireOutcome
+    }
+
     private val cache =
         BoundedTtlCache<String, SiloUserRosterSnapshot>(
             maxEntries = 1,
@@ -48,36 +62,38 @@ internal class SiloUserRosterCache(
             clock = clockMs,
         )
     private val cacheLock = Any()
-    private val inFlight =
-        AtomicReference<CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>?>(null)
+    private var inFlight: CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>? = null
 
     suspend fun getOrFetch(
         fetch: suspend () -> Either<MiruError, SiloUserRosterSnapshot>,
     ): Either<MiruError, SiloUserRosterSnapshot> {
         var attempts = 0
         while (true) {
-            cache.get(ROSTER_CACHE_KEY)?.let { return Either.Right(it) }
-            val existing = inFlight.get()
-            if (existing != null) {
-                val joined = awaitFlight(existing, canRetry = attempts < MAX_SINGLEFLIGHT_RETRIES)
-                if (joined != null) return joined
-                attempts++
-                continue
-            }
-
-            val mine = CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>()
-            val (won, expectedGeneration) =
+            // Check cache, join any active flight, or claim leadership atomically under cacheLock
+            // so a caller racing with a finishing leader observes the fresh snapshot instead of refetching.
+            val outcome =
                 synchronized(cacheLock) {
-                    if (inFlight.compareAndSet(null, mine)) {
-                        true to cache.currentGeneration()
-                    } else {
-                        false to 0L
+                    val cached = cache.get(ROSTER_CACHE_KEY)
+                    val existing = inFlight
+                    when {
+                        cached != null -> AcquireOutcome.Cached(cached)
+                        existing != null -> AcquireOutcome.Join(existing)
+                        else -> {
+                            val mine = CompletableDeferred<Either<MiruError, SiloUserRosterSnapshot>>()
+                            inFlight = mine
+                            AcquireOutcome.Lead(mine, cache.currentGeneration())
+                        }
                     }
                 }
-            if (!won) {
-                continue
+            when (outcome) {
+                is AcquireOutcome.Cached -> return Either.Right(outcome.snapshot)
+                is AcquireOutcome.Join -> {
+                    val joined = awaitFlight(outcome.deferred, canRetry = attempts < MAX_SINGLEFLIGHT_RETRIES)
+                    if (joined != null) return joined
+                    attempts++
+                }
+                is AcquireOutcome.Lead -> return runAsLeader(outcome.deferred, outcome.expectedGeneration, fetch)
             }
-            return runAsLeader(mine, expectedGeneration, fetch)
         }
     }
 
@@ -85,7 +101,7 @@ internal class SiloUserRosterCache(
         val pending =
             synchronized(cacheLock) {
                 cache.clear()
-                inFlight.getAndSet(null)
+                inFlight.also { inFlight = null }
             }
         pending?.cancel(CancellationException("Silo user roster cache cleared"))
     }
@@ -104,18 +120,22 @@ internal class SiloUserRosterCache(
                     }
 
                     result is Either.Left &&
-                        inFlight.get() === mine &&
+                        inFlight === mine &&
                         cache.currentGeneration() == expectedGeneration -> {
                         cache.clear()
                     }
                 }
-                inFlight.compareAndSet(mine, null)
+                if (inFlight === mine) {
+                    inFlight = null
+                }
             }
             mine.complete(result)
             result
         } finally {
             synchronized(cacheLock) {
-                inFlight.compareAndSet(mine, null)
+                if (inFlight === mine) {
+                    inFlight = null
+                }
             }
             if (!mine.isCompleted) {
                 mine.cancel(CancellationException("Silo user roster singleflight leader aborted"))

@@ -27,6 +27,12 @@ internal class SiloSignedPosterCache(
     ttlMs: Long = SIGNED_POSTER_CACHE_TTL_MS,
     clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private data class ResolvedPoster(
+        val path: String,
+        val parentSeriesId: String?,
+        val expectedGeneration: Long,
+    )
+
     private val cache =
         BoundedTtlCache<String, String>(
             maxEntries = maxEntries,
@@ -78,30 +84,27 @@ internal class SiloSignedPosterCache(
         either {
             val cachedPath = cache.get(contentId)
             if (cachedPath != null) {
-                val cachedAttempt = fetchBytes(cachedPath, acceptHeader)
-                when (cachedAttempt) {
+                when (val cachedAttempt = fetchBytes(cachedPath, acceptHeader)) {
                     is Either.Right -> return@either cachedAttempt.value
                     is Either.Left -> {
                         if (!isRefreshableSignedPosterError(cachedAttempt.value)) {
                             raise(cachedAttempt.value)
                         }
                         cache.invalidateKey(contentId)
-                        val refreshedPath =
+                        val refreshed =
                             resolveFreshPosterPath(contentId, fetchCatalogItem).bind()
                                 ?: raise(MiruError.NotFound(resource = "Artwork", id = requestedPath))
-                        if (refreshedPath != cachedPath) {
-                            return@either fetchBytes(refreshedPath, acceptHeader).bind()
+                        if (refreshed.path != cachedPath) {
+                            return@either fetchAndCacheResolvedPoster(contentId, refreshed, acceptHeader, fetchBytes).bind()
                         }
-                        // Do not leave the just-failed URL hot in cache if Silo returned it unchanged.
-                        cache.invalidateKey(contentId)
                         raise(cachedAttempt.value)
                     }
                 }
             }
-            val resolvedPath =
+            val resolved =
                 resolveFreshPosterPath(contentId, fetchCatalogItem).bind()
                     ?: raise(MiruError.NotFound(resource = "Artwork", id = requestedPath))
-            fetchBytes(resolvedPath, acceptHeader).bind()
+            fetchAndCacheResolvedPoster(contentId, resolved, acceptHeader, fetchBytes).bind()
         }
 
     private suspend fun fetchSignedPosterWithRefresh(
@@ -135,47 +138,64 @@ internal class SiloSignedPosterCache(
             if (cachedPath != null) {
                 cache.invalidateKey(signedContentId)
             }
-            val refreshedPath = resolveFreshPosterPath(signedContentId, fetchCatalogItem).getOrNull()
-            if (refreshedPath != null && refreshedPath != requestedPath && refreshedPath != cachedPath) {
-                return@either fetchBytes(refreshedPath, acceptHeader).bind()
-            }
-            if (refreshedPath != null) {
-                // Evict the known-failing URL that resolveFreshPosterPath() just re-inserted.
-                cache.invalidateKey(signedContentId)
+            val refreshed = resolveFreshPosterPath(signedContentId, fetchCatalogItem).getOrNull()
+            if (refreshed != null && refreshed.path != requestedPath && refreshed.path != cachedPath) {
+                return@either fetchAndCacheResolvedPoster(signedContentId, refreshed, acceptHeader, fetchBytes).bind()
             }
             raise(primaryError)
+        }
+
+    private suspend fun fetchAndCacheResolvedPoster(
+        contentId: String,
+        resolved: ResolvedPoster,
+        acceptHeader: String,
+        fetchBytes: suspend (path: String, acceptHeader: String) -> Either<MiruError, ArtworkData>,
+    ): Either<MiruError, ArtworkData> =
+        fetchBytes(resolved.path, acceptHeader).onRight {
+            // Cache only after bytes succeed so failed cold misses or retries never leave broken URLs hot.
+            putIfSafe(contentId, resolved.path, resolved.expectedGeneration)
+            resolved.parentSeriesId?.let { parentId ->
+                putIfSafe(parentId, resolved.path, resolved.expectedGeneration)
+            }
         }
 
     private suspend fun resolveFreshPosterPath(
         contentId: String,
         fetchCatalogItem: suspend (contentId: String) -> Either<MiruError, SiloAdminCatalogItemDto?>,
-    ): Either<MiruError, String?> =
+    ): Either<MiruError, ResolvedPoster?> =
         either {
             val posterCacheGen = cache.currentGeneration()
             val item = fetchCatalogItem(contentId).bind()
             val direct = sanitizeRelativePosterPath(item?.posterUrl)
-            val resolved =
-                if (direct != null) {
-                    direct
-                } else {
-                    val seriesId =
-                        when {
-                            item != null && SiloMapper.mapMediaType(item.type) == MediaType.EPISODE ->
-                                item.seriesId?.trim()?.takeIf { it.isNotEmpty() && it != contentId }
-                                    ?: deriveSiloSeriesId(contentId)
+            if (direct != null) {
+                return@either ResolvedPoster(
+                    path = direct,
+                    parentSeriesId = null,
+                    expectedGeneration = posterCacheGen,
+                )
+            }
+            val seriesId =
+                when {
+                    item != null && SiloMapper.mapMediaType(item.type) == MediaType.EPISODE ->
+                        item.seriesId?.trim()?.takeIf { it.isNotEmpty() && it != contentId }
+                            ?: deriveSiloSeriesId(contentId)
 
-                            item == null -> deriveSiloSeriesId(contentId)
-                            else -> null
-                        }
-                    seriesId?.let { parentId ->
-                        fetchCatalogItem(parentId)
-                            .bind()
-                            ?.posterUrl
-                            ?.let(::sanitizeRelativePosterPath)
-                            ?.also { parentPath -> putIfSafe(parentId, parentPath, posterCacheGen) }
-                    }
+                    item == null -> deriveSiloSeriesId(contentId)
+                    else -> null
                 }
-            resolved?.also { putIfSafe(contentId, it, posterCacheGen) }
+            seriesId?.let { parentId ->
+                fetchCatalogItem(parentId)
+                    .bind()
+                    ?.posterUrl
+                    ?.let(::sanitizeRelativePosterPath)
+                    ?.let { parentPath ->
+                        ResolvedPoster(
+                            path = parentPath,
+                            parentSeriesId = parentId,
+                            expectedGeneration = posterCacheGen,
+                        )
+                    }
+            }
         }
 
     private fun sanitizeRelativePosterPath(raw: String?): String? =

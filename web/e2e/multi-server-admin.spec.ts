@@ -94,11 +94,11 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 
-		// 1. Env-managed Plex #1 displays Managed by config, persistent slug, copyable /tautulli/<slug>, and only allows Manage libraries in overflow menu
+		// 1. Env-managed Plex #1 displays Env-managed badge (no duplicate Environment pill), persistent slug, copyable /tautulli/<slug>, and only allows Manage libraries in overflow menu
 		const envPlexRow = serversSection.getByTestId('admin-server-row').first();
 		await expect(envPlexRow).toContainText('Media Server');
-		await expect(envPlexRow).toContainText('Managed by config');
-		await expect(envPlexRow).toContainText('Environment');
+		await expect(envPlexRow).toContainText('Env-managed');
+		await expect(envPlexRow).not.toContainText('Environment');
 		await expect(envPlexRow.getByTestId('server-tautulli-base-path')).toHaveText('/tautulli/media-server');
 		await envPlexRow.getByRole('button', { name: /More actions/i }).click();
 		await expect(page.getByRole('menuitem', { name: 'Manage libraries…' })).toBeVisible();

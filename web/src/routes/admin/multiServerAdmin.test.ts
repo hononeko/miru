@@ -440,11 +440,11 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(screen.getByTestId('server-limit-banner').textContent).toContain('Miru monitors up to 2 servers');
 		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(true);
 
-		// Env-managed server shows Managed by config + Environment badges, has no Reconnect,
+		// Env-managed server shows a single Env-managed badge (no redundant Environment pill), has no Reconnect,
 		// and its overflow menu only exposes Manage libraries… (no Edit/Disconnect/Remove)
 		const envRow = screen.getAllByTestId('admin-server-row')[0];
-		expect(within(envRow).getByText('Managed by config · PLEX_MAIN')).toBeTruthy();
-		expect(within(envRow).getByText('Environment')).toBeTruthy();
+		expect(within(envRow).getByText('Env-managed · PLEX_MAIN')).toBeTruthy();
+		expect(within(envRow).queryByText('Environment')).toBeNull();
 		expect(within(envRow).queryByRole('button', { name: /Reconnect/i })).toBeNull();
 		await fireEvent.click(within(envRow).getByRole('button', { name: /More actions/i }));
 		const envMenu = await waitFor(() => screen.getByRole('menu'));

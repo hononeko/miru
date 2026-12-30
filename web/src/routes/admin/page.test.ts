@@ -1194,7 +1194,29 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(screen.getByText('Environment-managed server configuration active (MEDIA_SERVER_*)')).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: /Connect Jellyfin|Reconnect Jellyfin/ })).toBeNull();
-		expect(screen.getByText(/Managed by config/)).toBeTruthy();
+		expect(screen.getByText(/Env-managed/)).toBeTruthy();
+	});
+
+	it('softens MIRU_ENCRYPTION_KEY notice when running declarative MEDIA_SERVER_* servers without an encryption key', async () => {
+		setupJellyfinMocks({
+			jellyfinStatus: {
+				configured: true,
+				credentialSource: 'ENV_OVERRIDE',
+				encryptionKeyConfigured: false,
+				serverName: 'Env Jellyfin',
+				baseUrl: 'http://env-jf.local:8096',
+				reachable: true
+			}
+		});
+		render(AdminPage);
+
+		await waitFor(() => {
+			expect(screen.getByText('MIRU_ENCRYPTION_KEY is only needed for UI-added servers')).toBeTruthy();
+		});
+		const banner = screen.getByTestId('encryption-key-banner');
+		expect(banner.textContent).toContain('MEDIA_SERVER_*');
+		expect(banner.className).not.toContain('bg-warning-soft');
+		expect(screen.queryByText('MIRU_ENCRYPTION_KEY is not configured')).toBeNull();
 	});
 
 	it('shows error states for Quick Connect disabled, non-admin rejection, and expired code, then completes happy path and refreshes stores', async () => {
@@ -1699,9 +1721,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows Managed by config / Environment and only allows Manage libraries… (no Edit/Disconnect/Remove)
-		expect(screen.getAllByText(/Managed by config/).length).toBeGreaterThanOrEqual(1);
-		expect(screen.getAllByText('Environment').length).toBeGreaterThanOrEqual(1);
+		// Env-managed row shows a single Env-managed badge (no duplicate Environment pill) and only allows Manage libraries… (no Edit/Disconnect/Remove)
+		expect(screen.getAllByText(/Env-managed/).length).toBeGreaterThanOrEqual(1);
+		expect(screen.queryByText('Environment')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
 		const envMenu = await waitFor(() => screen.getByRole('menu'));
 		expect(within(envMenu).getByRole('menuitem', { name: /Manage libraries/i })).toBeTruthy();

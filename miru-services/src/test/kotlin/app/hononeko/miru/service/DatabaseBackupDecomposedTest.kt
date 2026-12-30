@@ -6,6 +6,7 @@ import app.hononeko.miru.backup.BackupLocation
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.backup.BackupRetentionPolicy
 import app.hononeko.miru.backup.BackupS3ConfigUpdate
+import app.hononeko.miru.backup.BackupS3TestRequest
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.backup.DatabaseBackupSnapshotPort
 import app.hononeko.miru.backup.S3BackupClient
@@ -45,11 +46,16 @@ private class DirectHeadTrackingS3Client(
 ) : S3BackupClient {
     val objects = linkedMapOf<String, Pair<ByteArray, Long>>()
     var listBackupsCalls = 0
+    var testConnectionCalls = 0
+    var lastTestedTarget: S3TargetSettings? = null
     val headRequestedKeys = mutableListOf<String>()
     var missingHeadError: MiruError? = null
 
-    override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
-        S3ConnectionTestResult(ok = true, latencyMs = 5L, message = "ok").right()
+    override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> {
+        testConnectionCalls++
+        lastTestedTarget = target
+        return S3ConnectionTestResult(ok = true, latencyMs = 5L, message = "ok").right()
+    }
 
     override suspend fun uploadFile(
         target: S3TargetSettings,
@@ -273,7 +279,7 @@ class DatabaseBackupDecomposedTest :
             resolved.secretAccessKey shouldBe secretKey
             uiConfigService.testS3Connection().shouldBeRight().ok shouldBe true
 
-            // Env-managed config rejects UI writes/deletes with 409 Conflict.
+            // Env-managed config rejects UI writes/deletes and non-empty test overrides with 409 Conflict.
             val envConfigService =
                 S3BackupConfigService(
                     backupConfig =
@@ -293,6 +299,33 @@ class DatabaseBackupDecomposedTest :
                 )
             envConfigService.getS3Config().shouldBeRight().envManaged shouldBe true
             envConfigService.deleteS3Config().shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Empty / null test payloads test the declared env-managed target cleanly.
+            s3Client.testConnectionCalls = 0
+            envConfigService.testS3Connection(null).shouldBeRight().ok shouldBe true
+            envConfigService.testS3Connection(BackupS3TestRequest()).shouldBeRight().ok shouldBe true
+            assertSoftly {
+                s3Client.testConnectionCalls shouldBe 2
+                s3Client.lastTestedTarget?.endpoint shouldBe "https://env-s3.example.test"
+                s3Client.lastTestedTarget?.bucket shouldBe "env-bucket"
+            }
+
+            // Any override field fails closed with 409 Conflict without contacting S3.
+            val overrideRequests =
+                listOf(
+                    BackupS3TestRequest(endpoint = "https://other.example.test"),
+                    BackupS3TestRequest(region = "eu-west-1"),
+                    BackupS3TestRequest(bucket = "other-bucket"),
+                    BackupS3TestRequest(prefix = "other/"),
+                    BackupS3TestRequest(prefix = ""),
+                    BackupS3TestRequest(accessKeyId = TestCredentials.token("override-ak")),
+                    BackupS3TestRequest(secretAccessKey = TestCredentials.token("override-sk")),
+                    BackupS3TestRequest(forcePathStyle = true),
+                )
+            for (override in overrideRequests) {
+                envConfigService.testS3Connection(override).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            }
+            s3Client.testConnectionCalls shouldBe 2
         }
 
         test("S3BackupSyncCoordinator resolves downloads and deletes directly via HEAD with zero listBackups scans") {

@@ -32,10 +32,10 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Env-managed Plex row has Managed by config badge and only exposes Manage libraries (no Edit / Disconnect / Remove)
+		// Env-managed Plex row has Env-managed badge and only exposes Manage libraries (no Edit / Disconnect / Remove)
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		const plexCard = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Miru Env Plex' });
-		await expect(plexCard).toContainText('Managed by config');
+		await expect(plexCard).toContainText('Env-managed');
 		await plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' }).click();
 		await expect(page.getByRole('menuitem', { name: 'Manage libraries…' })).toBeVisible();
 		await expect(page.getByRole('menuitem', { name: 'Edit server' })).toHaveCount(0);

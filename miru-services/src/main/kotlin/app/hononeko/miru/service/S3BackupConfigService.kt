@@ -79,9 +79,18 @@ class S3BackupConfigService(
 
     suspend fun testS3Connection(draft: BackupS3TestRequest? = null): Either<MiruError, S3ConnectionTestResult> =
         either {
+            val envManaged = backupConfig.s3.isEnvManaged
+            if (envManaged) {
+                ensure(draft == null || !draft.hasOverrideFields()) {
+                    MiruError.Conflict(
+                        "S3 backup target is managed via environment variables; connection tests cannot override S3 settings",
+                    )
+                }
+            }
             val client = s3Client ?: raise(MiruError.InternalError("S3 backup client is not configured"))
             val fallback = resolveAnyConfiguredS3Target().getOrNull()
-            val target = BackupS3Support.buildTestTarget(draft, fallback).bind()
+            val effectiveDraft = if (envManaged) null else draft
+            val target = BackupS3Support.buildTestTarget(effectiveDraft, fallback).bind()
             client.testConnection(target).bind()
         }
 
@@ -122,4 +131,13 @@ class S3BackupConfigService(
             val stored = s3ConfigRepository?.get()?.bind() ?: return@either null
             BackupS3Support.decryptStoredTarget(stored, encryptionKey).bind()
         }
+
+    private fun BackupS3TestRequest.hasOverrideFields(): Boolean =
+        !endpoint.isNullOrBlank() ||
+            !region.isNullOrBlank() ||
+            !bucket.isNullOrBlank() ||
+            prefix != null ||
+            !accessKeyId.isNullOrBlank() ||
+            !secretAccessKey.isNullOrBlank() ||
+            forcePathStyle != null
 }

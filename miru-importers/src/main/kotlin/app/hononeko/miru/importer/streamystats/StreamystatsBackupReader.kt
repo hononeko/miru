@@ -7,6 +7,7 @@ import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -33,6 +34,7 @@ private const val MAX_KEY_LENGTH = 256
 private const val MAX_SCALAR_LENGTH = 128
 private const val MAX_HEADER_OBJECT_STRING_LENGTH = 4_096
 private const val PROBE_PEEK_BYTES = 4_096
+private const val CANCEL_CHECK_MASK = 0xFFFL
 
 /**
  * Memory-bounded streaming JSON reader for Streamystats `/api/export/[serverId]` backups.
@@ -134,7 +136,7 @@ object StreamystatsBackupReader {
                 }
 
             BufferedReader(InputStreamReader(decodedStream, Charsets.UTF_8), READER_BUFFER_CHARS).use { reader ->
-                val cursor = JsonStreamCursor(reader)
+                val cursor = JsonStreamCursor(reader, currentCoroutineContext()[Job])
                 cursor.consumeOptionalBom()
                 cursor.expectChar('{', "top-level Streamystats backup object")
 
@@ -260,9 +262,11 @@ private class BoundedInputStream(
 @Suppress("TooManyFunctions")
 private class JsonStreamCursor(
     private val reader: Reader,
+    private val job: Job? = null,
 ) {
     private var peeked: Int = NO_PEEK
     private var charBudgetRemaining: Int = Int.MAX_VALUE
+    private var charsRead: Long = 0L
     private val scratch = StringBuilder(256)
 
     fun consumeOptionalBom() {
@@ -422,6 +426,10 @@ private class JsonStreamCursor(
             if (!tryConsumeEmptyArrayEnd()) {
                 while (true) {
                     currentCoroutineContext().ensureActive()
+                    if (tryConsumeNull()) {
+                        if (!readArraySeparatorOrEnd("sessions")) break
+                        continue
+                    }
                     val session = readSingleSession()
                     count++
                     onSession(session, envelopeSupplier()).bind()
@@ -528,46 +536,87 @@ private class JsonStreamCursor(
         }
     }
 
-    private fun readRawItemData(): StreamystatsRawItemData? {
-        if (tryConsumeNull()) return null
-        if (peekNonWhitespace() != '{'.code) {
-            skipValue()
-            return null
-        }
-        expectChar('{', "rawData")
+    private class RawItemAccumulator {
         var type: String? = null
         var indexNumber: Int? = null
         var parentIndexNumber: Int? = null
         var productionYear: Int? = null
         var seasonName: String? = null
         var parentId: String? = null
-        var providerIds: Map<String, String> = emptyMap()
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "rawData.$key")
-                when (key) {
-                    "Type" -> type = readNullableString(MAX_SCALAR_LENGTH)
-                    "IndexNumber" -> indexNumber = readNullableInt()
-                    "ParentIndexNumber" -> parentIndexNumber = readNullableInt()
-                    "ProductionYear" -> productionYear = readNullableInt()
-                    "SeasonName" -> seasonName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "ParentId" -> parentId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "ProviderIds" -> providerIds = readProviderIdsMap()
-                    else -> skipValue()
+        val providerIds = LinkedHashMap<String, String>()
+
+        fun mergeFrom(other: RawItemAccumulator) {
+            if (type == null) type = other.type
+            if (indexNumber == null) indexNumber = other.indexNumber
+            if (parentIndexNumber == null) parentIndexNumber = other.parentIndexNumber
+            if (productionYear == null) productionYear = other.productionYear
+            if (seasonName == null) seasonName = other.seasonName
+            if (parentId == null) parentId = other.parentId
+            for ((k, v) in other.providerIds) {
+                if (providerIds.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
+                    providerIds.putIfAbsent(k, v)
                 }
-                if (!readObjectSeparatorOrEnd("rawData")) break
             }
         }
-        return StreamystatsRawItemData(
-            type = type,
-            indexNumber = indexNumber,
-            parentIndexNumber = parentIndexNumber,
-            productionYear = productionYear,
-            seasonName = seasonName,
-            parentId = parentId,
-            providerIds = providerIds,
-        )
+
+        fun toItemData(): StreamystatsRawItemData =
+            StreamystatsRawItemData(
+                type = type,
+                indexNumber = indexNumber,
+                parentIndexNumber = parentIndexNumber,
+                productionYear = productionYear,
+                seasonName = seasonName,
+                parentId = parentId,
+                providerIds = providerIds,
+            )
+    }
+
+    private fun readRawItemData(): StreamystatsRawItemData? {
+        if (tryConsumeNull()) return null
+        if (peekNonWhitespace() != '{'.code) {
+            skipValue()
+            return null
+        }
+        val root = RawItemAccumulator()
+        val nowPlaying = RawItemAccumulator()
+        readRawItemObject(target = root, nestedNowPlaying = nowPlaying, context = "rawData")
+        root.mergeFrom(nowPlaying)
+        return root.toItemData()
+    }
+
+    private fun readRawItemObject(
+        target: RawItemAccumulator,
+        nestedNowPlaying: RawItemAccumulator?,
+        context: String,
+    ) {
+        expectChar('{', context)
+        if (tryConsumeEmptyObjectEnd()) return
+        while (true) {
+            val key = readString(MAX_KEY_LENGTH)
+            expectChar(':', "$context.$key")
+            when (key) {
+                "NowPlayingItem" ->
+                    if (nestedNowPlaying != null && !tryConsumeNull() && peekNonWhitespace() == '{'.code) {
+                        readRawItemObject(target = nestedNowPlaying, nestedNowPlaying = null, context = "rawData.NowPlayingItem")
+                    } else {
+                        skipValue()
+                    }
+                "Type" -> target.type = readNullableString(MAX_SCALAR_LENGTH) ?: target.type
+                "IndexNumber" -> target.indexNumber = readNullableInt() ?: target.indexNumber
+                "ParentIndexNumber" -> target.parentIndexNumber = readNullableInt() ?: target.parentIndexNumber
+                "ProductionYear" -> target.productionYear = readNullableInt() ?: target.productionYear
+                "SeasonName" -> target.seasonName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.seasonName
+                "ParentId" -> target.parentId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.parentId
+                "ProviderIds" ->
+                    readProviderIdsMap().forEach { (k, v) ->
+                        if (target.providerIds.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
+                            target.providerIds[k] = v
+                        }
+                    }
+                else -> skipValue()
+            }
+            if (!readObjectSeparatorOrEnd(context)) break
+        }
     }
 
     private fun readProviderIdsMap(): Map<String, String> {
@@ -911,6 +960,9 @@ private class JsonStreamCursor(
                 reader.read()
             }
         if (ch >= 0) {
+            if ((++charsRead and CANCEL_CHECK_MASK) == 0L) {
+                job?.ensureActive()
+            }
             charBudgetRemaining--
             if (charBudgetRemaining < 0) {
                 throw StreamystatsFormatException(

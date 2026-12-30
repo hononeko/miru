@@ -300,6 +300,7 @@ internal fun createImportRuntime(
             StreamystatsImporterService(
                 importPort = importPort,
                 defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
                 maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
             )
         val streamystatsImportJobManager =

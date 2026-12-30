@@ -877,6 +877,22 @@
 						{importReport.historySkippedDuplicate.toLocaleString()}
 					</p>
 				</div>
+				{#if (importReport.historySkippedShort ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Skipped Short</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{(importReport.historySkippedShort ?? 0).toLocaleString()}
+						</p>
+					</div>
+				{/if}
+				{#if (importReport.historySkippedUnsupportedMedia ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Unsupported</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{(importReport.historySkippedUnsupportedMedia ?? 0).toLocaleString()}
+						</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Malformed</p>
 					<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>

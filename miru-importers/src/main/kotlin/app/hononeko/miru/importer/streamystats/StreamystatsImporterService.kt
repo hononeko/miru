@@ -61,6 +61,7 @@ private const val DEFAULT_JELLYFIN_PORT = 8096
 class StreamystatsImporterService(
     private val importPort: CanonicalHistoryImportPort,
     private val defaultWatchedThresholdPercent: Int = DEFAULT_STREAMYSTATS_WATCHED_THRESHOLD_PERCENT,
+    private val defaultMinPlayDurationSeconds: Int = 0,
     private val maxUncompressedBytes: Long = DEFAULT_STREAMYSTATS_MAX_UPLOAD_BYTES,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : StreamystatsDirectImporter {
@@ -235,7 +236,7 @@ class StreamystatsImporterService(
                                 serverId = targetServerId,
                                 dryRun = options.dryRun,
                                 watchedThresholdPercent = thresholdPercent,
-                                minPlayDurationSeconds = 0,
+                                minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
                                 batchSize = batchSize,
                                 upgradeSparsePlays = options.upgradeSparsePlays,
                                 deduplicateCrossServer = options.deduplicateExistingPlays,
@@ -356,6 +357,8 @@ class StreamystatsImporterService(
                     historyUpgraded = portResult.playsUpgraded,
                     historySkippedDuplicate = portResult.playsSkippedDuplicate,
                     historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
+                    historySkippedShort = portResult.playsSkippedShort,
+                    historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
                     inferredPlaysCount = counters.inferredCount,
                     inferredPlaysSkipped = counters.inferredSkipped,
                     inferredPlaysEmitted = counters.inferredEmitted,
@@ -684,6 +687,7 @@ class StreamystatsImporterService(
                             year = rawItem?.productionYear,
                             librarySectionKey = boundStreamystatsField(rawItem?.parentId)?.let(::normalizeJellyfinId),
                             durationMs = durationMs,
+                            providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
                             externalGuids = externalGuids,
                         ),
                     player =

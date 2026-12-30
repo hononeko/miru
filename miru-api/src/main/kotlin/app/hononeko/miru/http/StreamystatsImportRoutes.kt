@@ -34,6 +34,9 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -155,14 +158,16 @@ private suspend fun handleStreamystatsMultipartImport(
                 multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                 maxUploadBytes = maxUploadBytes,
             ) {
-                val created =
-                    if (tempDir != null) {
-                        Files.createDirectories(tempDir)
-                        Files.createTempFile(tempDir, "miru-streamystats-", ".json")
-                    } else {
-                        Files.createTempFile("miru-streamystats-", ".json")
-                    }
-                created.also { tempFile = it }
+                withContext(Dispatchers.IO) {
+                    val created =
+                        if (tempDir != null) {
+                            Files.createDirectories(tempDir)
+                            Files.createTempFile(tempDir, "miru-streamystats-", ".json")
+                        } else {
+                            Files.createTempFile("miru-streamystats-", ".json")
+                        }
+                    created.also { tempFile = it }
+                }
             }
         val result =
             either {
@@ -197,7 +202,9 @@ private suspend fun handleStreamystatsMultipartImport(
     } finally {
         lease?.release()
         tempFile?.let { path ->
-            Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+            withContext(NonCancellable + Dispatchers.IO) {
+                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+            }
         }
     }
 }
@@ -341,7 +348,7 @@ private data class ParsedStreamystatsMultipartUpload(
 private suspend fun readStreamystatsMultipartUpload(
     multipart: MultiPartData,
     maxUploadBytes: Long,
-    tempFileSupplier: () -> Path,
+    tempFileSupplier: suspend () -> Path,
 ): Either<MiruError, ParsedStreamystatsMultipartUpload> {
     var tempFile: Path? = null
     var bytesWritten = 0L
@@ -472,20 +479,22 @@ private suspend fun copyStreamystatsPartWithLimit(
     target: Path,
     maxUploadBytes: Long,
 ): Either<MiruError, Long> =
-    either {
-        var totalBytes = 0L
-        val buffer = ByteArray(STREAMYSTATS_STREAM_BUFFER_SIZE)
-        val channel = part.provider()
+    withContext(Dispatchers.IO) {
+        either {
+            var totalBytes = 0L
+            val buffer = ByteArray(STREAMYSTATS_STREAM_BUFFER_SIZE)
+            val channel = part.provider()
 
-        Files.newOutputStream(target).use { output ->
-            while (!channel.isClosedForRead) {
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read < 0) break
-                if (read == 0) continue
-                totalBytes += read
-                ensure(totalBytes <= maxUploadBytes) { streamystatsUploadTooLarge(maxUploadBytes) }
-                output.write(buffer, 0, read)
+            Files.newOutputStream(target).use { output ->
+                while (!channel.isClosedForRead) {
+                    val read = channel.readAvailable(buffer, 0, buffer.size)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    totalBytes += read
+                    ensure(totalBytes <= maxUploadBytes) { streamystatsUploadTooLarge(maxUploadBytes) }
+                    output.write(buffer, 0, read)
+                }
             }
+            totalBytes
         }
-        totalBytes
     }

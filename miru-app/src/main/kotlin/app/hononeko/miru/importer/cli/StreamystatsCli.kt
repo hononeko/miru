@@ -47,6 +47,7 @@ object StreamystatsCli {
                 StreamystatsImporterService(
                     importPort = ctx.createImportPort(includeAuthAccounts = true),
                     defaultWatchedThresholdPercent = ctx.config.session.watchedThresholdPercent,
+                    defaultMinPlayDurationSeconds = ctx.config.session.minPlayDurationSeconds,
                 )
 
             val reportResult =
@@ -138,6 +139,8 @@ object StreamystatsCli {
                     "historyUpgraded:" to report.historyUpgraded,
                     "historySkippedDuplicate:" to report.historySkippedDuplicate,
                     "historySkippedSemantic:" to report.historySkippedSemanticDuplicate,
+                    "historySkippedShort:" to report.historySkippedShort,
+                    "historySkippedUnsupported:" to report.historySkippedUnsupportedMedia,
                     "inferredPlaysCount:" to report.inferredPlaysCount,
                     "inferredPlaysSkipped:" to report.inferredPlaysSkipped,
                     "inferredPlaysEmitted:" to report.inferredPlaysEmitted,

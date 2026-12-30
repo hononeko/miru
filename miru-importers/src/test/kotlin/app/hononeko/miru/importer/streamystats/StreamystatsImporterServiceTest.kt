@@ -453,9 +453,63 @@ class StreamystatsImporterServiceTest :
                 canonical.filterIsInstance<CanonicalImportRecord.Manifest>().single().source shouldBe "streamystats"
                 val plays = canonical.filterIsInstance<CanonicalImportRecord.Play>()
                 plays.shouldHaveSize(2)
-                plays.single { it.sourcePlayId == "sess-real-1" }.media.externalGuids shouldBe
-                    listOf("tmdb://329865", "imdb://tt2543164")
+                val realPlay = plays.single { it.sourcePlayId == "sess-real-1" }
+                realPlay.media.providerGuid shouldBe "tmdb://329865"
+                realPlay.media.externalGuids shouldBe listOf("tmdb://329865", "imdb://tt2543164")
                 plays.single { it.sourcePlayId == "sess-inferred-1" }.isSynthesizedSparse shouldBe true
+            }
+        }
+
+        test("enforces defaultMinPlayDurationSeconds on real plays and reports historySkippedShort while keeping inferred plays") {
+            val dir = Files.createTempDirectory("miru-streamystats-short-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            try {
+                val port =
+                    MiruCanonicalHistoryImportPort(
+                        mediaServerRepository = ExposedMediaServerRepository(db),
+                        userRepository = ExposedUserRepository(db),
+                        playbackHistoryRepository = ExposedPlaybackHistoryRepository(db),
+                        historyReadRepository = ExposedHistoryReadRepository(db),
+                    )
+                val service =
+                    StreamystatsImporterService(
+                        importPort = port,
+                        defaultMinPlayDurationSeconds = 120,
+                    )
+                val payload =
+                    """
+                    {
+                      "exportInfo": {"version": "2.11.0"},
+                      "server": {"id": "ss-1", "name": "JF", "jellyfinSystemId": "SYS-SHORT"},
+                      "sessions": [
+                        {
+                          "id": "short-1", "serverId": "ss-1", "userId": "u1", "userName": "alice",
+                          "itemId": "m1", "itemName": "Short Glance", "playDuration": 30,
+                          "startTime": "2025-05-01T10:00:00Z", "endTime": "2025-05-01T10:00:30Z",
+                          "completed": false, "isInferred": false,
+                          "rawData": {"NowPlayingItem": {"Type": "Movie"}}
+                        },
+                        {
+                          "id": "inf-1", "serverId": "ss-1", "userId": "u1", "userName": "alice",
+                          "itemId": "m2", "itemName": "Inferred Watch",
+                          "lastActivityDate": "2025-05-02T10:00:00Z",
+                          "completed": true, "isInferred": true,
+                          "rawData": {"NowPlayingItem": {"Type": "Movie"}}
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                val file = dir.resolve("short.json").also { Files.writeString(it, payload) }
+                val report =
+                    kotlinx.coroutines.runBlocking {
+                        service.import(file, StreamystatsImportOptions(dryRun = false, includeInferred = true))
+                    }.shouldBeRight()
+                report.historySkippedShort shouldBe 1
+                report.historyImported shouldBe 1
+                report.inferredPlaysEmitted shouldBe 1
+            } finally {
+                db.close()
+                dir.toFile().deleteRecursively()
             }
         }
     })

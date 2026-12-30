@@ -176,4 +176,96 @@ class StreamystatsBackupReaderTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("extracts rawData.NowPlayingItem fields, skips null sessions, and checks cooperative cancellation") {
+            val dir = Files.createTempDirectory("miru-streamystats-reader-npi-")
+            try {
+                val payload =
+                    """
+                    {
+                      "sessions": [
+                        null,
+                        {
+                          "id": "sess-live-1",
+                          "serverId": "ss-1",
+                          "userId": "u-1",
+                          "itemId": "ep-1",
+                          "itemName": "Episode Five",
+                          "rawData": {
+                            "NowPlayingItem": {
+                              "Type": "Episode",
+                              "ParentIndexNumber": 2,
+                              "IndexNumber": 5,
+                              "ProductionYear": 2024,
+                              "SeasonName": "Season 2",
+                              "ParentId": "LIB-TV-99",
+                              "ProviderIds": {"Tmdb": "12345", "Imdb": "tt1111111"}
+                            }
+                          }
+                        },
+                        {
+                          "id": "sess-merged-1",
+                          "serverId": "ss-1",
+                          "userId": "u-1",
+                          "itemId": "mv-1",
+                          "itemName": "Root Overrides",
+                          "rawData": {
+                            "ProductionYear": 2025,
+                            "ProviderIds": {"Tmdb": "99999"},
+                            "NowPlayingItem": {
+                              "Type": "Movie",
+                              "ProductionYear": 2020,
+                              "ParentId": "LIB-MV-1",
+                              "ProviderIds": {"Tmdb": "11111", "Imdb": "tt2222222"}
+                            }
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                val jsonFile = dir.resolve("npi.json").also { Files.writeString(it, payload) }
+                val seen = mutableListOf<StreamystatsRawSession>()
+                val env =
+                    StreamystatsBackupReader
+                        .streamBackup(jsonFile) { session, _ ->
+                            seen += session
+                            Either.Right(Unit)
+                        }.shouldBeRight()
+                env.sessionsSeen shouldBe 2L
+                seen.shouldHaveSize(2)
+
+                val npi = seen[0].rawData.shouldNotBeNull()
+                npi.type shouldBe "Episode"
+                npi.parentIndexNumber shouldBe 2
+                npi.indexNumber shouldBe 5
+                npi.productionYear shouldBe 2024
+                npi.seasonName shouldBe "Season 2"
+                npi.parentId shouldBe "LIB-TV-99"
+                npi.providerIds shouldBe mapOf("Tmdb" to "12345", "Imdb" to "tt1111111")
+
+                val merged = seen[1].rawData.shouldNotBeNull()
+                merged.type shouldBe "Movie"
+                merged.productionYear shouldBe 2025
+                merged.parentId shouldBe "LIB-MV-1"
+                merged.providerIds shouldBe mapOf("Tmdb" to "99999", "Imdb" to "tt2222222")
+
+                // Pre-cancelled coroutine job cancels inside skipped huge rawData payload
+                val hugeSkip =
+                    dir.resolve("huge.json").also {
+                        Files.writeString(it, """{"sessions":[{"id":"1","rawData":{"Blob":"${"z".repeat(20_000)}"}}]}""")
+                    }
+                val job = kotlinx.coroutines.Job().apply { cancel() }
+                var cancelled = false
+                try {
+                    kotlinx.coroutines.withContext(job) {
+                        StreamystatsBackupReader.streamBackup(hugeSkip) { _, _ -> Either.Right(Unit) }
+                    }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    cancelled = true
+                }
+                cancelled shouldBe true
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

@@ -17250,6 +17250,10 @@ components:
           type: integer
         historySkippedSemanticDuplicate:
           type: integer
+        historySkippedShort:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
         inferredPlaysCount:
           type: integer
         inferredPlaysSkipped:

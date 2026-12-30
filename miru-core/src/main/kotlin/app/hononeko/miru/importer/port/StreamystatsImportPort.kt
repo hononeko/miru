@@ -160,6 +160,8 @@ data class StreamystatsImportReport(
     val historyUpgraded: Int = 0,
     val historySkippedDuplicate: Int,
     val historySkippedSemanticDuplicate: Int = 0,
+    val historySkippedShort: Int = 0,
+    val historySkippedUnsupportedMedia: Int = 0,
     val inferredPlaysCount: Int = 0,
     val inferredPlaysSkipped: Int = 0,
     val inferredPlaysEmitted: Int = 0,

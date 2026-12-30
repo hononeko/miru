@@ -10,9 +10,9 @@ import app.hononeko.miru.importer.port.STREAMYSTATS_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.port.StreamystatsUploadChunkResponse
 import app.hononeko.miru.importer.port.streamystatsUploadTooLarge
 import arrow.core.Either
+import arrow.core.raise.catch
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -562,65 +562,83 @@ class StreamystatsUploadStager(
         reader: ImportChunkReader,
     ): ChunkWriteOutcome =
         withContext(Dispatchers.IO) {
-            var chunkBytes = 0L
-            val buffer = ByteArray(STREAM_BUFFER_SIZE)
+            var committed = false
             try {
-                FileChannel
-                    .open(targetPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-                    .use { fileChannel ->
-                        fileChannel.position(previousBytes)
-                        while (!reader.isClosedForRead) {
-                            currentCoroutineContext().ensureActive()
-                            if (entry.deleted) {
-                                return@withContext ChunkWriteOutcome.Error(
-                                    error = MiruError.NotFound("StreamystatsUpload", entry.uploadId),
-                                    deleteUpload = true,
-                                )
-                            }
-                            val read = reader.readAvailable(buffer, 0, buffer.size)
-                            if (read < 0) break
-                            if (read == 0) continue
+                either {
+                    var chunkBytes = 0L
+                    val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                    catch({
+                        FileChannel
+                            .open(targetPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+                            .use { fileChannel ->
+                                fileChannel.position(previousBytes)
+                                while (!reader.isClosedForRead) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (entry.deleted) {
+                                        raise(
+                                            ChunkWriteOutcome.Error(
+                                                error = MiruError.NotFound("StreamystatsUpload", entry.uploadId),
+                                                deleteUpload = true,
+                                            ),
+                                        )
+                                    }
+                                    val read = reader.readAvailable(buffer, 0, buffer.size)
+                                    if (read < 0) break
+                                    if (read == 0) continue
 
-                            chunkBytes += read
-                            if (chunkBytes > maxChunkBytes) {
-                                fileChannel.truncate(previousBytes)
-                                return@withContext ChunkWriteOutcome.Error(error = chunkTooLargeError())
-                            }
-                            val cumulative = previousBytes + chunkBytes
-                            if (cumulative > maxUncompressedBytes) {
-                                return@withContext ChunkWriteOutcome.Error(
-                                    error = streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = cumulative),
-                                    deleteUpload = true,
-                                )
-                            }
+                                    chunkBytes += read
+                                    if (chunkBytes > maxChunkBytes) {
+                                        fileChannel.truncate(previousBytes)
+                                        committed = true
+                                        raise(ChunkWriteOutcome.Error(error = chunkTooLargeError()))
+                                    }
+                                    val cumulative = previousBytes + chunkBytes
+                                    if (cumulative > maxUncompressedBytes) {
+                                        raise(
+                                            ChunkWriteOutcome.Error(
+                                                error = streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = cumulative),
+                                                deleteUpload = true,
+                                            ),
+                                        )
+                                    }
 
-                            val byteBuffer = ByteBuffer.wrap(buffer, 0, read)
-                            while (byteBuffer.hasRemaining()) {
-                                fileChannel.write(byteBuffer)
+                                    val byteBuffer = ByteBuffer.wrap(buffer, 0, read)
+                                    while (byteBuffer.hasRemaining()) {
+                                        fileChannel.write(byteBuffer)
+                                    }
+                                }
                             }
-                        }
-                    }
-                if (chunkBytes == 0L) {
-                    ChunkWriteOutcome.Error(
-                        error =
-                            MiruError.ValidationError(
-                                message = "Chunk body must not be empty",
-                                fieldErrors = mapOf("chunk" to "must not be empty"),
+                    }) { ex: IOException ->
+                        raise(
+                            ChunkWriteOutcome.Error(
+                                error =
+                                    MiruError.InternalError(
+                                        "Failed to write Streamystats upload chunk: ${ex.message ?: "I/O error"}",
+                                        ex,
+                                    ),
                             ),
-                    )
-                } else {
+                        )
+                    }
+                    if (chunkBytes == 0L) {
+                        raise(
+                            ChunkWriteOutcome.Error(
+                                error =
+                                    MiruError.ValidationError(
+                                        message = "Chunk body must not be empty",
+                                        fieldErrors = mapOf("chunk" to "must not be empty"),
+                                    ),
+                            ),
+                        )
+                    }
+                    committed = true
                     ChunkWriteOutcome.Success(chunkBytes)
+                }.fold(ifLeft = { it }, ifRight = { it })
+            } finally {
+                if (!committed) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        truncateFileQuietly(targetPath, previousBytes)
+                    }
                 }
-            } catch (ex: CancellationException) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    truncateFileQuietly(targetPath, previousBytes)
-                }
-                throw ex
-            } catch (ex: IOException) {
-                truncateFileQuietly(targetPath, previousBytes)
-                ChunkWriteOutcome.Error(
-                    error = MiruError.InternalError("Failed to write Streamystats upload chunk: ${ex.message ?: "I/O error"}", ex),
-                )
             }
         }
 
@@ -630,51 +648,48 @@ class StreamystatsUploadStager(
         decompressedPath: Path,
     ): Either<MiruError, Long> =
         withContext(Dispatchers.IO) {
-            var totalUncompressed = 0L
-            val buffer = ByteArray(STREAM_BUFFER_SIZE)
-            try {
-                Files.newInputStream(gzPath).buffered().use { rawInput ->
-                    GZIPInputStream(rawInput, STREAM_BUFFER_SIZE).use { gzipInput ->
-                        Files.newOutputStream(decompressedPath).use { output ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                if (entry.deleted) {
-                                    return@withContext Either.Left(MiruError.NotFound("StreamystatsUpload", entry.uploadId))
-                                }
-                                val read = gzipInput.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) continue
+            either {
+                var totalUncompressed = 0L
+                val buffer = ByteArray(STREAM_BUFFER_SIZE)
+                catch({
+                    Files.newInputStream(gzPath).buffered().use { rawInput ->
+                        GZIPInputStream(rawInput, STREAM_BUFFER_SIZE).use { gzipInput ->
+                            Files.newOutputStream(decompressedPath).use { output ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (entry.deleted) {
+                                        raise(MiruError.NotFound("StreamystatsUpload", entry.uploadId))
+                                    }
+                                    val read = gzipInput.read(buffer)
+                                    if (read < 0) break
+                                    if (read == 0) continue
 
-                                totalUncompressed += read
-                                if (totalUncompressed > maxUncompressedBytes) {
-                                    return@withContext Either.Left(
-                                        streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed),
-                                    )
+                                    totalUncompressed += read
+                                    if (totalUncompressed > maxUncompressedBytes) {
+                                        raise(
+                                            streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed),
+                                        )
+                                    }
+                                    output.write(buffer, 0, read)
                                 }
-                                output.write(buffer, 0, read)
                             }
                         }
                     }
-                }
-                if (totalUncompressed <= 0L) {
-                    Either.Left(
+                }) { ex: IOException ->
+                    raise(
                         MiruError.ValidationError(
-                            message = "Uploaded Streamystats backup is empty",
-                            fieldErrors = mapOf("file" to "must not be empty"),
+                            message = "Invalid gzip-compressed Streamystats upload: ${ex.message ?: "corrupt gzip stream"}",
+                            fieldErrors = mapOf("file" to "must be a valid gzip stream"),
                         ),
                     )
-                } else {
-                    Either.Right(totalUncompressed)
                 }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: IOException) {
-                Either.Left(
+                ensure(totalUncompressed > 0L) {
                     MiruError.ValidationError(
-                        message = "Invalid gzip-compressed Streamystats upload: ${ex.message ?: "corrupt gzip stream"}",
-                        fieldErrors = mapOf("file" to "must be a valid gzip stream"),
-                    ),
-                )
+                        message = "Uploaded Streamystats backup is empty",
+                        fieldErrors = mapOf("file" to "must not be empty"),
+                    )
+                }
+                totalUncompressed
             }
         }
 

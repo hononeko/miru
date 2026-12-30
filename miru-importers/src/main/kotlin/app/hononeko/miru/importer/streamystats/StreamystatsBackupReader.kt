@@ -4,8 +4,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.port.DEFAULT_STREAMYSTATS_MAX_UPLOAD_BYTES
 import app.hononeko.miru.importer.port.streamystatsUploadTooLarge
 import arrow.core.Either
+import arrow.core.raise.catch
 import arrow.core.raise.either
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -41,42 +41,42 @@ private const val PROBE_PEEK_BYTES = 4_096
 object StreamystatsBackupReader {
     /** Verifies that [path] starts with optional UTF-8 BOM + whitespace followed by a JSON `{`. */
     fun validateJsonObjectHeader(path: Path): Either<MiruError.ValidationError, Unit> =
-        try {
-            Files.newInputStream(path).use { input ->
-                val buf = ByteArray(PROBE_PEEK_BYTES)
-                val read = input.read(buf)
-                if (read <= 0) {
-                    return Either.Left(
-                        MiruError.ValidationError(
-                            message = "Uploaded Streamystats backup file is empty",
-                            fieldErrors = mapOf("file" to "must not be empty"),
-                        ),
-                    )
+        either {
+            catch({
+                Files.newInputStream(path).use { input ->
+                    val buf = ByteArray(PROBE_PEEK_BYTES)
+                    val read = input.read(buf)
+                    if (read <= 0) {
+                        raise(
+                            MiruError.ValidationError(
+                                message = "Uploaded Streamystats backup file is empty",
+                                fieldErrors = mapOf("file" to "must not be empty"),
+                            ),
+                        )
+                    }
+                    var idx = if (hasUtf8Bom(buf, read)) UTF8_BOM_LENGTH else 0
+                    while (idx < read && isAsciiWhitespace(buf[idx].toInt() and BYTE_MASK)) {
+                        idx++
+                    }
+                    if (idx >= read || buf[idx] != '{'.code.toByte()) {
+                        raise(
+                            MiruError.ValidationError(
+                                message =
+                                    "Uploaded file does not look like a Streamystats JSON backup " +
+                                        "(expected top-level JSON object '{')",
+                                fieldErrors = mapOf("file" to "must be a Streamystats JSON export"),
+                            ),
+                        )
+                    }
                 }
-                var idx = if (hasUtf8Bom(buf, read)) UTF8_BOM_LENGTH else 0
-                while (idx < read && isAsciiWhitespace(buf[idx].toInt() and BYTE_MASK)) {
-                    idx++
-                }
-                if (idx >= read || buf[idx] != '{'.code.toByte()) {
-                    Either.Left(
-                        MiruError.ValidationError(
-                            message =
-                                "Uploaded file does not look like a Streamystats JSON backup " +
-                                    "(expected top-level JSON object '{')",
-                            fieldErrors = mapOf("file" to "must be a Streamystats JSON export"),
-                        ),
-                    )
-                } else {
-                    Either.Right(Unit)
-                }
+            }) { ex: IOException ->
+                raise(
+                    MiruError.ValidationError(
+                        message = "Failed to read Streamystats backup header: ${ex.message ?: "I/O error"}",
+                        fieldErrors = mapOf("file" to "must be readable"),
+                    ),
+                )
             }
-        } catch (ex: IOException) {
-            Either.Left(
-                MiruError.ValidationError(
-                    message = "Failed to read Streamystats backup header: ${ex.message ?: "I/O error"}",
-                    fieldErrors = mapOf("file" to "must be readable"),
-                ),
-            )
         }
 
     /**
@@ -90,7 +90,7 @@ object StreamystatsBackupReader {
     ): Either<MiruError, StreamystatsBackupEnvelope> =
         withContext(Dispatchers.IO) {
             either {
-                try {
+                catch({
                     Files.newInputStream(file).use { raw ->
                         streamBackupFromStream(
                             input = raw,
@@ -98,18 +98,20 @@ object StreamystatsBackupReader {
                             onSession = onSession,
                         ).bind()
                     }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: StreamystatsFormatException) {
-                    raise(MiruError.ValidationError(message = ex.message ?: "Malformed Streamystats JSON backup"))
-                } catch (ex: StreamystatsTooLargeException) {
-                    raise(streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = ex.bytesRead))
-                } catch (ex: IOException) {
-                    raise(
-                        MiruError.ValidationError(
-                            message = "Failed to read Streamystats JSON backup: ${ex.message ?: "I/O error"}",
-                        ),
-                    )
+                }) { ex: Throwable ->
+                    when (ex) {
+                        is StreamystatsFormatException ->
+                            raise(MiruError.ValidationError(message = ex.message ?: "Malformed Streamystats JSON backup"))
+                        is StreamystatsTooLargeException ->
+                            raise(streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = ex.bytesRead))
+                        is IOException ->
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Failed to read Streamystats JSON backup: ${ex.message ?: "I/O error"}",
+                                ),
+                            )
+                        else -> throw ex
+                    }
                 }
             }
         }

@@ -26,6 +26,8 @@ import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationService
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImporterService
+import app.hononeko.miru.importer.streamystats.StreamystatsImportJobManager
+import app.hononeko.miru.importer.streamystats.StreamystatsImporterService
 import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImporterService
@@ -58,6 +60,8 @@ data class AdminImportRuntime(
     val jellystatImporterService: JellystatImporterService? = null,
     val jellystatImportJobManager: JellystatImportJobManager? = null,
     val tracearrImportJobManager: TracearrImportJobManager? = null,
+    val streamystatsImporterService: StreamystatsImporterService? = null,
+    val streamystatsImportJobManager: StreamystatsImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
     val playbackReportingImporterService: PlaybackReportingImporterService? = null,
@@ -70,6 +74,7 @@ data class AdminImportRuntime(
                 tautulliImportJobManager,
                 jellystatImportJobManager,
                 tracearrImportJobManager,
+                streamystatsImportJobManager,
                 serverHistoryImportJobManager,
                 duplicateReconciliationJobManager,
                 playbackReportingImportJobManager,
@@ -82,6 +87,8 @@ data class AdminImportRuntime(
                 jellystatImporterService != null ||
                 jellystatImportJobManager != null ||
                 tracearrImportJobManager != null ||
+                streamystatsImporterService != null ||
+                streamystatsImportJobManager != null ||
                 serverHistoryImportJobManager != null ||
                 duplicateReconciliationJobManager != null ||
                 playbackReportingImporterService != null ||
@@ -92,6 +99,7 @@ data class AdminImportRuntime(
  * Import runtime bundle owning the canonical ACL import port, Tautulli & Tracearr importers/job
  * managers, [AdminImportRuntime] route bundle, and leader-managed job lifecycles.
  */
+@Suppress("LongParameterList")
 internal class ImportRuntime(
     val importPort: CanonicalHistoryImportPort,
     val importOperationCoordinator: ImportOperationCoordinator,
@@ -101,6 +109,8 @@ internal class ImportRuntime(
     val jellystatImportJobManager: JellystatImportJobManager? = null,
     val tracearrImporterService: TracearrImporterService,
     val tracearrImportJobManager: TracearrImportJobManager,
+    val streamystatsImporterService: StreamystatsImporterService? = null,
+    val streamystatsImportJobManager: StreamystatsImportJobManager? = null,
     val serverHistoryImporterService: MediaServerHistoryImporterService? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationService: DuplicateReconciliationService? = null,
@@ -121,6 +131,8 @@ internal class ImportRuntime(
             jellystatImporterService = jellystatImporterService,
             jellystatImportJobManager = jellystatImportJobManager,
             tracearrImportJobManager = tracearrImportJobManager,
+            streamystatsImporterService = streamystatsImporterService,
+            streamystatsImportJobManager = streamystatsImportJobManager,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
             duplicateReconciliationJobManager = duplicateReconciliationJobManager,
             playbackReportingImporterService = playbackReportingImporterService,
@@ -285,6 +297,23 @@ internal fun createImportRuntime(
                 userNotificationEmitter = userNotificationEmitter,
                 importCoordinator = importOperationCoordinator,
             )
+        val streamystatsImporterService =
+            StreamystatsImporterService(
+                importPort = importPort,
+                defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+            )
+        val streamystatsImportJobManager =
+            StreamystatsImportJobManager(
+                streamystatsImporterService = streamystatsImporterService,
+                stagingDir = resolveTautulliImportStagingDir(appConfig),
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+                watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                webhookEmitter = webhookEmitter,
+                userNotificationEmitter = userNotificationEmitter,
+                importCoordinator = importOperationCoordinator,
+            )
         val serverHistoryImporterService =
             if (adapterResolver != null && libraryRepository != null) {
                 if (libraryExclusionRepository != null && activeSessionRepository != null) {
@@ -361,6 +390,8 @@ internal fun createImportRuntime(
             jellystatImportJobManager = jellystatImportJobManager,
             tracearrImporterService = tracearrImporterService,
             tracearrImportJobManager = tracearrImportJobManager,
+            streamystatsImporterService = streamystatsImporterService,
+            streamystatsImportJobManager = streamystatsImportJobManager,
             serverHistoryImporterService = serverHistoryImporterService,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
             duplicateReconciliationService = duplicateReconciliationService,
@@ -375,6 +406,7 @@ internal fun createImportRuntime(
     }
 }
 
+@Suppress("LongParameterList")
 internal fun Application.resolveEffectiveImportRuntime(
     config: AppConfig,
     importRuntime: AdminImportRuntime?,
@@ -383,6 +415,8 @@ internal fun Application.resolveEffectiveImportRuntime(
     jellystatImporterService: JellystatImporterService? = null,
     jellystatImportJobManager: JellystatImportJobManager? = null,
     tracearrImportJobManager: TracearrImportJobManager?,
+    streamystatsImporterService: StreamystatsImporterService? = null,
+    streamystatsImportJobManager: StreamystatsImportJobManager? = null,
     serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
     playbackReportingImporterService: PlaybackReportingImporterService? = null,
@@ -393,6 +427,10 @@ internal fun Application.resolveEffectiveImportRuntime(
     val resolvedJellystatImporterService = importRuntime?.jellystatImporterService ?: jellystatImporterService
     val providedJellystatJobManager = importRuntime?.jellystatImportJobManager ?: jellystatImportJobManager
     val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
+    val resolvedStreamystatsImporterService =
+        importRuntime?.streamystatsImporterService ?: streamystatsImporterService
+    val resolvedStreamystatsJobManager =
+        importRuntime?.streamystatsImportJobManager ?: streamystatsImportJobManager
     val resolvedServerHistoryJobManager = importRuntime?.serverHistoryImportJobManager ?: serverHistoryImportJobManager
     val resolvedReconcileJobManager =
         importRuntime?.duplicateReconciliationJobManager ?: duplicateReconciliationJobManager
@@ -444,6 +482,8 @@ internal fun Application.resolveEffectiveImportRuntime(
         jellystatImporterService = resolvedJellystatImporterService,
         jellystatImportJobManager = effectiveJellystatJobManager,
         tracearrImportJobManager = resolvedTracearrJobManager,
+        streamystatsImporterService = resolvedStreamystatsImporterService,
+        streamystatsImportJobManager = resolvedStreamystatsJobManager,
         serverHistoryImportJobManager = resolvedServerHistoryJobManager,
         duplicateReconciliationJobManager = resolvedReconcileJobManager,
         playbackReportingImporterService = resolvedPlaybackReportingImporterService,

@@ -2,7 +2,6 @@ package app.hononeko.miru.domain
 
 import java.util.Locale
 
-private val SPARSE_NATIVE_KEY_PREFIXES = listOf("plex-native:", "jellyfin-native:")
 private val DEFAULT_DIRECT_PLAY_VALUES = setOf("direct_play", "directplay")
 
 private const val WEIGHT_CODECS = 2
@@ -116,6 +115,10 @@ data class PlayKeeperCandidate(
 object PlayRichness {
     const val INGESTION_SOURCE_LIVE: String = "live"
 
+    /** External import key prefixes classified as sparse native plays (`PlayProvenanceTier.SPARSE_NATIVE`). */
+    val SPARSE_NATIVE_KEY_PREFIXES: List<String> =
+        listOf("plex-native:", "jellyfin-native:", "streamystats-inferred:")
+
     const val MAX_RICHNESS_SCORE: Int =
         WEIGHT_CODECS + WEIGHT_DECISION + WEIGHT_ENRICHED_TECH + WEIGHT_GEOMETRY + WEIGHT_PLAYER + WEIGHT_ORIGIN
 
@@ -165,7 +168,8 @@ object PlayRichness {
 
     /**
      * Returns `true` when an incoming play on the **same server and user** is eligible to upgrade an
-     * existing sparse native play (`plex-native:` or `jellyfin-native:`) in place.
+     * existing sparse native play (`plex-native:`, `jellyfin-native:`, or `streamystats-inferred:`)
+     * in place.
      *
      * Any non-sparse import (`tautulli:`, `tracearr:`, etc.) or live play carries real measured
      * timestamps and duration rather than a single synthesized point-in-time scrobble, so upgrades

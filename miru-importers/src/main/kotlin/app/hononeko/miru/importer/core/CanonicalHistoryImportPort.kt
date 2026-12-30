@@ -21,7 +21,8 @@ object CanonicalImportKeyBuilder {
         serverId: String,
         play: CanonicalImportRecord.Play,
     ): String {
-        val normalizedSource = source.trim().lowercase()
+        val baseSource = source.trim().lowercase()
+        val normalizedSource = if (play.isSynthesizedSparse) "$baseSource-inferred" else baseSource
         val nativeId = play.sourcePlayId?.trim()?.takeIf { it.isNotEmpty() }
         if (nativeId != null) {
             return "$normalizedSource:$serverId:$nativeId"

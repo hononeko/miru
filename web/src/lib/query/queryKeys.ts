@@ -179,6 +179,8 @@ export const queryKeys = {
 
 	adminServers: () => 'admin:console:servers',
 
+	adminImportServerSparseCount: (serverId: string) => `admin:imports:sparse-count:${serverId}`,
+
 	adminServerLibraries: (serverId: string) => `admin:server-libraries:${serverId}`,
 
 	adminLibraryBundles: () => 'admin:bundles',

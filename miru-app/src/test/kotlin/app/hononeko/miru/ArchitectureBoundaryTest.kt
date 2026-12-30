@@ -360,6 +360,7 @@ class ArchitectureBoundaryTest :
                     listOf(
                         "$ROOT_PKG.importer.jellystat",
                         "$ROOT_PKG.importer.tracearr",
+                        "$ROOT_PKG.importer.streamystats",
                         "$ROOT_PKG.importer.server",
                         "$ROOT_PKG.importer.reconcile",
                         "$ROOT_PKG.importer.cli",
@@ -387,6 +388,18 @@ class ArchitectureBoundaryTest :
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.jellystat")
+                },
+            )
+
+            val streamystatsFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.streamystats")
+            assertNoForbiddenImports(
+                scopeLabel = "importer.streamystats..",
+                files = streamystatsFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = { _, imp ->
+                    matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.streamystats")
                 },
             )
 
@@ -431,7 +444,8 @@ class ArchitectureBoundaryTest :
                 filesInExactPackage("$ROOT_PKG.importer") +
                     filesInPackageOrSubpackages("$ROOT_PKG.importer.jellystat") +
                     filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr") +
-                    filesInPackageOrSubpackages("$ROOT_PKG.importer.playbackreporting")
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.playbackreporting") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.streamystats")
             val forbiddenForSourceImporters =
                 listOf(
                     "$ROOT_PKG.persistence.model",
@@ -1136,6 +1150,18 @@ class ArchitectureBoundaryTest :
         }
 
         test("importer.server.. stays provider-agnostic and isolated from concrete media adapters and sibling importers") {
+            val streamystatsFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.streamystats")
+            assertNoForbiddenImports(
+                scopeLabel = "importer.streamystats..",
+                files = streamystatsFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = { _, imp ->
+                    matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.streamystats")
+                },
+            )
+
             val serverImporterFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.server")
             val forbidden =
                 listOf(

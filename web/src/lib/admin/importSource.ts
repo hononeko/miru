@@ -4,6 +4,7 @@ export type AdminImportSource =
 	| 'jellystat'
 	| 'tracearr'
 	| 'playback-reporting'
+	| 'streamystats'
 	| 'reconcile';
 
 export function parseAdminImportSource(raw: string | null | undefined): AdminImportSource | null {
@@ -15,6 +16,7 @@ export function parseAdminImportSource(raw: string | null | undefined): AdminImp
 		normalized === 'jellystat' ||
 		normalized === 'tracearr' ||
 		normalized === 'playback-reporting' ||
+		normalized === 'streamystats' ||
 		normalized === 'reconcile'
 	) {
 		return normalized;

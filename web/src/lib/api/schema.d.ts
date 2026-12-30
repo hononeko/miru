@@ -1085,6 +1085,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/streamystats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload and import a Streamystats backup JSON (or .gz) in a single multipart request */
+        post: operations["importStreamystatsBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a staged chunked upload session for a Streamystats JSON backup */
+        post: operations["createStreamystatsUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads/{uploadId}/chunks/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Upload a sequential binary chunk for a staged Streamystats backup */
+        put: operations["uploadStreamystatsChunk"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads/{uploadId}/finalize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finalize, optionally decompress, and validate a staged Streamystats backup upload */
+        post: operations["finalizeStreamystatsUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads/{uploadId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel any running import job and delete a staged Streamystats upload */
+        delete: operations["deleteStreamystatsUpload"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads/{uploadId}/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stream-inspect a finalized Streamystats backup for counts, server match, inferred plays, and retired merges */
+        post: operations["inspectStreamystatsUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/uploads/{uploadId}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous dry-run or full import job against a finalized Streamystats backup upload */
+        post: operations["startStreamystatsImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/streamystats/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, report, or failure details of an async Streamystats import job */
+        get: operations["getStreamystatsImportJob"];
+        put?: never;
+        post?: never;
+        /** Cancel a running Streamystats import job or remove a finished job snapshot */
+        delete: operations["cancelStreamystatsImportJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/imports/servers/{serverRef}/preflight": {
         parameters: {
             query?: never;
@@ -5412,6 +5549,146 @@ export interface components {
             status: components["schemas"]["PlaybackReportingImportJobStatus"];
             progress: components["schemas"]["PlaybackReportingImportProgress"];
             report?: components["schemas"]["PlaybackReportingImportReport"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
+        };
+        CreateStreamystatsUploadRequest: {
+            /** @default streamystats-backup.json */
+            fileName: string;
+            contentEncoding?: components["schemas"]["TautulliUploadEncoding"];
+            /** Format: int64 */
+            totalSizeBytes?: number | null;
+        };
+        CreateStreamystatsUploadResponse: {
+            uploadId: string;
+            /** Format: int64 */
+            maxChunkBytes: number;
+            /** Format: int64 */
+            maxUncompressedBytes: number;
+            /** Format: int64 */
+            expiresAtMs: number;
+        };
+        StreamystatsUploadChunkResponse: {
+            uploadId: string;
+            chunkIndex: number;
+            /** Format: int64 */
+            receivedBytes: number;
+        };
+        FinalizeStreamystatsUploadResponse: {
+            uploadId: string;
+            ready: boolean;
+            /** Format: int64 */
+            uncompressedBytes: number;
+        };
+        StreamystatsExportInfoDto: {
+            timestamp?: string | null;
+            serverName?: string | null;
+            serverId?: string | null;
+            version?: string | null;
+            exportType?: string | null;
+        };
+        StreamystatsSourceServerDto: {
+            id?: string | null;
+            name?: string | null;
+            version?: string | null;
+            jellyfinSystemId?: string | null;
+            excludedUserCount?: number;
+            excludedLibraryCount?: number;
+        };
+        StreamystatsInspectResponse: {
+            exportInfo: components["schemas"]["StreamystatsExportInfoDto"];
+            server: components["schemas"]["StreamystatsSourceServerDto"];
+            /** Format: int64 */
+            totalSessionsReported?: number | null;
+            /** Format: int64 */
+            totalSessionsScanned?: number;
+            /** Format: int64 */
+            inferredPlayCount?: number;
+            /** Format: int64 */
+            activeZeroDurationSkipped?: number;
+            userCount?: number;
+            retiredMergedUsersCount?: number;
+            suggestedMiruServerId?: string | null;
+            miruServers?: components["schemas"]["MiruImportTargetServer"][];
+            warnings?: string[];
+        };
+        RunStreamystatsImportRequest: {
+            /** @default false */
+            dryRun: boolean;
+            serverId?: string | null;
+            /** @default false */
+            includeInferred: boolean;
+            /** @default true */
+            upgradeSparsePlays: boolean;
+            /** @default true */
+            deduplicateExistingPlays: boolean;
+        };
+        /** @enum {string} */
+        StreamystatsImportPhase: "OPENING" | "INSPECTING" | "READING_USERS" | "IMPORTING_HISTORY" | "DONE";
+        StreamystatsImportProgress: {
+            phase: components["schemas"]["StreamystatsImportPhase"];
+            rowsRead?: number;
+            totalRows?: number | null;
+            historyImported?: number;
+            historyUpgraded?: number;
+            historySkippedDuplicate?: number;
+            historySkippedSemanticDuplicate?: number;
+            inferredPlaysSkipped?: number;
+            activeZeroDurationSkipped?: number;
+            malformedRows?: number;
+        };
+        StreamystatsImportUserSummary: {
+            userId: string;
+            externalUserId: string;
+            username: string;
+            linkedAccountId?: string | null;
+            playsRead?: number;
+            playsImported?: number;
+            playsUpgraded?: number;
+            playsSkippedExactDuplicate?: number;
+            playsSkippedSemanticDuplicate?: number;
+            playsSkippedShort?: number;
+            playsSkippedUnsupportedMedia?: number;
+            malformedPlays?: number;
+        };
+        StreamystatsImportReport: {
+            dryRun: boolean;
+            serverId: string;
+            sourceServerId?: string | null;
+            sourceServerName?: string | null;
+            jellyfinSystemId?: string | null;
+            suggestedMiruServerId?: string | null;
+            exportVersion?: string | null;
+            usersDiscovered: number;
+            usersUpserted: number;
+            retiredMergedUsersCount?: number;
+            historyRowsRead: number;
+            historyImported: number;
+            historyUpgraded?: number;
+            historySkippedDuplicate: number;
+            historySkippedSemanticDuplicate?: number;
+            historySkippedShort?: number;
+            historySkippedUnsupportedMedia?: number;
+            inferredPlaysCount?: number;
+            inferredPlaysSkipped?: number;
+            inferredPlaysEmitted?: number;
+            activeZeroDurationSkipped?: number;
+            malformedRows: number;
+            userSummaries?: components["schemas"]["StreamystatsImportUserSummary"][];
+            warnings?: string[];
+        };
+        /** @enum {string} */
+        StreamystatsImportJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        StreamystatsImportJobResponse: {
+            jobId: string;
+            uploadId: string;
+            dryRun: boolean;
+            status: components["schemas"]["StreamystatsImportJobStatus"];
+            progress: components["schemas"]["StreamystatsImportProgress"];
+            report?: components["schemas"]["StreamystatsImportReport"] | null;
             error?: components["schemas"]["ProblemDetails"] | null;
             /** Format: int64 */
             startedAtMs: number;
@@ -12322,6 +12599,582 @@ export interface operations {
                 };
             };
             /** @description Tracearr import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    importStreamystatsBackup: {
+        parameters: {
+            query?: {
+                dryRun?: boolean;
+                serverId?: string;
+                includeInferred?: boolean;
+                upgradeSparsePlays?: boolean;
+                deduplicateExistingPlays?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    dryRun?: boolean;
+                    serverId?: string;
+                    includeInferred?: boolean;
+                    upgradeSparsePlays?: boolean;
+                    deduplicateExistingPlays?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Import or dry-run completed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamystatsImportReport"];
+                };
+            };
+            /** @description Invalid backup file or parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Target Jellyfin server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Another mutating import job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createStreamystatsUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateStreamystatsUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Staged upload session created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateStreamystatsUploadResponse"];
+                };
+            };
+            /** @description Invalid upload metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Maximum active staged upload limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    uploadStreamystatsChunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Chunk appended */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamystatsUploadChunkResponse"];
+                };
+            };
+            /** @description Invalid chunk index or empty chunk */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is already finalized */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    finalizeStreamystatsUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Staged upload validated and ready for inspection/import */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinalizeStreamystatsUploadResponse"];
+                };
+            };
+            /** @description No chunks uploaded, invalid gzip stream, or invalid JSON header */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is already finalized */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteStreamystatsUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Staged upload deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    inspectStreamystatsUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup inspection summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamystatsInspectResponse"];
+                };
+            };
+            /** @description Malformed Streamystats JSON backup */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is not finalized or already has a running job */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startStreamystatsImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunStreamystatsImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Background import job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamystatsImportJobResponse"];
+                };
+            };
+            /** @description Invalid import request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is not finalized or already has a running job */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getStreamystatsImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current import job snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StreamystatsImportJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelStreamystatsImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import job cancelled or removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import job not found */
             404: {
                 headers: {
                     [name: string]: unknown;

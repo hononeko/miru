@@ -93,6 +93,14 @@ sealed interface CanonicalImportRecord {
          */
         @EncodeDefault(EncodeDefault.Mode.NEVER)
         val hasMeasuredDuration: Boolean = false,
+        /**
+         * True when the row was synthesized from coarse watched state rather than a real measured
+         * playback session (e.g. Streamystats `isInferred = true`). Causes
+         * [CanonicalImportKeyBuilder] to emit `"<source>-inferred:<serverId>:<id>"` so the play
+         * stays `PlayProvenanceTier.SPARSE_NATIVE` and never upgrades or outranks measured plays.
+         */
+        @EncodeDefault(EncodeDefault.Mode.NEVER)
+        val isSynthesizedSparse: Boolean = false,
         val startedAtMs: Long,
         val stoppedAtMs: Long,
     ) : CanonicalImportRecord

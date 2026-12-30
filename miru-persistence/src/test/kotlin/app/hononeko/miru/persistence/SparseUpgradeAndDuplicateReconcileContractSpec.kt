@@ -270,6 +270,17 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
                     externalImportKey = "jellyfin-native:srv-plex:u1:rk-ep:$t2",
                 ),
             ).shouldBeRight()
+            history.insert(
+                adr005Play(
+                    id = "p-plex-streamystats-inferred",
+                    serverId = "srv-plex",
+                    userId = "u-plex-1",
+                    ratingKey = "rk-inf",
+                    startedAtMs = t1 + 10_000L,
+                    stoppedAtMs = t1 + 20_000L,
+                    externalImportKey = "streamystats-inferred:srv-plex:inf-1",
+                ),
+            ).shouldBeRight()
             // Rich & live plays on srv-plex must NOT be counted or listed as sparse
             history.insert(
                 adr005Play(
@@ -307,11 +318,12 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
             ).shouldBeRight()
 
             readRepo.countSparseNativePlaysByServer("   ").shouldBeRight() shouldBe 0L
-            readRepo.countSparseNativePlaysByServer("srv-plex").shouldBeRight() shouldBe 2L
+            readRepo.countSparseNativePlaysByServer("srv-plex").shouldBeRight() shouldBe 3L
             readRepo.countSparseNativePlaysByServer("srv-silo").shouldBeRight() shouldBe 0L
 
             val allPlexSparse = readRepo.listSparseNativeUpgradeCandidates("srv-plex").shouldBeRight()
-            allPlexSparse.map { it.id } shouldContainExactly listOf("p-plex-sparse-new", "p-plex-sparse-old")
+            allPlexSparse.map { it.id } shouldContainExactly
+                listOf("p-plex-sparse-new", "p-plex-streamystats-inferred", "p-plex-sparse-old")
             val epCandidate = allPlexSparse.first()
             epCandidate.mediaType shouldBe "episode"
             epCandidate.title shouldBe "Kassa"
@@ -350,6 +362,18 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
                     startedAtMs = sparseStopMs - 7_200_000L,
                     stoppedAtMs = sparseStopMs,
                     externalImportKey = "plex-native:srv-plex:42",
+                ),
+            ).shouldBeRight()
+            history.insert(
+                adr005Play(
+                    id = "p-streamystats-inferred-target",
+                    serverId = "srv-plex",
+                    userId = "u-plex-1",
+                    ratingKey = "jf-inferred:777",
+                    providerGuid = "tmdb://27205",
+                    startedAtMs = sparseStopMs - 3_600_000L,
+                    stoppedAtMs = sparseStopMs - 1_000L,
+                    externalImportKey = "streamystats-inferred:srv-plex:inf-777",
                 ),
             ).shouldBeRight()
             history.insert(
@@ -404,12 +428,28 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
                     externalImportKey = "tautulli:srv-plex:42",
                 )
 
+            // Sparse-to-sparse upgrade must be rejected
+            history
+                .upgradeSparseBatch(
+                    listOf(
+                        PlaybackHistoryUpgrade(
+                            "p-streamystats-inferred-target",
+                            richReplacement.copy(externalImportKey = "streamystats-inferred:srv-plex:inf-999"),
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 0
+
             val upgradedCount =
                 history
                     .upgradeSparseBatch(
                         listOf(
                             // Valid upgrade
                             PlaybackHistoryUpgrade("p-sparse-target", richReplacement),
+                            // Valid upgrade of streamystats-inferred row by richer measured play
+                            PlaybackHistoryUpgrade(
+                                "p-streamystats-inferred-target",
+                                richReplacement.copy(externalImportKey = "streamystats:srv-plex:real-777"),
+                            ),
                             // Invalid: wrong server
                             PlaybackHistoryUpgrade(
                                 "p-sparse-target",
@@ -442,7 +482,10 @@ internal fun FunSpecRootScope.sparseUpgradeAndDuplicateReconcileContractTests(
                             ),
                         ),
                     ).shouldBeRight()
-            upgradedCount shouldBe 1
+            upgradedCount shouldBe 2
+
+            history.findById("p-streamystats-inferred-target").shouldBeRight().shouldNotBeNull().externalImportKey shouldBe
+                "streamystats:srv-plex:real-777"
 
             val updated = history.findById("p-sparse-target").shouldBeRight().shouldNotBeNull()
             updated.id shouldBe "p-sparse-target"

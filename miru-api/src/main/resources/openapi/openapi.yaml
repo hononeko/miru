@@ -3518,6 +3518,517 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/streamystats:
+    post:
+      tags: [Admin]
+      operationId: importStreamystatsBackup
+      summary: Upload and import a Streamystats backup JSON (or .gz) in a single multipart request
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: includeInferred
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: upgradeSparsePlays
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: deduplicateExistingPlays
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                dryRun:
+                  type: boolean
+                serverId:
+                  type: string
+                includeInferred:
+                  type: boolean
+                upgradeSparsePlays:
+                  type: boolean
+                deduplicateExistingPlays:
+                  type: boolean
+      responses:
+        '200':
+          description: Import or dry-run completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamystatsImportReport'
+        '400':
+          description: Invalid backup file or parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Target Jellyfin server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another mutating import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads:
+    post:
+      tags: [Admin]
+      operationId: createStreamystatsUpload
+      summary: Create a staged chunked upload session for a Streamystats JSON backup
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateStreamystatsUploadRequest'
+      responses:
+        '201':
+          description: Staged upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateStreamystatsUploadResponse'
+        '400':
+          description: Invalid upload metadata
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Maximum active staged upload limit reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads/{uploadId}/chunks/{index}:
+    put:
+      tags: [Admin]
+      operationId: uploadStreamystatsChunk
+      summary: Upload a sequential binary chunk for a staged Streamystats backup
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: index
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk appended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamystatsUploadChunkResponse'
+        '400':
+          description: Invalid chunk index or empty chunk
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads/{uploadId}/finalize:
+    post:
+      tags: [Admin]
+      operationId: finalizeStreamystatsUpload
+      summary: Finalize, optionally decompress, and validate a staged Streamystats backup upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Staged upload validated and ready for inspection/import
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinalizeStreamystatsUploadResponse'
+        '400':
+          description: No chunks uploaded, invalid gzip stream, or invalid JSON header
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads/{uploadId}:
+    delete:
+      tags: [Admin]
+      operationId: deleteStreamystatsUpload
+      summary: Cancel any running import job and delete a staged Streamystats upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Staged upload deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads/{uploadId}/inspect:
+    post:
+      tags: [Admin]
+      operationId: inspectStreamystatsUpload
+      summary: Stream-inspect a finalized Streamystats backup for counts, server match, inferred plays, and retired merges
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Backup inspection summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamystatsInspectResponse'
+        '400':
+          description: Malformed Streamystats JSON backup
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is not finalized or already has a running job
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/uploads/{uploadId}/run:
+    post:
+      tags: [Admin]
+      operationId: startStreamystatsImportJob
+      summary: Start an asynchronous dry-run or full import job against a finalized Streamystats backup upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunStreamystatsImportRequest'
+      responses:
+        '202':
+          description: Background import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamystatsImportJobResponse'
+        '400':
+          description: Invalid import request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is not finalized or already has a running job
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/streamystats/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getStreamystatsImportJob
+      summary: Poll status, progress, report, or failure details of an async Streamystats import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamystatsImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelStreamystatsImportJob
+      summary: Cancel a running Streamystats import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Import job cancelled or removed
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/imports/servers/{serverRef}/preflight:
     get:
       tags: [Admin]
@@ -16471,6 +16982,318 @@ components:
         report:
           allOf:
             - $ref: '#/components/schemas/PlaybackReportingImportReport'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreateStreamystatsUploadRequest:
+      type: object
+      properties:
+        fileName:
+          type: string
+          default: streamystats-backup.json
+        contentEncoding:
+          $ref: '#/components/schemas/TautulliUploadEncoding'
+        totalSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreateStreamystatsUploadResponse:
+      type: object
+      required: [uploadId, maxChunkBytes, maxUncompressedBytes, expiresAtMs]
+      properties:
+        uploadId:
+          type: string
+        maxChunkBytes:
+          type: integer
+          format: int64
+        maxUncompressedBytes:
+          type: integer
+          format: int64
+        expiresAtMs:
+          type: integer
+          format: int64
+
+    StreamystatsUploadChunkResponse:
+      type: object
+      required: [uploadId, chunkIndex, receivedBytes]
+      properties:
+        uploadId:
+          type: string
+        chunkIndex:
+          type: integer
+        receivedBytes:
+          type: integer
+          format: int64
+
+    FinalizeStreamystatsUploadResponse:
+      type: object
+      required: [uploadId, ready, uncompressedBytes]
+      properties:
+        uploadId:
+          type: string
+        ready:
+          type: boolean
+        uncompressedBytes:
+          type: integer
+          format: int64
+
+    StreamystatsExportInfoDto:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+          nullable: true
+        serverId:
+          type: string
+          nullable: true
+        version:
+          type: string
+          nullable: true
+        exportType:
+          type: string
+          nullable: true
+
+    StreamystatsSourceServerDto:
+      type: object
+      properties:
+        id:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        version:
+          type: string
+          nullable: true
+        jellyfinSystemId:
+          type: string
+          nullable: true
+        excludedUserCount:
+          type: integer
+        excludedLibraryCount:
+          type: integer
+
+    StreamystatsInspectResponse:
+      type: object
+      required: [exportInfo, server]
+      properties:
+        exportInfo:
+          $ref: '#/components/schemas/StreamystatsExportInfoDto'
+        server:
+          $ref: '#/components/schemas/StreamystatsSourceServerDto'
+        totalSessionsReported:
+          type: integer
+          format: int64
+          nullable: true
+        totalSessionsScanned:
+          type: integer
+          format: int64
+        inferredPlayCount:
+          type: integer
+          format: int64
+        activeZeroDurationSkipped:
+          type: integer
+          format: int64
+        userCount:
+          type: integer
+        retiredMergedUsersCount:
+          type: integer
+        suggestedMiruServerId:
+          type: string
+          nullable: true
+        miruServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiruImportTargetServer'
+        warnings:
+          type: array
+          items:
+            type: string
+
+    RunStreamystatsImportRequest:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          default: false
+        serverId:
+          type: string
+          nullable: true
+        includeInferred:
+          type: boolean
+          default: false
+        upgradeSparsePlays:
+          type: boolean
+          default: true
+        deduplicateExistingPlays:
+          type: boolean
+          default: true
+
+    StreamystatsImportPhase:
+      type: string
+      enum: [OPENING, INSPECTING, READING_USERS, IMPORTING_HISTORY, DONE]
+
+    StreamystatsImportProgress:
+      type: object
+      required: [phase]
+      properties:
+        phase:
+          $ref: '#/components/schemas/StreamystatsImportPhase'
+        rowsRead:
+          type: integer
+        totalRows:
+          type: integer
+          nullable: true
+        historyImported:
+          type: integer
+        historyUpgraded:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        inferredPlaysSkipped:
+          type: integer
+        activeZeroDurationSkipped:
+          type: integer
+        malformedRows:
+          type: integer
+
+    StreamystatsImportUserSummary:
+      type: object
+      required: [userId, externalUserId, username]
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        linkedAccountId:
+          type: string
+          nullable: true
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsUpgraded:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedShort:
+          type: integer
+        playsSkippedUnsupportedMedia:
+          type: integer
+        malformedPlays:
+          type: integer
+
+    StreamystatsImportReport:
+      type: object
+      required:
+        - dryRun
+        - serverId
+        - usersDiscovered
+        - usersUpserted
+        - historyRowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - malformedRows
+      properties:
+        dryRun:
+          type: boolean
+        serverId:
+          type: string
+        sourceServerId:
+          type: string
+          nullable: true
+        sourceServerName:
+          type: string
+          nullable: true
+        jellyfinSystemId:
+          type: string
+          nullable: true
+        suggestedMiruServerId:
+          type: string
+          nullable: true
+        exportVersion:
+          type: string
+          nullable: true
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        retiredMergedUsersCount:
+          type: integer
+        historyRowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historyUpgraded:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        historySkippedShort:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
+        inferredPlaysCount:
+          type: integer
+        inferredPlaysSkipped:
+          type: integer
+        inferredPlaysEmitted:
+          type: integer
+        activeZeroDurationSkipped:
+          type: integer
+        malformedRows:
+          type: integer
+        userSummaries:
+          type: array
+          items:
+            $ref: '#/components/schemas/StreamystatsImportUserSummary'
+        warnings:
+          type: array
+          items:
+            type: string
+
+    StreamystatsImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    StreamystatsImportJobResponse:
+      type: object
+      required: [jobId, uploadId, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        uploadId:
+          type: string
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/StreamystatsImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/StreamystatsImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/StreamystatsImportReport'
           nullable: true
         error:
           allOf:

@@ -771,6 +771,7 @@ jobs:
             --codeql-json "$RUNNER_TEMP/reports/codeql.json"
             --lint-checks-json "$RUNNER_TEMP/reports/lint-checks/lint-checks.json"
             --add-release-dir "$RUNNER_TEMP/reports/new-releases"
+            --seed-release-dir .github/scripts/release-baselines
             --web-dir web
             --out-dir "$RUNNER_TEMP/site"
             --summary-md "$GITHUB_STEP_SUMMARY"

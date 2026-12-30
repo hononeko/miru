@@ -1,0 +1,119 @@
+{
+  "tag": "2.11.0",
+  "releasedAt": "2026-12-26T01:46:26+02:00",
+  "summary": {
+    "schemaVersion": 1,
+    "generatedAt": "2026-12-25T23:51:32.708Z",
+    "repository": "hononeko/miru",
+    "commit": "55ef9b7051843f1c67e5c56bd01e84f364a31bc1",
+    "shortCommit": "55ef9b7",
+    "totals": {
+      "tests": 3731,
+      "passed": 3728,
+      "failed": 0,
+      "skipped": 3,
+      "suites": 475
+    },
+    "suites": [
+      {
+        "id": "backend-unit",
+        "tests": 2085,
+        "passed": 2085,
+        "failed": 0,
+        "skipped": 0,
+        "suitesCount": 286
+      },
+      {
+        "id": "backend-integration",
+        "tests": 223,
+        "passed": 223,
+        "failed": 0,
+        "skipped": 0,
+        "suitesCount": 10
+      },
+      {
+        "id": "frontend-unit",
+        "tests": 1255,
+        "passed": 1255,
+        "failed": 0,
+        "skipped": 0,
+        "suitesCount": 152
+      },
+      {
+        "id": "e2e",
+        "tests": 81,
+        "passed": 78,
+        "failed": 0,
+        "skipped": 3,
+        "suitesCount": 20
+      },
+      {
+        "id": "helm-unit",
+        "tests": 87,
+        "passed": 87,
+        "failed": 0,
+        "skipped": 0,
+        "suitesCount": 7
+      }
+    ],
+    "coverage": {
+      "line": {
+        "covered": 85499,
+        "total": 90479,
+        "percent": 94.5
+      },
+      "branch": {
+        "covered": 37374,
+        "total": 50869,
+        "percent": 73.5
+      },
+      "instruction": {
+        "covered": 599848,
+        "total": 648906,
+        "percent": 92.4
+      },
+      "method": {
+        "covered": 10324,
+        "total": 11157,
+        "percent": 92.5
+      },
+      "class": {
+        "covered": 2691,
+        "total": 2870,
+        "percent": 93.8
+      }
+    },
+    "scanTotals": {
+      "checks": 6,
+      "passed": 6,
+      "failed": 0,
+      "findings": 0
+    },
+    "scans": [
+      {
+        "id": "trivy",
+        "findings": 0
+      },
+      {
+        "id": "codeql",
+        "findings": 0
+      },
+      {
+        "id": "detekt",
+        "findings": 0
+      },
+      {
+        "id": "actions-security",
+        "findings": 0
+      },
+      {
+        "id": "docker-k8s-lint",
+        "findings": 0
+      },
+      {
+        "id": "frontend-types",
+        "findings": 0
+      }
+    ]
+  }
+}

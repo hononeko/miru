@@ -14,12 +14,12 @@
 	import { cn } from '$lib/utils';
 	import {
 		composeInboundReceiverUrl,
+		formatCompactInboundReceiverUrl,
 		formatInboundAuthBadge,
 		formatInboundClassifierLabel,
 		formatInboundEventLabel,
 		formatInboundSourceLabel,
-		INBOUND_TOPIC_LABELS,
-		splitInboundReceiverUrl
+		INBOUND_TOPIC_LABELS
 	} from './inboundWebhookCatalog';
 
 	type Props = {
@@ -47,7 +47,13 @@
 	}: Props = $props();
 
 	const fullReceiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
-	const receiverUrlParts = $derived(splitInboundReceiverUrl(fullReceiverUrl));
+	const compactMobileUrl = $derived(formatCompactInboundReceiverUrl(fullReceiverUrl));
+
+	function handleCopyUrlSelection(event: ClipboardEvent) {
+		if (!event.clipboardData) return;
+		event.preventDefault();
+		event.clipboardData.setData('text/plain', fullReceiverUrl);
+	}
 	const authBadge = $derived(formatInboundAuthBadge(endpoint));
 	const sourceLabel = $derived(
 		formatInboundSourceLabel(endpoint.sourceType, endpoint.sourceInstanceId)
@@ -93,21 +99,14 @@
 			{/if}
 		</div>
 
-		<div class="mt-2 flex max-w-xl items-center gap-2 rounded-xl bg-elevated/55 p-1.5 pl-3">
+		<div class="mt-2 flex max-w-3xl items-center gap-2 rounded-xl bg-elevated/55 p-1.5 pl-3">
 			<code
 				title={fullReceiverUrl}
-				class="flex min-w-0 flex-1 items-center overflow-hidden select-all font-mono text-xs text-fg-secondary"
+				oncopy={handleCopyUrlSelection}
+				class="block min-w-0 flex-1 overflow-hidden font-mono text-xs text-fg-secondary"
 			>
-				<span class="min-w-0 shrink-[10000] truncate">{receiverUrlParts.prefix}</span>
-				{#if receiverUrlParts.tail}
-					<span
-						class={cn(
-							receiverUrlParts.tail.length <= 20
-								? 'shrink-0'
-								: 'min-w-0 max-w-full shrink truncate'
-						)}
-					>{receiverUrlParts.tail}</span>
-				{/if}
+				<span class="sr-only select-all sm:not-sr-only sm:block sm:truncate">{fullReceiverUrl}</span>
+				<span aria-hidden="true" class="block truncate select-none sm:hidden">{compactMobileUrl}</span>
 			</code>
 			<Button
 				type="button"

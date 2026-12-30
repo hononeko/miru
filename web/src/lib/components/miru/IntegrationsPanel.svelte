@@ -35,10 +35,11 @@
 		loading: false,
 		refreshing: false,
 		busy: false,
-		configured: false
+		configured: undefined
 	});
 	const showStripInboundWebhookLink = $derived(
-		Boolean(onOpenInboundWebhooks) && !(seerrIntegrationEnabled && seerrState.configured)
+		Boolean(onOpenInboundWebhooks) &&
+			(!seerrIntegrationEnabled || seerrState.configured === false)
 	);
 
 	const serverIntegrationsQuery = createMiruQuery<ServerIntegrationsConfigResponse>(() => ({
@@ -104,7 +105,7 @@
 						{#if capabilitiesStore.mediaRequestsEnabled}
 							<a
 								href="/requests"
-								class="inline-flex min-h-11 items-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
+								class="inline-flex min-h-11 min-w-11 items-center justify-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0 sm:min-w-0 sm:justify-start"
 							>
 								Requests
 							</a>
@@ -115,7 +116,7 @@
 							{/if}
 							<a
 								href="/issues"
-								class="inline-flex min-h-11 items-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
+								class="inline-flex min-h-11 min-w-11 items-center justify-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0 sm:min-w-0 sm:justify-start"
 							>
 								Issues
 							</a>

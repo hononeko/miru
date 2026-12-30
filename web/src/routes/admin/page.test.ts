@@ -650,6 +650,22 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			});
 		});
 
+		it('keeps every desktop Admin tab aria-controls target mounted at initial load', async () => {
+			render(AdminPage);
+			await waitFor(() =>
+				expect(screen.getByRole('heading', { name: 'Media Servers & Readiness' })).toBeTruthy()
+			);
+			const sectionTabs = screen
+				.getByRole('tablist', { name: 'Admin sections' })
+				.querySelectorAll<HTMLElement>('[role="tab"]');
+			expect(sectionTabs.length).toBeGreaterThan(0);
+			for (const tab of sectionTabs) {
+				const controlsId = tab.getAttribute('aria-controls');
+				expect(controlsId).toBeTruthy();
+				expect(document.getElementById(controlsId!)).not.toBeNull();
+			}
+		});
+
 		it('shows Loading API keys instead of flashing No API keys yet on initial direct navigation', async () => {
 			let resolveKeys!: (value: unknown) => void;
 			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (

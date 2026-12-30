@@ -25,6 +25,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { createClipboardFeedback } from '$lib/clipboard.svelte';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
@@ -70,6 +71,10 @@
 		mode: 'created' | 'rotated';
 		returnFocusId: string | null;
 	} | null>(null);
+	let revealedSecretCopied = $state(false);
+	const uncopiedSecretName = $derived(
+		revealedSecret && !revealedSecretCopied ? revealedSecret.endpoint.name : null
+	);
 
 	// Rotate confirmation dialog state
 	let rotateTarget = $state<InboundWebhookEndpointDto | null>(null);
@@ -183,6 +188,7 @@
 
 	function handleEndpointCreated(created: CreateInboundWebhookEndpointResponse) {
 		updateEndpointsList((list) => [...list, created.endpoint]);
+		revealedSecretCopied = false;
 		revealedSecret = {
 			revealId: ++secretRevealSeq,
 			endpoint: created.endpoint,
@@ -206,6 +212,7 @@
 	async function handleDismissSecretBanner() {
 		const prev = revealedSecret;
 		revealedSecret = null;
+		revealedSecretCopied = false;
 		await tick();
 		const targetEl =
 			(prev?.returnFocusId ? menuTriggerRefs[prev.returnFocusId] : null) ?? addWebhookBtnEl;
@@ -252,6 +259,7 @@
 			updateEndpointsList((list) =>
 				list.map((ep) => (ep.id === rotated.endpoint.id ? rotated.endpoint : ep))
 			);
+			revealedSecretCopied = false;
 			revealedSecret = {
 				revealId: ++secretRevealSeq,
 				endpoint: rotated.endpoint,
@@ -292,6 +300,7 @@
 			deleteReturnFocusEl = nextFocusEl;
 			if (revealedSecret?.endpoint.id === id) {
 				revealedSecret = null;
+				revealedSecretCopied = false;
 			}
 			updateEndpointsList((list) => list.filter((ep) => ep.id !== id));
 			receiptsCardRef?.refresh({ resetEndpointFilterId: id, animate: false });
@@ -366,14 +375,17 @@
 				<div class="flex items-center gap-2">
 					<ArrowDownLeft class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">Inbound Webhooks</h2>
+					{#if hasLoaded}
+						<Tag tone="neutral" mono>{endpoints.length}</Tag>
+					{/if}
 				</div>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 					Accept authenticated push webhooks from Seerr or external automations to trigger immediate syncs instead of waiting for scheduled polls.
 				</p>
 			</div>
 			<Button
 				bind:ref={addWebhookBtnEl}
-				variant="primary"
+				variant={revealedSecret ? 'outline' : 'primary'}
 				size="sm"
 				onclick={openCreateModal}
 				class="min-h-11 shrink-0 self-start sm:min-h-8"
@@ -394,6 +406,9 @@
 					endpoint={revealedSecret.endpoint}
 					secret={revealedSecret.secret}
 					mode={revealedSecret.mode}
+					onCopiedSecretChange={(copied) => {
+						revealedSecretCopied = copied;
+					}}
 					onDismiss={() => void handleDismissSecretBanner()}
 				/>
 			{/key}
@@ -519,6 +534,7 @@
 		{editingEndpoint}
 		{encryptionKeyConfigured}
 		{availableClassifiers}
+		uncopiedSecretWebhookName={uncopiedSecretName}
 		onOpenChange={(next) => {
 			composerOpen = next;
 		}}
@@ -548,14 +564,35 @@
 	tone="warning"
 	title={`Rotate secret for “${rotateTarget?.name ?? ''}”?`}
 	target={rotateTarget ? `${rotateTarget.secretPrefix}…` : null}
-	description="A new secret will be generated and shown in an inline banner above the list. Any sender using the current secret will immediately receive HTTP 401 until updated."
-	confirmLabel="Rotate secret"
+	confirmLabel={uncopiedSecretName ? 'Replace secret & rotate' : 'Rotate secret'}
 	busyLabel="Rotating…"
 	returnFocusTo={rotateReturnFocusEl}
 	skipReturnFocusOnConfirm
 	onConfirmCloseAutoFocus={() => secretBannerRef?.focusPrimary()}
 	onconfirm={handleConfirmRotate}
-/>
+>
+	{#snippet details()}
+		<div class="flex flex-col gap-2.5 text-xs">
+			<p class="text-fg-secondary text-pretty">
+				A new secret will be generated and shown in an inline banner above the list. Any sender using the current secret will immediately receive HTTP 401 until updated.
+			</p>
+			{#if uncopiedSecretName}
+				<div
+					role="alert"
+					class="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-fg-secondary"
+				>
+					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+					<p class="text-pretty">
+						<span class="font-heading font-semibold text-warning">
+							Uncopied secret for “{uncopiedSecretName}” will be lost.
+						</span>
+						Rotating now replaces the open secret banner permanently.
+					</p>
+				</div>
+			{/if}
+		</div>
+	{/snippet}
+</ConfirmDialog>
 
 <ConfirmPopover
 	bind:open={() => deleteOpen, handleDeleteOpenChange}

@@ -246,6 +246,7 @@
 					surface="canvas"
 					fullWidth={false}
 					mobileTouchTarget
+					class="max-w-full sm:max-w-56"
 					options={[
 						{ value: 'ALL', label: 'All webhooks' },
 						...endpoints.map((ep) => ({ value: ep.id, label: ep.name }))
@@ -278,7 +279,7 @@
 			class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 		>
 			<p class="min-w-0 flex-1 text-pretty">
-				{loadError}{#if hasFilterMismatch} Showing previous results.{/if}
+				{loadError}{#if hasFilterMismatch}{' '}Showing previous results.{/if}
 			</p>
 			<Button
 				type="button"

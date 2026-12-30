@@ -153,6 +153,23 @@ export function splitInboundReceiverUrl(fullUrl: string): { prefix: string; tail
 	};
 }
 
+/**
+ * Formats a compact middle-truncated display string for narrow phone rows while keeping both
+ * the host and the unique trailing endpoint identifier recognizable.
+ */
+export function formatCompactInboundReceiverUrl(fullUrl: string): string {
+	const { tail } = splitInboundReceiverUrl(fullUrl);
+	const rawId = tail.replace(/^\//, '');
+	if (!rawId) return fullUrl;
+	const shortId = rawId.length > 16 ? `…${rawId.slice(-12)}` : rawId;
+	try {
+		const parsed = new URL(fullUrl);
+		return `${parsed.host}/…/${shortId}`;
+	} catch {
+		return `…/${shortId}`;
+	}
+}
+
 export function formatInboundAuthBadge(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
 ): string {

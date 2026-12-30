@@ -73,7 +73,7 @@ describe('SegmentedControl', () => {
 		});
 		const btn = screen.getByRole('radio', { name: '7d' });
 		expect(btn.className).toContain('min-h-11');
-		expect(btn.className).toContain('sm:min-h-7');
+		expect(btn.className).toContain('sm:min-h-[26px]');
 	});
 
 	it('supports tablist semantics, skips disabled options, and handles empty options safely', async () => {

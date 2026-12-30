@@ -16,7 +16,7 @@
 	import type { SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
 		formatInboundAuthModeName,
@@ -31,6 +31,7 @@
 		editingEndpoint: InboundWebhookEndpointDto | null;
 		encryptionKeyConfigured: boolean;
 		availableClassifiers: ReadonlyArray<string>;
+		uncopiedSecretWebhookName?: string | null;
 		onOpenChange: (open: boolean) => void;
 		onCreated: (created: CreateInboundWebhookEndpointResponse) => void;
 		onUpdated: (updated: InboundWebhookEndpointDto) => void;
@@ -42,6 +43,7 @@
 		editingEndpoint,
 		encryptionKeyConfigured,
 		availableClassifiers,
+		uncopiedSecretWebhookName = null,
 		onOpenChange,
 		onCreated,
 		onUpdated,
@@ -69,10 +71,12 @@
 	let nameError = $state<string | null>(null);
 	let topicsError = $state<string | null>(null);
 	let authHeaderError = $state<string | null>(null);
+	let replaceUncopiedConfirmed = $state(false);
 	let wasOpen = false;
 	let skipReturnFocusOnClose = false;
 
 	const isEdit = $derived(editingEndpoint !== null);
+	const needsUncopiedReplaceConfirm = $derived(!isEdit && Boolean(uncopiedSecretWebhookName));
 	const modalTitle = $derived(
 		editingEndpoint ? `Edit Inbound Webhook · ${editingEndpoint.name}` : 'Add Inbound Webhook'
 	);
@@ -91,8 +95,11 @@
 			name: name.trim(),
 			classifierKey,
 			allowedTopics: [...allowedTopics].sort(),
-			authMode,
-			authHeaderName: authMode === 'header_token' ? authHeaderName.trim() : '',
+			authMode: isEdit ? authMode : 'create',
+			authHeaderName:
+				authMode === 'header_token' && (isEdit || authHeaderName.trim() !== 'X-Webhook-Token')
+					? authHeaderName.trim()
+					: '',
 			enabled
 		})
 	);
@@ -137,6 +144,7 @@
 			nameError = null;
 			topicsError = null;
 			authHeaderError = null;
+			replaceUncopiedConfirmed = false;
 			confirmDiscardOpen = false;
 			submitting = false;
 			if (editingEndpoint) {
@@ -160,8 +168,12 @@
 				name: name.trim(),
 				classifierKey,
 				allowedTopics: [...allowedTopics].sort(),
-				authMode,
-				authHeaderName: authMode === 'header_token' ? authHeaderName.trim() : '',
+				authMode: editingEndpoint ? authMode : 'create',
+				authHeaderName:
+					authMode === 'header_token' &&
+					(Boolean(editingEndpoint) || authHeaderName.trim() !== 'X-Webhook-Token')
+						? authHeaderName.trim()
+						: '',
 				enabled
 			});
 		} else if (!open && wasOpen) {
@@ -302,6 +314,7 @@
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		if (submitting || (isEdit && !isDirty)) return;
+		if (needsUncopiedReplaceConfirm && !replaceUncopiedConfirmed) return;
 		confirmDiscardOpen = false;
 		submitError = null;
 		if (!validateForm()) return;
@@ -387,8 +400,13 @@
 				<div class="flex items-start gap-2 text-fg-secondary">
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 					<p class="text-pretty">
-						<span class="font-heading font-semibold text-warning">Discard unsaved changes?</span>
-						Your edits to this inbound webhook won’t be saved.
+						{#if isEdit}
+							<span class="font-heading font-semibold text-warning">Discard unsaved changes?</span>
+							Your edits to this inbound webhook won’t be saved.
+						{:else}
+							<span class="font-heading font-semibold text-warning">Discard new webhook?</span>
+							This draft inbound webhook won’t be created.
+						{/if}
 					</p>
 				</div>
 				<div class="flex shrink-0 items-center gap-1.5">
@@ -415,6 +433,32 @@
 						Discard
 					</Button>
 				</div>
+			</div>
+		{/if}
+		{#if needsUncopiedReplaceConfirm && uncopiedSecretWebhookName}
+			<div
+				transition:modalBanner={{ duration: 180, slideY: 0 }}
+				role="alert"
+				class="flex flex-col gap-2 border-b border-border bg-warning-soft px-4 py-2.5 text-xs"
+			>
+				<div class="flex items-start gap-2 text-fg-secondary">
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<p class="text-pretty">
+						<span class="font-heading font-semibold text-warning">
+							Uncopied secret for “{uncopiedSecretWebhookName}” is still open.
+						</span>
+						Creating another webhook replaces the secret banner and permanently clears it.
+					</p>
+				</div>
+				<label class="inline-flex cursor-pointer items-center gap-2 pl-6 font-heading font-semibold text-fg-primary">
+					<Checkbox
+						checked={replaceUncopiedConfirmed}
+						onCheckedChange={(next) => {
+							replaceUncopiedConfirmed = next;
+						}}
+					/>
+					<span>Replace uncopied secret for “{uncopiedSecretWebhookName}”</span>
+				</label>
 			</div>
 		{/if}
 		{#if submitError}
@@ -552,6 +596,16 @@
 					onchange={(next) => {
 						authMode = next;
 						authHeaderError = null;
+						if (next === 'header_token') {
+							void tick().then(() => {
+								if (headerInputEl && typeof headerInputEl.scrollIntoView === 'function') {
+									headerInputEl.scrollIntoView({
+										block: 'nearest',
+										behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+									});
+								}
+							});
+						}
 					}}
 					fullWidth
 					mobileTouchTarget
@@ -654,7 +708,9 @@
 			type="submit"
 			variant="primary"
 			size="sm"
-			disabled={submitting || (isEdit && !isDirty)}
+			disabled={submitting ||
+				(isEdit && !isDirty) ||
+				(needsUncopiedReplaceConfirm && !replaceUncopiedConfirmed)}
 			class="min-h-11 sm:min-h-8"
 		>
 			{#if submitting}

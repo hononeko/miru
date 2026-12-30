@@ -274,7 +274,7 @@
 				aria-expanded={open}
 				class={cn(
 					'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-					fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+					fullWidth ? 'flex w-full' : 'inline-flex w-auto max-w-full min-w-0',
 					SIZE_CLASSES[size],
 					mobileTouchTarget && MOBILE_TOUCH_RESTORE_CLASSES[size],
 					SURFACE_CLASSES[surface],
@@ -394,7 +394,7 @@
 		aria-describedby={ariaDescribedby}
 		class={cn(
 			'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-			fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+			fullWidth ? 'flex w-full' : 'inline-flex w-auto max-w-full min-w-0',
 			SIZE_CLASSES[size],
 			mobileTouchTarget && MOBILE_TOUCH_RESTORE_CLASSES[size],
 			SURFACE_CLASSES[surface],

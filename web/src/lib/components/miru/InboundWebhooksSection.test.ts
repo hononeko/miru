@@ -10,6 +10,7 @@ import {
 	buildInboundAuthSetupCue,
 	buildInboundAuthUsageHint,
 	composeInboundReceiverUrl,
+	formatCompactInboundReceiverUrl,
 	formatInboundAuthBadge,
 	formatInboundEventLabel,
 	formatInboundSourceLabel,
@@ -76,6 +77,12 @@ describe('inboundWebhookCatalog', () => {
 			prefix: 'https://miru.example.com/api/v1/webhooks/inbound',
 			tail: '/ep-42'
 		});
+		expect(formatCompactInboundReceiverUrl(full)).toBe('miru.example.com/…/ep-42');
+		expect(
+			formatCompactInboundReceiverUrl(
+				'https://miru.example.com/api/v1/webhooks/inbound/a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+			)
+		).toBe('miru.example.com/…/…ef1234567890');
 		expect(formatInboundEventLabel('test_ping')).toBe('Test ping');
 		expect(formatInboundEventLabel('generic:reported_issues')).toBe('Reported issues');
 		expect(formatInboundSourceLabel('seerr', 'default')).toBe('Source: Seerr');
@@ -614,6 +621,105 @@ describe('InboundWebhooksSection', () => {
 		expect(within(bannerB).getByText(/Dismiss without copying the secret/i)).toBeTruthy();
 	});
 
+	it('warns before replacing an open uncopied secret on rotate or create and uses create-specific discard copy', async () => {
+		const secretA = testToken('miru_wh', { seed: 'uncopied-a' });
+		const secretB = testToken('miru_wh', { seed: 'uncopied-b' });
+
+		vi.spyOn(api, 'POST')
+			.mockResolvedValueOnce({
+				data: { endpoint: makeEndpoint({ secretPrefix: secretA.slice(0, 12) }), secret: secretA },
+				response: new Response(null, { status: 200 })
+			} as never)
+			.mockResolvedValueOnce({
+				data: {
+					endpoint: makeEndpoint({
+						id: 'inb-2',
+						name: 'Issues Bot',
+						secretPrefix: secretB.slice(0, 12)
+					}),
+					secret: secretB
+				},
+				response: new Response(null, { status: 200 })
+			} as never);
+
+		render(InboundWebhooksSection);
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Seerr Nudge' })).toBeTruthy());
+
+		// Previewing auth modes in Create without typing does not trigger discard prompt; typing shows create copy
+		await fireEvent.click(screen.getByRole('button', { name: /Add Inbound Webhook/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: 'Add Inbound Webhook' })).toBeTruthy()
+		);
+		const authGroup = screen.getByRole('radiogroup', { name: 'Authentication mode' });
+		await fireEvent.click(within(authGroup).getByRole('radio', { name: 'Custom Header' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() =>
+			expect(screen.queryByRole('heading', { name: 'Add Inbound Webhook' })).toBeNull()
+		);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Add Inbound Webhook/i }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: 'Add Inbound Webhook' })).toBeTruthy()
+		);
+		await fireEvent.input(screen.getByLabelText('Webhook Name'), { target: { value: 'Draft Hook' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText(/Discard new webhook\?/i)).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		await waitFor(() =>
+			expect(screen.queryByRole('heading', { name: 'Add Inbound Webhook' })).toBeNull()
+		);
+
+		// Rotate Seerr Nudge without copying -> banner opens, Add Inbound Webhook demotes from primary
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Seerr Nudge' }));
+		await fireEvent.click(
+			within(await waitFor(() => screen.getByRole('menu'))).getByRole('menuitem', {
+				name: 'Rotate Secret'
+			})
+		);
+		await fireEvent.click(
+			within(
+				await waitFor(() =>
+					screen.getByRole('dialog', { name: 'Rotate secret for “Seerr Nudge”?' })
+				)
+			).getByRole('button', { name: 'Rotate secret' })
+		);
+		await waitFor(() => screen.getByTestId('inbound-secret-banner'));
+
+		// Opening Create while secret is uncopied shows replace confirmation gate
+		await fireEvent.click(screen.getByRole('button', { name: /Add Inbound Webhook/i }));
+		const createDialog = await waitFor(() =>
+			screen.getByRole('dialog', { name: 'Add Inbound Webhook' })
+		);
+		expect(
+			within(createDialog).getByText(/Uncopied secret for “Seerr Nudge” is still open\./i)
+		).toBeTruthy();
+		expect(
+			(within(createDialog).getByRole('button', { name: 'Create Webhook' }) as HTMLButtonElement)
+				.disabled
+		).toBe(true);
+		await fireEvent.click(within(createDialog).getByRole('button', { name: 'Cancel' }));
+
+		// Opening Rotate on Issues Bot while Seerr Nudge secret is uncopied warns explicitly
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Issues Bot' }));
+		await fireEvent.click(
+			within(await waitFor(() => screen.getByRole('menu'))).getByRole('menuitem', {
+				name: 'Rotate Secret'
+			})
+		);
+		const rotateDialogB = await waitFor(() =>
+			screen.getByRole('dialog', { name: 'Rotate secret for “Issues Bot”?' })
+		);
+		expect(
+			within(rotateDialogB).getByText(/Uncopied secret for “Seerr Nudge” will be lost\./i)
+		).toBeTruthy();
+		await fireEvent.click(
+			within(rotateDialogB).getByRole('button', { name: 'Replace secret & rotate' })
+		);
+		await waitFor(() => {
+			expect(screen.getByTestId('inbound-secret-banner-secret').textContent?.trim()).toBe(secretB);
+		});
+	});
+
 	it('places Failed second in receipt filters, shows a loading skeleton before first load, surfaces IGNORED reasons, and offers Retry on refetch errors', async () => {
 		let resolveInitialReceipts: ((v: unknown) => void) | null = null;
 		let receiptRequestCount = 0;
@@ -685,11 +791,11 @@ describe('InboundWebhooksSection', () => {
 			expect(within(receiptsCard).getByText('Topic not allowed')).toBeTruthy();
 		});
 
-		// Switching filter when API fails shows inline alert with Retry button
+		// Switching filter when API fails shows inline alert with Retry button and clean sentence spacing
 		await fireEvent.click(within(statusGroup).getByRole('radio', { name: 'Failed' }));
 		await waitFor(() => {
 			const alert = within(receiptsCard).getByRole('alert');
-			expect(alert.textContent).toContain('Receipts backend busy');
+			expect(alert.textContent).toContain('Receipts backend busy Showing previous results.');
 			expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
 		});
 	});

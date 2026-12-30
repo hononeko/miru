@@ -87,7 +87,6 @@
 	let localDirection = $state<WebhookDirection>(readStandaloneDirection());
 	const activeDirection = $derived<WebhookDirection>(propDirection ?? localDirection);
 	let inboundMounted = $state(false);
-	let inboundEndpointsCount = $state<number | null>(null);
 	let animateDirectionPanel = $state(false);
 	let directionTabButtons = $state<Array<HTMLButtonElement | null>>([]);
 	const inboundWebhooksSection = createLazyComponent(loadInboundWebhooksSection);
@@ -154,9 +153,9 @@
 	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
 	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
 		{ value: 'ALL', label: 'All' },
-		{ value: 'DELIVERED', label: 'Delivered' },
+		{ value: 'FAILED', label: 'Failed' },
 		{ value: 'RETRYING', label: 'Retrying' },
-		{ value: 'FAILED', label: 'Failed' }
+		{ value: 'DELIVERED', label: 'Delivered' }
 	];
 	let deliveryTargetFilter = $state<string>('ALL');
 	let loadedDeliveryTargetFilter = $state<string>('ALL');
@@ -615,12 +614,6 @@
 		{#each WEBHOOK_DIRECTION_TABS as tab, idx (tab.value)}
 			{@const Icon = tab.icon}
 			{@const isTabActive = activeDirection === tab.value}
-			{@const tabCount =
-				tab.value === 'outbound'
-					? hasLoadedTargets
-						? targets.length
-						: null
-					: inboundEndpointsCount}
 			<button
 				bind:this={directionTabButtons[idx]}
 				type="button"
@@ -637,16 +630,6 @@
 			>
 				<Icon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 				<span class="miru-reserve-bold" data-text={tab.label}><span>{tab.label}</span></span>
-				{#if tabCount !== null}
-					<span
-						class={cn(
-							'font-mono text-xs tabular-nums',
-							isTabActive ? 'text-accent-hi' : 'text-fg-muted'
-						)}
-					>
-						{tabCount}
-					</span>
-				{/if}
 			</button>
 		{/each}
 	</div>
@@ -666,18 +649,21 @@
 		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
 				<div class="flex items-center gap-2">
-					<Webhook class="h-4 w-4 shrink-0 text-fg-secondary" />
+					<Webhook class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Outbound Webhooks
 					</h2>
+					{#if hasLoadedTargets}
+						<Tag tone="neutral" mono>{targets.length}</Tag>
+					{/if}
 				</div>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 					Send signed JSON webhooks when streams transcode, buffer, get stopped, or when a media server goes offline.
 				</p>
 			</div>
 			<Button variant="primary" size="sm" onclick={openCreateModal} class="min-h-11 self-start shrink-0 sm:min-h-8">
 				<Plus class="h-3.5 w-3.5" aria-hidden="true" />
-				Add Webhook
+				Add Outbound Webhook
 			</Button>
 		</div>
 
@@ -743,6 +729,10 @@
 					compact
 					title="No webhooks yet"
 					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru’s events."
+					action={{
+						label: 'Add Outbound Webhook',
+						onclick: openCreateModal
+					}}
 				/>
 			</div>
 		{:else}
@@ -933,6 +923,7 @@
 						surface="canvas"
 						fullWidth={false}
 						mobileTouchTarget
+						class="max-w-full sm:max-w-56"
 						options={[
 							{ value: 'ALL', label: 'All targets' },
 							...targets.map((t) => ({ value: t.id, label: t.name }))
@@ -1136,11 +1127,7 @@
 		{#if inboundMounted}
 			{#if inboundWebhooksSection.Component}
 				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
-				<InboundWebhooksSection
-					onEndpointsCountChange={(count) => {
-						inboundEndpointsCount = count;
-					}}
-				/>
+				<InboundWebhooksSection />
 			{:else if inboundWebhooksSection.error}
 				<LazyLoadFallback
 					variant="panel"

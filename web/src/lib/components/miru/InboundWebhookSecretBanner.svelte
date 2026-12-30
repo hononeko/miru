@@ -27,9 +27,10 @@
 		secret: string;
 		mode: 'created' | 'rotated';
 		onDismiss: () => void;
+		onCopiedSecretChange?: (copied: boolean) => void;
 	};
 
-	let { endpoint, secret, mode, onDismiss }: Props = $props();
+	let { endpoint, secret, mode, onDismiss, onCopiedSecretChange }: Props = $props();
 
 	const clipboard = createClipboardFeedback<CopyTarget>();
 
@@ -53,15 +54,28 @@
 	);
 
 	export function focusPrimary() {
-		if (bannerEl && typeof bannerEl.scrollIntoView === 'function') {
-			bannerEl.scrollIntoView({
-				block: 'nearest',
-				behavior: prefersReducedMotion() ? 'auto' : 'smooth'
-			});
-		}
-		void tick().then(() => {
+		const revealAndFocus = () => {
+			if (bannerEl && bannerEl.isConnected && typeof bannerEl.scrollIntoView === 'function') {
+				bannerEl.scrollIntoView({
+					block: 'start',
+					behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+				});
+			}
 			if (copySecretBtnEl && copySecretBtnEl.isConnected) {
 				copySecretBtnEl.focus({ preventScroll: true });
+			}
+		};
+		void tick().then(() => {
+			revealAndFocus();
+			if (typeof requestAnimationFrame === 'function') {
+				requestAnimationFrame(() => {
+					if (bannerEl && bannerEl.isConnected && typeof bannerEl.scrollIntoView === 'function') {
+						bannerEl.scrollIntoView({
+							block: 'start',
+							behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+						});
+					}
+				});
 			}
 		});
 	}
@@ -80,6 +94,7 @@
 		if (ok && (target === 'secret' || target === 'bearer' || target === 'command')) {
 			hasCopiedSecret = true;
 			confirmDismissUncopied = false;
+			onCopiedSecretChange?.(true);
 		}
 	}
 
@@ -122,7 +137,7 @@
 		: `One-time secret for ${endpoint.name}`}
 	transition:modalBanner={{ duration: 220, slideY: 0 }}
 	data-testid="inbound-secret-banner"
-	class="flex flex-col gap-3.5 border-b border-border bg-success-soft px-4 py-4"
+	class="flex scroll-mt-32 flex-col gap-3.5 border-b border-border bg-success-soft px-4 py-4 md:scroll-mt-16"
 >
 	<span role="status" aria-live="polite" class="sr-only">
 		{arrivalAnnouncement}
@@ -196,10 +211,10 @@
 		</div>
 	{/if}
 
-	<div class="grid gap-3 lg:grid-cols-2">
+	<div class="flex flex-col gap-3">
 		<div class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Receiver URL</span>
-			<div class="flex flex-col gap-2 rounded-xl border border-success/25 bg-surface/90 p-1.5 sm:flex-row sm:items-center sm:pl-3">
+			<div class="flex flex-col gap-2 rounded-xl bg-surface/90 p-1.5 sm:flex-row sm:items-center sm:pl-3">
 				<code
 					data-testid="inbound-secret-banner-url"
 					class="min-w-0 flex-1 select-all break-all px-1.5 pt-1 font-mono text-xs text-fg-primary sm:px-0 sm:pt-0"
@@ -227,7 +242,7 @@
 
 		<div class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Webhook Secret</span>
-			<div class="flex flex-col gap-2 rounded-xl border border-success/35 bg-surface p-1.5 sm:flex-row sm:items-center sm:pl-3">
+			<div class="flex flex-col gap-2 rounded-xl bg-surface p-1.5 sm:flex-row sm:items-center sm:pl-3">
 				<code
 					data-testid="inbound-secret-banner-secret"
 					class="min-w-0 flex-1 select-all break-all px-1.5 pt-1 font-mono text-xs font-semibold text-fg-primary sm:px-0 sm:pt-0"
@@ -327,7 +342,7 @@
 					class="flex flex-col gap-2"
 				>
 					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-						<p class="text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
+						<p class="max-w-2xl text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
 						<Button
 							type="button"
 							variant="outline"

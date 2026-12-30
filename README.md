@@ -92,11 +92,11 @@ Side-by-side **100,000-play** benchmarks under identical `2 vCPU / 512 MiB` app 
 
 | Metric (100k plays) | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) | Tracearr (TS + Redis) |
 | :--- | :---: | :---: | :---: | :---: |
-| **Stack image (`amd64`, comp. / unpacked)** | `83.9` / **`211.6 MiB`** | `198.5` / `630.3 MiB` | **`72.8`** / `296.1 MiB` | `1,444.5` / `4,927.1 MiB` |
-| **Idle stack RAM** | **`193.9 MiB`** | `396.4 MiB` | `470.0 MiB` | `1,007.9 MiB` |
-| **History p.1 (`c=10`, uncached)** | **`3.67 ms`** (`2,548 req/s`) | `5.02 ms` (`1,784 req/s`) | `38.6 ms` (`183 req/s`) | `50.6 ms` (`190 req/s`) |
-| **All-time stats (`c=1` uncached / `c=10` warm)** | `4.26` / `0.61 ms` | **`3.02`** / **`0.57 ms`** | `1,330 ms` / *>30 s* | `160.3` / `204.4 ms` |
-| **Cold-load UI (wire / JS / LCP)** | **`374.9`** / **`181.1 KiB`** / **`96 ms`** | — | `500.0` / `183.8 KiB` / `1.17 s` | `1,360` / `1,185 KiB` / `328 ms` |
+| **Stack image (`amd64`, comp. / unpacked)** | `81.7` / **`206.7 MiB`** | `196.3` / `625.4 MiB` | **`72.8`** / `296.1 MiB` | `1,444.5` / `4,927.1 MiB` |
+| **Idle stack RAM** | **`216.7 MiB`** | `405.0 MiB` | `470.0 MiB` | `1,007.9 MiB` |
+| **History p.1 (`c=10`, uncached)** | **`3.75 ms`** (`2,511 req/s`) | `5.07 ms` (`1,763 req/s`) | `38.6 ms` (`183 req/s`) | `50.6 ms` (`190 req/s`) |
+| **30d / All-time stats (`c=1` uncached)** | `6.09` / `4.71 ms` | **`5.13`** / **`3.25 ms`** | `1,270` / `1,330 ms` | `113–163` / `119–160 ms` |
+| **Cold-load UI (wire / JS / LCP)** | **`429.2`** / `216.5 KiB` / **`112 ms`** | — | `500.0` / **`183.8 KiB`** / `1.17 s` | `1,360` / `1,185 KiB` / `328 ms` |
 
 At **1,000,000 plays**, both Miru backends finish every workload inside `512 MiB` app RAM (`202 MiB` SQLite / `403 MiB` PG stack vs. `2.55 GiB` Tracearr; Tautulli `OOMKill`s), with PostgreSQL recommended above ~200k plays.
 

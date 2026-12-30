@@ -12,8 +12,8 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { onMount, tick } from 'svelte';
+	import { goto, pushState, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -42,7 +42,7 @@
 		type AdminSectionId
 	} from '$lib/admin/sections';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -85,7 +85,26 @@
 	const initialSection = readSectionFromUrl();
 	const initialUrlImportSource = readAdminImportSourceFromUrl();
 
+	function parseWebhookDirection(raw: string | null | undefined): 'outbound' | 'inbound' | null {
+		if (!raw) return null;
+		const normalized = raw.trim().toLowerCase();
+		return normalized === 'inbound' || normalized === 'outbound' ? normalized : null;
+	}
+
+	function readWebhookDirectionFromUrl(): 'outbound' | 'inbound' {
+		if (typeof window === 'undefined') return 'outbound';
+		const params = new URLSearchParams(window.location.search);
+		return parseWebhookDirection(params.get('direction')) ?? 'outbound';
+	}
+
+	function buildAdminWebhooksUrl(direction: 'outbound' | 'inbound'): string {
+		const path = typeof window !== 'undefined' ? window.location.pathname : '/admin';
+		return direction === 'inbound' ? `${path}?direction=inbound#webhooks` : `${path}#webhooks`;
+	}
+
 	let activeSection = $state<AdminSectionId>(initialSection);
+	let webhookDirection = $state<'outbound' | 'inbound'>(readWebhookDirectionFromUrl());
+	let pendingFocusInboundTab = $state(false);
 	let animateTabPanel = $state(false);
 	let serversMounted = $state(initialSection === 'servers');
 	let apiKeysMounted = $state(initialSection === 'api-keys');
@@ -264,7 +283,7 @@
 		}
 	});
 
-	function syncAdminUrl(nextUrl: string) {
+	function syncAdminUrl(nextUrl: string, mode: 'replace' | 'push' = 'replace') {
 		if (typeof window === 'undefined') return;
 		let state: App.PageState = {};
 		try {
@@ -273,7 +292,8 @@
 			// Router may be inactive in isolated unit tests
 		}
 		try {
-			void Promise.resolve(replaceState(nextUrl, state)).catch(() => {});
+			const nav = mode === 'push' ? pushState : replaceState;
+			void Promise.resolve(nav(nextUrl, state)).catch(() => {});
 		} catch {
 			// Router may be inactive in isolated unit tests
 		}
@@ -361,6 +381,17 @@
 	});
 
 	$effect(() => {
+		if (!pendingFocusInboundTab || activeSection !== 'webhooks' || !webhooksPanel.Component) return;
+		pendingFocusInboundTab = false;
+		void tick().then(() => {
+			const inboundTab = document.getElementById('webhooks-tab-inbound');
+			if (inboundTab && inboundTab.isConnected) {
+				inboundTab.focus({ preventScroll: true });
+			}
+		});
+	});
+
+	$effect(() => {
 		if (tasksMounted) void scheduledTasksPanel.load();
 	});
 
@@ -390,6 +421,18 @@
 		if (nextServer !== null) {
 			importServerRef = nextServer;
 		}
+		const effectiveSection = nextSection ?? activeSection;
+		if (effectiveSection === 'webhooks') {
+			const nextDirection = parseWebhookDirection(params.get('direction')) ?? 'outbound';
+			if (nextDirection !== webhookDirection) {
+				webhookDirection = nextDirection;
+			}
+		} else {
+			const nextDirection = parseWebhookDirection(params.get('direction'));
+			if (nextDirection && nextDirection !== webhookDirection) {
+				webhookDirection = nextDirection;
+			}
+		}
 	});
 
 	$effect(() => {
@@ -404,9 +447,12 @@
 		}
 	});
 
-	function selectSection(section: AdminSectionId) {
+	function selectSection(section: AdminSectionId, options: { history?: 'replace' | 'push' } = {}) {
 		if (section !== activeSection) {
 			animateTabPanel = true;
+		}
+		if (section !== 'webhooks') {
+			pendingFocusInboundTab = false;
 		}
 		activeSection = section;
 		if (section === 'servers') {
@@ -442,15 +488,54 @@
 		const nextUrl =
 			section === 'import'
 				? buildAdminImportUrl(importSource, importServerRef)
-				: `${window.location.pathname}#${section}`;
-		syncAdminUrl(nextUrl);
+				: section === 'webhooks'
+					? buildAdminWebhooksUrl(webhookDirection)
+					: `${window.location.pathname}#${section}`;
+		syncAdminUrl(nextUrl, options.history ?? 'replace');
+	}
+
+	function handleWebhookDirectionChange(next: 'outbound' | 'inbound') {
+		webhookDirection = next;
+		if (activeSection === 'webhooks') {
+			syncAdminUrl(buildAdminWebhooksUrl(next));
+		}
+	}
+
+	function focusInboundWebhooksTarget() {
+		if (typeof document === 'undefined') return;
+		const target =
+			document.getElementById('webhooks-tab-inbound') ??
+			document.getElementById('admin-tab-webhooks') ??
+			document.getElementById('admin-mobile-section');
+		if (target && target.isConnected) {
+			target.focus({ preventScroll: true });
+		}
+	}
+
+	function openInboundWebhooks() {
+		webhookDirection = 'inbound';
+		pendingFocusInboundTab = true;
+		selectSection('webhooks', { history: 'push' });
+		if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+			window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+		}
+		void tick().then(() => {
+			if (typeof document === 'undefined') return;
+			const inboundTab = document.getElementById('webhooks-tab-inbound');
+			if (inboundTab && inboundTab.isConnected) {
+				pendingFocusInboundTab = false;
+				inboundTab.focus({ preventScroll: true });
+			} else {
+				focusInboundWebhooksTarget();
+			}
+		});
 	}
 
 	function openServerHistoryImport(serverRef: string) {
 		importSourceExplicit = true;
 		importSource = 'server';
 		importServerRef = serverRef.trim() || null;
-		selectSection('import');
+		selectSection('import', { history: 'push' });
 	}
 
 	async function invalidatePostImportQueries() {
@@ -494,6 +579,9 @@
 				return;
 			}
 			activeSection = readSectionFromUrl();
+			if (activeSection === 'webhooks') {
+				webhookDirection = readWebhookDirectionFromUrl();
+			}
 			const urlSource = readAdminImportSourceFromUrl();
 			if (urlSource) {
 				importSourceExplicit = true;
@@ -557,18 +645,18 @@
 		{/if}
 	</div>
 
-	{#if serversMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-servers"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-servers'}
-			hidden={activeSection !== 'servers'}
-			class={activeSection === 'servers'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-servers"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-servers'}
+		hidden={activeSection !== 'servers'}
+		class={activeSection === 'servers'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if serversMounted}
 			{#if serversPanel.Component}
 				{@const AdminServersPanel = serversPanel.Component}
 				<AdminServersPanel
@@ -597,21 +685,21 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if apiKeysMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-api-keys"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-api-keys'}
-			hidden={activeSection !== 'api-keys'}
-			class={activeSection === 'api-keys'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-api-keys"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-api-keys'}
+		hidden={activeSection !== 'api-keys'}
+		class={activeSection === 'api-keys'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if apiKeysMounted}
 			{#if apiKeysPanel.Component}
 				{@const AdminApiKeysPanel = apiKeysPanel.Component}
 				<AdminApiKeysPanel
@@ -635,21 +723,21 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if guardrailsMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-guardrails"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-guardrails'}
-			hidden={activeSection !== 'guardrails'}
-			class={activeSection === 'guardrails'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-guardrails"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-guardrails'}
+		hidden={activeSection !== 'guardrails'}
+		class={activeSection === 'guardrails'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if guardrailsMounted}
 			{#if guardrailsPanel.Component}
 				{@const AdminGuardrailsPanel = guardrailsPanel.Component}
 				<AdminGuardrailsPanel
@@ -675,8 +763,8 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
 	{#if importMounted}
 		{#if importRouterPanel.Component}
@@ -725,6 +813,14 @@
 				</div>
 			</div>
 		{/if}
+	{:else}
+		<div
+			role={isMobile.current ? undefined : 'tabpanel'}
+			id="admin-panel-import"
+			aria-labelledby={isMobile.current ? undefined : 'admin-tab-import'}
+			hidden
+			class="hidden"
+		></div>
 	{/if}
 
 	{#if activeSection === 'notifications' && !showNotificationsTab}
@@ -740,7 +836,7 @@
 		</div>
 	{/if}
 
-	{#if showNotificationsTab && notificationsMounted}
+	{#if showNotificationsTab}
 		<div
 			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-notifications"
@@ -752,59 +848,65 @@
 					: 'flex flex-col gap-5'
 				: 'hidden'}
 		>
-			{#if notificationsPanel.Component}
-				{@const AdminNotificationsPanel = notificationsPanel.Component}
-				<AdminNotificationsPanel />
-			{:else if notificationsPanel.error}
-				<LazyLoadFallback
-					variant="panel"
-					label="Notifications"
-					error={notificationsPanel.error}
-					onretry={() => void notificationsPanel.retry()}
-				/>
-			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Notification Policy…</span>
-					<Skeleton class="h-4 w-40" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
-					<Skeleton class="h-20 w-full rounded-lg" />
-				</div>
+			{#if notificationsMounted}
+				{#if notificationsPanel.Component}
+					{@const AdminNotificationsPanel = notificationsPanel.Component}
+					<AdminNotificationsPanel />
+				{:else if notificationsPanel.error}
+					<LazyLoadFallback
+						variant="panel"
+						label="Notifications"
+						error={notificationsPanel.error}
+						onretry={() => void notificationsPanel.retry()}
+					/>
+				{:else}
+					<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+						<span class="sr-only">Loading Notification Policy…</span>
+						<Skeleton class="h-4 w-40" />
+						<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+						<Skeleton class="h-20 w-full rounded-lg" />
+					</div>
+				{/if}
 			{/if}
 		</div>
 	{/if}
 
-	{#if webhooksMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-webhooks"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-webhooks'}
-			hidden={activeSection !== 'webhooks'}
-			class={activeSection === 'webhooks'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-webhooks"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-webhooks'}
+		hidden={activeSection !== 'webhooks'}
+		class={activeSection === 'webhooks'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if webhooksMounted}
 			{#if webhooksPanel.Component}
 				{@const WebhooksPanel = webhooksPanel.Component}
-				<WebhooksPanel servers={adminServers} />
+				<WebhooksPanel
+					servers={adminServers}
+					direction={webhookDirection}
+					onDirectionChange={handleWebhookDirectionChange}
+				/>
 			{:else if webhooksPanel.error}
 				<LazyLoadFallback
 					variant="panel"
-					label="Outbound Webhooks"
+					label="Webhooks"
 					error={webhooksPanel.error}
 					onretry={() => void webhooksPanel.retry()}
 				/>
 			{:else}
 				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Outbound Webhooks…</span>
+					<span class="sr-only">Loading Webhooks…</span>
 					<Skeleton class="h-4 w-40" />
 					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
 	{#if activeSection === 'integrations' && !hasIntegrationsTab}
 		<div
@@ -819,7 +921,7 @@
 		</div>
 	{/if}
 
-	{#if hasIntegrationsTab && integrationsMounted}
+	{#if hasIntegrationsTab}
 		<div
 			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-integrations"
@@ -831,44 +933,47 @@
 					: 'flex flex-col gap-5'
 				: 'hidden'}
 		>
-			{#if integrationsPanel.Component}
-				{@const IntegrationsPanel = integrationsPanel.Component}
-				<IntegrationsPanel
-					seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
-					showMediaServerIntegrations={hasCapabilityIntegrationServer}
-					onOpenTasks={() => selectSection('tasks')}
-					onOpenServers={() => selectSection('servers')}
-				/>
-			{:else if integrationsPanel.error}
-				<LazyLoadFallback
-					variant="panel"
-					label="Integrations"
-					error={integrationsPanel.error}
-					onretry={() => void integrationsPanel.retry()}
-				/>
-			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Integrations…</span>
-					<Skeleton class="h-4 w-40" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
-					<Skeleton class="h-20 w-full rounded-lg" />
-				</div>
+			{#if integrationsMounted}
+				{#if integrationsPanel.Component}
+					{@const IntegrationsPanel = integrationsPanel.Component}
+					<IntegrationsPanel
+						seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
+						showMediaServerIntegrations={hasCapabilityIntegrationServer}
+						onOpenTasks={() => selectSection('tasks')}
+						onOpenServers={() => selectSection('servers')}
+						onOpenInboundWebhooks={openInboundWebhooks}
+					/>
+				{:else if integrationsPanel.error}
+					<LazyLoadFallback
+						variant="panel"
+						label="Integrations"
+						error={integrationsPanel.error}
+						onretry={() => void integrationsPanel.retry()}
+					/>
+				{:else}
+					<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+						<span class="sr-only">Loading Integrations…</span>
+						<Skeleton class="h-4 w-40" />
+						<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+						<Skeleton class="h-20 w-full rounded-lg" />
+					</div>
+				{/if}
 			{/if}
 		</div>
 	{/if}
 
-	{#if tasksMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-tasks"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-tasks'}
-			hidden={activeSection !== 'tasks'}
-			class={activeSection === 'tasks'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-tasks"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-tasks'}
+		hidden={activeSection !== 'tasks'}
+		class={activeSection === 'tasks'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if tasksMounted}
 			{#if scheduledTasksPanel.Component}
 				{@const ScheduledTasksPanel = scheduledTasksPanel.Component}
 				<ScheduledTasksPanel />
@@ -887,21 +992,21 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if backupsMounted}
-		<div
-			role={isMobile.current ? undefined : 'tabpanel'}
-			id="admin-panel-backups"
-			aria-labelledby={isMobile.current ? undefined : 'admin-tab-backups'}
-			hidden={activeSection !== 'backups'}
-			class={activeSection === 'backups'
-				? animateTabPanel
-					? 'animate-panel-in flex flex-col gap-5'
-					: 'flex flex-col gap-5'
-				: 'hidden'}
-		>
+	<div
+		role={isMobile.current ? undefined : 'tabpanel'}
+		id="admin-panel-backups"
+		aria-labelledby={isMobile.current ? undefined : 'admin-tab-backups'}
+		hidden={activeSection !== 'backups'}
+		class={activeSection === 'backups'
+			? animateTabPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if backupsMounted}
 			{#if backupsPanel.Component}
 				{@const BackupsPanel = backupsPanel.Component}
 				<BackupsPanel />
@@ -920,6 +1025,6 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 </div>

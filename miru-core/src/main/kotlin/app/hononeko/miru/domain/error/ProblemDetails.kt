@@ -8,6 +8,7 @@ private const val HTTP_STATUS_FORBIDDEN = 403
 private const val HTTP_STATUS_NOT_FOUND = 404
 private const val HTTP_STATUS_CONFLICT = 409
 private const val HTTP_STATUS_PAYLOAD_TOO_LARGE = 413
+private const val HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE = 415
 private const val HTTP_STATUS_TOO_MANY_REQUESTS = 429
 private const val HTTP_STATUS_INTERNAL_SERVER_ERROR = 500
 private const val HTTP_STATUS_BAD_GATEWAY = 502
@@ -36,6 +37,7 @@ fun MiruError.toHttpStatusCode(): Int =
         is MiruError.NotFound -> HTTP_STATUS_NOT_FOUND
         is MiruError.Conflict -> HTTP_STATUS_CONFLICT
         is MiruError.PayloadTooLarge -> HTTP_STATUS_PAYLOAD_TOO_LARGE
+        is MiruError.UnsupportedMediaType -> HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE
         is MiruError.TooManyRequests -> HTTP_STATUS_TOO_MANY_REQUESTS
         is MiruError.ServiceUnavailable -> HTTP_STATUS_SERVICE_UNAVAILABLE
         is MiruError.UpstreamAuthError -> HTTP_STATUS_BAD_GATEWAY
@@ -111,6 +113,15 @@ fun MiruError.toProblemDetails(instance: String? = null): ProblemDetails {
                 detail = message,
                 instance = instance,
                 errors = field?.let { mapOf(it to "must be <= ${formatBinarySize(maxBytes)}") },
+            )
+
+        is MiruError.UnsupportedMediaType ->
+            ProblemDetails(
+                type = "https://miru.hononeko.app/errors/unsupported-media-type",
+                title = "Unsupported Media Type",
+                status = status,
+                detail = message,
+                instance = instance,
             )
 
         is MiruError.TooManyRequests ->

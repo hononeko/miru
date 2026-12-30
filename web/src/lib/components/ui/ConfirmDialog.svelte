@@ -32,6 +32,10 @@
 		onconfirm: () => Promise<string | null>;
 		/** Optional trigger element to return focus to when the confirmation is cancelled */
 		returnFocusTo?: HTMLElement | null;
+		/** When true, skips returning focus to `returnFocusTo` after a successful confirmation (e.g. when a newly revealed banner takes focus) */
+		skipReturnFocusOnConfirm?: boolean;
+		/** Optional callback invoked during `onCloseAutoFocus` when `skipReturnFocusOnConfirm` prevented default focus restoration */
+		onConfirmCloseAutoFocus?: () => void;
 	};
 
 	let {
@@ -51,17 +55,22 @@
 		holdLabel,
 		holdDurationMs,
 		onconfirm,
-		returnFocusTo = null
+		returnFocusTo = null,
+		skipReturnFocusOnConfirm = false,
+		onConfirmCloseAutoFocus
 	}: Props = $props();
 
 	const titleId = $derived(`confirm-dialog-${id}`);
 
 	let contentEl = $state<HTMLDivElement | null>(null);
 	let busy = $state(false);
+	let confirmed = false;
 	let error = $state<string | null>(null);
 
 	$effect(() => {
-		if (!open) {
+		if (open) {
+			confirmed = false;
+		} else {
 			error = null;
 		}
 	});
@@ -84,6 +93,7 @@
 			busy = false;
 		}
 		if (error === null) {
+			confirmed = true;
 			onOpenChange(false);
 		}
 	}
@@ -110,12 +120,17 @@
 				}
 			}}
 			onCloseAutoFocus={(e) => {
+				if (confirmed && skipReturnFocusOnConfirm) {
+					e.preventDefault();
+					onConfirmCloseAutoFocus?.();
+					return;
+				}
 				if (returnFocusTo?.isConnected) {
 					e.preventDefault();
 					returnFocusTo.focus();
 				}
 			}}
-			class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-4 text-fg-primary shadow-2xl outline-none data-[state=open]:animate-popover-in sm:p-5"
+			class="fixed inset-x-0 bottom-0 z-50 w-full rounded-t-2xl border-t border-border-strong bg-surface px-5 pt-5 pb-5 safe-pb text-fg-primary shadow-2xl outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:w-[min(26rem,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:p-5 md:data-[state=open]:animate-popover-in md:data-[state=closed]:animate-fade-out"
 		>
 			<Confirmation
 				{titleId}

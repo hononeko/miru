@@ -127,7 +127,9 @@ fun inspectApiRouteAuthPolicies(application: Application): RouteAuthAuditReport 
                     RouteAuthPolicyViolation(
                         method = formattedMethod,
                         path = formattedPath,
-                        reason = "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, or requireApiKey)",
+                        reason =
+                            "missing explicit RouteAuthPolicy (wrap in publicApi, requireAuth, requireAdmin, " +
+                                "requireApiKey, or inboundWebhookApi)",
                     )
 
             state.policies.size > 1 -> {

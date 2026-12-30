@@ -68,6 +68,10 @@ sealed interface MiruError {
         val field: String? = null,
     ) : MiruError
 
+    data class UnsupportedMediaType(
+        override val message: String,
+    ) : MiruError
+
     data class TooManyRequests(
         override val message: String = "Too many requests; please try again later",
         val retryAfterSeconds: Long = 60L,

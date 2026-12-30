@@ -24,11 +24,15 @@ import app.hononeko.miru.http.ActiveStreamsResponse
 import app.hononeko.miru.http.CreateAccountRequest
 import app.hononeko.miru.http.CreateApiKeyRequest
 import app.hononeko.miru.http.CreateApiKeyResponse
+import app.hononeko.miru.http.CreateInboundWebhookEndpointRequest
+import app.hononeko.miru.http.CreateInboundWebhookEndpointResponse
 import app.hononeko.miru.http.CreateWebhookTargetRequest
+import app.hononeko.miru.http.InboundWebhookReceiptResponse
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.http.MediaServersResponse
 import app.hononeko.miru.http.PrincipalResponse
+import app.hononeko.miru.http.RotateInboundWebhookSecretResponse
 import app.hononeko.miru.domain.error.ProblemDetails
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.UpdateAccountRequest
@@ -50,6 +54,11 @@ import app.hononeko.miru.persistence.exposed.ExposedStreamTerminationAuditReposi
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.webhook.WebhookPayload
 import app.hononeko.miru.webhook.WebhookUrlSafety
+import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
+import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
+import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
+import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -407,24 +416,28 @@ private suspend fun verifyFollowerFreshnessAndIsolation(
         ctx.http.get("${ctx.url2}/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, viewerBCookie) }.bodyAsText(),
     ).totalPlays shouldBe 0L
 
-    // Media-user link change on leader takes effect immediately on follower
+    // Media-user link change on leader propagates to follower via PostgreSQL LISTEN/NOTIFY
     ctx.http.put("${ctx.url1}/api/v1/admin/accounts/${viewerA.id}/media-users") {
         cookie(SESSION_COOKIE_NAME, ctx.adminCookie)
         contentType(ContentType.Application.Json)
         setBody(MiruJson.encodeToString(SetLinkedMediaUsersRequest(setOf(bobMediaId))))
     }.status shouldBe HttpStatusCode.OK
-    MiruJson.decodeFromString<OverviewStatsResponse>(
-        ctx.http.get("${ctx.url2}/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, viewerACookie) }.bodyAsText(),
-    ).totalPlays shouldBe 0L
+    pollUntilIt(timeoutMs = 3_000L) {
+        MiruJson.decodeFromString<OverviewStatsResponse>(
+            ctx.http.get("${ctx.url2}/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, viewerACookie) }.bodyAsText(),
+        ).totalPlays == 0L
+    }
 
-    // Account disable on leader immediately rejects cookie on follower
+    // Account disable on leader propagates to follower and rejects cookie
     ctx.http.patch("${ctx.url1}/api/v1/admin/accounts/${viewerB.id}") {
         cookie(SESSION_COOKIE_NAME, ctx.adminCookie)
         contentType(ContentType.Application.Json)
         setBody(MiruJson.encodeToString(UpdateAccountRequest(disabled = true)))
     }.status shouldBe HttpStatusCode.OK
-    ctx.http.get("${ctx.url2}/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, viewerBCookie) }.status shouldBe
-        HttpStatusCode.Unauthorized
+    pollUntilIt(timeoutMs = 3_000L) {
+        ctx.http.get("${ctx.url2}/api/v1/stats/overview") { cookie(SESSION_COOKIE_NAME, viewerBCookie) }.status ==
+            HttpStatusCode.Unauthorized
+    }
 
     // Server externalUrl edit on leader shows immediately on follower
     ctx.http.get("${ctx.url2}/api/v1/servers") { cookie(SESSION_COOKIE_NAME, ctx.adminCookie) }.status shouldBe HttpStatusCode.OK
@@ -807,6 +820,59 @@ class PostgresLeaderElectionIntegrationTest :
                     http.get("$url2/api/v1/auth/me") { header("X-Api-Key", createdKey.rawKey) }.status ==
                         HttpStatusCode.Unauthorized
                 }
+
+                // 5. Inbound webhook posted to FOLLOWER authenticates directly against PG, relays to LEADER via LISTEN/NOTIFY,
+                //    and reflects secret rotation immediately with zero cache lag (ADR-006).
+                val leaderReceivedTriggers = CopyOnWriteArrayList<InboundWebhookTrigger>()
+                rt1.coreRuntime.inboundTriggerCoordinator!!.registerHandler(
+                    InboundWebhookTopic.MEDIA_REQUESTS,
+                    InboundWebhookHandler { trigger ->
+                        leaderReceivedTriggers += trigger
+                        Unit.right()
+                    },
+                )
+                val createInboundResp =
+                    http.post("$url1/api/v1/admin/webhooks/inbound") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            MiruJson.encodeToString(
+                                CreateInboundWebhookEndpointRequest(
+                                    name = "HA Follower Relay Hook",
+                                    allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                                    authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                                ),
+                            ),
+                        )
+                    }
+                createInboundResp.status shouldBe HttpStatusCode.Created
+                val createdInbound =
+                    MiruJson.decodeFromString<CreateInboundWebhookEndpointResponse>(createInboundResp.bodyAsText())
+
+                val followerDeliverResp =
+                    http.post("$url2${createdInbound.endpoint.receiverPath}") {
+                        header(HttpHeaders.Authorization, "Bearer ${createdInbound.secret}")
+                    }
+                followerDeliverResp.status shouldBe HttpStatusCode.Accepted
+                MiruJson.decodeFromString<InboundWebhookReceiptResponse>(followerDeliverResp.bodyAsText()).relayed shouldBe true
+                pollUntilIt(timeoutMs = 6_000L) {
+                    leaderReceivedTriggers.any { it.endpointId == createdInbound.endpoint.id }
+                }
+
+                // Secret rotation on LEADER takes effect immediately on FOLLOWER (zero cache lag)
+                val rotateResp =
+                    http.post("$url1/api/v1/admin/webhooks/inbound/${createdInbound.endpoint.id}/rotate-secret") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                    }
+                rotateResp.status shouldBe HttpStatusCode.OK
+                val rotatedInbound =
+                    MiruJson.decodeFromString<RotateInboundWebhookSecretResponse>(rotateResp.bodyAsText())
+                http.post("$url2${createdInbound.endpoint.receiverPath}") {
+                    header(HttpHeaders.Authorization, "Bearer ${createdInbound.secret}")
+                }.status shouldBe HttpStatusCode.Unauthorized
+                http.post("$url2${createdInbound.endpoint.receiverPath}") {
+                    header(HttpHeaders.Authorization, "Bearer ${rotatedInbound.secret}")
+                }.status shouldBe HttpStatusCode.Accepted
             } finally {
                 rt1Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }
                 rt2Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }

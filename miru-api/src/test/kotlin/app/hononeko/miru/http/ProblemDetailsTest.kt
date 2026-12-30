@@ -52,6 +52,7 @@ class ProblemDetailsTest :
                     MiruError.NotFound("User", "42") to HttpStatusCode.NotFound,
                     MiruError.Conflict("already exists") to HttpStatusCode.Conflict,
                     MiruError.PayloadTooLarge(maxBytes = 1024L, message = "too large") to HttpStatusCode.PayloadTooLarge,
+                    MiruError.UnsupportedMediaType("compressed encoding rejected") to HttpStatusCode.UnsupportedMediaType,
                     MiruError.TooManyRequests("slow down", 15L) to HttpStatusCode.TooManyRequests,
                     MiruError.ServiceUnavailable("standing by", 2L) to HttpStatusCode.ServiceUnavailable,
                     MiruError.UpstreamAuthError("plex", "invalid token") to HttpStatusCode.BadGateway,

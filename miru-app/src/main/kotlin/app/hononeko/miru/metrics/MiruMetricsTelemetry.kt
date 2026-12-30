@@ -9,6 +9,10 @@ import app.hononeko.miru.artwork.ImageTranscodeMetricsListener
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.notification.NotificationRoutingMetricsListener
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
+import app.hononeko.miru.webhook.inbound.InboundTriggerOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
+import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import io.micrometer.core.instrument.Timer
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
@@ -84,4 +88,28 @@ class MiruMetricsTelemetry(
 
     fun notificationRoutingMetricsListener(): NotificationRoutingMetricsListener =
         NotificationRoutingMetricsListener(systemAndBackupBinder::recordNotificationRouted)
+
+    fun inboundWebhookMetricsListener(): InboundWebhookMetricsListener =
+        object : InboundWebhookMetricsListener {
+            override fun onRequest(
+                classifier: String,
+                outcome: InboundWebhookRequestOutcome,
+            ) {
+                systemAndBackupBinder.recordInboundWebhookRequest(classifier, outcome)
+            }
+
+            override fun onTriggerOutcome(
+                topic: InboundWebhookTopic,
+                outcome: InboundTriggerOutcome,
+            ) {
+                systemAndBackupBinder.recordInboundTriggerOutcome(topic, outcome)
+            }
+
+            override fun onTriggerExecutionDuration(
+                topic: InboundWebhookTopic,
+                durationNanos: Long,
+            ) {
+                systemAndBackupBinder.recordInboundTriggerDuration(topic, durationNanos)
+            }
+        }
 }

@@ -176,9 +176,9 @@ describe('WebhooksPanel', () => {
 		} as never);
 
 		render(WebhooksPanel);
-		await waitFor(() => expect(screen.getByRole('button', { name: /Add Webhook/i })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: /Add Outbound Webhook/i })).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() =>
 			expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy()
 		);
@@ -224,7 +224,7 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Alert Receiver' })).toBeTruthy();
-			expect(screen.getByRole('status').textContent).toContain("Created webhook 'Alert Receiver'.");
+			expect(screen.getByRole('status').textContent).toContain('Created webhook “Alert Receiver”.');
 		});
 	});
 
@@ -345,14 +345,14 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Media Notifier Updated' })).toBeTruthy();
-			expect(screen.getByRole('status').textContent).toContain("Saved changes to 'Media Notifier Updated'.");
+			expect(screen.getByRole('status').textContent).toContain('Saved changes to “Media Notifier Updated”.');
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier Updated' }));
 		const menu = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
 		const confirmation = await waitFor(() =>
-			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
+			screen.getByRole('dialog', { name: 'Delete webhook “Media Notifier Updated”?' })
 		);
 		expect(confirmation.className).toContain('miru-popover');
 		expect(confirmation.textContent).toContain('its delivery log is deleted with it');
@@ -429,7 +429,7 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByText('playback.watched')).toBeTruthy();
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
@@ -531,7 +531,7 @@ describe('WebhooksPanel', () => {
 		});
 
 		// Create a SELECTED target: validates non-empty selection first
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
@@ -654,7 +654,7 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByText('Total > 80 Mbps')).toBeTruthy();
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
@@ -888,7 +888,7 @@ describe('WebhooksPanel', () => {
 		const deleteMenu = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(deleteMenu).getByRole('menuitem', { name: 'Delete' }));
 		const dialog = await waitFor(() =>
-			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier'?" })
+			screen.getByRole('dialog', { name: 'Delete webhook “Media Notifier”?' })
 		);
 		await fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Hold to delete webhook' }), {
 			button: 0,
@@ -926,9 +926,9 @@ describe('WebhooksPanel', () => {
 		} as never);
 
 		render(WebhooksPanel, { props: { servers: makeServers() } });
-		await waitFor(() => expect(screen.getByRole('button', { name: /Add Webhook/i })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: /Add Outbound Webhook/i })).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
@@ -1186,7 +1186,7 @@ describe('WebhooksPanel', () => {
 		await waitFor(() => expect(screen.queryByRole('heading', { name: /Edit Webhook/i })).toBeNull());
 
 		// Create mode: partial custom auth header (name without value) is rejected
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 		await fireEvent.input(screen.getByLabelText('Target Name'), { target: { value: 'Partial Header Test' } });
 		await fireEvent.input(screen.getByLabelText('Destination URL'), {
@@ -1390,7 +1390,7 @@ describe('WebhooksPanel', () => {
 			expect(screen.getByText('Unwatched ≥ 90d')).toBeTruthy();
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Add Outbound Webhook/i }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
@@ -1491,7 +1491,7 @@ describe('WebhooksPanel', () => {
 
 		await waitFor(() => expect(screen.getByText('Media Request Created')).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Add Webhook' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Outbound Webhook' }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'Request Alerts' }
@@ -1560,7 +1560,7 @@ describe('WebhooksPanel', () => {
 
 		await waitFor(() => expect(screen.getByText('Media Issue Reported')).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Add Webhook' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Outbound Webhook' }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
 		await fireEvent.input(screen.getByLabelText('Target Name'), {
 			target: { value: 'Issue Alerts' }

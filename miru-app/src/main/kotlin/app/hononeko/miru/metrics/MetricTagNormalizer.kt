@@ -28,6 +28,7 @@ object MetricTagNormalizer {
     private val VALID_LOCATIONS = StreamLocation.entries.map { it.name.lowercase() }.toSet()
     private val VALID_MEDIA_TYPES = MediaType.entries.map { it.name.lowercase() }.toSet()
     private val VALID_SECTION_TYPES = LibrarySectionType.entries.map { it.name.lowercase() }.toSet()
+    private val INBOUND_CLASSIFIER_REGEX = Regex("^[a-z0-9_-]{1,32}$")
 
     fun normalizeCoreWriteOperation(raw: String?): String {
         val candidate = raw?.trim()?.lowercase().orEmpty()
@@ -99,6 +100,11 @@ object MetricTagNormalizer {
             }
         }
         return result
+    }
+
+    fun normalizeInboundClassifier(raw: String?): String {
+        val candidate = raw?.trim()?.lowercase().orEmpty()
+        return if (INBOUND_CLASSIFIER_REGEX.matches(candidate)) candidate else UNKNOWN_VALUE
     }
 
     fun normalizeLibraryLabel(

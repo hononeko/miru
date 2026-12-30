@@ -39,6 +39,7 @@ enum class AuthAccess {
     AUTHENTICATED,
     ADMIN,
     API_KEY_ADMIN,
+    INBOUND_WEBHOOK,
 }
 
 /**
@@ -179,7 +180,7 @@ private val MiruAuthPlugin =
                 return@onCall
             }
 
-            if (policy.access != AuthAccess.PUBLIC) {
+            if (policy.access != AuthAccess.PUBLIC && policy.access != AuthAccess.INBOUND_WEBHOOK) {
                 val resolved =
                     if (authContext.authMode == AuthMode.NONE) {
                         authContext.authService.resolveNoAuthAdmin()

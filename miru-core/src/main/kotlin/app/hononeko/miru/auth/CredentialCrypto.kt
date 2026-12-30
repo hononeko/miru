@@ -59,6 +59,10 @@ enum class CredentialPurpose(
         hkdfInfo = "miru:credential:v2:web_push_subscriptions.encrypted_keys",
         aadPrefix = "web_push_subscriptions:encrypted_keys",
     ),
+    INBOUND_WEBHOOK_SIGNING_SECRET(
+        hkdfInfo = "miru:credential:v2:inbound_webhook_endpoints.encrypted_secret",
+        aadPrefix = "inbound_webhook_endpoints:encrypted_secret",
+    ),
 }
 
 /**

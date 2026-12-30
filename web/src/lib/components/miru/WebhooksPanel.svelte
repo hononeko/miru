@@ -1,11 +1,14 @@
 <script lang="ts" module>
 	const loadWebhookComposerModal = () => import('./WebhookComposerModal.svelte');
+	const loadInboundWebhooksSection = () => import('./InboundWebhooksSection.svelte');
 </script>
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
+	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import KeyRound from '@lucide/svelte/icons/key-round';
@@ -53,14 +56,84 @@
 	import { cn } from '$lib/utils';
 	import { EVENT_LABELS, activeThresholdSummaries, type ScopeableServer } from './webhookCatalog';
 
+	type WebhookDirection = 'outbound' | 'inbound';
+
 	type Props = {
 		servers?: ReadonlyArray<ScopeableServer>;
+		direction?: WebhookDirection;
+		onDirectionChange?: (direction: WebhookDirection) => void;
 	};
 
-	let { servers: propServers }: Props = $props();
+	let { servers: propServers, direction: propDirection, onDirectionChange }: Props = $props();
 
 	const DELIVERY_PAGE_SIZE = 20;
 	const MAX_VISIBLE_TARGET_EVENTS = 3;
+
+	const WEBHOOK_DIRECTION_TABS: ReadonlyArray<{
+		value: WebhookDirection;
+		label: string;
+		icon: typeof ArrowUpRight;
+	}> = [
+		{ value: 'outbound', label: 'Outbound', icon: ArrowUpRight },
+		{ value: 'inbound', label: 'Inbound', icon: ArrowDownLeft }
+	];
+
+	function readStandaloneDirection(): WebhookDirection {
+		if (typeof window === 'undefined') return 'outbound';
+		const raw = new URLSearchParams(window.location.search).get('direction')?.trim().toLowerCase();
+		return raw === 'inbound' ? 'inbound' : 'outbound';
+	}
+
+	let localDirection = $state<WebhookDirection>(readStandaloneDirection());
+	const activeDirection = $derived<WebhookDirection>(propDirection ?? localDirection);
+	let inboundMounted = $state(false);
+	let animateDirectionPanel = $state(false);
+	let directionTabButtons = $state<Array<HTMLButtonElement | null>>([]);
+	const inboundWebhooksSection = createLazyComponent(loadInboundWebhooksSection);
+
+	$effect(() => {
+		if (activeDirection === 'inbound' && !inboundMounted) {
+			inboundMounted = true;
+		}
+	});
+
+	$effect(() => {
+		if (inboundMounted) {
+			void inboundWebhooksSection.load();
+		}
+	});
+
+	function selectDirection(direction: WebhookDirection) {
+		if (direction !== activeDirection) {
+			animateDirectionPanel = true;
+		}
+		localDirection = direction;
+		if (direction === 'inbound') {
+			inboundMounted = true;
+		}
+		onDirectionChange?.(direction);
+	}
+
+	function handleDirectionTabKeydown(event: KeyboardEvent, current: WebhookDirection) {
+		const idx = WEBHOOK_DIRECTION_TABS.findIndex((t) => t.value === current);
+		if (idx < 0) return;
+		const last = WEBHOOK_DIRECTION_TABS.length - 1;
+		const nextIdx =
+			event.key === 'ArrowRight' || event.key === 'ArrowDown'
+				? (idx + 1) % WEBHOOK_DIRECTION_TABS.length
+				: event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+					? (idx - 1 + WEBHOOK_DIRECTION_TABS.length) % WEBHOOK_DIRECTION_TABS.length
+					: event.key === 'Home'
+						? 0
+						: event.key === 'End'
+							? last
+							: -1;
+		if (nextIdx < 0) return;
+		event.preventDefault();
+		const target = WEBHOOK_DIRECTION_TABS[nextIdx];
+		selectDirection(target.value);
+		directionTabButtons[nextIdx]?.focus();
+	}
 
 	interface CachedWebhookTargets {
 		targets: WebhookTargetDto[];
@@ -80,9 +153,9 @@
 	let loadedDeliveryStatusFilter = $state<'ALL' | WebhookDeliveryStatus>('ALL');
 	const DELIVERY_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | WebhookDeliveryStatus>> = [
 		{ value: 'ALL', label: 'All' },
-		{ value: 'DELIVERED', label: 'Delivered' },
+		{ value: 'FAILED', label: 'Failed' },
 		{ value: 'RETRYING', label: 'Retrying' },
-		{ value: 'FAILED', label: 'Failed' }
+		{ value: 'DELIVERED', label: 'Delivered' }
 	];
 	let deliveryTargetFilter = $state<string>('ALL');
 	let loadedDeliveryTargetFilter = $state<string>('ALL');
@@ -403,13 +476,13 @@
 				targets: (prev?.targets ?? []).map((t) => (t.id === saved.id ? saved : t)),
 				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
 			}));
-			showSaveNotice(`Saved changes to '${saved.name}'.`);
+			showSaveNotice(`Saved changes to “${saved.name}”.`);
 		} else {
 			targetsQuery.setData((prev) => ({
 				targets: [...(prev?.targets ?? []), saved],
 				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
 			}));
-			showSaveNotice(`Created webhook '${saved.name}'.`);
+			showSaveNotice(`Created webhook “${saved.name}”.`);
 		}
 		if (saved.enabled) {
 			badgePulses.trigger(`webhook:${saved.id}`);
@@ -533,22 +606,64 @@
 </script>
 
 <div class="flex flex-col gap-5">
+	<div
+		role="tablist"
+		aria-label="Webhook direction"
+		class="miru-no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border"
+	>
+		{#each WEBHOOK_DIRECTION_TABS as tab, idx (tab.value)}
+			{@const Icon = tab.icon}
+			{@const isTabActive = activeDirection === tab.value}
+			<button
+				bind:this={directionTabButtons[idx]}
+				type="button"
+				id={`webhooks-tab-${tab.value}`}
+				role="tab"
+				aria-selected={isTabActive}
+				aria-controls={`webhooks-panel-${tab.value}`}
+				tabindex={isTabActive ? 0 : -1}
+				onclick={() => selectDirection(tab.value)}
+				onkeydown={(e) => handleDirectionTabKeydown(e, tab.value)}
+				class={isTabActive
+					? 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-accent px-3 py-2 font-heading text-xs font-semibold whitespace-nowrap text-accent-hi transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'
+					: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
+			>
+				<Icon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span class="miru-reserve-bold" data-text={tab.label}><span>{tab.label}</span></span>
+			</button>
+		{/each}
+	</div>
+
+	<div
+		role="tabpanel"
+		id="webhooks-panel-outbound"
+		aria-labelledby="webhooks-tab-outbound"
+		hidden={activeDirection !== 'outbound'}
+		class={activeDirection === 'outbound'
+			? animateDirectionPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
 	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
 				<div class="flex items-center gap-2">
-					<Webhook class="h-4 w-4 shrink-0 text-fg-secondary" />
+					<Webhook class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Outbound Webhooks
 					</h2>
+					{#if hasLoadedTargets}
+						<Tag tone="neutral" mono>{targets.length}</Tag>
+					{/if}
 				</div>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 					Send signed JSON webhooks when streams transcode, buffer, get stopped, or when a media server goes offline.
 				</p>
 			</div>
-			<Button variant="primary" size="sm" onclick={openCreateModal} class="self-start shrink-0">
-				<Plus class="h-3.5 w-3.5" />
-				Add Webhook
+			<Button variant="primary" size="sm" onclick={openCreateModal} class="min-h-11 self-start shrink-0 sm:min-h-8">
+				<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+				Add Outbound Webhook
 			</Button>
 		</div>
 
@@ -613,7 +728,11 @@
 				<EmptyState
 					compact
 					title="No webhooks yet"
-					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
+					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru’s events."
+					action={{
+						label: 'Add Outbound Webhook',
+						onclick: openCreateModal
+					}}
 				/>
 			</div>
 		{:else}
@@ -718,14 +837,15 @@
 							</div>
 
 							<div class="flex shrink-0 items-center gap-1.5">
-								<Button variant="outline" size="sm" onclick={() => openEditModal(target)}>
-									<Pencil class="h-3.5 w-3.5" />
+								<Button variant="outline" size="sm" onclick={() => openEditModal(target)} class="min-h-11 sm:min-h-8">
+									<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
 									Edit
 								</Button>
 								<ActionMenu
 									label={`More actions for ${target.name}`}
 									items={webhookMenuItems(target)}
 									bind:triggerRef={menuTriggerRefs[target.id]}
+									class="h-11 w-11 sm:h-8 sm:w-8"
 								/>
 							</div>
 						</div>
@@ -793,6 +913,7 @@
 						void loadDeliveries(status, deliveryTargetFilter, 0);
 					}}
 					label="Delivery status"
+					mobileTouchTarget
 				/>
 
 				{#if targets.length > 0}
@@ -801,6 +922,8 @@
 						size="sm"
 						surface="canvas"
 						fullWidth={false}
+						mobileTouchTarget
+						class="max-w-full sm:max-w-56"
 						options={[
 							{ value: 'ALL', label: 'All targets' },
 							...targets.map((t) => ({ value: t.id, label: t.name }))
@@ -816,8 +939,12 @@
 					disabled={loadingDeliveries}
 					onclick={() =>
 						void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, deliveryOffset, { animate: true })}
+					class="min-h-11 sm:min-h-8"
 				>
-					<RefreshCw class={cn('h-3.5 w-3.5', loadingDeliveries && 'animate-spin motion-reduce:animate-none')} />
+					<RefreshCw
+						class={cn('h-3.5 w-3.5', loadingDeliveries && 'animate-spin motion-reduce:animate-none')}
+						aria-hidden="true"
+					/>
 					Refresh
 				</Button>
 			</div>
@@ -908,13 +1035,13 @@
 										aria-expanded={errorExpanded}
 										aria-controls={`webhook-delivery-error-${item.id}`}
 										class={cn(
-											'inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-heading text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+											'inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2 sm:py-0.5',
 											errorExpanded
-												? 'border-danger/40 bg-danger-soft font-semibold text-danger'
-												: 'border-border bg-elevated/45 text-fg-secondary hover:border-border-strong hover:bg-elevated hover:text-fg-primary'
+												? 'border-danger/40 bg-danger-soft text-danger'
+												: 'border-input-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 										)}
 									>
-										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
+										<span>{errorExpanded ? 'Hide details' : 'Error details'}</span>
 										<ChevronDown
 											aria-hidden="true"
 											class={cn(
@@ -924,7 +1051,7 @@
 										/>
 									</button>
 								{/if}
-								<span class="min-w-[4.5rem] text-right font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem]">
+								<span class="text-left font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem] sm:text-right">
 									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
@@ -960,6 +1087,7 @@
 									deliveryTargetFilter,
 									Math.max(0, deliveryOffset - DELIVERY_PAGE_SIZE)
 								)}
+							class="min-h-11 sm:min-h-8"
 						>
 							Previous
 						</Button>
@@ -973,6 +1101,7 @@
 									deliveryTargetFilter,
 									deliveryOffset + DELIVERY_PAGE_SIZE
 								)}
+							class="min-h-11 sm:min-h-8"
 						>
 							Next
 						</Button>
@@ -982,6 +1111,44 @@
 			{/if}
 		</ModeCrossfade>
 	</section>
+	</div>
+
+	<div
+		role="tabpanel"
+		id="webhooks-panel-inbound"
+		aria-labelledby="webhooks-tab-inbound"
+		hidden={activeDirection !== 'inbound'}
+		class={activeDirection === 'inbound'
+			? animateDirectionPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if inboundMounted}
+			{#if inboundWebhooksSection.Component}
+				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
+				<InboundWebhooksSection active={activeDirection === 'inbound'} />
+			{:else if inboundWebhooksSection.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Inbound Webhooks"
+					error={inboundWebhooksSection.error}
+					onretry={() => void inboundWebhooksSection.retry()}
+				/>
+			{:else}
+				<div
+					role="status"
+					aria-busy="true"
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+				>
+					<span class="sr-only">Loading Inbound Webhooks…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
+		{/if}
+	</div>
 </div>
 
 <!-- Create / Edit Webhook Composer Modal -->
@@ -1017,8 +1184,8 @@
 	customAnchor={deleteTriggerEl}
 	returnFocusTo={deleteTriggerEl}
 	titleId={deleteTitleId}
-	title={`Delete webhook '${deleteTarget?.name ?? ''}'?`}
-	description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
+	title={`Delete webhook “${deleteTarget?.name ?? ''}”?`}
+	description="Miru stops sending events to it, and its delivery log is deleted with it. This can’t be undone."
 	confirmLabel="Delete webhook"
 	busyLabel="Deleting…"
 	busy={deleteBusy}

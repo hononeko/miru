@@ -629,6 +629,43 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(webhookCalls()).toBe(1);
 		});
 
+		it('syncs Webhooks direction back to Outbound on popstate/hashchange to /admin#webhooks', async () => {
+			window.history.replaceState(null, '', '/admin?direction=inbound#webhooks');
+			render(AdminPage);
+
+			const directionTabs = await waitFor(() =>
+				screen.getByRole('tablist', { name: 'Webhook direction' })
+			);
+			expect(
+				within(directionTabs).getByRole('tab', { name: /Inbound/i }).getAttribute('aria-selected')
+			).toBe('true');
+
+			window.history.replaceState(null, '', '/admin#webhooks');
+			await fireEvent(window, new PopStateEvent('popstate'));
+
+			await waitFor(() => {
+				expect(
+					within(directionTabs).getByRole('tab', { name: /Outbound/i }).getAttribute('aria-selected')
+				).toBe('true');
+			});
+		});
+
+		it('keeps every desktop Admin tab aria-controls target mounted at initial load', async () => {
+			render(AdminPage);
+			await waitFor(() =>
+				expect(screen.getByRole('heading', { name: 'Media Servers & Readiness' })).toBeTruthy()
+			);
+			const sectionTabs = screen
+				.getByRole('tablist', { name: 'Admin sections' })
+				.querySelectorAll<HTMLElement>('[role="tab"]');
+			expect(sectionTabs.length).toBeGreaterThan(0);
+			for (const tab of sectionTabs) {
+				const controlsId = tab.getAttribute('aria-controls');
+				expect(controlsId).toBeTruthy();
+				expect(document.getElementById(controlsId!)).not.toBeNull();
+			}
+		});
+
 		it('shows Loading API keys instead of flashing No API keys yet on initial direct navigation', async () => {
 			let resolveKeys!: (value: unknown) => void;
 			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (

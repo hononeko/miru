@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -35,13 +36,15 @@
 		loading: boolean;
 		refreshing: boolean;
 		busy: boolean;
+		configured?: boolean;
 	}
 
 	interface Props {
 		onStateChange?: (state: SeerrCardState) => void;
+		onOpenInboundWebhooks?: () => void;
 	}
 
-	let { onStateChange }: Props = $props();
+	let { onStateChange, onOpenInboundWebhooks }: Props = $props();
 
 	const SEERR_TOAST_KEY = 'admin:integrations:seerr';
 	const badgePulses = createBadgePulseTracker();
@@ -100,7 +103,8 @@
 		onStateChange?.({
 			loading,
 			refreshing,
-			busy: anyMutating
+			busy: anyMutating,
+			configured: config ? config.configured : undefined
 		});
 	});
 
@@ -751,7 +755,7 @@
 								? 'seerr-base-url-error seerr-base-url-help'
 								: 'seerr-base-url-help'}
 							class={cn(
-								'h-9 rounded-lg border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60',
+								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
 								baseUrlError ? 'border-danger' : 'border-input-border'
 							)}
 						/>
@@ -798,8 +802,8 @@
 									? 'seerr-api-key-error seerr-api-key-help'
 									: 'seerr-api-key-help'}
 								class={cn(
-									'h-9 w-full rounded-lg border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60',
-									!envManaged && apiKey.length > 0 && 'pr-9',
+									'min-h-11 w-full rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
+									!envManaged && apiKey.length > 0 && 'pr-11 sm:pr-9',
 									apiKeyError ? 'border-danger' : 'border-input-border'
 								)}
 							/>
@@ -809,7 +813,7 @@
 									aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
 									disabled={anyMutating}
 									onclick={() => (showApiKey = !showApiKey)}
-									class="absolute top-1 right-1 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none"
+									class="absolute top-1/2 right-1 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none sm:h-7 sm:w-7"
 								>
 									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
 										<span
@@ -874,7 +878,7 @@
 								? 'seerr-external-url-error seerr-external-url-help'
 								: 'seerr-external-url-help'}
 							class={cn(
-								'h-9 rounded-lg border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60',
+								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
 								externalUrlError ? 'border-danger' : 'border-input-border'
 							)}
 						/>
@@ -883,7 +887,7 @@
 								{externalUrlError}
 							</p>
 						{/if}
-						<p id="seerr-external-url-help" class="text-xs text-fg-muted text-pretty">
+						<p id="seerr-external-url-help" class="max-w-2xl text-xs text-fg-muted text-pretty">
 							Browser-reachable Seerr URL for “Open in Seerr” links. Leave blank to hide Seerr links and keep internal Base URLs private.
 						</p>
 					</div>
@@ -928,6 +932,29 @@
 					</div>
 				</div>
 			</div>
+
+			{#if config?.configured && onOpenInboundWebhooks}
+				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+					<div class="min-w-0">
+						<p class="font-heading text-xs font-semibold text-fg-primary">
+							Instant sync via Inbound Webhooks
+						</p>
+						<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
+						</p>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={onOpenInboundWebhooks}
+						class="min-h-11 shrink-0 self-start bg-surface sm:min-h-8 sm:self-center"
+					>
+						<ArrowDownLeft class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Open Inbound Webhooks</span>
+					</Button>
+				</div>
+			{/if}
 
 			{#if !envManaged && config?.configured && (config.updatedAtMs != null || hasUnsavedChanges)}
 				<div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">

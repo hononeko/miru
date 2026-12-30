@@ -30,6 +30,12 @@
 		lg: 'h-10 px-3 py-2 text-sm'
 	};
 
+	const MOBILE_TOUCH_RESTORE_CLASSES: Record<SelectSize, string> = {
+		sm: 'h-auto min-h-11 sm:h-8 sm:min-h-8',
+		md: 'h-auto min-h-11 sm:h-9 sm:min-h-9',
+		lg: 'h-auto min-h-11 sm:h-10 sm:min-h-10'
+	};
+
 	const ITEM_SIZE_CLASSES: Record<SelectSize, string> = {
 		sm: 'px-2.5 py-1.5 text-xs',
 		md: 'px-2.5 py-2 text-sm',
@@ -51,6 +57,8 @@
 		disabled?: boolean;
 		/** Accessible label when not paired with a visible `<label for={id}>` */
 		ariaLabel?: string;
+		/** Optional `aria-describedby` ID list for helper or validation text */
+		ariaDescribedby?: string;
 		size?: SelectSize;
 		surface?: SelectSurface;
 		/** Stretch to fill container width (default true). Set false for compact inline filter bars. */
@@ -86,6 +94,7 @@
 		placeholder = 'Select an option',
 		disabled = false,
 		ariaLabel,
+		ariaDescribedby,
 		size = 'lg',
 		surface = 'canvas',
 		fullWidth = true,
@@ -260,13 +269,14 @@
 				{id}
 				{disabled}
 				aria-label={searchableAriaLabel}
+				aria-describedby={ariaDescribedby}
 				aria-haspopup="dialog"
 				aria-expanded={open}
 				class={cn(
 					'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-					fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+					fullWidth ? 'flex w-full' : 'inline-flex w-auto max-w-full min-w-0',
 					SIZE_CLASSES[size],
-					mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
+					mobileTouchTarget && MOBILE_TOUCH_RESTORE_CLASSES[size],
 					SURFACE_CLASSES[surface],
 					mono && 'font-mono',
 					className
@@ -381,11 +391,12 @@
 	<BitsSelect.Trigger
 		{id}
 		aria-label={ariaLabel}
+		aria-describedby={ariaDescribedby}
 		class={cn(
 			'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-			fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+			fullWidth ? 'flex w-full' : 'inline-flex w-auto max-w-full min-w-0',
 			SIZE_CLASSES[size],
-			mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
+			mobileTouchTarget && MOBILE_TOUCH_RESTORE_CLASSES[size],
 			SURFACE_CLASSES[surface],
 			mono && 'font-mono',
 			className

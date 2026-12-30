@@ -51,3 +51,39 @@ object WebhookDeliveriesTable : Table("webhook_deliveries") {
 
     override val primaryKey = PrimaryKey(id)
 }
+
+object InboundWebhookEndpointsTable : Table("inbound_webhook_endpoints") {
+    val id = text("id")
+    val name = text("name")
+    val classifierKey = text("classifier_key").default("generic")
+    val sourceType = text("source_type").nullable()
+    val sourceInstanceId = text("source_instance_id").nullable()
+    val allowedTopics = text("allowed_topics")
+    val authMode = text("auth_mode")
+    val authHeaderName = text("auth_header_name").nullable()
+    val secretHash = text("secret_hash").nullable()
+    val encryptedSecret = text("encrypted_secret").nullable()
+    val secretPrefix = text("secret_prefix")
+    val enabled = bool("enabled").default(true)
+    val lastReceivedAtMs = long("last_received_at_ms").nullable()
+    val lastEventLabel = text("last_event_label").nullable()
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+object InboundWebhookReceiptsTable : Table("inbound_webhook_receipts") {
+    val id = text("id")
+    val endpointId = text("endpoint_id").references(InboundWebhookEndpointsTable.id, onDelete = ReferenceOption.CASCADE)
+    val endpointName = text("endpoint_name")
+    val status = text("status")
+    val httpStatus = integer("http_status")
+    val outcomeCode = text("outcome_code")
+    val eventLabel = text("event_label").nullable()
+    val triggeredTopics = text("triggered_topics").default("")
+    val errorMessage = text("error_message").nullable()
+    val receivedAtMs = long("received_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}

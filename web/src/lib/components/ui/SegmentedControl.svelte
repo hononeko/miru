@@ -39,6 +39,8 @@
 		onchange: (value: T) => void;
 		/** Accessible name of the group, such as "Time range" */
 		label: string;
+		/** Optional `aria-describedby` ID list for helper or status text below the group */
+		ariaDescribedby?: string;
 		/** Monospace labels, for numbers such as 7d / 30d */
 		mono?: boolean;
 		/** Stretch to the container's width with equal segments, as in forms */
@@ -69,6 +71,7 @@
 		value,
 		onchange,
 		label,
+		ariaDescribedby,
 		mono = false,
 		fullWidth = false,
 		size = 'sm',
@@ -353,14 +356,15 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:cursor-not-allowed disabled:active:scale-100 motion-reduce:transition-none motion-reduce:active:scale-100',
+				mobileTouchTarget && !fullWidth ? 'px-1.5 sm:px-2.5' : 'px-2.5',
 				size === 'md'
 					? mobileTouchTarget
 						? 'min-h-11 min-w-11 sm:min-h-[30px] sm:min-w-0'
 						: 'min-h-[30px]'
 					: mobileTouchTarget
-						? 'min-h-11 min-w-11 sm:min-h-7 sm:min-w-0'
-						: 'min-h-8 sm:min-h-7',
+						? 'min-h-11 min-w-11 sm:min-h-[26px] sm:min-w-0 sm:py-0.5'
+						: 'min-h-8 sm:min-h-[26px] sm:py-0.5',
 				indicator
 					? 'transition-[color,scale]'
 					: 'transition-[background-color,border-color,color,scale]',
@@ -422,9 +426,10 @@
 		bind:this={containerEl}
 		{role}
 		aria-label={label}
+		aria-describedby={ariaDescribedby}
 		data-testid={testId}
 		class={cn(
-			'relative grid w-full items-center gap-0.5 rounded-lg border p-0.5',
+			'relative grid w-full items-stretch gap-0.5 rounded-lg border p-0.5',
 			variant === 'subtle' || surface === 'canvas'
 				? 'border-input-border bg-canvas'
 				: 'border-border bg-surface',
@@ -450,6 +455,7 @@
 			onscroll={updateOverflow}
 			{role}
 			aria-label={label}
+			aria-describedby={ariaDescribedby}
 			class="miru-no-scrollbar relative flex max-w-full items-center gap-0.5 overflow-x-auto p-0.5"
 		>
 			{@render segments()}
@@ -459,7 +465,7 @@
 			data-testid="segmented-scroll-left"
 			data-visible={canScrollLeft ? 'true' : 'false'}
 			class={cn(
-				'pointer-events-none absolute inset-y-0 left-0 z-[2] flex w-12 items-center justify-start bg-gradient-to-r from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+				'pointer-events-none absolute inset-y-0 left-0 z-[2] flex w-14 items-center justify-start bg-gradient-to-r from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none sm:w-12',
 				useCanvasSurface ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
 				canScrollLeft ? 'opacity-100' : 'opacity-0'
 			)}
@@ -470,7 +476,7 @@
 				disabled={!canScrollLeft}
 				onclick={() => scrollStrip(-1)}
 				class={cn(
-					'inline-flex h-full w-7 items-center justify-start pl-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+					'inline-flex h-full w-11 items-center justify-start pl-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:w-7',
 					canScrollLeft ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
 				)}
 			>
@@ -482,7 +488,7 @@
 			data-testid="segmented-scroll-right"
 			data-visible={canScrollRight ? 'true' : 'false'}
 			class={cn(
-				'pointer-events-none absolute inset-y-0 right-0 z-[2] flex w-12 items-center justify-end bg-gradient-to-l from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+				'pointer-events-none absolute inset-y-0 right-0 z-[2] flex w-14 items-center justify-end bg-gradient-to-l from-45% via-72% to-transparent transition-opacity duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none sm:w-12',
 				useCanvasSurface ? 'from-canvas via-canvas/85' : 'from-surface via-surface/85',
 				canScrollRight ? 'opacity-100' : 'opacity-0'
 			)}
@@ -493,7 +499,7 @@
 				disabled={!canScrollRight}
 				onclick={() => scrollStrip(1)}
 				class={cn(
-					'inline-flex h-full w-7 items-center justify-end pr-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+					'inline-flex h-full w-11 items-center justify-end pr-1.5 text-fg-secondary transition-colors duration-150 hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:w-7',
 					canScrollRight ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
 				)}
 			>

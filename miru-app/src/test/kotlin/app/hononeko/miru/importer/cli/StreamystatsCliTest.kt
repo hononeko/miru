@@ -67,7 +67,7 @@ class StreamystatsCliTest :
                 Files.newOutputStream(gzFile).use { raw ->
                     GZIPOutputStream(raw).use { it.write(CLI_SAMPLE_JSON.toByteArray(Charsets.UTF_8)) }
                 }
-                val env = mapOf("DB_ENGINE" to "sqlite", "DB_SQLITE_PATH" to dbPath)
+                val env = mapOf("DB_ENGINE" to "sqlite", "SQLITE_PATH" to dbPath)
 
                 outBuf.reset()
                 val dryExit =

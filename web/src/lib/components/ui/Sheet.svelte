@@ -145,6 +145,41 @@
 
 	let renderedTitle = $state(untrack(() => title));
 	let renderedDescription = $state(untrack(() => description));
+	let canScrollDown = $state(false);
+
+	function updateBodyScrollFade() {
+		const el = bodyScrollRef;
+		if (!el) {
+			canScrollDown = false;
+			return;
+		}
+		canScrollDown = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
+	}
+
+	$effect(() => {
+		const el = bodyScrollRef;
+		if (!open || !scrollableBody || !el) {
+			canScrollDown = false;
+			return;
+		}
+		updateBodyScrollFade();
+		let observer: ResizeObserver | null = null;
+		if (typeof ResizeObserver !== 'undefined') {
+			observer = new ResizeObserver(updateBodyScrollFade);
+			observer.observe(el);
+			for (const child of Array.from(el.children)) {
+				observer.observe(child);
+			}
+		}
+		if (typeof requestAnimationFrame === 'function') {
+			const id = requestAnimationFrame(updateBodyScrollFade);
+			return () => {
+				if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+				observer?.disconnect();
+			};
+		}
+		return () => observer?.disconnect();
+	});
 
 	$effect.pre(() => {
 		if (open) {
@@ -330,6 +365,7 @@
 		>
 			<div
 				bind:this={bodyScrollRef}
+				onscroll={updateBodyScrollFade}
 				data-sheet-body
 				data-modal-body={desktopLayout === 'center' ? '' : undefined}
 				class={cn(
@@ -340,6 +376,14 @@
 			>
 				{@render children?.()}
 			</div>
+			<div
+				aria-hidden="true"
+				data-sheet-scroll-fade={canScrollDown ? 'true' : 'false'}
+				class={cn(
+					'pointer-events-none absolute inset-x-0 bottom-0 h-6 bg-gradient-to-t from-surface via-surface/80 to-transparent transition-opacity duration-150 motion-reduce:transition-none',
+					canScrollDown ? 'opacity-100' : 'opacity-0'
+				)}
+			></div>
 			<OverlayScrollbar target={bodyScrollRef} />
 		</div>
 	{:else}

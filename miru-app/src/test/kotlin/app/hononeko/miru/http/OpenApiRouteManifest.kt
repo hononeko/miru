@@ -77,6 +77,8 @@ import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
 import app.hononeko.miru.service.MediaRequestQueueSort
 import app.hononeko.miru.service.MediaRequestQueueViewFilter
+import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 
@@ -292,6 +294,21 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("POST", "/api/v1/admin/webhooks/test", jsonRoute<TestWebhookDraftRequest, WebhookDeliveryDto>())
     bind("POST", "/api/v1/admin/webhooks/{id}/test", jsonGet<WebhookDeliveryDto>())
     bind("GET", "/api/v1/admin/webhooks/deliveries", jsonGet<WebhookDeliveriesResponse>())
+    bind("POST", "/api/v1/webhooks/inbound/{endpointId}", jsonGet<InboundWebhookReceiptResponse>())
+    bind("GET", "/api/v1/admin/webhooks/inbound", jsonGet<InboundWebhookListResponse>())
+    bind("GET", "/api/v1/admin/webhooks/inbound/receipts", jsonGet<InboundWebhookReceiptListResponse>())
+    bind(
+        "POST",
+        "/api/v1/admin/webhooks/inbound",
+        jsonRoute<CreateInboundWebhookEndpointRequest, CreateInboundWebhookEndpointResponse>(),
+    )
+    bind(
+        "PATCH",
+        "/api/v1/admin/webhooks/inbound/{id}",
+        jsonRoute<UpdateInboundWebhookEndpointRequest, InboundWebhookEndpointDto>(),
+    )
+    bind("POST", "/api/v1/admin/webhooks/inbound/{id}/rotate-secret", jsonGet<RotateInboundWebhookSecretResponse>())
+    bind("DELETE", "/api/v1/admin/webhooks/inbound/{id}", RouteContract.NoBody)
     bind("GET", "/api/v1/admin/jobs", jsonGet<ScheduledJobsResponse>())
     bind("PATCH", "/api/v1/admin/jobs/{id}", jsonRoute<UpdateScheduledJobRequest, ScheduledJobDto>())
     bind("POST", "/api/v1/admin/jobs/{id}/run", jsonGet<ScheduledJobRunDto>())
@@ -413,6 +430,8 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindLibraryAndBundleRoute
 internal fun buildWireValueEnumsManifest(): Map<String, Set<String>> =
     mapOf(
         "WebhookEventType" to WebhookEventType.entries.map { it.eventKey }.toSet(),
+        "InboundWebhookAuthMode" to InboundWebhookAuthMode.entries.map { it.wireValue }.toSet(),
+        "InboundWebhookTopic" to InboundWebhookTopic.entries.map { it.wireValue }.toSet(),
         "TranscodeCauseCode" to TranscodeCause.entries.map { it.code }.toSet(),
         "StatsGranularity" to StatsGranularity.entries.map { it.code }.toSet(),
         "UserNotificationSeverity" to UserNotificationSeverity.entries.map { it.wireValue }.toSet(),

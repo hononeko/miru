@@ -188,6 +188,7 @@ class ApplicationShutdownTest :
                         "webhook-sources",
                         "webhook-rail",
                         "webhook-dispatcher",
+                        "inbound-webhook-receiver",
                         "auth-session-cleanup",
                         "scheduled-jobs",
                         "metrics-service",

@@ -28,7 +28,9 @@ import app.hononeko.miru.webhook.WebhookEmitter
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.raise.either
+import arrow.core.right
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import java.util.Locale
 import java.util.UUID
@@ -157,6 +159,25 @@ class MediaRequestSyncService(
             syncMutex.unlock()
         }
     }
+
+    /**
+     * Runs a full media request sync, suspending on [syncMutex] until any currently active sync
+     * finishes rather than returning [MiruError.Conflict]. Intended for inbound webhook handlers so
+     * nudges arriving during an active sync are never discarded regardless of sync duration.
+     *
+     * Caller cancellation unblocks waiting immediately; [shouldProceedAfterWait] allows lifecycle
+     * shutdown to skip launching a fresh pass if stopping began while waiting.
+     */
+    suspend fun syncAllAfterActive(
+        shouldProceedAfterWait: () -> Boolean = { true },
+    ): Either<MiruError, MediaRequestSyncSummary> =
+        syncMutex.withLock {
+            if (!shouldProceedAfterWait()) {
+                MediaRequestSyncSummary(skippedReason = "Skipped follow-up media request sync while stopping").right()
+            } else {
+                syncAllLocked()
+            }
+        }
 
     private suspend fun syncAllLocked(): Either<MiruError, MediaRequestSyncSummary> =
         either {

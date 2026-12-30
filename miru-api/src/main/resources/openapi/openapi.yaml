@@ -16394,6 +16394,10 @@ components:
           type: integer
         playsSkippedSemanticDuplicate:
           type: integer
+        playsSkippedShort:
+          type: integer
+        playsSkippedUnsupportedMedia:
+          type: integer
         malformedPlays:
           type: integer
 
@@ -16439,6 +16443,10 @@ components:
         historyUpgraded:
           type: integer
         historySkippedSemanticDuplicate:
+          type: integer
+        historySkippedShort:
+          type: integer
+        historySkippedUnsupportedMedia:
           type: integer
         userSummaries:
           type: array

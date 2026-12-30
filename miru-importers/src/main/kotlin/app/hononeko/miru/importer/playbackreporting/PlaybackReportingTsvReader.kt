@@ -5,9 +5,11 @@ import app.hononeko.miru.importer.port.PlaybackReportingFormat
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -17,10 +19,13 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 private const val READER_BUFFER_SIZE = 16 * 1024
+private const val CANCEL_CHECK_INTERVAL_MASK = 0xFFF
+private const val MAX_DRAIN_MULTIPLIER = 4
 
 internal class PlaybackReportingTsvSession(
     private val reader: BufferedReader,
     private val maxLineLength: Int = MAX_PLAYBACK_REPORTING_TSV_LINE_LENGTH,
+    private val maxDrainLength: Int = maxLineLength * MAX_DRAIN_MULTIPLIER,
 ) : PlaybackReportingDataSession {
     override val format: PlaybackReportingFormat = PlaybackReportingFormat.TSV
 
@@ -39,70 +44,88 @@ internal class PlaybackReportingTsvSession(
             try {
                 while (true) {
                     job?.ensureActive()
-                    val lineResult = readBoundedLine(reader, maxLineLength) ?: break
-                    lineNumber++
-                    val rawLine = if (lineNumber == 1L) lineResult.line.removePrefix("\uFEFF") else lineResult.line
-
-                    if (lineResult.truncated) {
-                        rowsRead++
-                        malformedRows++
-                        warnings.addBoundedPlaybackWarning(
-                            "Skipped Playback Reporting TSV line #$lineNumber: exceeds $maxLineLength character limit",
-                        )
-                        onRowProgress(rowsRead, malformedRows)
-                        continue
-                    }
-
-                    if (rawLine.isBlank()) continue
-
-                    val cols = rawLine.split('\t')
-                    if (!checkedHeader) {
-                        checkedHeader = true
-                        if (isHeaderLine(cols)) continue
-                    }
-
-                    rowsRead++
-                    if (cols.size != PLAYBACK_REPORTING_COLUMN_COUNT) {
-                        malformedRows++
-                        warnings.addBoundedPlaybackWarning(
-                            "Skipped Playback Reporting TSV line #$lineNumber: expected $PLAYBACK_REPORTING_COLUMN_COUNT columns, " +
-                                "got ${cols.size}",
-                        )
-                        onRowProgress(rowsRead, malformedRows)
-                        continue
-                    }
-
-                    val rawDuration = cols[8].trim()
-                    val durationSec =
-                        if (rawDuration.isEmpty()) {
-                            0L
-                        } else {
-                            rawDuration.toLongOrNull() ?: rawDuration.toDoubleOrNull()?.toLong()
+                    val lineResult =
+                        withContext(Dispatchers.IO) {
+                            readBoundedLine(reader, maxLineLength, maxDrainLength, job)
                         }
-                    if (durationSec == null) {
-                        malformedRows++
-                        warnings.addBoundedPlaybackWarning(
-                            "Skipped Playback Reporting TSV line #$lineNumber: invalid PlayDuration '$rawDuration'",
-                        )
-                        onRowProgress(rowsRead, malformedRows)
-                        continue
-                    }
+                    when (lineResult) {
+                        is LineReadResult.Eof -> break
+                        is LineReadResult.HardLimitExceeded -> {
+                            lineNumber++
+                            raise(
+                                MiruError.ValidationError(
+                                    message =
+                                        "Playback Reporting TSV line #$lineNumber exceeds maximum allowed length " +
+                                            "($maxDrainLength characters)",
+                                ),
+                            )
+                        }
+                        is LineReadResult.Line -> {
+                            lineNumber++
+                            val rawLine = if (lineNumber == 1L) lineResult.line.removePrefix("\uFEFF") else lineResult.line
 
-                    val row =
-                        PlaybackReportingRow(
-                            rowNumber = lineNumber,
-                            dateCreated = PlaybackReportingParsers.boundedText(cols[0]),
-                            userId = PlaybackReportingParsers.boundedText(cols[1]),
-                            itemId = PlaybackReportingParsers.boundedText(cols[2]),
-                            itemType = PlaybackReportingParsers.boundedText(cols[3]),
-                            itemName = PlaybackReportingParsers.boundedText(cols[4]),
-                            playbackMethod = PlaybackReportingParsers.boundedText(cols[5]),
-                            clientName = PlaybackReportingParsers.boundedText(cols[6]),
-                            deviceName = PlaybackReportingParsers.boundedText(cols[7]),
-                            playDurationSec = durationSec,
-                        )
-                    onRowProgress(rowsRead, malformedRows)
-                    onRow(row).bind()
+                            if (lineResult.truncated) {
+                                rowsRead++
+                                malformedRows++
+                                warnings.addBoundedPlaybackWarning(
+                                    "Skipped Playback Reporting TSV line #$lineNumber: exceeds $maxLineLength character limit",
+                                )
+                                onRowProgress(rowsRead, malformedRows)
+                                continue
+                            }
+
+                            if (rawLine.isBlank()) continue
+
+                            val cols = rawLine.split('\t')
+                            if (!checkedHeader) {
+                                checkedHeader = true
+                                if (isHeaderLine(cols)) continue
+                            }
+
+                            rowsRead++
+                            if (cols.size != PLAYBACK_REPORTING_COLUMN_COUNT) {
+                                malformedRows++
+                                warnings.addBoundedPlaybackWarning(
+                                    "Skipped Playback Reporting TSV line #$lineNumber: expected $PLAYBACK_REPORTING_COLUMN_COUNT " +
+                                        "columns, got ${cols.size}",
+                                )
+                                onRowProgress(rowsRead, malformedRows)
+                                continue
+                            }
+
+                            val rawDuration = cols[8].trim()
+                            val durationSec =
+                                if (rawDuration.isEmpty()) {
+                                    0L
+                                } else {
+                                    rawDuration.toLongOrNull() ?: rawDuration.toDoubleOrNull()?.takeIf { it.isFinite() }?.toLong()
+                                }
+                            if (durationSec == null) {
+                                malformedRows++
+                                warnings.addBoundedPlaybackWarning(
+                                    "Skipped Playback Reporting TSV line #$lineNumber: invalid PlayDuration '$rawDuration'",
+                                )
+                                onRowProgress(rowsRead, malformedRows)
+                                continue
+                            }
+
+                            val row =
+                                PlaybackReportingRow(
+                                    rowNumber = lineNumber,
+                                    dateCreated = PlaybackReportingParsers.boundedText(cols[0]),
+                                    userId = PlaybackReportingParsers.boundedText(cols[1]),
+                                    itemId = PlaybackReportingParsers.boundedText(cols[2]),
+                                    itemType = PlaybackReportingParsers.boundedText(cols[3]),
+                                    itemName = PlaybackReportingParsers.boundedText(cols[4]),
+                                    playbackMethod = PlaybackReportingParsers.boundedText(cols[5]),
+                                    clientName = PlaybackReportingParsers.boundedText(cols[6]),
+                                    deviceName = PlaybackReportingParsers.boundedText(cols[7]),
+                                    playDurationSec = durationSec,
+                                )
+                            onRowProgress(rowsRead, malformedRows)
+                            onRow(row).bind()
+                        }
+                    }
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -128,21 +151,37 @@ internal class PlaybackReportingTsvSession(
     }
 }
 
-private data class BoundedLine(
-    val line: String,
-    val truncated: Boolean,
-)
+private sealed interface LineReadResult {
+    data object Eof : LineReadResult
+
+    data class Line(
+        val line: String,
+        val truncated: Boolean,
+    ) : LineReadResult
+
+    data object HardLimitExceeded : LineReadResult
+}
 
 private fun readBoundedLine(
     reader: BufferedReader,
     maxLength: Int,
-): BoundedLine? {
+    maxDrainLength: Int,
+    job: Job?,
+): LineReadResult {
     val first = reader.read()
-    if (first == -1) return null
+    if (first == -1) return LineReadResult.Eof
     val sb = StringBuilder()
     var truncated = false
+    var charsRead = 0
     var ch = first
     while (ch != -1 && ch != '\n'.code) {
+        charsRead++
+        if ((charsRead and CANCEL_CHECK_INTERVAL_MASK) == 0) {
+            job?.ensureActive()
+        }
+        if (charsRead > maxDrainLength) {
+            return LineReadResult.HardLimitExceeded
+        }
         if (ch != '\r'.code) {
             if (sb.length < maxLength) {
                 sb.append(ch.toChar())
@@ -152,7 +191,7 @@ private fun readBoundedLine(
         }
         ch = reader.read()
     }
-    return BoundedLine(line = sb.toString(), truncated = truncated)
+    return LineReadResult.Line(line = sb.toString(), truncated = truncated)
 }
 
 private fun isHeaderLine(cols: List<String>): Boolean =

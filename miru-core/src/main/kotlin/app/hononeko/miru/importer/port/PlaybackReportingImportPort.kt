@@ -99,6 +99,8 @@ data class PlaybackReportingUserSummaryDto(
     val playsUpgraded: Int = 0,
     val playsSkippedExactDuplicate: Int = 0,
     val playsSkippedSemanticDuplicate: Int = 0,
+    val playsSkippedShort: Int = 0,
+    val playsSkippedUnsupportedMedia: Int = 0,
     val malformedPlays: Int = 0,
 )
 
@@ -117,6 +119,8 @@ data class PlaybackReportingImportReport(
     val warnings: List<String>,
     val historyUpgraded: Int = 0,
     val historySkippedSemanticDuplicate: Int = 0,
+    val historySkippedShort: Int = 0,
+    val historySkippedUnsupportedMedia: Int = 0,
     val userSummaries: List<PlaybackReportingUserSummaryDto> = emptyList(),
 )
 

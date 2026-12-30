@@ -76,6 +76,8 @@ describe('PlaybackReportingImportPanel', () => {
 								historyUpgraded: 1,
 								historySkippedDuplicate: 0,
 								historySkippedSemanticDuplicate: 0,
+								historySkippedShort: 4,
+								historySkippedUnsupportedMedia: 2,
 								malformedRows: 0,
 								warnings: [],
 								userSummaries: [
@@ -89,6 +91,8 @@ describe('PlaybackReportingImportPanel', () => {
 										playsUpgraded: 1,
 										playsSkippedExactDuplicate: 0,
 										playsSkippedSemanticDuplicate: 0,
+										playsSkippedShort: 4,
+										playsSkippedUnsupportedMedia: 2,
 										malformedPlays: 0
 									},
 									{
@@ -177,6 +181,8 @@ describe('PlaybackReportingImportPanel', () => {
 				expect(screen.getByText('Matched')).toBeTruthy();
 				expect(screen.getByText('jellyfin-user-99998888')).toBeTruthy();
 				expect(screen.getByText('Legacy ID')).toBeTruthy();
+				expect(screen.getByText('Skipped Short')).toBeTruthy();
+				expect(screen.getByText('Unsupported Media')).toBeTruthy();
 				expect(screen.getAllByText('Would Upgrade').length).toBeGreaterThanOrEqual(2);
 			});
 

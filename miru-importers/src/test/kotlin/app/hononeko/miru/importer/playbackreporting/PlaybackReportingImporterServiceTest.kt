@@ -131,6 +131,8 @@ private class RecordingImportPort(
                 playsSkippedDuplicate = skipped,
                 malformedPlays = 0,
                 warnings = emptyList(),
+                playsSkippedShort = if (options.dryRun) 1 else 0,
+                playsSkippedUnsupportedMedia = if (options.dryRun) 2 else 0,
                 userSummaries = summaries,
             ),
         )
@@ -300,11 +302,23 @@ class PlaybackReportingImporterServiceTest :
                     PlaybackReportingImportOptions(serverId = "missing"),
                 ).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
 
+                // Explicit non-Jellyfin serverId is rejected
+                emptyPort.servers += CanonicalImportTargetServer("plex-1", "Home Plex", "plex", "m-plex-1")
+                val wrongTypeErr =
+                    service.import(
+                        tsvGz,
+                        PlaybackReportingImportOptions(serverId = "plex-1"),
+                    ).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                wrongTypeErr.fieldErrors["serverId"] shouldBe "must reference a Jellyfin server"
+                emptyPort.servers.clear()
+
                 // Zero servers + dryRun uses dry-run-server without creating placeholder
                 val dryReport = service.import(tsvGz, PlaybackReportingImportOptions(dryRun = true)).shouldBeRight()
                 dryReport.format shouldBe PlaybackReportingFormat.TSV
                 dryReport.serverId shouldBe "dry-run-server"
                 dryReport.historyImported shouldBe 1
+                dryReport.historySkippedShort shouldBe 1
+                dryReport.historySkippedUnsupportedMedia shouldBe 2
                 emptyPort.servers shouldHaveSize 0
 
                 // Zero servers + commit creates placeholder Jellyfin server

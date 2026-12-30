@@ -153,6 +153,34 @@ class PlaybackReportingFormatAndReadersTest :
                         stmt.executeUpdate("CREATE VIRTUAL TABLE evil_fts USING fts5(content)")
                     }
                 PlaybackReportingSqliteReader.open(virtualTableDb).shouldBeLeft().message shouldContain "virtual table"
+
+                val badDurationDb =
+                    createPlaybackActivityDb(dir, "bad-duration.db") { stmt ->
+                        stmt.executeUpdate(
+                            "CREATE TABLE PlaybackActivity (DateCreated DATETIME NOT NULL, UserId TEXT, ItemId TEXT, " +
+                                "ItemType TEXT, ItemName TEXT, PlayDuration TEXT)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO PlaybackActivity VALUES ('2025-01-15 20:00:00', 'u-1', 'i-1', 'Movie', 'Dune', 'abc')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO PlaybackActivity VALUES ('2025-01-15 21:00:00', 'u-1', 'i-2', 'Movie', 'Heat', '1200')",
+                        )
+                    }
+                val badRows = mutableListOf<PlaybackReportingRow>()
+                val badWarnings = mutableListOf<String>()
+                PlaybackReportingSqliteReader.open(badDurationDb).shouldBeRight().use { session ->
+                    val summary =
+                        session.streamRows(badWarnings) { row ->
+                            badRows += row
+                            Either.Right(Unit)
+                        }.shouldBeRight()
+                    summary.rowsRead shouldBe 2
+                    summary.malformedRows shouldBe 1
+                }
+                badRows shouldHaveSize 1
+                badRows.single().playDurationSec shouldBe 1200L
+                badWarnings.single() shouldContain "PlayDuration"
             } finally {
                 dir.toFile().deleteRecursively()
             }
@@ -216,6 +244,21 @@ class PlaybackReportingFormatAndReadersTest :
                 rows[0].itemName shouldBe "Dune"
                 rows[1].playbackMethod shouldBe "Transcode (v:h264 a:aac)"
                 warnings shouldHaveSize 3
+
+                val runaway = dir.resolve("runaway.tsv")
+                val hardCapChars = (MAX_PLAYBACK_REPORTING_TSV_LINE_LENGTH * 4) + 10
+                Files.writeString(
+                    runaway,
+                    listOf("2025-01-15 20:00:00", "u1", "i1", "Movie", "A".repeat(hardCapChars)).joinToString("\t"),
+                )
+                PlaybackReportingTsvReader.open(runaway).shouldBeRight().use { session ->
+                    val err =
+                        session
+                            .streamRows(mutableListOf()) { Either.Right(Unit) }
+                            .shouldBeLeft()
+                            .shouldBeInstanceOf<MiruError.ValidationError>()
+                    err.message shouldContain "maximum allowed length"
+                }
             } finally {
                 dir.toFile().deleteRecursively()
             }

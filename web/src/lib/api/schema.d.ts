@@ -5383,6 +5383,8 @@ export interface components {
             playsUpgraded?: number;
             playsSkippedExactDuplicate?: number;
             playsSkippedSemanticDuplicate?: number;
+            playsSkippedShort?: number;
+            playsSkippedUnsupportedMedia?: number;
             malformedPlays?: number;
         };
         PlaybackReportingImportReport: {
@@ -5399,6 +5401,8 @@ export interface components {
             warnings: string[];
             historyUpgraded?: number;
             historySkippedSemanticDuplicate?: number;
+            historySkippedShort?: number;
+            historySkippedUnsupportedMedia?: number;
             userSummaries?: components["schemas"]["PlaybackReportingUserSummaryDto"][];
         };
         PlaybackReportingImportJobResponse: {

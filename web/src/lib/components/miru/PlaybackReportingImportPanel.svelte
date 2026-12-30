@@ -737,6 +737,22 @@
 						</p>
 					</div>
 				{/if}
+				{#if (importReport.historySkippedShort ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Skipped Short</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{(importReport.historySkippedShort ?? 0).toLocaleString()}
+						</p>
+					</div>
+				{/if}
+				{#if (importReport.historySkippedUnsupportedMedia ?? 0) > 0}
+					<div>
+						<p class="text-xs font-medium text-fg-muted">Unsupported Media</p>
+						<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
+							{(importReport.historySkippedUnsupportedMedia ?? 0).toLocaleString()}
+						</p>
+					</div>
+				{/if}
 				<div>
 					<p class="text-xs font-medium text-fg-muted">Malformed</p>
 					<p class={importReport.malformedRows > 0 ? 'mt-0.5 font-mono text-base font-bold text-danger tabular-nums' : 'mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums'}>
@@ -777,7 +793,12 @@
 										{(user.playsUpgraded ?? 0).toLocaleString()}
 									</td>
 									<td class="py-1.5 text-right font-mono tabular-nums text-fg-secondary">
-										{((user.playsSkippedExactDuplicate ?? 0) + (user.playsSkippedSemanticDuplicate ?? 0)).toLocaleString()}
+										{(
+											(user.playsSkippedExactDuplicate ?? 0) +
+											(user.playsSkippedSemanticDuplicate ?? 0) +
+											(user.playsSkippedShort ?? 0) +
+											(user.playsSkippedUnsupportedMedia ?? 0)
+										).toLocaleString()}
 									</td>
 								</tr>
 							{/each}

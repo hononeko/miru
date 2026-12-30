@@ -22,6 +22,7 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -94,14 +95,18 @@ class PlaybackReportingImporterService(
                         file
                     }
 
-                val detectedFormat = PlaybackReportingFormatDetector.detect(inputPath).bind()
+                val detectedFormat =
+                    withContext(Dispatchers.IO) {
+                        PlaybackReportingFormatDetector.detect(inputPath)
+                    }.bind()
                 val dataSource =
                     when (detectedFormat) {
                         PlaybackReportingFormat.SQLITE -> sqliteDataSource
                         PlaybackReportingFormat.TSV -> tsvDataSource
                     }
 
-                dataSource.open(inputPath).bind().use { session ->
+                val session = withContext(Dispatchers.IO) { dataSource.open(inputPath) }.bind()
+                try {
                     executeSessionImport(
                         session = session,
                         detectedFormat = detectedFormat,
@@ -110,10 +115,16 @@ class PlaybackReportingImporterService(
                         options = options,
                         onProgress = onProgress,
                     ).bind()
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        session.close()
+                    }
                 }
             } finally {
                 tempDecompressed?.let { path ->
-                    Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+                    }
                 }
             }
         }
@@ -304,13 +315,16 @@ class PlaybackReportingImporterService(
                         playsUpgraded = summary.playsUpgraded,
                         playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
                         playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
+                        playsSkippedShort = summary.playsSkippedShort,
+                        playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
                         malformedPlays = summary.malformedPlays,
                     )
                 }
 
             logger.info(
                 "Playback Reporting import completed (dryRun={}, serverId={}, format={}, tz={}, users={}, " +
-                    "rowsRead={}, imported={}, upgraded={}, skipped={}, skippedSemantic={}, malformed={})",
+                    "rowsRead={}, imported={}, upgraded={}, skipped={}, skippedSemantic={}, skippedShort={}, " +
+                    "skippedUnsupported={}, malformed={})",
                 options.dryRun,
                 serverId,
                 detectedFormat,
@@ -321,6 +335,8 @@ class PlaybackReportingImporterService(
                 portResult.playsUpgraded,
                 portResult.playsSkippedDuplicate,
                 portResult.playsSkippedSemanticDuplicate,
+                portResult.playsSkippedShort,
+                portResult.playsSkippedUnsupportedMedia,
                 totalMalformed,
             )
 
@@ -339,6 +355,8 @@ class PlaybackReportingImporterService(
                     warnings = warnings.take(MAX_CANONICAL_IMPORT_WARNINGS),
                     historyUpgraded = portResult.playsUpgraded,
                     historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
+                    historySkippedShort = portResult.playsSkippedShort,
+                    historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
                     userSummaries = userSummaries,
                 )
             onProgress(
@@ -362,6 +380,12 @@ class PlaybackReportingImporterService(
                 val server =
                     importPort.findTargetServerById(requestedServerId).bind()
                         ?: raise(MiruError.NotFound("MediaServer", requestedServerId))
+                ensure(server.serverType.equals("jellyfin", ignoreCase = true)) {
+                    MiruError.ValidationError(
+                        message = "Target server '${server.id}' is type '${server.serverType}', expected a Jellyfin server",
+                        fieldErrors = mapOf("serverId" to "must reference a Jellyfin server"),
+                    )
+                }
                 return@either server.id
             }
 

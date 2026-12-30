@@ -5,9 +5,11 @@ import app.hononeko.miru.importer.port.PlaybackReportingFormat
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.sqlite.SQLiteConfig
 import org.sqlite.SQLiteOpenMode
 import java.nio.file.Files
@@ -74,50 +76,52 @@ internal class PlaybackReportingSqliteSession(
             var rowsRead = 0
             var malformedRows = 0
             try {
-                conn.createStatement().use { stmt ->
-                    stmt.queryTimeout = queryTimeoutSeconds
-                    stmt.executeQuery(sql).use { rs ->
-                        val dateIdx = rs.findColumn("datecreated")
-                        val userIdx = rs.findColumn("userid")
-                        val itemIdx = rs.findColumn("itemid")
-                        val typeIdx = rs.findColumn("itemtype")
-                        val nameIdx = rs.findColumn("itemname")
-                        val methodIdx = rs.findColumn("playbackmethod")
-                        val clientIdx = rs.findColumn("clientname")
-                        val deviceIdx = rs.findColumn("devicename")
-                        val durationIdx = rs.findColumn("playduration")
+                withContext(Dispatchers.IO) {
+                    conn.createStatement().use { stmt ->
+                        stmt.queryTimeout = queryTimeoutSeconds
+                        stmt.executeQuery(sql).use { rs ->
+                            val dateIdx = rs.findColumn("datecreated")
+                            val userIdx = rs.findColumn("userid")
+                            val itemIdx = rs.findColumn("itemid")
+                            val typeIdx = rs.findColumn("itemtype")
+                            val nameIdx = rs.findColumn("itemname")
+                            val methodIdx = rs.findColumn("playbackmethod")
+                            val clientIdx = rs.findColumn("clientname")
+                            val deviceIdx = rs.findColumn("devicename")
+                            val durationIdx = rs.findColumn("playduration")
 
-                        while (rs.next()) {
-                            job?.ensureActive()
-                            rowsRead++
-                            val row =
-                                Either
-                                    .catch {
-                                        PlaybackReportingRow(
-                                            rowNumber = rowsRead.toLong(),
-                                            dateCreated = rs.readOptionalString(dateIdx),
-                                            userId = rs.readOptionalString(userIdx),
-                                            itemId = rs.readOptionalString(itemIdx),
-                                            itemType = rs.readOptionalString(typeIdx),
-                                            itemName = rs.readOptionalString(nameIdx),
-                                            playbackMethod = rs.readOptionalString(methodIdx),
-                                            clientName = rs.readOptionalString(clientIdx),
-                                            deviceName = rs.readOptionalString(deviceIdx),
-                                            playDurationSec = rs.readOptionalLong(durationIdx),
-                                        )
-                                    }.fold(
-                                        ifLeft = { ex ->
-                                            malformedRows++
-                                            warnings.addBoundedPlaybackWarning(
-                                                "Malformed PlaybackActivity row #$rowsRead: ${ex.message ?: "parse error"}",
+                            while (rs.next()) {
+                                job?.ensureActive()
+                                rowsRead++
+                                val row =
+                                    Either
+                                        .catch {
+                                            PlaybackReportingRow(
+                                                rowNumber = rowsRead.toLong(),
+                                                dateCreated = rs.readOptionalString(dateIdx),
+                                                userId = rs.readOptionalString(userIdx),
+                                                itemId = rs.readOptionalString(itemIdx),
+                                                itemType = rs.readOptionalString(typeIdx),
+                                                itemName = rs.readOptionalString(nameIdx),
+                                                playbackMethod = rs.readOptionalString(methodIdx),
+                                                clientName = rs.readOptionalString(clientIdx),
+                                                deviceName = rs.readOptionalString(deviceIdx),
+                                                playDurationSec = rs.readOptionalLong(durationIdx),
                                             )
-                                            null
-                                        },
-                                        ifRight = { it },
-                                    )
-                            onRowProgress(rowsRead, malformedRows)
-                            if (row != null) {
-                                onRow(row).bind()
+                                        }.fold(
+                                            ifLeft = { ex ->
+                                                malformedRows++
+                                                warnings.addBoundedPlaybackWarning(
+                                                    "Malformed PlaybackActivity row #$rowsRead: ${ex.message ?: "parse error"}",
+                                                )
+                                                null
+                                            },
+                                            ifRight = { it },
+                                        )
+                                onRowProgress(rowsRead, malformedRows)
+                                if (row != null) {
+                                    onRow(row).bind()
+                                }
                             }
                         }
                     }
@@ -274,5 +278,10 @@ private fun ResultSet.readOptionalLong(index: Int): Long? {
     if (wasNull()) return null
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
-    return trimmed.toLongOrNull() ?: trimmed.toDoubleOrNull()?.toLong()
+    trimmed.toLongOrNull()?.let { return it }
+    val asDouble = trimmed.toDoubleOrNull()
+    if (asDouble != null && asDouble.isFinite()) {
+        return asDouble.toLong()
+    }
+    throw IllegalArgumentException("Invalid PlayDuration '$trimmed'")
 }

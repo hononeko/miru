@@ -1,15 +1,20 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.inboundWebhookApi
 import app.hononeko.miru.http.auth.requireAdmin
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.http.auth.requireVerifiedInboundWebhook
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptFilter
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookReceiptOutcome
 import app.hononeko.miru.service.InboundWebhookService
+import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
@@ -75,6 +80,23 @@ fun Route.inboundWebhookRoutes(
                 call.respondEither(result)
             }
 
+            get("/receipts") {
+                val filter =
+                    parseInboundReceiptFilter(call.request.queryParameters).fold(
+                        ifLeft = { error ->
+                            call.respondError(error)
+                            return@get
+                        },
+                        ifRight = { it },
+                    )
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        inboundWebhookService.listReceipts(principal, filter).bind().toResponse()
+                    }
+                call.respondEither(result)
+            }
+
             leaderOnly(
                 leadershipState = leadershipState,
                 detail = INBOUND_WEBHOOKS_LEADER_ONLY_DETAIL,
@@ -126,3 +148,49 @@ fun Route.inboundWebhookRoutes(
         }
     }
 }
+
+private fun parseInboundReceiptFilter(
+    params: Parameters,
+): Either<MiruError.ValidationError, InboundWebhookReceiptFilter> =
+    either {
+        val endpointId = params["endpointId"]?.trim()?.takeIf { it.isNotEmpty() }
+
+        val statusRaw = params["status"]?.trim()?.takeIf { it.isNotEmpty() }
+        val status =
+            if (statusRaw == null) {
+                null
+            } else {
+                InboundWebhookReceiptStatus.entries.firstOrNull { it.name.equals(statusRaw, ignoreCase = true) }
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Invalid inbound receipt status filter '$statusRaw'",
+                            fieldErrors = mapOf("status" to "must be ACCEPTED, TEST_PING, IGNORED, or FAILED"),
+                        ),
+                    )
+            }
+
+        val limit =
+            parseIntQueryParam(
+                params = params,
+                name = "limit",
+                defaultValue = InboundWebhookReceiptFilter.DEFAULT_LIMIT,
+                message = "Invalid limit query parameter",
+                fieldError = "must be an integer",
+            ).bind()
+
+        val offset =
+            parseIntQueryParam(
+                params = params,
+                name = "offset",
+                defaultValue = 0,
+                message = "Invalid offset query parameter",
+                fieldError = "must be an integer",
+            ).bind()
+
+        InboundWebhookReceiptFilter(
+            endpointId = endpointId,
+            status = status,
+            limit = limit,
+            offset = offset,
+        )
+    }

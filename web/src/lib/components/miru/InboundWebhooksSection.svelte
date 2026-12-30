@@ -3,61 +3,54 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
-	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
-	import Copy from '@lucide/svelte/icons/copy';
-	import KeyRound from '@lucide/svelte/icons/key-round';
-	import Lock from '@lucide/svelte/icons/lock';
-	import Pencil from '@lucide/svelte/icons/pencil';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Power from '@lucide/svelte/icons/power';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		CreateInboundWebhookEndpointResponse,
 		InboundWebhookEndpointDto,
 		InboundWebhookListResponse
 	} from '$api/types';
-	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
+	import type { ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import ConfirmPopover from '$components/ui/ConfirmPopover.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Tag from '$components/ui/Tag.svelte';
-	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
+	import { createClipboardFeedback } from '$lib/clipboard.svelte';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
-	import InboundWebhookSecretModal from './InboundWebhookSecretModal.svelte';
-	import {
-		composeInboundReceiverUrl,
-		formatInboundAuthBadge,
-		formatInboundClassifierLabel,
-		INBOUND_TOPIC_LABELS
-	} from './inboundWebhookCatalog';
+	import InboundWebhookReceiptsCard from './InboundWebhookReceiptsCard.svelte';
+	import InboundWebhookRow from './InboundWebhookRow.svelte';
+	import InboundWebhookSecretBanner from './InboundWebhookSecretBanner.svelte';
+	import { composeInboundReceiverUrl } from './inboundWebhookCatalog';
+
+	type Props = {
+		onEndpointsCountChange?: (count: number) => void;
+	};
+
+	let { onEndpointsCountChange }: Props = $props();
 
 	const badgePulses = createBadgePulseTracker();
+	const clipboard = createClipboardFeedback<string>();
 	const composerModal = createLazyComponent(loadInboundWebhookComposerModal);
 
 	let mutationError = $state<string | null>(null);
 	let saveNotice = $state<string | null>(null);
 	let saveNoticeTimer: ReturnType<typeof setTimeout> | null = null;
-
-	// Copy receiver URL feedback (live region outside buttons)
-	let copiedUrlId = $state<string | null>(null);
-	let copyAnnouncement = $state('');
-	let copyError = $state<string | null>(null);
-	let copyRepeatToggle = false;
-	let copyTimer: ReturnType<typeof setTimeout> | null = null;
+	let addWebhookBtnEl = $state<HTMLButtonElement | null>(null);
+	let receiptsCardRef = $state<InboundWebhookReceiptsCard | null>(null);
 
 	// Row action states
 	let togglingId = $state<string | null>(null);
@@ -67,12 +60,12 @@
 	let composerOpen = $state(false);
 	let editingEndpoint = $state<InboundWebhookEndpointDto | null>(null);
 
-	// One-time secret reveal modal state (kept mounted until exit animation finishes to prevent blank-modal flash)
-	let secretModalOpen = $state(false);
+	// Persistent inline one-time secret banner (immune to accidental Escape/backdrop/swipe dismissal)
 	let revealedSecret = $state<{
 		endpoint: InboundWebhookEndpointDto;
 		secret: string;
 		mode: 'created' | 'rotated';
+		returnFocusId: string | null;
 	} | null>(null);
 
 	// Rotate confirmation dialog state
@@ -86,12 +79,13 @@
 	let deleteBusy = $state(false);
 	let deleteError = $state<string | null>(null);
 	let deleteTriggerEl = $state<HTMLButtonElement | null>(null);
+	let deleteReturnFocusEl = $state<HTMLButtonElement | null>(null);
 
 	const deleteTitleId = $derived(`confirm-delete-inbound-webhook-${deleteTarget?.id ?? 'none'}`);
 
 	const endpointsQuery = createMiruQuery<InboundWebhookListResponse>(() => ({
 		key: queryKeys.adminInboundWebhooks(),
-		fallbackError: 'Failed to load inbound webhooks',
+		fallbackError: 'Could not load inbound webhooks.',
 		fetcher: (signal) => api.GET('/api/v1/admin/webhooks/inbound', { signal }).then(unwrap)
 	}));
 
@@ -101,13 +95,37 @@
 	const loading = $derived(endpointsQuery.loading);
 	const refreshing = $derived(endpointsQuery.refreshing);
 	const hasLoaded = $derived(endpointsQuery.hasLoaded);
-	const panelError = $derived(mutationError ?? copyError ?? endpointsQuery.error);
+	const initialLoadError = $derived(endpointsQuery.error && !hasLoaded ? endpointsQuery.error : null);
+	const panelError = $derived(
+		mutationError ?? clipboard.error ?? (hasLoaded ? endpointsQuery.error : null)
+	);
 
 	$effect(() => {
 		if (composerOpen) {
 			void composerModal.load();
 		}
 	});
+
+	$effect(() => {
+		if (hasLoaded) {
+			onEndpointsCountChange?.(endpoints.length);
+		}
+	});
+
+	function updateEndpointsList(
+		updater: (current: InboundWebhookEndpointDto[]) => InboundWebhookEndpointDto[]
+	) {
+		endpointsQuery.setData((prev) => ({
+			endpoints: updater(prev?.endpoints ?? []),
+			encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
+			availableClassifiers: prev?.availableClassifiers ?? ['generic']
+		}));
+	}
+
+	function clearTransientErrors() {
+		mutationError = null;
+		clipboard.clear();
+	}
 
 	function showNotice(message: string) {
 		saveNotice = message;
@@ -119,28 +137,29 @@
 	}
 
 	function openCreateModal() {
-		mutationError = null;
+		clearTransientErrors();
 		editingEndpoint = null;
 		composerOpen = true;
 	}
 
 	function openEditModal(endpoint: InboundWebhookEndpointDto) {
-		mutationError = null;
+		clearTransientErrors();
 		editingEndpoint = endpoint;
 		composerOpen = true;
 	}
 
 	function openRotateConfirm(endpoint: InboundWebhookEndpointDto) {
-		mutationError = null;
+		clearTransientErrors();
 		rotateTarget = endpoint;
 		rotateReturnFocusEl = menuTriggerRefs[endpoint.id] ?? null;
 		rotateOpen = true;
 	}
 
 	function openDeleteConfirm(endpoint: InboundWebhookEndpointDto) {
-		mutationError = null;
+		clearTransientErrors();
 		deleteTarget = endpoint;
 		deleteTriggerEl = menuTriggerRefs[endpoint.id] ?? null;
+		deleteReturnFocusEl = deleteTriggerEl;
 		deleteError = null;
 		deleteOpen = true;
 	}
@@ -152,39 +171,41 @@
 	}
 
 	function handleEndpointCreated(created: CreateInboundWebhookEndpointResponse) {
-		endpointsQuery.setData((prev) => ({
-			endpoints: [...(prev?.endpoints ?? []), created.endpoint],
-			encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
-			availableClassifiers: prev?.availableClassifiers ?? ['generic']
-		}));
+		updateEndpointsList((list) => [...list, created.endpoint]);
 		revealedSecret = {
 			endpoint: created.endpoint,
 			secret: created.secret,
-			mode: 'created'
+			mode: 'created',
+			returnFocusId: created.endpoint.id
 		};
-		secretModalOpen = true;
-		showNotice(`Created inbound webhook '${created.endpoint.name}'.`);
 		if (created.endpoint.enabled) {
 			badgePulses.trigger(`inbound:${created.endpoint.id}`);
 		}
 	}
 
 	function handleEndpointUpdated(updated: InboundWebhookEndpointDto) {
-		endpointsQuery.setData((prev) => ({
-			endpoints: (prev?.endpoints ?? []).map((ep) => (ep.id === updated.id ? updated : ep)),
-			encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
-			availableClassifiers: prev?.availableClassifiers ?? ['generic']
-		}));
-		showNotice(`Saved changes to '${updated.name}'.`);
+		updateEndpointsList((list) => list.map((ep) => (ep.id === updated.id ? updated : ep)));
+		showNotice(`Saved changes to “${updated.name}”.`);
 		if (updated.enabled) {
 			badgePulses.trigger(`inbound:${updated.id}`);
+		}
+	}
+
+	async function handleDismissSecretBanner() {
+		const prev = revealedSecret;
+		revealedSecret = null;
+		await tick();
+		const targetEl =
+			(prev?.returnFocusId ? menuTriggerRefs[prev.returnFocusId] : null) ?? addWebhookBtnEl;
+		if (targetEl && targetEl.isConnected) {
+			targetEl.focus();
 		}
 	}
 
 	async function handleToggleEnabled(endpoint: InboundWebhookEndpointDto) {
 		if (togglingId === endpoint.id) return;
 		togglingId = endpoint.id;
-		mutationError = null;
+		clearTransientErrors();
 		try {
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/webhooks/inbound/{id}', {
@@ -192,17 +213,16 @@
 					body: { enabled: !endpoint.enabled }
 				})
 			);
-			endpointsQuery.setData((prev) => ({
-				endpoints: (prev?.endpoints ?? []).map((ep) => (ep.id === updated.id ? updated : ep)),
-				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
-				availableClassifiers: prev?.availableClassifiers ?? ['generic']
-			}));
+			updateEndpointsList((list) => list.map((ep) => (ep.id === updated.id ? updated : ep)));
 			if (updated.enabled) {
 				badgePulses.trigger(`inbound:${updated.id}`);
 			}
+			showNotice(
+				`${updated.enabled ? 'Enabled' : 'Disabled'} inbound webhook “${updated.name}”.`
+			);
 		} catch (err) {
 			mutationError =
-				err instanceof MiruApiError ? err.detail : 'Failed to toggle inbound webhook.';
+				err instanceof MiruApiError ? err.detail : 'Could not update inbound webhook state.';
 		} finally {
 			togglingId = null;
 		}
@@ -217,24 +237,31 @@
 					params: { path: { id: target.id } }
 				})
 			);
-			endpointsQuery.setData((prev) => ({
-				endpoints: (prev?.endpoints ?? []).map((ep) =>
-					ep.id === rotated.endpoint.id ? rotated.endpoint : ep
-				),
-				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
-				availableClassifiers: prev?.availableClassifiers ?? ['generic']
-			}));
+			updateEndpointsList((list) =>
+				list.map((ep) => (ep.id === rotated.endpoint.id ? rotated.endpoint : ep))
+			);
 			revealedSecret = {
 				endpoint: rotated.endpoint,
 				secret: rotated.secret,
-				mode: 'rotated'
+				mode: 'rotated',
+				returnFocusId: rotated.endpoint.id
 			};
-			secretModalOpen = true;
-			showNotice(`Rotated secret for '${rotated.endpoint.name}'.`);
 			return null;
 		} catch (err) {
-			return err instanceof MiruApiError ? err.detail : 'Failed to rotate webhook secret.';
+			return err instanceof MiruApiError ? err.detail : 'Could not rotate webhook secret.';
 		}
+	}
+
+	function resolveSurvivingFocusTarget(deletingId: string): HTMLButtonElement | null {
+		const idx = endpoints.findIndex((ep) => ep.id === deletingId);
+		if (idx >= 0) {
+			const neighbor = endpoints[idx + 1] ?? endpoints[idx - 1];
+			if (neighbor) {
+				const neighborEl = menuTriggerRefs[neighbor.id];
+				if (neighborEl && neighborEl.isConnected) return neighborEl;
+			}
+		}
+		return addWebhookBtnEl;
 	}
 
 	async function confirmDeleteEndpoint() {
@@ -243,59 +270,60 @@
 		deleteError = null;
 		const id = deleteTarget.id;
 		const name = deleteTarget.name;
+		const nextFocusEl = resolveSurvivingFocusTarget(id);
 		try {
 			const res = await api.DELETE('/api/v1/admin/webhooks/inbound/{id}', {
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
-			endpointsQuery.setData((prev) => ({
-				endpoints: (prev?.endpoints ?? []).filter((ep) => ep.id !== id),
-				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true,
-				availableClassifiers: prev?.availableClassifiers ?? ['generic']
-			}));
-			showNotice(`Deleted inbound webhook '${name}'.`);
+			deleteReturnFocusEl = nextFocusEl;
+			if (revealedSecret?.endpoint.id === id) {
+				revealedSecret = null;
+			}
+			updateEndpointsList((list) => list.filter((ep) => ep.id !== id));
+			receiptsCardRef?.refresh({ resetEndpointFilterId: id, animate: false });
+			showNotice(`Deleted inbound webhook “${name}”.`);
 			deleteOpen = false;
+			await tick();
+			if (nextFocusEl && nextFocusEl.isConnected) {
+				nextFocusEl.focus();
+			}
 		} catch (err) {
 			deleteError =
-				err instanceof MiruApiError ? err.detail : 'Failed to delete inbound webhook.';
+				err instanceof MiruApiError ? err.detail : 'Could not delete inbound webhook.';
 		} finally {
 			deleteBusy = false;
 		}
 	}
 
-	async function copyReceiverUrl(endpoint: InboundWebhookEndpointDto) {
+	function handleRefreshAll() {
+		clearTransientErrors();
+		void endpointsQuery.refetch();
+		receiptsCardRef?.refresh({ animate: true });
+	}
+
+	function copyReceiverUrl(endpoint: InboundWebhookEndpointDto) {
+		mutationError = null;
 		const url = composeInboundReceiverUrl(endpoint.receiverPath);
-		if (copyTimer !== null) {
-			clearTimeout(copyTimer);
-			copyTimer = null;
-		}
-		copyError = null;
-		try {
-			if (!navigator.clipboard?.writeText) {
-				throw new Error('Clipboard API unavailable');
-			}
-			await navigator.clipboard.writeText(url);
-			copyRepeatToggle = !copyRepeatToggle;
-			copiedUrlId = endpoint.id;
-			copyAnnouncement = `Copied receiver URL for ${endpoint.name}.${copyRepeatToggle ? '' : '\u00A0'}`;
-			copyTimer = setTimeout(() => {
-				copiedUrlId = null;
-				copyAnnouncement = '';
-				copyTimer = null;
-			}, 2500);
-		} catch {
-			copiedUrlId = null;
-			copyAnnouncement = '';
-			copyError = `Could not copy the receiver URL for '${endpoint.name}' — select and copy it manually.`;
-		}
+		void clipboard.copy(
+			endpoint.id,
+			url,
+			`Copied receiver URL for ${endpoint.name}.`,
+			`Could not copy the receiver URL for “${endpoint.name}” — select and copy it manually.`
+		);
 	}
 
 	function endpointMenuItems(endpoint: InboundWebhookEndpointDto): ActionMenuItem[] {
+		const rotateBlocked = endpoint.authMode === 'hmac_sha256' && !encryptionKeyConfigured;
 		return [
 			{
 				id: 'rotate',
 				label: 'Rotate Secret',
 				icon: RefreshCw,
+				disabled: rotateBlocked,
+				title: rotateBlocked
+					? 'Set MIRU_ENCRYPTION_KEY (>= 32 chars) to rotate HMAC-SHA256 secrets.'
+					: undefined,
 				opensDialog: true,
 				onselect: () => openRotateConfirm(endpoint)
 			},
@@ -320,216 +348,174 @@
 
 	onDestroy(() => {
 		if (saveNoticeTimer !== null) clearTimeout(saveNoticeTimer);
-		if (copyTimer !== null) clearTimeout(copyTimer);
+		clipboard.dispose();
 	});
 </script>
 
-<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-		<div class="min-w-0 flex-1">
-			<div class="flex items-center gap-2">
-				<ArrowDownLeft class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">Inbound Webhooks</h2>
-			</div>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Accept authenticated push webhooks from Seerr or external automations to trigger debounced syncs immediately instead of waiting for scheduled polls.
-			</p>
-		</div>
-		<div class="flex shrink-0 flex-wrap items-center gap-2 self-start">
-			<Button
-				variant="outline"
-				size="sm"
-				disabled={endpointsQuery.fetching}
-				onclick={() => void endpointsQuery.refetch()}
-			>
-				<RefreshCw
-					class={cn('h-3.5 w-3.5', endpointsQuery.fetching && 'animate-spin motion-reduce:animate-none')}
-					aria-hidden="true"
-				/>
-				Refresh
-			</Button>
-			<Button variant="primary" size="sm" onclick={openCreateModal}>
-				<Plus class="h-3.5 w-3.5" aria-hidden="true" />
-				Add Inbound Endpoint
-			</Button>
-		</div>
-	</div>
-
-	<span role="status" aria-live="polite" class="sr-only">
-		{copyAnnouncement}
-	</span>
-
-	{#if panelError}
-		<div
-			transition:modalBanner={{ duration: 220, slideY: 0 }}
-			role="alert"
-			class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
-		>
-			{panelError}
-		</div>
-	{/if}
-
-	{#if saveNotice}
-		<div
-			transition:modalBanner={{ duration: 220, slideY: 0 }}
-			role="status"
-			aria-live="polite"
-			class="flex items-center gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
-		>
-			<CheckCircle2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-			<span class="font-heading font-semibold">{saveNotice}</span>
-		</div>
-	{/if}
-
-	{#if !encryptionKeyConfigured}
-		<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
-			<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-			<div>
-				<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-				<p class="mt-0.5 text-xs text-pretty">
-					Bearer Token and Custom Header endpoints work normally (stored as SHA-256 hashes), but set
-					<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to enable
-					<code class="font-mono text-fg-primary">HMAC-SHA256</code> request signing.
+<div class="flex flex-col gap-5">
+	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0 flex-1">
+				<div class="flex items-center gap-2">
+					<ArrowDownLeft class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+					<h2 class="font-heading text-sm font-semibold text-fg-primary">Inbound Webhooks</h2>
+				</div>
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+					Accept authenticated push webhooks from Seerr or external automations to trigger immediate syncs instead of waiting for scheduled polls.
 				</p>
 			</div>
+			<div class="flex shrink-0 flex-wrap items-center gap-2 self-start">
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={endpointsQuery.fetching}
+					onclick={handleRefreshAll}
+					class="min-h-11 sm:min-h-8"
+				>
+					<RefreshCw
+						class={cn('h-3.5 w-3.5', endpointsQuery.fetching && 'animate-spin motion-reduce:animate-none')}
+						aria-hidden="true"
+					/>
+					Refresh
+				</Button>
+				<Button
+					bind:ref={addWebhookBtnEl}
+					variant="primary"
+					size="sm"
+					onclick={openCreateModal}
+					class="min-h-11 sm:min-h-8"
+				>
+					<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+					Add Inbound Webhook
+				</Button>
+			</div>
 		</div>
-	{/if}
 
-	{#if loading && !hasLoaded}
-		<div role="status" aria-busy="true" class="divide-y divide-border">
-			<span class="sr-only">Loading inbound webhooks…</span>
-			{#each [0, 1] as idx (idx)}
-				<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-					<div class="flex min-w-0 flex-1 flex-col gap-2">
-						<div class="flex flex-wrap items-center gap-2">
-							<Skeleton class="h-4 w-36" />
-							<Skeleton rounded="full" class="h-5 w-16" />
-							<Skeleton tone="muted" rounded="md" class="h-5 w-24" />
-						</div>
-						<Skeleton tone="muted" class="h-3.5 w-72 max-w-full" />
-					</div>
-					<div class="flex items-center gap-1.5">
-						<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
-						<Skeleton tone="muted" rounded="lg" class="h-8 w-8" />
-					</div>
-				</div>
-			{/each}
-		</div>
-	{:else if endpoints.length === 0}
-		<div class="p-4">
-			<EmptyState
-				compact
-				title="No inbound webhooks yet"
-				description="Create an inbound receiver URL so external tools or scripts can notify Miru the moment requests or issues change."
+		<span role="status" aria-live="polite" class="sr-only">
+			{clipboard.announcement}
+		</span>
+
+		{#if revealedSecret}
+			<InboundWebhookSecretBanner
+				endpoint={revealedSecret.endpoint}
+				secret={revealedSecret.secret}
+				mode={revealedSecret.mode}
+				onDismiss={() => void handleDismissSecretBanner()}
 			/>
-		</div>
-	{:else}
-		<div class={cn('divide-y divide-border transition-opacity duration-150', refreshing && 'opacity-65')}>
-			{#each endpoints as endpoint (endpoint.id)}
-				{@const fullReceiverUrl = composeInboundReceiverUrl(endpoint.receiverPath)}
-				{@const isCopied = copiedUrlId === endpoint.id}
-				<div class="flex flex-col gap-2.5 px-4 py-3.5 lg:flex-row lg:items-start lg:justify-between">
-					<div class="min-w-0 flex-1">
-						<div class="flex flex-wrap items-center gap-1.5">
-							<h3 class="font-heading text-sm font-semibold text-fg-primary">{endpoint.name}</h3>
-							<StatusBadge
-								tone={endpoint.enabled ? 'success' : 'neutral'}
-								confirmPulse={badgePulses.get(`inbound:${endpoint.id}`)}
-							>
-								{endpoint.enabled ? 'Enabled' : 'Disabled'}
-							</StatusBadge>
-							<Tag tone="neutral">
-								{#if endpoint.authMode === 'hmac_sha256'}
-									<Lock class="h-3 w-3" aria-hidden="true" />
-								{:else}
-									<KeyRound class="h-3 w-3" aria-hidden="true" />
-								{/if}
-								{formatInboundAuthBadge(endpoint)}
-							</Tag>
-							{#if endpoint.authMode === 'hmac_sha256' && !encryptionKeyConfigured}
-								<span
-									title="MIRU_ENCRYPTION_KEY is not configured; incoming HMAC deliveries will fail with 401 until it is set."
-								>
-									<Tag tone="warning">
-										<AlertTriangle class="h-3 w-3" aria-hidden="true" />
-										Key missing
-									</Tag>
-								</span>
-							{/if}
-							{#if endpoint.classifierKey !== 'generic'}
-								<Tag tone="neutral">{formatInboundClassifierLabel(endpoint.classifierKey)}</Tag>
-							{/if}
-							{#if endpoint.sourceType}
-								<Tag tone="neutral" mono>
-									{endpoint.sourceType}{endpoint.sourceInstanceId ? `/${endpoint.sourceInstanceId}` : ''}
-								</Tag>
-							{/if}
-						</div>
+		{/if}
 
-						<div class="mt-2 flex max-w-2xl items-center gap-2 rounded-lg bg-elevated/55 px-2.5 py-1.5">
-							<code
-								title={fullReceiverUrl}
-								class="min-w-0 flex-1 truncate select-all font-mono text-xs text-fg-secondary"
-							>
-								{fullReceiverUrl}
-							</code>
-							<button
-								type="button"
-								aria-label={`Copy receiver URL for ${endpoint.name}`}
-								onclick={() => void copyReceiverUrl(endpoint)}
-								class="inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2 sm:py-0.5"
-							>
-								{#if isCopied}
-									<Check class="h-3 w-3 text-success" aria-hidden="true" />
-									<span class="text-success">Copied</span>
-								{:else}
-									<Copy class="h-3 w-3" aria-hidden="true" />
-									<span>Copy URL</span>
-								{/if}
-							</button>
-						</div>
+		{#if panelError}
+			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				role="alert"
+				class="flex items-start justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+			>
+				<span class="min-w-0 flex-1 text-pretty">{panelError}</span>
+				{#if mutationError || clipboard.error}
+					<button
+						type="button"
+						aria-label="Dismiss error"
+						onclick={clearTransientErrors}
+						class="-m-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger transition-colors hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
+				{/if}
+			</div>
+		{/if}
 
-						<div class="mt-2 flex flex-wrap items-center gap-1.5">
-							{#each endpoint.allowedTopics as topic (topic)}
-								<Tag tone="neutral">{INBOUND_TOPIC_LABELS[topic] ?? topic}</Tag>
-							{/each}
-						</div>
+		{#if saveNotice}
+			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				role="status"
+				aria-live="polite"
+				class="flex items-center gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
+			>
+				<CheckCircle2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span class="font-heading font-semibold">{saveNotice}</span>
+			</div>
+		{/if}
 
-						<p class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">
-							<span>
-								Secret <span class="font-mono text-fg-secondary">{endpoint.secretPrefix}…</span>
-							</span>
-							<span aria-hidden="true">·</span>
-							{#if endpoint.lastReceivedAtMs}
-								<span>
-									Last received <Timestamp at={endpoint.lastReceivedAtMs} />
-								</span>
-								{#if endpoint.lastEventLabel}
-									<span aria-hidden="true">·</span>
-									<span class="font-mono text-fg-secondary">{endpoint.lastEventLabel}</span>
-								{/if}
-							{:else}
-								<span>Never received</span>
-							{/if}
-						</p>
-					</div>
-
-					<div class="flex shrink-0 items-center gap-1.5">
-						<Button variant="outline" size="sm" onclick={() => openEditModal(endpoint)}>
-							<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
-							Edit
-						</Button>
-						<ActionMenu
-							label={`More actions for ${endpoint.name}`}
-							items={endpointMenuItems(endpoint)}
-							bind:triggerRef={menuTriggerRefs[endpoint.id]}
-						/>
-					</div>
+		{#if !encryptionKeyConfigured}
+			<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
+				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+				<div>
+					<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
+					<p class="mt-0.5 text-xs text-pretty">
+						Bearer Token and Custom Header webhooks work normally (stored as SHA-256 hashes), but set
+						<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to enable
+						<code class="font-mono text-fg-primary">HMAC-SHA256</code> request signing.
+					</p>
 				</div>
-			{/each}
-		</div>
-	{/if}
-</section>
+			</div>
+		{/if}
+
+		{#if loading && !hasLoaded}
+			<div role="status" aria-busy="true" class="divide-y divide-border">
+				<span class="sr-only">Loading inbound webhooks…</span>
+				{#each [0, 1] as idx (idx)}
+					<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+						<div class="flex min-w-0 flex-1 flex-col gap-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<Skeleton class="h-4 w-36" />
+								<Skeleton rounded="full" class="h-5 w-16" />
+								<Skeleton tone="muted" rounded="md" class="h-5 w-24" />
+							</div>
+							<Skeleton tone="muted" class="h-3.5 w-72 max-w-full" />
+						</div>
+						<div class="flex items-center gap-1.5">
+							<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
+							<Skeleton tone="muted" rounded="lg" class="h-8 w-8" />
+						</div>
+					</div>
+				{/each}
+			</div>
+		{:else if initialLoadError}
+			<div class="p-4">
+				<EmptyState
+					compact
+					icon={AlertTriangle}
+					title="Couldn’t load inbound webhooks"
+					description={initialLoadError}
+					action={{
+						label: 'Retry',
+						onclick: () => void endpointsQuery.refetch()
+					}}
+				/>
+			</div>
+		{:else if endpoints.length === 0}
+			<div class="p-4">
+				<EmptyState
+					compact
+					title="No inbound webhooks yet"
+					description="Create a receiver URL so Seerr or external scripts can notify Miru as soon as requests or issues change."
+					action={{
+						label: 'Add Inbound Webhook',
+						onclick: openCreateModal
+					}}
+				/>
+			</div>
+		{:else}
+			<div class={cn('divide-y divide-border transition-opacity duration-150', refreshing && 'opacity-65')}>
+				{#each endpoints as endpoint (endpoint.id)}
+					<InboundWebhookRow
+						{endpoint}
+						{encryptionKeyConfigured}
+						confirmPulse={badgePulses.get(`inbound:${endpoint.id}`)}
+						copied={clipboard.copiedKey === endpoint.id}
+						toggling={togglingId === endpoint.id}
+						menuItems={endpointMenuItems(endpoint)}
+						bind:menuTriggerRef={menuTriggerRefs[endpoint.id]}
+						onCopyUrl={() => copyReceiverUrl(endpoint)}
+						onEdit={() => openEditModal(endpoint)}
+					/>
+				{/each}
+			</div>
+		{/if}
+	</section>
+
+	<InboundWebhookReceiptsCard bind:this={receiptsCardRef} {endpoints} />
+</div>
 
 {#if composerModal.Component}
 	{@const InboundWebhookComposerModal = composerModal.Component}
@@ -557,21 +543,6 @@
 	/>
 {/if}
 
-<InboundWebhookSecretModal
-	open={secretModalOpen}
-	endpoint={revealedSecret?.endpoint ?? null}
-	secret={revealedSecret?.secret ?? null}
-	mode={revealedSecret?.mode ?? 'created'}
-	onClose={() => {
-		secretModalOpen = false;
-	}}
-	onOpenChangeComplete={(next) => {
-		if (!next) {
-			revealedSecret = null;
-		}
-	}}
-/>
-
 <ConfirmDialog
 	bind:open={rotateOpen}
 	onOpenChange={(next) => {
@@ -579,9 +550,9 @@
 	}}
 	id={`rotate-inbound-webhook-${rotateTarget?.id ?? 'none'}`}
 	tone="warning"
-	title={`Rotate secret for '${rotateTarget?.name ?? ''}'?`}
+	title={`Rotate secret for “${rotateTarget?.name ?? ''}”?`}
 	target={rotateTarget ? `${rotateTarget.secretPrefix}…` : null}
-	description="A new secret will be generated and revealed once. Any sender using the current secret will immediately receive 401 Unauthorized until updated."
+	description="A new secret will be generated and shown in an inline banner above the list. Any sender using the current secret will immediately receive HTTP 401 until updated."
 	confirmLabel="Rotate secret"
 	busyLabel="Rotating…"
 	returnFocusTo={rotateReturnFocusEl}
@@ -592,11 +563,11 @@
 	bind:open={() => deleteOpen, handleDeleteOpenChange}
 	onOpenChange={handleDeleteOpenChange}
 	customAnchor={deleteTriggerEl}
-	returnFocusTo={deleteTriggerEl}
+	returnFocusTo={deleteReturnFocusEl}
 	titleId={deleteTitleId}
-	title={`Delete inbound webhook '${deleteTarget?.name ?? ''}'?`}
-	description="Miru immediately stops accepting requests at this receiver URL. This can't be undone."
-	confirmLabel="Delete endpoint"
+	title={`Delete inbound webhook “${deleteTarget?.name ?? ''}”?`}
+	description={`Miru stops accepting requests at this receiver URL and deletes its receipt history. Any sender calling “${deleteTarget?.name ?? ''}” will receive HTTP 401 immediately. This can’t be undone.`}
+	confirmLabel="Delete webhook"
 	busyLabel="Deleting…"
 	busy={deleteBusy}
 	error={deleteError}

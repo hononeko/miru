@@ -56,24 +56,47 @@
 	import { cn } from '$lib/utils';
 	import { EVENT_LABELS, activeThresholdSummaries, type ScopeableServer } from './webhookCatalog';
 
+	type WebhookDirection = 'outbound' | 'inbound';
+
 	type Props = {
 		servers?: ReadonlyArray<ScopeableServer>;
+		direction?: WebhookDirection;
+		onDirectionChange?: (direction: WebhookDirection) => void;
 	};
 
-	let { servers: propServers }: Props = $props();
+	let { servers: propServers, direction: propDirection, onDirectionChange }: Props = $props();
 
 	const DELIVERY_PAGE_SIZE = 20;
 	const MAX_VISIBLE_TARGET_EVENTS = 3;
 
-	type WebhookDirection = 'outbound' | 'inbound';
-	const WEBHOOK_DIRECTION_OPTIONS: ReadonlyArray<SegmentOption<WebhookDirection>> = [
+	const WEBHOOK_DIRECTION_TABS: ReadonlyArray<{
+		value: WebhookDirection;
+		label: string;
+		icon: typeof ArrowUpRight;
+	}> = [
 		{ value: 'outbound', label: 'Outbound', icon: ArrowUpRight },
 		{ value: 'inbound', label: 'Inbound', icon: ArrowDownLeft }
 	];
 
-	let activeDirection = $state<WebhookDirection>('outbound');
+	function readStandaloneDirection(): WebhookDirection {
+		if (typeof window === 'undefined') return 'outbound';
+		const raw = new URLSearchParams(window.location.search).get('direction')?.trim().toLowerCase();
+		return raw === 'inbound' ? 'inbound' : 'outbound';
+	}
+
+	let localDirection = $state<WebhookDirection>(readStandaloneDirection());
+	const activeDirection = $derived<WebhookDirection>(propDirection ?? localDirection);
 	let inboundMounted = $state(false);
+	let inboundEndpointsCount = $state<number | null>(null);
+	let animateDirectionPanel = $state(false);
+	let directionTabButtons = $state<Array<HTMLButtonElement | null>>([]);
 	const inboundWebhooksSection = createLazyComponent(loadInboundWebhooksSection);
+
+	$effect(() => {
+		if (activeDirection === 'inbound' && !inboundMounted) {
+			inboundMounted = true;
+		}
+	});
 
 	$effect(() => {
 		if (inboundMounted) {
@@ -82,10 +105,35 @@
 	});
 
 	function selectDirection(direction: WebhookDirection) {
-		activeDirection = direction;
+		if (direction !== activeDirection) {
+			animateDirectionPanel = true;
+		}
+		localDirection = direction;
 		if (direction === 'inbound') {
 			inboundMounted = true;
 		}
+		onDirectionChange?.(direction);
+	}
+
+	function handleDirectionTabKeydown(event: KeyboardEvent, current: WebhookDirection) {
+		const idx = WEBHOOK_DIRECTION_TABS.findIndex((t) => t.value === current);
+		if (idx < 0) return;
+		const last = WEBHOOK_DIRECTION_TABS.length - 1;
+		const nextIdx =
+			event.key === 'ArrowRight' || event.key === 'ArrowDown'
+				? (idx + 1) % WEBHOOK_DIRECTION_TABS.length
+				: event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+					? (idx - 1 + WEBHOOK_DIRECTION_TABS.length) % WEBHOOK_DIRECTION_TABS.length
+					: event.key === 'Home'
+						? 0
+						: event.key === 'End'
+							? last
+							: -1;
+		if (nextIdx < 0) return;
+		event.preventDefault();
+		const target = WEBHOOK_DIRECTION_TABS[nextIdx];
+		selectDirection(target.value);
+		directionTabButtons[nextIdx]?.focus();
 	}
 
 	interface CachedWebhookTargets {
@@ -559,16 +607,48 @@
 </script>
 
 <div class="flex flex-col gap-5">
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<SegmentedControl
-			role="tablist"
-			idPrefix="webhooks"
-			label="Webhook direction"
-			variant="subtle"
-			options={WEBHOOK_DIRECTION_OPTIONS}
-			value={activeDirection}
-			onchange={selectDirection}
-		/>
+	<div
+		role="tablist"
+		aria-label="Webhook direction"
+		class="miru-no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-border"
+	>
+		{#each WEBHOOK_DIRECTION_TABS as tab, idx (tab.value)}
+			{@const Icon = tab.icon}
+			{@const isTabActive = activeDirection === tab.value}
+			{@const tabCount =
+				tab.value === 'outbound'
+					? hasLoadedTargets
+						? targets.length
+						: null
+					: inboundEndpointsCount}
+			<button
+				bind:this={directionTabButtons[idx]}
+				type="button"
+				id={`webhooks-tab-${tab.value}`}
+				role="tab"
+				aria-selected={isTabActive}
+				aria-controls={`webhooks-panel-${tab.value}`}
+				tabindex={isTabActive ? 0 : -1}
+				onclick={() => selectDirection(tab.value)}
+				onkeydown={(e) => handleDirectionTabKeydown(e, tab.value)}
+				class={isTabActive
+					? 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-accent px-3 py-2 font-heading text-xs font-semibold whitespace-nowrap text-accent-hi transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'
+					: 'relative inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 border-b-2 border-transparent px-3 py-2 font-heading text-xs font-medium whitespace-nowrap text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring sm:min-h-9'}
+			>
+				<Icon class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span class="miru-reserve-bold" data-text={tab.label}><span>{tab.label}</span></span>
+				{#if tabCount !== null}
+					<span
+						class={cn(
+							'font-mono text-xs tabular-nums',
+							isTabActive ? 'text-accent-hi' : 'text-fg-muted'
+						)}
+					>
+						{tabCount}
+					</span>
+				{/if}
+			</button>
+		{/each}
 	</div>
 
 	<div
@@ -576,7 +656,11 @@
 		id="webhooks-panel-outbound"
 		aria-labelledby="webhooks-tab-outbound"
 		hidden={activeDirection !== 'outbound'}
-		class={activeDirection === 'outbound' ? 'flex flex-col gap-5' : 'hidden'}
+		class={activeDirection === 'outbound'
+			? animateDirectionPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
 	>
 	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
@@ -1029,17 +1113,25 @@
 	</section>
 	</div>
 
-	{#if inboundMounted}
-		<div
-			role="tabpanel"
-			id="webhooks-panel-inbound"
-			aria-labelledby="webhooks-tab-inbound"
-			hidden={activeDirection !== 'inbound'}
-			class={activeDirection === 'inbound' ? 'flex flex-col gap-5' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="webhooks-panel-inbound"
+		aria-labelledby="webhooks-tab-inbound"
+		hidden={activeDirection !== 'inbound'}
+		class={activeDirection === 'inbound'
+			? animateDirectionPanel
+				? 'animate-panel-in flex flex-col gap-5'
+				: 'flex flex-col gap-5'
+			: 'hidden'}
+	>
+		{#if inboundMounted}
 			{#if inboundWebhooksSection.Component}
 				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
-				<InboundWebhooksSection />
+				<InboundWebhooksSection
+					onEndpointsCountChange={(count) => {
+						inboundEndpointsCount = count;
+					}}
+				/>
 			{:else if inboundWebhooksSection.error}
 				<LazyLoadFallback
 					variant="panel"
@@ -1059,8 +1151,8 @@
 					<Skeleton class="h-20 w-full rounded-lg" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 </div>
 
 <!-- Create / Edit Webhook Composer Modal -->

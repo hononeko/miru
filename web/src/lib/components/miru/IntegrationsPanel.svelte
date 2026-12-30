@@ -17,6 +17,7 @@
 	interface Props {
 		onOpenTasks?: () => void;
 		onOpenServers?: () => void;
+		onOpenInboundWebhooks?: () => void;
 		seerrIntegrationEnabled?: boolean;
 		showMediaServerIntegrations?: boolean;
 	}
@@ -24,6 +25,7 @@
 	let {
 		onOpenTasks,
 		onOpenServers,
+		onOpenInboundWebhooks,
 		seerrIntegrationEnabled = true,
 		showMediaServerIntegrations = false
 	}: Props = $props();
@@ -124,6 +126,18 @@
 								Manage schedule in Tasks
 							</button>
 						{/if}
+						{#if onOpenInboundWebhooks}
+							{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks}
+								<span aria-hidden="true" class="text-fg-muted">·</span>
+							{/if}
+							<button
+								type="button"
+								onclick={onOpenInboundWebhooks}
+								class="inline cursor-pointer text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+							>
+								Instant sync via Inbound Webhooks
+							</button>
+						{/if}
 					</span>
 				</p>
 			</div>
@@ -220,6 +234,7 @@
 		{#if seerrIntegrationEnabled}
 			<SeerrIntegrationCard
 				bind:this={seerrCardRef}
+				{onOpenInboundWebhooks}
 				onStateChange={(state) => (seerrState = state)}
 			/>
 		{/if}

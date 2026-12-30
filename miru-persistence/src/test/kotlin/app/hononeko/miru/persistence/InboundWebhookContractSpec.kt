@@ -3,6 +3,9 @@ package app.hononeko.miru.persistence
 import app.hononeko.miru.auth.TokenCrypto
 import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptFilter
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -30,6 +33,7 @@ fun inboundWebhookContractSpec(handleProvider: () -> DatabaseHandle): TestFactor
         }
 
         registerInboundWebhookCrudAndReceiptTests { repo }
+        registerInboundWebhookReceiptLogTests { repo }
         registerInboundWebhookCheckConstraintTests { repo }
     }
 
@@ -235,5 +239,114 @@ private fun FunSpecRootScope.registerInboundWebhookCheckConstraintTests(
             repo.insert(invalid).shouldBeLeft()
         }
         repo.findAll().shouldBeRight() shouldBe emptyList()
+    }
+}
+
+private fun FunSpecRootScope.registerInboundWebhookReceiptLogTests(
+    repoProvider: () -> ExposedInboundWebhookRepository,
+) {
+    test("persists, filters, paginates, prunes oldest, and cascades inbound receipt logs on SQLite and PostgreSQL") {
+        val repo = repoProvider()
+        val hashA = TokenCrypto.sha256Hex("secret-r1")
+        val hashB = TokenCrypto.sha256Hex("secret-r2")
+        val epA =
+            InboundWebhookEndpointRecord(
+                id = "aaaa1111-1111-4111-8111-111111111111",
+                name = "Seerr Primary",
+                allowedTopics = setOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                secretHash = hashA,
+                secretPrefix = "miru_wh_r111",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+        val epB =
+            InboundWebhookEndpointRecord(
+                id = "bbbb2222-2222-4222-8222-222222222222",
+                name = "Custom Automation",
+                allowedTopics = setOf(InboundWebhookTopic.REPORTED_ISSUES),
+                authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                secretHash = hashB,
+                secretPrefix = "miru_wh_r222",
+                createdAtMs = 2_000L,
+                updatedAtMs = 2_000L,
+            )
+        repo.insert(epA).shouldBeRight()
+        repo.insert(epB).shouldBeRight()
+
+        val r1 =
+            InboundWebhookReceiptRecord(
+                id = "rec-1",
+                endpointId = epA.id,
+                endpointName = epA.name,
+                status = InboundWebhookReceiptStatus.FAILED,
+                httpStatus = 401,
+                outcomeCode = "invalid_auth_scheme",
+                errorMessage = "Authorization header must start with 'Bearer ' followed by the webhook secret.",
+                receivedAtMs = 10_000L,
+            )
+        val r2 =
+            InboundWebhookReceiptRecord(
+                id = "rec-2",
+                endpointId = epA.id,
+                endpointName = epA.name,
+                status = InboundWebhookReceiptStatus.TEST_PING,
+                httpStatus = 200,
+                outcomeCode = "test_ping",
+                eventLabel = "test_ping",
+                receivedAtMs = 20_000L,
+            )
+        val r3 =
+            InboundWebhookReceiptRecord(
+                id = "rec-3",
+                endpointId = epB.id,
+                endpointName = epB.name,
+                status = InboundWebhookReceiptStatus.ACCEPTED,
+                httpStatus = 202,
+                outcomeCode = "accepted",
+                eventLabel = "generic",
+                triggeredTopics = listOf(InboundWebhookTopic.REPORTED_ISSUES),
+                receivedAtMs = 30_000L,
+            )
+        val r4 =
+            InboundWebhookReceiptRecord(
+                id = "rec-4",
+                endpointId = epA.id,
+                endpointName = epA.name,
+                status = InboundWebhookReceiptStatus.IGNORED,
+                httpStatus = 202,
+                outcomeCode = "ignored",
+                receivedAtMs = 40_000L,
+            )
+
+        repo.insertReceipt(r1, maxRetainedRows = 10).shouldBeRight() shouldBe 0
+        repo.insertReceipt(r2, maxRetainedRows = 10).shouldBeRight() shouldBe 0
+        repo.insertReceipt(r3, maxRetainedRows = 10).shouldBeRight() shouldBe 0
+        repo.insertReceipt(r4, maxRetainedRows = 3).shouldBeRight() shouldBe 1
+
+        // Oldest row (r1) was pruned; newest-first ordering applies
+        val all = repo.queryReceipts(InboundWebhookReceiptFilter(limit = 10, offset = 0)).shouldBeRight()
+        all.totalCount shouldBe 3L
+        all.items.map { it.id } shouldContainExactly listOf("rec-4", "rec-3", "rec-2")
+        all.items[1].triggeredTopics shouldContainExactly listOf(InboundWebhookTopic.REPORTED_ISSUES)
+
+        // Status + endpointId filtering + pagination
+        val byStatus =
+            repo.queryReceipts(InboundWebhookReceiptFilter(status = InboundWebhookReceiptStatus.ACCEPTED)).shouldBeRight()
+        byStatus.totalCount shouldBe 1L
+        byStatus.items.map { it.id } shouldContainExactly listOf("rec-3")
+
+        val byEndpointPage =
+            repo
+                .queryReceipts(InboundWebhookReceiptFilter(endpointId = epA.id, limit = 1, offset = 1))
+                .shouldBeRight()
+        byEndpointPage.totalCount shouldBe 2L
+        byEndpointPage.items.map { it.id } shouldContainExactly listOf("rec-2")
+
+        // Deleting endpoint cascades its receipts
+        repo.deleteById(epA.id).shouldBeRight() shouldBe true
+        val remaining = repo.queryReceipts(InboundWebhookReceiptFilter()).shouldBeRight()
+        remaining.totalCount shouldBe 1L
+        remaining.items.map { it.id } shouldContainExactly listOf("rec-3")
     }
 }

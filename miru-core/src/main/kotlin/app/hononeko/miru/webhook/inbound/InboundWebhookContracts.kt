@@ -268,6 +268,7 @@ interface InboundWebhookMetricsListener {
     ) {}
 
     companion object {
+        const val UNKNOWN_CLASSIFIER: String = "unknown"
         val Noop: InboundWebhookMetricsListener = object : InboundWebhookMetricsListener {}
     }
 }

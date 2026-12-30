@@ -72,3 +72,18 @@ object InboundWebhookEndpointsTable : Table("inbound_webhook_endpoints") {
 
     override val primaryKey = PrimaryKey(id)
 }
+
+object InboundWebhookReceiptsTable : Table("inbound_webhook_receipts") {
+    val id = text("id")
+    val endpointId = text("endpoint_id").references(InboundWebhookEndpointsTable.id, onDelete = ReferenceOption.CASCADE)
+    val endpointName = text("endpoint_name")
+    val status = text("status")
+    val httpStatus = integer("http_status")
+    val outcomeCode = text("outcome_code")
+    val eventLabel = text("event_label").nullable()
+    val triggeredTopics = text("triggered_topics").default("")
+    val errorMessage = text("error_message").nullable()
+    val receivedAtMs = long("received_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}

@@ -153,8 +153,8 @@ internal class CoreRuntime(
     val inboundTriggerCoordinator: InboundTriggerCoordinator?
         get() = inboundWebhookComponents?.coordinator
 
-    val inboundWebhookRateLimiter: InboundWebhookRateLimiter
-        get() = inboundWebhookComponents?.rateLimiter ?: InboundWebhookRateLimiter()
+    val inboundWebhookRateLimiter: InboundWebhookRateLimiter?
+        get() = inboundWebhookComponents?.rateLimiter
 
     val inboundWebhookService: InboundWebhookService?
         get() = inboundWebhookComponents?.service

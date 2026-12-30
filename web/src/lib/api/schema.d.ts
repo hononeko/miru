@@ -1557,6 +1557,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/webhooks/inbound/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List recent inbound webhook receipts and rejections (secrets and bodies are never stored) */
+        get: operations["listInboundWebhookReceipts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/webhooks/inbound/{id}": {
         parameters: {
             query?: never;
@@ -7302,6 +7319,28 @@ export interface components {
             endpointId: string;
             topics: components["schemas"]["InboundWebhookTopic"][];
             relayed: boolean;
+        };
+        /** @enum {string} */
+        InboundWebhookReceiptStatus: "ACCEPTED" | "TEST_PING" | "IGNORED" | "FAILED";
+        InboundWebhookReceiptDto: {
+            id: string;
+            endpointId: string;
+            endpointName: string;
+            status: components["schemas"]["InboundWebhookReceiptStatus"];
+            httpStatus: number;
+            outcomeCode: string;
+            eventLabel?: string | null;
+            triggeredTopics: components["schemas"]["InboundWebhookTopic"][];
+            errorMessage?: string | null;
+            /** Format: int64 */
+            receivedAtMs: number;
+        };
+        InboundWebhookReceiptListResponse: {
+            items: components["schemas"]["InboundWebhookReceiptDto"][];
+            /** Format: int64 */
+            totalCount: number;
+            limit: number;
+            offset: number;
         };
         /** @enum {string} */
         ScheduledJobRunStatus: "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
@@ -14736,6 +14775,58 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             /** @description Leader-only mutation unavailable while standing by as HA follower */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listInboundWebhookReceipts: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["InboundWebhookReceiptStatus"];
+                endpointId?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated inbound webhook receipts ordered newest-first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookReceiptListResponse"];
+                };
+            };
+            /** @description Invalid filter parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

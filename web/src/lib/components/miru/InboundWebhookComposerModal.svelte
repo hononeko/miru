@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -12,12 +13,13 @@
 	import Modal from '$components/ui/Modal.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
+	import type { SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
-		formatInboundAuthBadge,
+		formatInboundAuthModeName,
 		formatInboundClassifierLabel,
 		INBOUND_AUTH_MODE_OPTIONS,
 		INBOUND_TOPIC_OPTIONS,
@@ -51,6 +53,15 @@
 	let authHeaderName = $state('X-Webhook-Token');
 	let enabled = $state(true);
 
+	let initialSnapshot = $state('');
+	let confirmDiscardOpen = $state(false);
+	let lastFocusedBeforeDiscard: HTMLElement | null = null;
+	let dialogContentEl = $state<HTMLDivElement | null>(null);
+	let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
+	let nameInputEl = $state<HTMLInputElement | null>(null);
+	let headerInputEl = $state<HTMLInputElement | null>(null);
+	let topicsFieldsetEl = $state<HTMLFieldSetElement | null>(null);
+
 	let submitting = $state(false);
 	let submitError = $state<string | null>(null);
 	let nameError = $state<string | null>(null);
@@ -62,11 +73,27 @@
 	const modalTitle = $derived(
 		editingEndpoint ? `Edit Inbound Webhook · ${editingEndpoint.name}` : 'Add Inbound Webhook'
 	);
-	const modalDescription = $derived(
-		editingEndpoint
-			? 'Update topics, custom header name, or enabled state without rotating the secret.'
-			: 'Generate a dedicated receiver URL and one-time secret for an external tool or automation.'
+	const modalDescription = $derived.by(() => {
+		if (!editingEndpoint) {
+			return 'Generate a dedicated receiver URL and one-time secret for Seerr or an external automation.';
+		}
+		if (editingEndpoint.authMode === 'header_token') {
+			return 'Update name, topics, custom header name, or enabled state without rotating the secret.';
+		}
+		return 'Update name, topics, or enabled state without rotating the secret.';
+	});
+
+	const currentSnapshot = $derived(
+		JSON.stringify({
+			name: name.trim(),
+			classifierKey,
+			allowedTopics: [...allowedTopics].sort(),
+			authMode,
+			authHeaderName: authMode === 'header_token' ? authHeaderName.trim() : '',
+			enabled
+		})
 	);
+	const isDirty = $derived(initialSnapshot !== '' && currentSnapshot !== initialSnapshot);
 
 	const authModeSegments = $derived<ReadonlyArray<SegmentOption<InboundWebhookAuthMode>>>(
 		INBOUND_AUTH_MODE_OPTIONS.map((opt) => ({
@@ -93,6 +120,12 @@
 
 	const showClassifierPicker = $derived(classifierOptions.length > 1);
 
+	const authModeDescribedBy = $derived(
+		!encryptionKeyConfigured
+			? 'inbound-webhook-auth-hint inbound-webhook-hmac-warning'
+			: 'inbound-webhook-auth-hint'
+	);
+
 	$effect(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
@@ -100,6 +133,7 @@
 			nameError = null;
 			topicsError = null;
 			authHeaderError = null;
+			confirmDiscardOpen = false;
 			submitting = false;
 			if (editingEndpoint) {
 				name = editingEndpoint.name;
@@ -118,10 +152,72 @@
 				authHeaderName = 'X-Webhook-Token';
 				enabled = true;
 			}
+			initialSnapshot = JSON.stringify({
+				name: name.trim(),
+				classifierKey,
+				allowedTopics: [...allowedTopics].sort(),
+				authMode,
+				authHeaderName: authMode === 'header_token' ? authHeaderName.trim() : '',
+				enabled
+			});
 		} else if (!open && wasOpen) {
 			wasOpen = false;
+			confirmDiscardOpen = false;
 		}
 	});
+
+	async function openDiscardConfirm() {
+		if (!confirmDiscardOpen) {
+			lastFocusedBeforeDiscard =
+				document.activeElement instanceof HTMLElement ? document.activeElement : null;
+			confirmDiscardOpen = true;
+		}
+		await tick();
+		keepEditingBtnEl?.focus();
+	}
+
+	async function dismissDiscardConfirm() {
+		confirmDiscardOpen = false;
+		await tick();
+		if (
+			lastFocusedBeforeDiscard &&
+			lastFocusedBeforeDiscard.isConnected &&
+			dialogContentEl?.contains(lastFocusedBeforeDiscard)
+		) {
+			lastFocusedBeforeDiscard.focus();
+		} else {
+			dialogContentEl?.focus({ preventScroll: true });
+		}
+		lastFocusedBeforeDiscard = null;
+	}
+
+	function handleBeforeClose(reason: SheetCloseReason): boolean {
+		if (submitting) return false;
+		if (reason === 'escape' && confirmDiscardOpen) {
+			void dismissDiscardConfirm();
+			return false;
+		}
+		if (reason === 'outside' && confirmDiscardOpen) {
+			keepEditingBtnEl?.focus();
+			return false;
+		}
+		if (isDirty) {
+			void openDiscardConfirm();
+			return false;
+		}
+		confirmDiscardOpen = false;
+		return true;
+	}
+
+	function requestClose() {
+		if (submitting) return;
+		if (isDirty) {
+			void openDiscardConfirm();
+			return;
+		}
+		confirmDiscardOpen = false;
+		onOpenChange(false);
+	}
 
 	function toggleTopic(topic: InboundWebhookTopic, checked: boolean) {
 		if (checked) {
@@ -136,29 +232,46 @@
 		}
 	}
 
+	function focusFirstInvalid(firstInvalid: 'name' | 'topics' | 'header' | null) {
+		const target =
+			firstInvalid === 'name'
+				? nameInputEl
+				: firstInvalid === 'topics'
+					? topicsFieldsetEl?.querySelector<HTMLElement>('button[role="checkbox"], input[type="checkbox"]') ??
+						null
+					: firstInvalid === 'header'
+						? headerInputEl
+						: null;
+		if (!target) return;
+		target.focus();
+		if (typeof target.scrollIntoView === 'function') {
+			target.scrollIntoView({ block: 'nearest' });
+		}
+	}
+
 	function validateForm(): boolean {
-		let valid = true;
+		let firstInvalid: 'name' | 'topics' | 'header' | null = null;
 		const trimmedName = name.trim();
 		if (!trimmedName) {
-			nameError = 'Enter a name for this inbound webhook endpoint.';
-			valid = false;
+			nameError = 'Enter a name for this inbound webhook.';
+			firstInvalid ??= 'name';
 		} else if (trimmedName.length > 120) {
-			nameError = 'Endpoint name must be 120 characters or fewer.';
-			valid = false;
+			nameError = 'Webhook name must be 120 characters or fewer.';
+			firstInvalid ??= 'name';
 		} else {
 			nameError = null;
 		}
 
 		if (allowedTopics.length === 0) {
 			topicsError = 'Select at least one allowed topic.';
-			valid = false;
+			firstInvalid ??= 'topics';
 		} else {
 			topicsError = null;
 		}
 
 		if (authMode === 'header_token') {
 			authHeaderError = validateInboundAuthHeaderName(authHeaderName);
-			if (authHeaderError) valid = false;
+			if (authHeaderError) firstInvalid ??= 'header';
 		} else {
 			authHeaderError = null;
 		}
@@ -166,10 +279,14 @@
 		if (!isEdit && authMode === 'hmac_sha256' && !encryptionKeyConfigured) {
 			submitError =
 				'HMAC-SHA256 requires MIRU_ENCRYPTION_KEY (>= 32 chars) to store the signing secret encrypted at rest.';
-			valid = false;
+			return false;
 		}
 
-		return valid;
+		if (firstInvalid !== null) {
+			focusFirstInvalid(firstInvalid);
+			return false;
+		}
+		return true;
 	}
 
 	async function handleSubmit(e: SubmitEvent) {
@@ -194,6 +311,7 @@
 						}
 					})
 				);
+				confirmDiscardOpen = false;
 				onUpdated(updated);
 				onOpenChange(false);
 			} else {
@@ -209,6 +327,7 @@
 						}
 					})
 				);
+				confirmDiscardOpen = false;
 				onCreated(created);
 				onOpenChange(false);
 			}
@@ -217,8 +336,8 @@
 				err instanceof MiruApiError
 					? err.detail
 					: isEdit
-						? 'Failed to update inbound webhook endpoint.'
-						: 'Failed to create inbound webhook endpoint.';
+						? 'Could not update inbound webhook.'
+						: 'Could not create inbound webhook.';
 		} finally {
 			submitting = false;
 		}
@@ -227,8 +346,11 @@
 
 <Modal
 	bind:open
+	bind:contentRef={dialogContentEl}
 	{onOpenChange}
+	onBeforeClose={handleBeforeClose}
 	title={modalTitle}
+	titleClass="truncate"
 	description={modalDescription}
 	size="md"
 	busy={submitting}
@@ -238,6 +360,45 @@
 	smoothHeight
 >
 	{#snippet banner()}
+		{#if confirmDiscardOpen}
+			<div
+				transition:modalBanner={{ duration: 180, slideY: 0 }}
+				role="alert"
+				class="flex flex-col gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex items-start gap-2 text-fg-secondary">
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<p class="text-pretty">
+						<span class="font-heading font-semibold text-warning">Discard unsaved changes?</span>
+						Your edits to this inbound webhook won’t be saved.
+					</p>
+				</div>
+				<div class="flex shrink-0 items-center gap-1.5">
+					<Button
+						bind:ref={keepEditingBtnEl}
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={() => void dismissDiscardConfirm()}
+						class="min-h-11 bg-surface sm:min-h-8"
+					>
+						Keep editing
+					</Button>
+					<Button
+						type="button"
+						variant="destructive"
+						size="sm"
+						onclick={() => {
+							confirmDiscardOpen = false;
+							onOpenChange(false);
+						}}
+						class="min-h-11 sm:min-h-8"
+					>
+						Discard
+					</Button>
+				</div>
+			</div>
+		{/if}
 		{#if submitError}
 			<div
 				transition:modalBanner={{ duration: 200, slideY: 0 }}
@@ -252,14 +413,15 @@
 	<div class="flex flex-col gap-4">
 		<div class="flex flex-col gap-1">
 			<label for="inbound-webhook-name" class="font-heading text-xs font-semibold text-fg-primary">
-				Endpoint Name
+				Webhook Name
 			</label>
 			<input
+				bind:this={nameInputEl}
 				id="inbound-webhook-name"
 				type="text"
 				required
 				maxlength={120}
-				placeholder="e.g. Seerr Sync Nudge or Homelab Automation"
+				placeholder="e.g. Seerr Sync or Homelab Automation"
 				aria-invalid={nameError ? 'true' : undefined}
 				aria-describedby={nameError ? 'inbound-webhook-name-error' : undefined}
 				bind:value={name}
@@ -278,32 +440,44 @@
 			{/if}
 		</div>
 
-		<div class="flex items-center justify-between gap-3 rounded-lg border border-border bg-elevated/45 px-3 py-2.5">
+		<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
 			<div class="min-w-0">
-				<label for="inbound-webhook-enabled" class="block font-heading text-xs font-semibold text-fg-primary">
+				<label for="inbound-webhook-enabled" class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary">
 					Enabled
 				</label>
-				<p class="text-xs text-fg-muted text-pretty">
-					Disabled endpoints reject incoming webhook calls without revealing whether the endpoint exists.
+				<p id="inbound-webhook-enabled-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+					Disabled webhooks reject incoming calls with HTTP 401 without revealing whether the webhook exists.
 				</p>
 			</div>
-			<Switch id="inbound-webhook-enabled" bind:checked={enabled} size="sm" />
+			<Switch
+				id="inbound-webhook-enabled"
+				bind:checked={enabled}
+				size="sm"
+				aria-describedby="inbound-webhook-enabled-desc"
+			/>
 		</div>
 
-		<fieldset class="flex flex-col gap-2" aria-describedby={topicsError ? 'inbound-webhook-topics-error' : undefined}>
+		<fieldset
+			bind:this={topicsFieldsetEl}
+			class="flex flex-col gap-2"
+			aria-describedby={topicsError ? 'inbound-webhook-topics-error' : undefined}
+		>
 			<legend class="font-heading text-xs font-semibold text-fg-primary">Allowed Topics</legend>
 			<p class="text-xs text-fg-muted text-pretty">
-				Choose which sync domains this endpoint is permitted to nudge.
+				Choose which sync domains this webhook is allowed to trigger.
 			</p>
 			<div class="flex flex-col gap-2 pt-0.5">
 				{#each INBOUND_TOPIC_OPTIONS as topic (topic.value)}
 					{@const checked = allowedTopics.includes(topic.value)}
 					<label
-						class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-canvas px-3 py-2.5 transition-colors hover:border-border-strong"
+						class={cn(
+							'flex cursor-pointer items-start gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 transition-colors hover:bg-elevated',
+							topicsError && 'ring-1 ring-danger'
+						)}
 					>
 						<div class="pt-0.5">
 							<Checkbox
-								checked={checked}
+								{checked}
 								onCheckedChange={(next) => toggleTopic(topic.value, next)}
 								aria-invalid={topicsError ? 'true' : undefined}
 							/>
@@ -312,7 +486,7 @@
 							<span class="block font-heading text-xs font-semibold text-fg-primary">
 								{topic.label}
 							</span>
-							<span class="block text-xs text-fg-muted text-pretty">
+							<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
 								{topic.description}
 							</span>
 						</span>
@@ -329,18 +503,32 @@
 		{#if isEdit && editingEndpoint}
 			<div class="flex flex-col gap-1.5">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Mode</span>
-				<div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-elevated/45 px-3 py-2 text-xs">
-					<Tag tone="neutral">{formatInboundAuthBadge(editingEndpoint)}</Tag>
+				<div class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/60 px-3.5 py-2.5 text-xs">
+					<Tag tone="neutral">{formatInboundAuthModeName(editingEndpoint.authMode)}</Tag>
 					<span class="text-fg-muted text-pretty">
 						Authentication mode is fixed after creation. Use Rotate Secret to issue a new credential.
 					</span>
 				</div>
+				{#if editingEndpoint.authMode === 'hmac_sha256' && !encryptionKeyConfigured}
+					<div
+						role="note"
+						class="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft px-3 py-2 text-xs text-fg-secondary"
+					>
+						<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+						<p class="text-pretty">
+							<span class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY missing:</span>
+							incoming HMAC-SHA256 deliveries return HTTP 401 and secret rotation is blocked until
+							<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) is configured.
+						</p>
+					</div>
+				{/if}
 			</div>
 		{:else}
 			<div class="flex flex-col gap-1.5">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Mode</span>
 				<SegmentedControl
 					label="Authentication mode"
+					ariaDescribedby={authModeDescribedBy}
 					options={authModeSegments}
 					value={authMode}
 					onchange={(next) => {
@@ -348,12 +536,18 @@
 						authHeaderError = null;
 					}}
 					fullWidth
+					mobileTouchTarget
 					size="md"
 					surface="canvas"
 				/>
-				<p class="text-xs text-fg-muted text-pretty">{selectedAuthModeInfo.hint}</p>
+				<p id="inbound-webhook-auth-hint" class="text-xs text-fg-muted text-pretty">
+					{selectedAuthModeInfo.hint}
+				</p>
 				{#if !encryptionKeyConfigured}
-					<div class="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft px-3 py-2 text-xs text-fg-secondary">
+					<div
+						id="inbound-webhook-hmac-warning"
+						class="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-soft px-3 py-2 text-xs text-fg-secondary"
+					>
 						<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 						<p class="text-pretty">
 							<span class="font-heading font-semibold text-warning">HMAC-SHA256 unavailable:</span>
@@ -371,6 +565,7 @@
 					Custom Header Name
 				</label>
 				<input
+					bind:this={headerInputEl}
 					id="inbound-webhook-header-name"
 					type="text"
 					required
@@ -413,10 +608,14 @@
 					ariaLabel="Payload classifier"
 					size="md"
 					surface="canvas"
+					mobileTouchTarget
 					options={classifierOptions}
 					value={classifierKey}
 					onchange={(next) => (classifierKey = next)}
 				/>
+				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
+					Controls how Miru reads incoming webhook payloads to route sync topics. Keep Generic for custom scripts or unknown payload formats.
+				</p>
 			</div>
 		{/if}
 	</div>
@@ -427,15 +626,16 @@
 			variant="outline"
 			size="sm"
 			disabled={submitting}
-			onclick={() => onOpenChange(false)}
+			onclick={requestClose}
+			class="min-h-11 sm:min-h-8"
 		>
 			Cancel
 		</Button>
-		<Button type="submit" variant="primary" size="sm" disabled={submitting}>
+		<Button type="submit" variant="primary" size="sm" disabled={submitting} class="min-h-11 sm:min-h-8">
 			{#if submitting}
 				{isEdit ? 'Saving…' : 'Creating…'}
 			{:else}
-				{isEdit ? 'Save Changes' : 'Create Endpoint'}
+				{isEdit ? 'Save Changes' : 'Create Webhook'}
 			{/if}
 		</Button>
 	{/snippet}

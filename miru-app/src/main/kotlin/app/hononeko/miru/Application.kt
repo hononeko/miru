@@ -106,6 +106,7 @@ import app.hononeko.miru.runtime.invalidateRuntimeCaches
 import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.runtime.wireAuthCacheInvalidationListeners
+import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
 import arrow.core.Either
@@ -998,7 +999,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     operations.inboundWebhookService?.let { inboundService ->
         inboundWebhookRoutes(
             inboundWebhookService = inboundService,
-            rateLimiter = operations.inboundWebhookRateLimiter,
+            rateLimiter = operations.inboundWebhookRateLimiter ?: InboundWebhookRateLimiter(),
             trustProxyHeaders = config.server.trustProxyHeaders,
             leadershipState = leadershipState,
         )

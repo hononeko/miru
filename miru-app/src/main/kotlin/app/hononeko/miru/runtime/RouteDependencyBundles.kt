@@ -171,7 +171,7 @@ data class OperationsRouteDeps(
     val webhookService: WebhookService? = null,
     val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     val inboundWebhookService: InboundWebhookService? = null,
-    val inboundWebhookRateLimiter: InboundWebhookRateLimiter = InboundWebhookRateLimiter(),
+    val inboundWebhookRateLimiter: InboundWebhookRateLimiter? = null,
     val metricsService: MiruMetricsService? = null,
     val releaseCheckService: ReleaseCheckService? = null,
     val scheduledJobService: ScheduledJobService? = null,

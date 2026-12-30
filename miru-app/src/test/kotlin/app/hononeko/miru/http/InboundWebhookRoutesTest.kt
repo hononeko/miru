@@ -24,6 +24,7 @@ import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.InboundWebhookRuntimeComponents
@@ -226,6 +227,9 @@ class InboundWebhookRoutesTest :
                     // RBAC checks
                     client.get("/api/v1/admin/webhooks/inbound").status shouldBe HttpStatusCode.Unauthorized
                     client.get("/api/v1/admin/webhooks/inbound") { header("X-Api-Key", viewerKey) }.status shouldBe
+                        HttpStatusCode.Forbidden
+                    client.get("/api/v1/admin/webhooks/inbound/receipts").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/admin/webhooks/inbound/receipts") { header("X-Api-Key", viewerKey) }.status shouldBe
                         HttpStatusCode.Forbidden
 
                     // Create bearer endpoint as admin (with spoofed Host header: receiverPath MUST remain relative)
@@ -486,6 +490,37 @@ class InboundWebhookRoutesTest :
                         }
                     stoppedResp.status shouldBe HttpStatusCode.ServiceUnavailable
                     stoppedResp.headers[HttpHeaders.RetryAfter] shouldBe "2"
+
+                    // 8. Admin receipts query endpoint exposes recorded failures (401/413/415/429/503) & successes
+                    //    with secret-free diagnostics, status/endpoint filtering, and validation checks.
+                    val badStatusResp = client.get("/api/v1/admin/webhooks/inbound/receipts?status=BOGUS")
+                    badStatusResp.status shouldBe HttpStatusCode.BadRequest
+
+                    val allReceiptsResp = client.get("/api/v1/admin/webhooks/inbound/receipts?limit=50")
+                    allReceiptsResp.status shouldBe HttpStatusCode.OK
+                    val allReceipts =
+                        MiruJson.decodeFromString<InboundWebhookReceiptListResponse>(allReceiptsResp.bodyAsText())
+                    (allReceipts.totalCount >= 4L) shouldBe true
+                    allReceipts.items.any { it.status == InboundWebhookReceiptStatus.TEST_PING && it.httpStatus == 200 } shouldBe true
+                    allReceipts.items.any { it.status == InboundWebhookReceiptStatus.ACCEPTED && it.httpStatus == 202 } shouldBe true
+                    allReceipts.items.any { it.status == InboundWebhookReceiptStatus.FAILED && it.httpStatus == 401 } shouldBe true
+                    allReceipts.items.any { it.status == InboundWebhookReceiptStatus.FAILED && it.httpStatus == 503 } shouldBe true
+                    allReceipts.items.forEach { item ->
+                        item.errorMessage.orEmpty() shouldNotContain hdrCreated.secret
+                        item.errorMessage.orEmpty() shouldNotContain hmacCreated.secret
+                    }
+
+                    val failedOnlyResp =
+                        client.get(
+                            "/api/v1/admin/webhooks/inbound/receipts?status=FAILED&endpointId=${hdrCreated.endpoint.id}",
+                        )
+                    failedOnlyResp.status shouldBe HttpStatusCode.OK
+                    val failedOnly =
+                        MiruJson.decodeFromString<InboundWebhookReceiptListResponse>(failedOnlyResp.bodyAsText())
+                    (failedOnly.totalCount >= 1L) shouldBe true
+                    failedOnly.items.all {
+                        it.status == InboundWebhookReceiptStatus.FAILED && it.endpointId == hdrCreated.endpoint.id
+                    } shouldBe true
                 }
             }
         }

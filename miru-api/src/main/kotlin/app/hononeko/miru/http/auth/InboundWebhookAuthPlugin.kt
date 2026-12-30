@@ -7,6 +7,7 @@ import app.hononeko.miru.http.respondError
 import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.VerifiedInboundWebhook
+import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
 import arrow.core.Either
 import io.ktor.http.HttpHeaders
@@ -23,15 +24,16 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Locale
 
-private const val UNKNOWN_CLASSIFIER_TAG = "unknown"
 private const val INITIAL_BODY_BUFFER_BYTES = 1_024
 private const val BODY_READ_CHUNK_BYTES = 4_096
+private const val HTTP_PAYLOAD_TOO_LARGE = 413
+private const val HTTP_UNSUPPORTED_MEDIA_TYPE = 415
 
 val VerifiedInboundWebhookKey = AttributeKey<VerifiedInboundWebhook>("MiruVerifiedInboundWebhook")
 
 fun ApplicationCall.requireVerifiedInboundWebhook(): Either<MiruError.Unauthorized, VerifiedInboundWebhook> =
     attributes.getOrNull(VerifiedInboundWebhookKey)?.let { Either.Right(it) }
-        ?: Either.Left(MiruError.Unauthorized("Invalid webhook credentials"))
+        ?: Either.Left(MiruError.Unauthorized(InboundWebhookService.UNIFORM_UNAUTHORIZED_MESSAGE))
 
 private class InboundWebhookAuthPluginConfig {
     var service: InboundWebhookService? = null
@@ -56,11 +58,21 @@ private val InboundWebhookAuthPlugin =
             if (call.isHandled) {
                 return@onCall
             }
+            val endpointId = call.parameters[endpointIdParam].orEmpty()
 
             // 1. Reject non-identity Content-Encoding before reading any body bytes.
             val contentEncodings = call.request.headers.getAll(HttpHeaders.ContentEncoding).orEmpty()
             if (hasUnsupportedContentEncoding(contentEncodings)) {
-                service.recordIngressMetric(UNKNOWN_CLASSIFIER_TAG, InboundWebhookRequestOutcome.UNSUPPORTED_ENCODING)
+                service.recordIngressMetric(
+                    InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
+                    InboundWebhookRequestOutcome.UNSUPPORTED_ENCODING,
+                )
+                service.recordPreAuthEndpointFailure(
+                    endpointId = endpointId,
+                    httpStatus = HTTP_UNSUPPORTED_MEDIA_TYPE,
+                    outcomeCode = "unsupported_encoding",
+                    operatorMessage = "Compressed or non-identity Content-Encoding is not supported.",
+                )
                 call.respondError(
                     MiruError.UnsupportedMediaType("Compressed or non-identity Content-Encoding is not supported"),
                 )
@@ -70,7 +82,10 @@ private val InboundWebhookAuthPlugin =
             // 2. Pre-auth per-IP rate limit (failure-weighted) before allocating body bytes.
             val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
             rateLimiter.checkPreAuthIp(clientIp).onLeft { err ->
-                service.recordIngressMetric(UNKNOWN_CLASSIFIER_TAG, InboundWebhookRequestOutcome.RATE_LIMITED)
+                service.recordIngressMetric(
+                    InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
+                    InboundWebhookRequestOutcome.RATE_LIMITED,
+                )
                 call.respondError(err)
                 return@onCall
             }
@@ -80,7 +95,16 @@ private val InboundWebhookAuthPlugin =
                 readBoundedRequestBytes(call, maxBodyBytes).fold(
                     ifLeft = { err ->
                         if (err is MiruError.PayloadTooLarge) {
-                            service.recordIngressMetric(UNKNOWN_CLASSIFIER_TAG, InboundWebhookRequestOutcome.PAYLOAD_TOO_LARGE)
+                            service.recordIngressMetric(
+                                InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
+                                InboundWebhookRequestOutcome.PAYLOAD_TOO_LARGE,
+                            )
+                            service.recordPreAuthEndpointFailure(
+                                endpointId = endpointId,
+                                httpStatus = HTTP_PAYLOAD_TOO_LARGE,
+                                outcomeCode = "payload_too_large",
+                                operatorMessage = err.message,
+                            )
                         }
                         call.respondError(err)
                         return@onCall
@@ -89,7 +113,6 @@ private val InboundWebhookAuthPlugin =
                 )
 
             // 4. Constant-time credential / raw-byte HMAC verification (uniform 401 on any auth failure).
-            val endpointId = call.parameters[endpointIdParam].orEmpty()
             val rawHeaders = extractRawHeaders(call)
             val verified =
                 service.authenticate(endpointId = endpointId, rawHeaders = rawHeaders, rawBody = rawBody).fold(
@@ -106,6 +129,7 @@ private val InboundWebhookAuthPlugin =
             // 5. Post-auth per-endpoint rate limit strictly after credential verification succeeds.
             rateLimiter.checkPostAuthEndpoint(verified.endpoint.id).onLeft { err ->
                 service.recordIngressMetric(verified.classifierTag, InboundWebhookRequestOutcome.RATE_LIMITED)
+                service.recordPostAuthRateLimited(verified)
                 call.respondError(err)
                 return@onCall
             }
@@ -171,18 +195,8 @@ private suspend fun readBoundedRequestBytes(
         return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
     }
     val channel =
-        try {
-            call.receiveChannel()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (io: IOException) {
-            return Either.Left(mapBodyReadFailure(io, maxBodyBytes))
-        } catch (cause: Throwable) {
-            if (findPayloadTooLargeCause(cause) != null) {
-                return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
-            }
-            throw cause
-        }
+        guardBodyRead(maxBodyBytes) { call.receiveChannel() }
+            .fold(ifLeft = { return Either.Left(it) }, ifRight = { it })
     return readBoundedChannel(channel, maxBodyBytes)
 }
 
@@ -196,18 +210,8 @@ internal suspend fun readBoundedChannel(
     var total = 0L
     while (!channel.isClosedForRead) {
         val read =
-            try {
-                channel.readAvailable(chunk, 0, chunk.size)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (io: IOException) {
-                return Either.Left(mapBodyReadFailure(io, maxBodyBytes))
-            } catch (cause: Throwable) {
-                if (findPayloadTooLargeCause(cause) != null) {
-                    return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
-                }
-                throw cause
-            }
+            guardBodyRead(maxBodyBytes) { channel.readAvailable(chunk, 0, chunk.size) }
+                .fold(ifLeft = { return Either.Left(it) }, ifRight = { it })
         if (read < 0) break
         if (read == 0) continue
         total += read
@@ -218,22 +222,34 @@ internal suspend fun readBoundedChannel(
     }
     channel.closedCause?.let { closedCause ->
         if (closedCause is CancellationException) throw closedCause
-        return Either.Left(
-            if (findPayloadTooLargeCause(closedCause) != null) {
-                inboundPayloadTooLargeError(maxBodyBytes)
-            } else {
-                MiruError.ValidationError("Malformed or interrupted inbound webhook request body")
-            },
-        )
+        return Either.Left(mapBodyReadFailure(closedCause, maxBodyBytes))
     }
     return Either.Right(buffer.toByteArray())
 }
 
+private inline fun <T> guardBodyRead(
+    maxBodyBytes: Long,
+    block: () -> T,
+): Either<MiruError, T> =
+    try {
+        Either.Right(block())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (io: IOException) {
+        Either.Left(mapBodyReadFailure(io, maxBodyBytes))
+    } catch (cause: Throwable) {
+        if (findPayloadTooLargeCause(cause) != null) {
+            Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
+        } else {
+            throw cause
+        }
+    }
+
 private fun mapBodyReadFailure(
-    io: IOException,
+    cause: Throwable,
     maxBodyBytes: Long,
 ): MiruError =
-    if (findPayloadTooLargeCause(io) != null) {
+    if (findPayloadTooLargeCause(cause) != null) {
         inboundPayloadTooLargeError(maxBodyBytes)
     } else {
         MiruError.ValidationError("Malformed or interrupted inbound webhook request body")

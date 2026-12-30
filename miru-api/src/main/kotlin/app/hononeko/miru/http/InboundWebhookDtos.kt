@@ -1,5 +1,8 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptPage
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.service.CreateInboundWebhookCommand
 import app.hononeko.miru.service.CreatedInboundWebhookResult
 import app.hononeko.miru.service.GenericInboundWebhookClassifier
@@ -84,6 +87,28 @@ data class InboundWebhookReceiptResponse(
     val relayed: Boolean,
 )
 
+@Serializable
+data class InboundWebhookReceiptDto(
+    val id: String,
+    val endpointId: String,
+    val endpointName: String,
+    val status: InboundWebhookReceiptStatus,
+    val httpStatus: Int,
+    val outcomeCode: String,
+    val eventLabel: String? = null,
+    val triggeredTopics: List<InboundWebhookTopic>,
+    val errorMessage: String? = null,
+    val receivedAtMs: Long,
+)
+
+@Serializable
+data class InboundWebhookReceiptListResponse(
+    val items: List<InboundWebhookReceiptDto>,
+    val totalCount: Long,
+    val limit: Int,
+    val offset: Int,
+)
+
 fun InboundWebhookEndpointItem.toDto(): InboundWebhookEndpointDto =
     InboundWebhookEndpointDto(
         id = id,
@@ -150,4 +175,26 @@ fun InboundWebhookProcessResult.toResponse(): InboundWebhookReceiptResponse =
         endpointId = endpointId,
         topics = topics,
         relayed = relayed,
+    )
+
+fun InboundWebhookReceiptRecord.toDto(): InboundWebhookReceiptDto =
+    InboundWebhookReceiptDto(
+        id = id,
+        endpointId = endpointId,
+        endpointName = endpointName,
+        status = status,
+        httpStatus = httpStatus,
+        outcomeCode = outcomeCode,
+        eventLabel = eventLabel,
+        triggeredTopics = triggeredTopics,
+        errorMessage = errorMessage,
+        receivedAtMs = receivedAtMs,
+    )
+
+fun InboundWebhookReceiptPage.toResponse(): InboundWebhookReceiptListResponse =
+    InboundWebhookReceiptListResponse(
+        items = items.map { it.toDto() },
+        totalCount = totalCount,
+        limit = limit,
+        offset = offset,
     )

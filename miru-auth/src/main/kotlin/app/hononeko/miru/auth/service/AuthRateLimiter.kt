@@ -1,11 +1,13 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.BoundedRateLimitWindowStore
+import app.hononeko.miru.auth.normalizeRateLimitIpKey
+import app.hononeko.miru.auth.stripRateLimitIpBracketsAndPort
 import app.hononeko.miru.config.AuthRateLimitConfig
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.net.InetAddress
 
 /**
  * Bounded-memory fixed-window rate limiter protecting auth endpoints (local setup/login,
@@ -25,114 +27,40 @@ class AuthRateLimiter(
         require(maxTrackedKeys >= 1) { "maxTrackedKeys must be >= 1" }
     }
 
-    private data class WindowBucket(
-        var windowStartMs: Long,
-        var count: Int,
-    )
-
-    private inner class BoundedWindowStore {
-        private val buckets = LinkedHashMap<String, WindowBucket>(INITIAL_CAPACITY, LOAD_FACTOR, true)
-
-        fun checkAndConsume(
-            key: String,
-            maxAttempts: Int,
-            nowMs: Long,
-        ): Either<MiruError.TooManyRequests, Unit> {
-            val existing = buckets[key]
-            return if (existing == null || nowMs - existing.windowStartMs >= windowMs) {
-                ensureCapacity(key, nowMs, lockThreshold = maxAttempts)
-                buckets[key] = WindowBucket(windowStartMs = nowMs, count = 1)
-                Either.Right(Unit)
-            } else if (existing.count >= maxAttempts) {
-                Either.Left(rateLimitError(existing.windowStartMs, nowMs))
-            } else {
-                existing.count += 1
-                Either.Right(Unit)
-            }
-        }
-
-        fun checkAllowed(
-            key: String,
-            maxFailures: Int,
-            nowMs: Long,
-        ): Either<MiruError.TooManyRequests, Unit> {
-            val existing = buckets[key] ?: return Either.Right(Unit)
-            if (nowMs - existing.windowStartMs >= windowMs) {
-                buckets.remove(key)
-                return Either.Right(Unit)
-            }
-            return if (existing.count >= maxFailures) {
-                Either.Left(rateLimitError(existing.windowStartMs, nowMs))
-            } else {
-                Either.Right(Unit)
-            }
-        }
-
-        fun recordFailure(
-            key: String,
-            maxFailures: Int,
-            nowMs: Long,
-        ) {
-            val existing = buckets[key]
-            if (existing == null || nowMs - existing.windowStartMs >= windowMs) {
-                ensureCapacity(key, nowMs, lockThreshold = maxFailures)
-                buckets[key] = WindowBucket(windowStartMs = nowMs, count = 1)
-            } else {
-                existing.count += 1
-            }
-        }
-
-        fun clear(key: String) {
-            buckets.remove(key)
-        }
-
-        private fun ensureCapacity(
-            incomingKey: String,
-            nowMs: Long,
-            lockThreshold: Int,
-        ) {
-            if (incomingKey in buckets || buckets.size < maxTrackedKeys) return
-
-            // Single-pass LRU scan: evict expired or unlocked entries first so active lockouts
-            // are preserved against low-count key-flooding attacks while keeping eviction O(1)
-            // in normal and flood traffic.
-            val iterator = buckets.entries.iterator()
-            while (iterator.hasNext() && buckets.size >= maxTrackedKeys) {
-                val bucket = iterator.next().value
-                val expired = nowMs - bucket.windowStartMs >= windowMs
-                if (expired || bucket.count < lockThreshold) {
-                    iterator.remove()
-                }
-            }
-
-            if (buckets.size >= maxTrackedKeys) {
-                buckets.keys.firstOrNull()?.let(buckets::remove)
-            }
-        }
-    }
-
     private val mutex = Mutex()
     private val windowMs: Long = config.windowSeconds.toLong() * MILLIS_PER_SECOND
 
-    private val setupBuckets = BoundedWindowStore()
-    private val loginIpBuckets = BoundedWindowStore()
-    private val loginAccountBuckets = BoundedWindowStore()
-    private val passwordChangeIpBuckets = BoundedWindowStore()
-    private val passwordChangeAccountBuckets = BoundedWindowStore()
-    private val oidcLoginIpBuckets = BoundedWindowStore()
-    private val oidcCallbackIpBuckets = BoundedWindowStore()
+    private fun newStore(): BoundedRateLimitWindowStore =
+        BoundedRateLimitWindowStore(
+            windowMs = windowMs,
+            maxTrackedKeys = maxTrackedKeys,
+            errorFactory = { retryAfterSec ->
+                MiruError.TooManyRequests(
+                    message = "Too many authentication attempts; retry in ${retryAfterSec}s",
+                    retryAfterSeconds = retryAfterSec,
+                )
+            },
+        )
+
+    private val setupBuckets = newStore()
+    private val loginIpBuckets = newStore()
+    private val loginAccountBuckets = newStore()
+    private val passwordChangeIpBuckets = newStore()
+    private val passwordChangeAccountBuckets = newStore()
+    private val oidcLoginIpBuckets = newStore()
+    private val oidcCallbackIpBuckets = newStore()
 
     suspend fun checkAndConsumeSetupAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
             store = setupBuckets,
-            key = normalizeIpKey(clientIp),
+            key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.setupMaxPerIp,
         )
 
     suspend fun checkAndConsumeLoginIpAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
             store = loginIpBuckets,
-            key = normalizeIpKey(clientIp),
+            key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.loginMaxPerIp,
         )
 
@@ -158,7 +86,7 @@ class AuthRateLimiter(
     suspend fun checkAndConsumePasswordChangeIpAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
             store = passwordChangeIpBuckets,
-            key = normalizeIpKey(clientIp),
+            key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.loginMaxPerIp,
         )
 
@@ -184,19 +112,19 @@ class AuthRateLimiter(
     suspend fun checkAndConsumeOidcLoginAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
             store = oidcLoginIpBuckets,
-            key = normalizeIpKey(clientIp),
+            key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.loginMaxPerIp,
         )
 
     suspend fun checkAndConsumeOidcCallbackAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
             store = oidcCallbackIpBuckets,
-            key = normalizeIpKey(clientIp),
+            key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.loginMaxPerIp,
         )
 
     private suspend fun checkAndConsume(
-        store: BoundedWindowStore,
+        store: BoundedRateLimitWindowStore,
         key: String,
         maxAttempts: Int,
     ): Either<MiruError.TooManyRequests, Unit> {
@@ -207,7 +135,7 @@ class AuthRateLimiter(
     }
 
     private suspend fun checkAccountAllowed(
-        store: BoundedWindowStore,
+        store: BoundedRateLimitWindowStore,
         rawKey: String,
         maxFailures: Int,
     ): Either<MiruError.TooManyRequests, Unit> {
@@ -220,7 +148,7 @@ class AuthRateLimiter(
     }
 
     private suspend fun recordAccountFailure(
-        store: BoundedWindowStore,
+        store: BoundedRateLimitWindowStore,
         rawKey: String,
         maxFailures: Int,
     ) {
@@ -233,7 +161,7 @@ class AuthRateLimiter(
     }
 
     private suspend fun clearAccountFailures(
-        store: BoundedWindowStore,
+        store: BoundedRateLimitWindowStore,
         rawKey: String,
     ) {
         if (!config.enabled) return
@@ -244,60 +172,10 @@ class AuthRateLimiter(
         }
     }
 
-    private fun rateLimitError(
-        windowStartMs: Long,
-        nowMs: Long,
-    ): MiruError.TooManyRequests {
-        val remainingMs = (windowStartMs + windowMs - nowMs).coerceAtLeast(1L)
-        val retryAfterSec = ((remainingMs + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND).coerceAtLeast(1L)
-        return MiruError.TooManyRequests(
-            message = "Too many authentication attempts; retry in ${retryAfterSec}s",
-            retryAfterSeconds = retryAfterSec,
-        )
-    }
-
-    private fun normalizeIpKey(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return UNKNOWN_CLIENT_IP
-        val candidate = stripIpBracketsAndPort(trimmed)
-        val canonical = Either.catch { InetAddress.ofLiteral(candidate).hostAddress }.getOrNull()
-        return (canonical ?: trimmed).lowercase()
-    }
-
-    internal fun stripIpBracketsAndPort(value: String): String {
-        if (value.startsWith("[")) {
-            val closing = value.indexOf(']')
-            if (closing <= 1) return value
-            val remainder = value.substring(closing + 1)
-            val validSuffix =
-                remainder.isEmpty() ||
-                    (remainder.startsWith(':') && isValidPort(remainder.substring(1)))
-            return if (validSuffix) value.substring(1, closing) else value
-        }
-        val firstColon = value.indexOf(':')
-        if (firstColon > 0 && firstColon == value.lastIndexOf(':')) {
-            val portPart = value.substring(firstColon + 1)
-            if (isValidPort(portPart)) {
-                return value.substring(0, firstColon)
-            }
-        }
-        return value
-    }
-
-    private fun isValidPort(raw: String): Boolean {
-        if (raw.isEmpty() || raw.length > MAX_PORT_DIGITS || !raw.all(Char::isDigit)) return false
-        val port = raw.toIntOrNull() ?: return false
-        return port in MIN_PORT..MAX_PORT
-    }
+    internal fun stripIpBracketsAndPort(value: String): String = stripRateLimitIpBracketsAndPort(value)
 
     companion object {
         const val DEFAULT_MAX_TRACKED_KEYS = 10_000
-        private const val INITIAL_CAPACITY = 16
-        private const val LOAD_FACTOR = 0.75f
         private const val MILLIS_PER_SECOND = 1_000L
-        private const val UNKNOWN_CLIENT_IP = "unknown"
-        private const val MIN_PORT = 1
-        private const val MAX_PORT = 65_535
-        private const val MAX_PORT_DIGITS = 5
     }
 }

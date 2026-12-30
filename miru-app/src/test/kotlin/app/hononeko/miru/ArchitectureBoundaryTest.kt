@@ -708,8 +708,15 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenImports("webhook.inbound.engine.. (ADR-006 :miru-runtime)", inboundEngineFiles, inboundEngineForbidden)
             assertNoForbiddenFqns("webhook.inbound.engine.. (ADR-006 :miru-runtime)", inboundEngineFiles, inboundEngineForbidden)
 
-            val inboundRoutesFiles =
-                filesInExactPackage("$ROOT_PKG.http").filter { it.nameWithExtension == "InboundWebhookRoutes.kt" }
+            val inboundApiFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.http").filter {
+                    it.nameWithExtension == "InboundWebhookRoutes.kt" ||
+                        it.nameWithExtension == "InboundWebhookAuthPlugin.kt"
+                }
+            withClue("InboundWebhookRoutes.kt and InboundWebhookAuthPlugin.kt must be audited under :miru-api") {
+                inboundApiFiles.map { it.nameWithExtension }.toSet() shouldBe
+                    setOf("InboundWebhookRoutes.kt", "InboundWebhookAuthPlugin.kt")
+            }
             val inboundRoutesForbidden =
                 listOf(
                     "$ROOT_PKG.persistence.repository.InboundWebhookRepository",
@@ -717,8 +724,29 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.persistence.webhook.PostgresTriggerRelayBus",
                     "$ROOT_PKG.integration",
                 ) + providerAdapterPackages
-            assertNoForbiddenImports("http/InboundWebhookRoutes.kt (ADR-006 :miru-api)", inboundRoutesFiles, inboundRoutesForbidden)
-            assertNoForbiddenFqns("http/InboundWebhookRoutes.kt (ADR-006 :miru-api)", inboundRoutesFiles, inboundRoutesForbidden)
+            assertNoForbiddenImports("http/InboundWebhook* (ADR-006 :miru-api)", inboundApiFiles, inboundRoutesForbidden)
+            assertNoForbiddenFqns("http/InboundWebhook* (ADR-006 :miru-api)", inboundApiFiles, inboundRoutesForbidden)
+
+            val inboundServiceFiles =
+                filesInExactPackage("$ROOT_PKG.service").filter {
+                    it.nameWithExtension.startsWith("InboundWebhook") ||
+                        it.nameWithExtension == "GenericInboundWebhookClassifier.kt"
+                }
+            withClue("Inbound webhook service files must live in :miru-services") {
+                inboundServiceFiles.shouldNotBeEmpty()
+                inboundServiceFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-services")
+            }
+            val inboundServiceForbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.integration",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("service/InboundWebhook* (ADR-006 :miru-services)", inboundServiceFiles, inboundServiceForbidden)
+            assertNoForbiddenFqns("service/InboundWebhook* (ADR-006 :miru-services)", inboundServiceFiles, inboundServiceForbidden)
 
             val persistenceWebhookFiles = filesInPackageOrSubpackages("$ROOT_PKG.persistence.webhook")
             withClue("persistence.webhook.. must live strictly in :miru-persistence") {

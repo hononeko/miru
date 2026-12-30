@@ -362,6 +362,7 @@ class RouteAuthPolicyTest :
                     byKey["POST /api/v1/webhooks/inbound/{endpointId}"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK)
                     byKey["GET /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/webhooks/inbound/receipts"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["PATCH /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/webhooks/inbound/{id}/rotate-secret"]?.policy shouldBe

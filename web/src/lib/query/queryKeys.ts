@@ -1,6 +1,7 @@
 import type {
 	AnalyticsMetricPreference,
 	HeatmapRange,
+	InboundWebhookReceiptStatus,
 	RequestFunnelRange,
 	RequestFunnelRequesterSort,
 	StaleMediaSort,
@@ -195,6 +196,15 @@ export const queryKeys = {
 	adminWebhooksTargets: () => 'admin:webhooks:targets',
 
 	adminInboundWebhooks: () => 'admin:webhooks:inbound',
+
+	adminInboundWebhookReceipts: (
+		status: 'ALL' | InboundWebhookReceiptStatus,
+		endpointId: string,
+		offset: number
+	) =>
+		status === 'ALL' && endpointId === 'ALL' && offset === 0
+			? 'admin:webhooks:inbound:receipts:default'
+			: `admin:webhooks:inbound:receipts:${status}:${endpointId}:${offset}`,
 
 	adminWebhooksDeliveries: (
 		status: 'ALL' | WebhookDeliveryStatus,

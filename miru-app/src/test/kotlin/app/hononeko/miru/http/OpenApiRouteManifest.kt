@@ -296,6 +296,7 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("GET", "/api/v1/admin/webhooks/deliveries", jsonGet<WebhookDeliveriesResponse>())
     bind("POST", "/api/v1/webhooks/inbound/{endpointId}", jsonGet<InboundWebhookReceiptResponse>())
     bind("GET", "/api/v1/admin/webhooks/inbound", jsonGet<InboundWebhookListResponse>())
+    bind("GET", "/api/v1/admin/webhooks/inbound/receipts", jsonGet<InboundWebhookReceiptListResponse>())
     bind(
         "POST",
         "/api/v1/admin/webhooks/inbound",

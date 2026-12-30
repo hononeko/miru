@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -39,9 +40,10 @@
 
 	interface Props {
 		onStateChange?: (state: SeerrCardState) => void;
+		onOpenInboundWebhooks?: () => void;
 	}
 
-	let { onStateChange }: Props = $props();
+	let { onStateChange, onOpenInboundWebhooks }: Props = $props();
 
 	const SEERR_TOAST_KEY = 'admin:integrations:seerr';
 	const badgePulses = createBadgePulseTracker();
@@ -928,6 +930,29 @@
 					</div>
 				</div>
 			</div>
+
+			{#if config?.configured && onOpenInboundWebhooks}
+				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+					<div class="min-w-0">
+						<p class="font-heading text-xs font-semibold text-fg-primary">
+							Instant sync via Inbound Webhooks
+						</p>
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
+						</p>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={onOpenInboundWebhooks}
+						class="min-h-11 shrink-0 self-start bg-surface sm:min-h-8 sm:self-center"
+					>
+						<ArrowDownLeft class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Open Inbound Webhooks</span>
+					</Button>
+				</div>
+			{/if}
 
 			{#if !envManaged && config?.configured && (config.updatedAtMs != null || hasUnsavedChanges)}
 				<div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">

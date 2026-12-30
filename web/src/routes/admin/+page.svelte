@@ -85,7 +85,25 @@
 	const initialSection = readSectionFromUrl();
 	const initialUrlImportSource = readAdminImportSourceFromUrl();
 
+	function parseWebhookDirection(raw: string | null | undefined): 'outbound' | 'inbound' | null {
+		if (!raw) return null;
+		const normalized = raw.trim().toLowerCase();
+		return normalized === 'inbound' || normalized === 'outbound' ? normalized : null;
+	}
+
+	function readWebhookDirectionFromUrl(): 'outbound' | 'inbound' {
+		if (typeof window === 'undefined') return 'outbound';
+		const params = new URLSearchParams(window.location.search);
+		return parseWebhookDirection(params.get('direction')) ?? 'outbound';
+	}
+
+	function buildAdminWebhooksUrl(direction: 'outbound' | 'inbound'): string {
+		const path = typeof window !== 'undefined' ? window.location.pathname : '/admin';
+		return direction === 'inbound' ? `${path}?direction=inbound#webhooks` : `${path}#webhooks`;
+	}
+
 	let activeSection = $state<AdminSectionId>(initialSection);
+	let webhookDirection = $state<'outbound' | 'inbound'>(readWebhookDirectionFromUrl());
 	let animateTabPanel = $state(false);
 	let serversMounted = $state(initialSection === 'servers');
 	let apiKeysMounted = $state(initialSection === 'api-keys');
@@ -390,6 +408,10 @@
 		if (nextServer !== null) {
 			importServerRef = nextServer;
 		}
+		const nextDirection = parseWebhookDirection(params.get('direction'));
+		if (nextDirection && nextDirection !== webhookDirection) {
+			webhookDirection = nextDirection;
+		}
 	});
 
 	$effect(() => {
@@ -442,8 +464,22 @@
 		const nextUrl =
 			section === 'import'
 				? buildAdminImportUrl(importSource, importServerRef)
-				: `${window.location.pathname}#${section}`;
+				: section === 'webhooks'
+					? buildAdminWebhooksUrl(webhookDirection)
+					: `${window.location.pathname}#${section}`;
 		syncAdminUrl(nextUrl);
+	}
+
+	function handleWebhookDirectionChange(next: 'outbound' | 'inbound') {
+		webhookDirection = next;
+		if (activeSection === 'webhooks') {
+			syncAdminUrl(buildAdminWebhooksUrl(next));
+		}
+	}
+
+	function openInboundWebhooks() {
+		webhookDirection = 'inbound';
+		selectSection('webhooks');
 	}
 
 	function openServerHistoryImport(serverRef: string) {
@@ -787,17 +823,21 @@
 		>
 			{#if webhooksPanel.Component}
 				{@const WebhooksPanel = webhooksPanel.Component}
-				<WebhooksPanel servers={adminServers} />
+				<WebhooksPanel
+					servers={adminServers}
+					direction={webhookDirection}
+					onDirectionChange={handleWebhookDirectionChange}
+				/>
 			{:else if webhooksPanel.error}
 				<LazyLoadFallback
 					variant="panel"
-					label="Outbound Webhooks"
+					label="Webhooks"
 					error={webhooksPanel.error}
 					onretry={() => void webhooksPanel.retry()}
 				/>
 			{:else}
 				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Outbound Webhooks…</span>
+					<span class="sr-only">Loading Webhooks…</span>
 					<Skeleton class="h-4 w-40" />
 					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
 					<Skeleton class="h-20 w-full rounded-lg" />
@@ -838,6 +878,7 @@
 					showMediaServerIntegrations={hasCapabilityIntegrationServer}
 					onOpenTasks={() => selectSection('tasks')}
 					onOpenServers={() => selectSection('servers')}
+					onOpenInboundWebhooks={openInboundWebhooks}
 				/>
 			{:else if integrationsPanel.error}
 				<LazyLoadFallback

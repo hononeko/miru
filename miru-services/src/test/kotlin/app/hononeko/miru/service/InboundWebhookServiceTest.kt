@@ -6,6 +6,10 @@ import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.MutableLeadershipState
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptFilter
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptPage
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.webhook.inbound.InboundTriggerSink
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
@@ -44,6 +48,7 @@ private class InMemoryInboundWebhookRepository : InboundWebhookRepository {
     val failReceiptWrites = AtomicBoolean(false)
     val unconditionalCalls = CopyOnWriteArrayList<Triple<String, Long, String?>>()
     val monotonicCalls = CopyOnWriteArrayList<Triple<String, Long, String?>>()
+    val receiptLog = CopyOnWriteArrayList<InboundWebhookReceiptRecord>()
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<InboundWebhookEndpointRecord>> =
         rows.values.toList().right()
@@ -130,8 +135,48 @@ private class InMemoryInboundWebhookRepository : InboundWebhookRepository {
         return true.right()
     }
 
-    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
-        (rows.remove(id) != null).right()
+    override suspend fun insertReceipt(
+        record: InboundWebhookReceiptRecord,
+        maxRetainedRows: Int,
+    ): Either<MiruError.PersistenceError, Int> {
+        if (failReceiptWrites.get()) return MiruError.PersistenceError("receipt_log", "db busy").left()
+        receiptLog += record
+        var pruned = 0
+        while (receiptLog.size > maxRetainedRows.coerceAtLeast(0)) {
+            receiptLog.removeAt(0)
+            pruned++
+        }
+        return pruned.right()
+    }
+
+    override suspend fun queryReceipts(
+        filter: InboundWebhookReceiptFilter,
+    ): Either<MiruError.PersistenceError, InboundWebhookReceiptPage> {
+        val filtered =
+            receiptLog
+                .asSequence()
+                .filter { filter.endpointId == null || it.endpointId == filter.endpointId }
+                .filter { filter.status == null || it.status == filter.status }
+                .sortedWith(compareByDescending<InboundWebhookReceiptRecord> { it.receivedAtMs }.thenByDescending { it.id })
+                .toList()
+        val safeLimit = filter.limit.coerceIn(0, InboundWebhookReceiptFilter.MAX_LIMIT)
+        val safeOffset = filter.offset.coerceAtLeast(0)
+        val page = filtered.drop(safeOffset).take(safeLimit)
+        return InboundWebhookReceiptPage(
+            items = page,
+            totalCount = filtered.size.toLong(),
+            limit = safeLimit,
+            offset = safeOffset,
+        ).right()
+    }
+
+    override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> {
+        val removed = rows.remove(id) != null
+        if (removed) {
+            receiptLog.removeIf { it.endpointId == id }
+        }
+        return removed.right()
+    }
 
     override suspend fun deleteBySource(
         sourceType: String,
@@ -578,5 +623,68 @@ class InboundWebhookServiceTest :
 
             sinkMode.set(TriggerSubmissionResult.NO_HANDLER)
             deliver("escalate").shouldBeRight().outcome shouldBe InboundWebhookReceiptOutcome.ACCEPTED
+        }
+
+        test("records secret-free failure and success receipts with failure throttling while ignoring unknown UUIDs") {
+            val repo = InMemoryInboundWebhookRepository()
+            val nowMs = AtomicLong(1_700_000_000_000L)
+            val service =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
+                    encryptionKey = TestCredentials.encryptionKey(seed = "receipt-log"),
+                    clock = { nowMs.get() },
+                )
+
+            val created =
+                service
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Seerr Push",
+                            allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                            authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        ),
+                    ).shouldBeRight()
+
+            // Unknown UUID never writes a receipt row
+            service.authenticate("99999999-9999-4999-8999-999999999999", emptyMap(), ByteArray(0)).shouldBeLeft()
+            service.recordPreAuthEndpointFailure("99999999-9999-4999-8999-999999999999", 413, "payload_too_large", "too big")
+            repo.receiptLog.size shouldBe 0
+
+            // Missing Bearer prefix records helpful secret-free diagnostic immediately
+            service
+                .authenticate(created.endpoint.id, mapOf("Authorization" to listOf(created.secret)), ByteArray(0))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Unauthorized>()
+            repo.receiptLog.size shouldBe 1
+            repo.receiptLog.last().let { rec ->
+                rec.status shouldBe InboundWebhookReceiptStatus.FAILED
+                rec.httpStatus shouldBe 401
+                rec.outcomeCode shouldBe "invalid_auth_scheme"
+                rec.errorMessage.orEmpty() shouldNotContain created.secret
+            }
+
+            // Second auth failure within 5s is throttled (no DB spam)
+            nowMs.addAndGet(1_000L)
+            service.authenticate(created.endpoint.id, emptyMap(), ByteArray(0)).shouldBeLeft()
+            repo.receiptLog.size shouldBe 1
+
+            // After 5s window, next failure (e.g. disabled endpoint) is recorded
+            nowMs.addAndGet(5_000L)
+            service.updateEndpoint(admin, created.endpoint.id, UpdateInboundWebhookCommand(enabled = false)).shouldBeRight()
+            service
+                .authenticate(created.endpoint.id, mapOf("Authorization" to listOf("Bearer ${created.secret}")), ByteArray(0))
+                .shouldBeLeft()
+            repo.receiptLog.size shouldBe 2
+            repo.receiptLog.last().outcomeCode shouldBe "disabled"
+
+            // Non-admin cannot list receipts
+            service.listReceipts(viewer, InboundWebhookReceiptFilter()).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            val listed =
+                service
+                    .listReceipts(admin, InboundWebhookReceiptFilter(status = InboundWebhookReceiptStatus.FAILED))
+                    .shouldBeRight()
+            listed.totalCount shouldBe 2L
         }
     })

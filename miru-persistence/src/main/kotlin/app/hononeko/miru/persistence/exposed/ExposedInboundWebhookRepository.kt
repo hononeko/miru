@@ -5,25 +5,34 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptFilter
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptPage
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptRecord
+import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.table.InboundWebhookEndpointsTable
+import app.hononeko.miru.persistence.table.InboundWebhookReceiptsTable
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import arrow.core.Either
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.slf4j.LoggerFactory
 
+private const val RECEIPT_PRUNE_BATCH_SIZE = 500
 private val inboundWebhookRepoLogger =
     LoggerFactory.getLogger("app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository")
 
@@ -167,6 +176,72 @@ class ExposedInboundWebhookRepository(
             } > 0
         }
 
+    override suspend fun insertReceipt(
+        record: InboundWebhookReceiptRecord,
+        maxRetainedRows: Int,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("inbound_webhook_receipt_insert") {
+            InboundWebhookReceiptsTable.insert {
+                it[id] = record.id
+                it[endpointId] = record.endpointId
+                it[endpointName] = record.endpointName
+                it[status] = record.status.name
+                it[httpStatus] = record.httpStatus
+                it[outcomeCode] = record.outcomeCode
+                it[eventLabel] = record.eventLabel
+                it[triggeredTopics] = encodeAllowedTopics(record.triggeredTopics)
+                it[errorMessage] = record.errorMessage
+                it[receivedAtMs] = record.receivedAtMs
+            }
+            pruneOldestReceiptsInCurrentTransaction(maxRetainedRows.coerceAtLeast(0))
+        }
+
+    override suspend fun queryReceipts(
+        filter: InboundWebhookReceiptFilter,
+    ): Either<MiruError.PersistenceError, InboundWebhookReceiptPage> {
+        val safeLimit = filter.limit.coerceIn(0, InboundWebhookReceiptFilter.MAX_LIMIT)
+        val safeOffset = filter.offset.coerceAtLeast(0)
+        return readDatabase.exposedReadQuery("inbound_webhook_receipt_query") {
+            val predicates = mutableListOf<Op<Boolean>>()
+            filter.endpointId?.let { predicates += InboundWebhookReceiptsTable.endpointId eq it }
+            filter.status?.let { predicates += InboundWebhookReceiptsTable.status eq it.name }
+            val condition =
+                if (predicates.isEmpty()) {
+                    Op.TRUE
+                } else {
+                    predicates.reduce { acc, next -> acc and next }
+                }
+
+            val totalCount =
+                InboundWebhookReceiptsTable
+                    .selectAll()
+                    .where { condition }
+                    .count()
+
+            val items =
+                if (safeLimit == 0) {
+                    emptyList()
+                } else {
+                    InboundWebhookReceiptsTable
+                        .selectAll()
+                        .where { condition }
+                        .orderBy(
+                            InboundWebhookReceiptsTable.receivedAtMs to SortOrder.DESC,
+                            InboundWebhookReceiptsTable.id to SortOrder.DESC,
+                        ).limit(safeLimit)
+                        .offset(safeOffset.toLong())
+                        .map { it.toInboundWebhookReceiptRecord() }
+                }
+
+            InboundWebhookReceiptPage(
+                items = items,
+                totalCount = totalCount,
+                limit = safeLimit,
+                offset = safeOffset,
+            )
+        }
+    }
+
     override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("inbound_webhook_delete_by_id") {
             InboundWebhookEndpointsTable.deleteWhere { InboundWebhookEndpointsTable.id eq id } > 0
@@ -182,9 +257,31 @@ class ExposedInboundWebhookRepository(
                     (InboundWebhookEndpointsTable.sourceInstanceId eq sourceInstanceId)
             }
         }
+
+    private fun pruneOldestReceiptsInCurrentTransaction(cap: Int): Int {
+        val total = InboundWebhookReceiptsTable.selectAll().count()
+        if (total <= cap) {
+            return 0
+        }
+        val excess = (total - cap).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val idsToDelete =
+            InboundWebhookReceiptsTable
+                .select(InboundWebhookReceiptsTable.id)
+                .orderBy(
+                    InboundWebhookReceiptsTable.receivedAtMs to SortOrder.ASC,
+                    InboundWebhookReceiptsTable.id to SortOrder.ASC,
+                ).limit(excess)
+                .map { it[InboundWebhookReceiptsTable.id] }
+
+        var deleted = 0
+        for (batch in idsToDelete.chunked(RECEIPT_PRUNE_BATCH_SIZE)) {
+            deleted += InboundWebhookReceiptsTable.deleteWhere { InboundWebhookReceiptsTable.id inList batch }
+        }
+        return deleted
+    }
 }
 
-private fun encodeAllowedTopics(topics: Set<InboundWebhookTopic>): String =
+private fun encodeAllowedTopics(topics: Collection<InboundWebhookTopic>): String =
     topics
         .map { it.wireValue }
         .distinct()
@@ -230,3 +327,17 @@ private fun ResultRow.toInboundWebhookEndpointRecord(): InboundWebhookEndpointRe
         updatedAtMs = this[InboundWebhookEndpointsTable.updatedAtMs],
     )
 }
+
+private fun ResultRow.toInboundWebhookReceiptRecord(): InboundWebhookReceiptRecord =
+    InboundWebhookReceiptRecord(
+        id = this[InboundWebhookReceiptsTable.id],
+        endpointId = this[InboundWebhookReceiptsTable.endpointId],
+        endpointName = this[InboundWebhookReceiptsTable.endpointName],
+        status = InboundWebhookReceiptStatus.valueOf(this[InboundWebhookReceiptsTable.status]),
+        httpStatus = this[InboundWebhookReceiptsTable.httpStatus],
+        outcomeCode = this[InboundWebhookReceiptsTable.outcomeCode],
+        eventLabel = this[InboundWebhookReceiptsTable.eventLabel],
+        triggeredTopics = decodeAllowedTopics(this[InboundWebhookReceiptsTable.triggeredTopics]).toList(),
+        errorMessage = this[InboundWebhookReceiptsTable.errorMessage],
+        receivedAtMs = this[InboundWebhookReceiptsTable.receivedAtMs],
+    )

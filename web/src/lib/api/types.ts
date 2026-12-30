@@ -93,6 +93,9 @@ export type UpdateInboundWebhookEndpointRequest = Schemas['UpdateInboundWebhookE
 export type CreateInboundWebhookEndpointResponse = Schemas['CreateInboundWebhookEndpointResponse'];
 export type RotateInboundWebhookSecretResponse = Schemas['RotateInboundWebhookSecretResponse'];
 export type InboundWebhookReceiptResponse = Schemas['InboundWebhookReceiptResponse'];
+export type InboundWebhookReceiptStatus = Schemas['InboundWebhookReceiptStatus'];
+export type InboundWebhookReceiptDto = Schemas['InboundWebhookReceiptDto'];
+export type InboundWebhookReceiptListResponse = Schemas['InboundWebhookReceiptListResponse'];
 
 export type ScheduledJobRunStatus = Schemas['ScheduledJobRunStatus'];
 export type ScheduledJobTriggerType = Schemas['ScheduledJobTriggerType'];

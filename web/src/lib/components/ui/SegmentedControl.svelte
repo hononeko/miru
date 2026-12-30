@@ -39,6 +39,8 @@
 		onchange: (value: T) => void;
 		/** Accessible name of the group, such as "Time range" */
 		label: string;
+		/** Optional `aria-describedby` ID list for helper or status text below the group */
+		ariaDescribedby?: string;
 		/** Monospace labels, for numbers such as 7d / 30d */
 		mono?: boolean;
 		/** Stretch to the container's width with equal segments, as in forms */
@@ -69,6 +71,7 @@
 		value,
 		onchange,
 		label,
+		ariaDescribedby,
 		mono = false,
 		fullWidth = false,
 		size = 'sm',
@@ -422,9 +425,10 @@
 		bind:this={containerEl}
 		{role}
 		aria-label={label}
+		aria-describedby={ariaDescribedby}
 		data-testid={testId}
 		class={cn(
-			'relative grid w-full items-center gap-0.5 rounded-lg border p-0.5',
+			'relative grid w-full items-stretch gap-0.5 rounded-lg border p-0.5',
 			variant === 'subtle' || surface === 'canvas'
 				? 'border-input-border bg-canvas'
 				: 'border-border bg-surface',
@@ -450,6 +454,7 @@
 			onscroll={updateOverflow}
 			{role}
 			aria-label={label}
+			aria-describedby={ariaDescribedby}
 			class="miru-no-scrollbar relative flex max-w-full items-center gap-0.5 overflow-x-auto p-0.5"
 		>
 			{@render segments()}

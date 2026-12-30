@@ -328,4 +328,60 @@ class ReportedIssueDeduplicatorTest :
             ReportedIssueJsonCodec.decodeDetail("{broken") shouldBe ReportedIssueDetailPayload.EMPTY
             ReportedIssueJsonCodec.decodeDetail("") shouldBe ReportedIssueDetailPayload.EMPTY
         }
+
+        test("does not merge distinct public IPv4 or IPv6 origins, but still merges private IP split-horizon") {
+            val publicIpv4Silo =
+                issueRecord(
+                    id = "silo-pub-v4",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-1",
+                    externalIssueId = "s-v4",
+                    tmdbId = 101L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "77",
+                    mirroredExternalUrl = "http://203.0.113.10:5055/issues/77",
+                )
+            val publicIpv4Seerr =
+                issueRecord(
+                    id = "seerr-pub-v4",
+                    sourceType = "seerr",
+                    sourceInstanceId = "seerr-1",
+                    externalIssueId = "77",
+                    tmdbId = 101L,
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(publicIpv4Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "http://198.51.100.20:5055"),
+            ) shouldHaveSize 2
+
+            val publicIpv6Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-pub-v6",
+                    mirroredExternalUrl = "http://[2001:db8::1]:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(publicIpv6Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "http://[2606:4700::1]:5055"),
+            ) shouldHaveSize 2
+
+            val privateIpv4Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-priv-v4",
+                    mirroredExternalUrl = "http://192.168.1.50:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(privateIpv4Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+            ) shouldHaveSize 1
+
+            val privateIpv6Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-priv-v6",
+                    mirroredExternalUrl = "http://[fd00::5]:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(privateIpv6Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+            ) shouldHaveSize 1
+        }
     })

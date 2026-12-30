@@ -269,12 +269,6 @@ internal class ExposedReportedIssueContextQueries(
             val liveTvdbId = input.liveTvdbId?.takeIf { it > 0L }
             val liveImdbId = input.liveImdbId?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
             val safeLimit = input.limit.coerceIn(1, MAX_OPEN_MEDIA_ISSUES_LIMIT)
-            val fetchLimit =
-                if (input.includeNonOpen) {
-                    (safeLimit * 3).coerceAtMost(MAX_OPEN_MEDIA_ISSUES_LIMIT * 3)
-                } else {
-                    safeLimit
-                }
 
             val graphMediaType = input.mediaType.toGraphMediaType()
             val entity =
@@ -306,25 +300,61 @@ internal class ExposedReportedIssueContextQueries(
             }
 
             val dialect = SqlDialectOps.forDatabase(readDatabase)
-            buildSql(dialect) {
-                appendOpenIssuesQuery(
-                    mediaType = input.mediaType,
-                    serverId = normalizedServerId,
-                    entityId = entity?.id,
-                    tmdbId = resolvedTmdbId,
-                    tvdbId = resolvedTvdbId,
-                    imdbId = resolvedImdbId,
-                    fallbackKeys = fallbackKeys,
-                    activeSources = activeSources,
-                    includeNonOpen = input.includeNonOpen,
-                    limit = fetchLimit,
-                )
-            }.query(this, dialect) { rs ->
-                val out = mutableListOf<ReportedIssueCacheRecord>()
-                while (rs.next()) {
-                    out += rs.toReportedIssueCacheRecord()
+            val openRows =
+                buildSql(dialect) {
+                    appendOpenIssuesQuery(
+                        mediaType = input.mediaType,
+                        serverId = normalizedServerId,
+                        entityId = entity?.id,
+                        tmdbId = resolvedTmdbId,
+                        tvdbId = resolvedTvdbId,
+                        imdbId = resolvedImdbId,
+                        fallbackKeys = fallbackKeys,
+                        activeSources = activeSources,
+                        limit = safeLimit,
+                    )
+                }.query(this, dialect) { rs ->
+                    val out = mutableListOf<ReportedIssueCacheRecord>()
+                    while (rs.next()) {
+                        out += rs.toReportedIssueCacheRecord()
+                    }
+                    out
                 }
-                out
+            if (!input.includeNonOpen || openRows.isEmpty()) {
+                return@exposedReadQuery openRows
+            }
+            val openExternalIds =
+                openRows
+                    .map { it.externalIssueId.trim() }
+                    .filter(String::isNotEmpty)
+                    .distinct()
+            val openMirrorTargetIds =
+                openRows
+                    .flatMap { it.allMirrorRefs() }
+                    .map { it.externalId.trim() }
+                    .filter(String::isNotEmpty)
+                    .distinct()
+            if (openExternalIds.isEmpty() && openMirrorTargetIds.isEmpty()) {
+                return@exposedReadQuery openRows
+            }
+            val closedPartners =
+                buildSql(dialect) {
+                    appendClosedMirrorPartnersQuery(
+                        activeSources = activeSources,
+                        openExternalIds = openExternalIds,
+                        openMirrorTargetIds = openMirrorTargetIds,
+                    )
+                }.query(this, dialect) { rs ->
+                    val out = mutableListOf<ReportedIssueCacheRecord>()
+                    while (rs.next()) {
+                        out += rs.toReportedIssueCacheRecord()
+                    }
+                    out
+                }
+            if (closedPartners.isEmpty()) {
+                openRows
+            } else {
+                (openRows + closedPartners).distinctBy { it.id }
             }
         }
 
@@ -338,7 +368,6 @@ internal class ExposedReportedIssueContextQueries(
         imdbId: String?,
         fallbackKeys: List<String>,
         activeSources: Set<Pair<String, String>>? = null,
-        includeNonOpen: Boolean = false,
         limit: Int,
     ) {
         append(
@@ -382,7 +411,7 @@ internal class ExposedReportedIssueContextQueries(
                 ri.synced_at_ms
             FROM reported_issues_cache ri
             LEFT JOIN media_entities ime ON ime.id = ri.media_entity_id
-            WHERE ${if (includeNonOpen) "1 = 1" else "ri.status = 'open'"}
+            WHERE ri.status = 'open'
             """.trimIndent(),
         )
         when (mediaType) {
@@ -452,6 +481,79 @@ internal class ExposedReportedIssueContextQueries(
         }
         append(") ORDER BY ri.reported_at_ms DESC, ri.id DESC LIMIT ")
         param(limit)
+    }
+
+    private fun SqlBuilder.appendClosedMirrorPartnersQuery(
+        activeSources: Set<Pair<String, String>>?,
+        openExternalIds: List<String>,
+        openMirrorTargetIds: List<String>,
+    ) {
+        append(
+            """
+            SELECT
+                ri.id,
+                ri.source_type,
+                ri.source_instance_id,
+                ri.server_id,
+                ri.external_issue_id,
+                ri.revision,
+                ri.status,
+                ri.category,
+                ri.media_type,
+                ri.title,
+                ri.episode_title,
+                ri.year,
+                ri.season_number,
+                ri.episode_number,
+                ri.tmdb_id,
+                ri.tvdb_id,
+                ri.imdb_id,
+                ri.source_content_id,
+                ri.source_series_id,
+                ri.media_entity_id,
+                ri.miru_user_id,
+                ri.miru_account_id,
+                ri.reporter_display_name,
+                ri.report_count,
+                ri.summary_text,
+                ri.resolution_note,
+                ri.mirrored_provider_hint,
+                ri.mirrored_external_id,
+                ri.mirrored_external_url,
+                ri.playback_session_id,
+                ri.detail_json,
+                ri.reported_at_ms,
+                ri.updated_at_ms,
+                ri.resolved_at_ms,
+                ri.first_seen_at_ms,
+                ri.synced_at_ms
+            FROM reported_issues_cache ri
+            WHERE ri.status <> 'open'
+            """.trimIndent(),
+        )
+        if (activeSources != null) {
+            append(" AND (")
+            activeSources.forEachIndexed { idx, (srcType, srcInstanceId) ->
+                if (idx > 0) append(" OR ")
+                append("(LOWER(ri.source_type) = ")
+                param(srcType.lowercase(Locale.ROOT))
+                append(" AND ri.source_instance_id = ")
+                param(srcInstanceId)
+                append(")")
+            }
+            append(")")
+        }
+        append(" AND (")
+        var addedClause = false
+        if (openExternalIds.isNotEmpty()) {
+            inStrings("ri.mirrored_external_id", openExternalIds)
+            addedClause = true
+        }
+        if (openMirrorTargetIds.isNotEmpty()) {
+            if (addedClause) append(" OR ")
+            inStrings("ri.external_issue_id", openMirrorTargetIds)
+        }
+        append(")")
     }
 
     private fun extractTextGuid(

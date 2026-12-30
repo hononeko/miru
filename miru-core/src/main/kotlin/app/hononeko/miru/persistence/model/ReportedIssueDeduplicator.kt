@@ -11,6 +11,25 @@ import java.util.Locale
 
 private const val DEFAULT_HTTP_PORT = 80
 private const val DEFAULT_HTTPS_PORT = 443
+private const val IPV4_OCTET_COUNT = 4
+private const val IPV4_MAX_OCTET = 255
+private const val IPV4_PRIVATE_10 = 10
+private const val IPV4_CGNAT_FIRST = 100
+private const val IPV4_CGNAT_MIN_SECOND = 64
+private const val IPV4_CGNAT_MAX_SECOND = 127
+private const val IPV4_LOOPBACK_FIRST = 127
+private const val IPV4_LINK_LOCAL_FIRST = 169
+private const val IPV4_LINK_LOCAL_SECOND = 254
+private const val IPV4_PRIVATE_172_FIRST = 172
+private const val IPV4_PRIVATE_172_MIN_SECOND = 16
+private const val IPV4_PRIVATE_172_MAX_SECOND = 31
+private const val IPV4_PRIVATE_192_FIRST = 192
+private const val IPV4_PRIVATE_192_SECOND = 168
+private const val IPV6_ULA_MIN = 0xFC00
+private const val IPV6_ULA_MAX = 0xFDFF
+private const val IPV6_LINK_LOCAL_MIN = 0xFE80
+private const val IPV6_LINK_LOCAL_MAX = 0xFEBF
+private const val HEX_RADIX = 16
 private val INTERNAL_HOST_SUFFIXES =
     listOf(".local", ".internal", ".lan", ".home", ".home.arpa", ".localdomain", ".svc", ".cluster.local")
 private val TV_FAMILY_MEDIA_TYPES =
@@ -323,10 +342,50 @@ object ReportedIssueDeduplicator {
     }
 
     private fun isInternalOrPrivateHost(host: String): Boolean {
-        if ('.' !in host) return true // single-label Docker/K8s service name or localhost
-        if (':' in host) return true // IPv6 literal
-        if (host.all { it.isDigit() || it == '.' }) return true // IPv4 literal (LAN/cluster/loopback)
+        if ('.' !in host && ':' !in host) return true // single-label Docker/K8s service name or localhost
+        if (':' in host) return isPrivateIpv6(host)
+        if (host.all { it.isDigit() || it == '.' }) return isPrivateIpv4(host)
         return INTERNAL_HOST_SUFFIXES.any { suffix -> host.endsWith(suffix) }
+    }
+
+    private fun isPrivateIpv4(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != IPV4_OCTET_COUNT) return false
+        val octets = parts.map { it.toIntOrNull()?.takeIf { v -> v in 0..IPV4_MAX_OCTET } ?: return false }
+        val first = octets[0]
+        val second = octets[1]
+        return when {
+            first == 0 -> true
+            first == IPV4_PRIVATE_10 -> true
+            first == IPV4_LOOPBACK_FIRST -> true
+            first == IPV4_CGNAT_FIRST && second in IPV4_CGNAT_MIN_SECOND..IPV4_CGNAT_MAX_SECOND -> true
+            first == IPV4_LINK_LOCAL_FIRST && second == IPV4_LINK_LOCAL_SECOND -> true
+            first == IPV4_PRIVATE_172_FIRST && second in IPV4_PRIVATE_172_MIN_SECOND..IPV4_PRIVATE_172_MAX_SECOND -> true
+            first == IPV4_PRIVATE_192_FIRST && second == IPV4_PRIVATE_192_SECOND -> true
+            else -> false
+        }
+    }
+
+    private fun isPrivateIpv6(rawHost: String): Boolean {
+        val host = rawHost.substringBefore('%').lowercase(Locale.ROOT)
+        if (host == "::" || host == "::1") return true
+        if (host.startsWith("::ffff:")) {
+            val mapped = host.removePrefix("::ffff:")
+            if ('.' in mapped) return isPrivateIpv4(mapped)
+        }
+        val firstGroup = host.substringBefore(':')
+        if (firstGroup.isEmpty()) {
+            // Leading "::" other than ::, ::1, or ::ffff:<ipv4> (e.g., ::0 or expanded zero prefix)
+            return host.split(':').all { it.isEmpty() || it.all { ch -> ch == '0' } }
+        }
+        val firstHextet = firstGroup.toIntOrNull(HEX_RADIX) ?: return false
+        if (firstHextet in IPV6_ULA_MIN..IPV6_ULA_MAX) return true
+        if (firstHextet in IPV6_LINK_LOCAL_MIN..IPV6_LINK_LOCAL_MAX) return true
+        // Expanded loopback (0:0:0:0:0:0:0:1) or unspecified (0:0:0:0:0:0:0:0)
+        val groups = host.split(':')
+        val lastHextet = groups.lastOrNull()?.toIntOrNull(HEX_RADIX)
+        return groups.dropLast(1).all { it.isNotEmpty() && it.toIntOrNull(HEX_RADIX) == 0 } &&
+            (lastHextet == 0 || lastHextet == 1)
     }
 
     private fun evaluateUrlOriginMatch(

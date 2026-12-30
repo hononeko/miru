@@ -640,13 +640,33 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             val repointed = repo.findById("ri-merge-repoint").shouldBeRight().shouldNotBeNull()
             repointed.mediaEntityId shouldBe survivorId
 
-            // Verify includeNonOpen=true returns resolved issues alongside open issues for mirror dedup.
+            // Verify includeNonOpen=true returns closed mirror partners alongside open issues
+            // without letting unrelated newer closed issues consume the open-issue limit.
+            for (idx in 1..4) {
+                repo
+                    .upsertOne(
+                        repointed.copy(
+                            id = "ri-merge-closed-unrelated-$idx",
+                            externalIssueId = "ext-closed-unrelated-$idx",
+                            status = CanonicalIssueStatus.RESOLVED,
+                            reportedAtMs = 10_000L + idx,
+                            updatedAtMs = 10_000L + idx,
+                        ),
+                    ).shouldBeRight()
+            }
             repo
                 .upsertOne(
                     repointed.copy(
-                        id = "ri-merge-resolved",
-                        externalIssueId = "ext-merge-resolved",
+                        id = "ri-merge-resolved-mirror",
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-1",
+                        serverId = null,
+                        externalIssueId = "seerr-ext-1",
+                        mirroredProviderHint = "silo",
+                        mirroredExternalId = "ext-merge-1",
                         status = CanonicalIssueStatus.RESOLVED,
+                        reportedAtMs = 9_000L,
+                        updatedAtMs = 9_000L,
                     ),
                 ).shouldBeRight()
             val openOnly =
@@ -658,11 +678,12 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                             rootRatingKey = "rk-b",
                             itemRatingKey = "rk-b",
                             liveTmdbId = 901234L,
+                            limit = 1,
                         ),
                     ).shouldBeRight()
             openOnly.map { it.id } shouldContainExactly listOf("ri-merge-repoint")
 
-            val allStatuses =
+            val openWithClosedMirror =
                 repo
                     .findOpenIssuesForMedia(
                         ReportedIssueMediaLookupInput(
@@ -672,9 +693,10 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                             itemRatingKey = "rk-b",
                             liveTmdbId = 901234L,
                             includeNonOpen = true,
+                            limit = 1,
                         ),
                     ).shouldBeRight()
-            allStatuses.map { it.id }.toSet() shouldBe setOf("ri-merge-repoint", "ri-merge-resolved")
+            openWithClosedMirror.map { it.id }.toSet() shouldBe setOf("ri-merge-repoint", "ri-merge-resolved-mirror")
 
             serverRepo.delete(serverA).shouldBeRight()
             serverRepo.delete(serverB).shouldBeRight()

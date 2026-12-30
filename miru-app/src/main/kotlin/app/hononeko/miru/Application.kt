@@ -30,6 +30,7 @@ import app.hononeko.miru.http.backupRoutes
 import app.hononeko.miru.http.externalIntegrationRoutes
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
+import app.hononeko.miru.http.inboundWebhookRoutes
 import app.hononeko.miru.http.installCsrfGuard
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
@@ -73,6 +74,7 @@ import app.hononeko.miru.persistence.auth.PostgresAuthCacheInvalidationBus
 import app.hononeko.miru.persistence.leadership.PostgresAdvisoryLeaderLock
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.webhook.PostgresTriggerRelayBus
 import app.hononeko.miru.runtime.AdminImportRuntime
 import app.hononeko.miru.runtime.AnalyticsRuntime
 import app.hononeko.miru.runtime.AuthRouteDeps
@@ -105,6 +107,7 @@ import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.runtime.wireAuthCacheInvalidationListeners
 import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.inbound.TriggerRelayBus
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.ContentType
@@ -276,6 +279,9 @@ internal fun createServerRuntime(
     authInvalidationBusFactory: (DatabaseConfig.Postgres) -> AuthCacheInvalidationBus = { pg ->
         PostgresAuthCacheInvalidationBus.forConfig(pg)
     },
+    triggerRelayBusFactory: (DatabaseConfig.Postgres, DatabaseHandle) -> TriggerRelayBus = { pg, handle ->
+        PostgresTriggerRelayBus.forConfig(pg, handle)
+    },
     metricsTelemetry: MiruMetricsTelemetry? = if (appConfig.metrics.enabled) MiruMetricsTelemetry() else null,
 ): Either<MiruError, ServerRuntime> {
     val cleanup = StartupCleanupStack()
@@ -398,6 +404,13 @@ internal fun createServerRuntime(
             }
             cleanup.registerBundle(authRuntime)
 
+            val triggerRelayBus = pgHaConfig?.let { pg -> triggerRelayBusFactory(pg, databaseHandle) } ?: TriggerRelayBus.Noop
+            val triggerRelayBusHandle =
+                if (triggerRelayBus !== TriggerRelayBus.Noop) {
+                    cleanup.registerCloseable("inbound-trigger-relay-bus", triggerRelayBus)
+                } else {
+                    null
+                }
             val coreRuntime =
                 createCoreRuntime(
                     appConfig = appConfig,
@@ -409,7 +422,10 @@ internal fun createServerRuntime(
                     platformRuntime = platformRuntime,
                     integrationRuntime = integrationRuntime,
                     metricsTelemetry = metricsTelemetry,
+                    leadershipState = leadershipState,
+                    triggerRelayBus = triggerRelayBus,
                 )
+            triggerRelayBusHandle?.disarm()
             cleanup.registerBundle(coreRuntime)
             requestSyncTrigger.set { coreRuntime.triggerMediaRequestSyncAsync() }
             issueSyncTrigger.set { coreRuntime.triggerReportedIssueSyncAsync() }
@@ -612,6 +628,8 @@ internal fun Application.installProductionMiruModule(
                 importRuntime = importRuntime.adminImportRuntime,
                 webhookService = coreRuntime.webhookBundle.service,
                 webhookEmitter = coreRuntime.webhookBundle.rail,
+                inboundWebhookService = coreRuntime.inboundWebhookService,
+                inboundWebhookRateLimiter = coreRuntime.inboundWebhookRateLimiter,
                 metricsService = coreRuntime.metricsRuntime?.service,
                 releaseCheckService = coreRuntime.releaseCheckService,
                 scheduledJobService = coreRuntime.syncServices.scheduledJobService,
@@ -977,6 +995,14 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
 ) {
     val notificationEmitter = streaming.userNotificationEmitter
     operations.webhookService?.let { webhookRoutes(webhookService = it, leadershipState = leadershipState) }
+    operations.inboundWebhookService?.let { inboundService ->
+        inboundWebhookRoutes(
+            inboundWebhookService = inboundService,
+            rateLimiter = operations.inboundWebhookRateLimiter,
+            trustProxyHeaders = config.server.trustProxyHeaders,
+            leadershipState = leadershipState,
+        )
+    }
     if (importRuntime.hasAnyRoutes) {
         adminImportRoutes(
             tautulliImporterService = importRuntime.tautulliImporterService,

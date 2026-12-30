@@ -56,11 +56,13 @@ import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebPushRepository
+import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.exposed.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.exposed.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
+import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -130,6 +132,7 @@ internal class PersistenceRuntime(
     val streamTerminationAuditRepository: ExposedStreamTerminationAuditRepository,
     val webhookTargetRepository: CachingWebhookTargetRepository,
     val webhookDeliveryRepository: ExposedWebhookDeliveryRepository,
+    val inboundWebhookRepository: InboundWebhookRepository = ExposedInboundWebhookRepository(databaseHandle),
     val identityCache: MediaUserIdentityCache,
     val trackingIgnoredUsersSnapshot: TrackingIgnoredUsersSnapshot,
     private val exposedLibraryRepository: ExposedLibraryRepository,
@@ -409,6 +412,7 @@ internal fun createPersistenceRuntime(
         streamTerminationAuditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         webhookTargetRepository = webhookTargetRepository,
         webhookDeliveryRepository = ExposedWebhookDeliveryRepository(databaseHandle),
+        inboundWebhookRepository = ExposedInboundWebhookRepository(databaseHandle),
         identityCache = identityCache,
         trackingIgnoredUsersSnapshot = trackingIgnoredUsersSnapshot,
         exposedLibraryRepository = exposedLibraryRepository,

@@ -194,6 +194,8 @@ export const queryKeys = {
 
 	adminWebhooksTargets: () => 'admin:webhooks:targets',
 
+	adminInboundWebhooks: () => 'admin:webhooks:inbound',
+
 	adminWebhooksDeliveries: (
 		status: 'ALL' | WebhookDeliveryStatus,
 		targetId: string,

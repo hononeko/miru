@@ -48,7 +48,7 @@ class JellystatCliTest :
                             )
                         },
                     )
-                val env = mapOf("DB_ENGINE" to "sqlite", "DB_SQLITE_PATH" to dbPath)
+                val env = mapOf("DB_ENGINE" to "sqlite", "SQLITE_PATH" to dbPath)
 
                 val dryCodeAndOut =
                     capture { out, err ->

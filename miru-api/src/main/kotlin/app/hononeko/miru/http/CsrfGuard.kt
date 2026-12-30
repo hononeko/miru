@@ -45,8 +45,9 @@ fun Application.installCsrfGuard(
 
 internal fun shouldEnforceCsrf(call: ApplicationCall): Boolean {
     if (call.request.httpMethod in SAFE_HTTP_METHODS) return false
-    val firstSegment = canonicalizeCsrfPathSegments(call.request.path()).firstOrNull()
-    if (firstSegment != "api") return false
+    val segments = canonicalizeCsrfPathSegments(call.request.path())
+    if (segments.firstOrNull() != "api") return false
+    if (isInboundWebhookIngressPath(segments)) return false
     if (!call.request.headers["X-Api-Key"].isNullOrBlank()) return false
     val authHeader = call.request.headers[HttpHeaders.Authorization]?.trim()
     if (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) && authHeader.length > "Bearer ".length) {
@@ -54,6 +55,14 @@ internal fun shouldEnforceCsrf(call: ApplicationCall): Boolean {
     }
     return true
 }
+
+private fun isInboundWebhookIngressPath(segments: List<String>): Boolean =
+    segments.size == 5 &&
+        segments[0] == "api" &&
+        segments[1] == "v1" &&
+        segments[2] == "webhooks" &&
+        segments[3] == "inbound" &&
+        segments[4].isNotEmpty()
 
 internal fun isAllowedCsrfRequest(
     call: ApplicationCall,

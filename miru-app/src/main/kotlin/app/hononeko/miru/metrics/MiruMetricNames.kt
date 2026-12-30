@@ -43,6 +43,9 @@ object MiruMetricNames {
     const val METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS = "miru_backup_s3_upload_duration_seconds"
     const val METRIC_BACKUP_S3_PRUNED_TOTAL = "miru_backup_s3_pruned_total"
     const val METRIC_USER_NOTIFICATIONS_ROUTED_TOTAL = "miru_user_notifications_routed_total"
+    const val METRIC_INBOUND_WEBHOOK_REQUESTS_TOTAL = "miru_inbound_webhook_requests_total"
+    const val METRIC_INBOUND_TRIGGER_EXECUTIONS_TOTAL = "miru_inbound_trigger_executions_total"
+    const val METRIC_INBOUND_TRIGGER_DURATION_SECONDS = "miru_inbound_trigger_duration_seconds"
 
     const val TAG_SERVER = "server"
     const val TAG_DECISION = "decision"
@@ -64,4 +67,5 @@ object MiruMetricNames {
     const val TAG_OUTCOME = "outcome"
     const val TAG_FORMAT = "format"
     const val TAG_TOPIC = "topic"
+    const val TAG_CLASSIFIER = "classifier"
 }

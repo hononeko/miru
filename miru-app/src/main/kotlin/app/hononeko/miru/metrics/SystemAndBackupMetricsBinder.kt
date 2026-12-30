@@ -2,6 +2,9 @@ package app.hononeko.miru.metrics
 
 import app.hononeko.miru.notification.NotificationRoutingOutcome
 import app.hononeko.miru.notification.NotificationTopic
+import app.hononeko.miru.webhook.inbound.InboundTriggerOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
@@ -142,5 +145,51 @@ class SystemAndBackupMetricsBinder(
                 outcome.wireValue,
             ).register(registry)
             .increment()
+    }
+
+    fun recordInboundWebhookRequest(
+        classifier: String,
+        outcome: InboundWebhookRequestOutcome,
+    ) {
+        val normalizedClassifier = MetricTagNormalizer.normalizeInboundClassifier(classifier)
+        Counter
+            .builder(MiruMetricNames.METRIC_INBOUND_WEBHOOK_REQUESTS_TOTAL)
+            .description("Total inbound webhook ingress requests by classifier and outcome")
+            .tags(
+                MiruMetricNames.TAG_CLASSIFIER,
+                normalizedClassifier,
+                MiruMetricNames.TAG_OUTCOME,
+                outcome.wireValue,
+            ).register(registry)
+            .increment()
+    }
+
+    fun recordInboundTriggerOutcome(
+        topic: InboundWebhookTopic,
+        outcome: InboundTriggerOutcome,
+    ) {
+        Counter
+            .builder(MiruMetricNames.METRIC_INBOUND_TRIGGER_EXECUTIONS_TOTAL)
+            .description("Total inbound webhook trigger executions and coalescing outcomes by topic")
+            .tags(
+                MiruMetricNames.TAG_TOPIC,
+                topic.wireValue,
+                MiruMetricNames.TAG_OUTCOME,
+                outcome.wireValue,
+            ).register(registry)
+            .increment()
+    }
+
+    fun recordInboundTriggerDuration(
+        topic: InboundWebhookTopic,
+        durationNanos: Long,
+    ) {
+        if (durationNanos < 0L) return
+        latencyTimerBuilder(
+            MiruMetricNames.METRIC_INBOUND_TRIGGER_DURATION_SECONDS,
+            "Inbound webhook trigger handler execution duration in seconds by topic",
+        ).tag(MiruMetricNames.TAG_TOPIC, topic.wireValue)
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
     }
 }

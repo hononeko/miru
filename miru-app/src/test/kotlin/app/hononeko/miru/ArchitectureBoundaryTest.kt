@@ -467,7 +467,7 @@ class ArchitectureBoundaryTest :
             )
         }
 
-        test("persistence.model.. has zero Exposed, Ktor, HTTP, webhook, service, or analytics imports") {
+        test("persistence.model.. has zero Exposed, Ktor, HTTP, outbound webhook, service, or analytics imports") {
             val files = filesInPackageOrSubpackages("$ROOT_PKG.persistence.model")
             val forbidden =
                 listOf(
@@ -478,8 +478,18 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.service",
                     "$ROOT_PKG.analytics",
                 )
-            assertNoForbiddenImports("persistence.model..", files, forbidden)
-            assertNoForbiddenFqns("persistence.model..", files, forbidden)
+            assertNoForbiddenImports(
+                scopeLabel = "persistence.model..",
+                files = files,
+                forbiddenPrefixes = forbidden,
+                ignoreImport = { _, imp -> matchesPrefix(imp, "$ROOT_PKG.webhook.inbound") },
+            )
+            assertNoForbiddenFqns(
+                scopeLabel = "persistence.model..",
+                files = files,
+                forbiddenPrefixes = forbidden,
+                ignoreFqn = { _, fqn -> matchesPrefix(fqn, "$ROOT_PKG.webhook.inbound") },
+            )
         }
 
         test("persistence.repository.. has zero analytics.service, HTTP, or concrete media-server adapter imports") {
@@ -656,6 +666,84 @@ class ArchitectureBoundaryTest :
             val coreWebhookFiles = webhookFiles.filter { it.moduleName == "miru-core" }
             assertNoForbiddenImports("miru-core webhook..", coreWebhookFiles, listOf("io.ktor"))
             assertNoForbiddenFqns("miru-core webhook..", coreWebhookFiles, listOf("io.ktor"))
+        }
+
+        test("inbound webhook subsystem enforces ADR-006 hexagonal boundaries across core, runtime, persistence, and api") {
+            val inboundCoreFiles = filesInExactPackage("$ROOT_PKG.webhook.inbound")
+            withClue("webhook.inbound contracts must live strictly in :miru-core") {
+                inboundCoreFiles.shouldNotBeEmpty()
+                inboundCoreFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-core")
+            }
+            val inboundCoreForbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.persistence",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.integration",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("webhook.inbound (ADR-006 :miru-core SPI)", inboundCoreFiles, inboundCoreForbidden)
+            assertNoForbiddenFqns("webhook.inbound (ADR-006 :miru-core SPI)", inboundCoreFiles, inboundCoreForbidden)
+
+            val inboundEngineFiles = filesInPackageOrSubpackages("$ROOT_PKG.webhook.inbound.engine")
+            withClue("webhook.inbound.engine.. must live strictly in :miru-runtime") {
+                inboundEngineFiles.shouldNotBeEmpty()
+                inboundEngineFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-runtime")
+            }
+            val inboundEngineForbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.persistence",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.integration",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("webhook.inbound.engine.. (ADR-006 :miru-runtime)", inboundEngineFiles, inboundEngineForbidden)
+            assertNoForbiddenFqns("webhook.inbound.engine.. (ADR-006 :miru-runtime)", inboundEngineFiles, inboundEngineForbidden)
+
+            val inboundRoutesFiles =
+                filesInExactPackage("$ROOT_PKG.http").filter { it.nameWithExtension == "InboundWebhookRoutes.kt" }
+            val inboundRoutesForbidden =
+                listOf(
+                    "$ROOT_PKG.persistence.repository.InboundWebhookRepository",
+                    "$ROOT_PKG.webhook.inbound.engine.InboundTriggerCoordinator",
+                    "$ROOT_PKG.persistence.webhook.PostgresTriggerRelayBus",
+                    "$ROOT_PKG.integration",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports("http/InboundWebhookRoutes.kt (ADR-006 :miru-api)", inboundRoutesFiles, inboundRoutesForbidden)
+            assertNoForbiddenFqns("http/InboundWebhookRoutes.kt (ADR-006 :miru-api)", inboundRoutesFiles, inboundRoutesForbidden)
+
+            val persistenceWebhookFiles = filesInPackageOrSubpackages("$ROOT_PKG.persistence.webhook")
+            withClue("persistence.webhook.. must live strictly in :miru-persistence") {
+                persistenceWebhookFiles.shouldNotBeEmpty()
+                persistenceWebhookFiles.map { it.moduleName }.distinct() shouldBe listOf("miru-persistence")
+            }
+            val persistenceWebhookForbidden =
+                listOf(
+                    "io.ktor",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.integration",
+                ) + providerAdapterPackages
+            assertNoForbiddenImports(
+                "persistence.webhook.. (ADR-006 :miru-persistence)",
+                persistenceWebhookFiles,
+                persistenceWebhookForbidden,
+            )
+            assertNoForbiddenFqns(
+                "persistence.webhook.. (ADR-006 :miru-persistence)",
+                persistenceWebhookFiles,
+                persistenceWebhookForbidden,
+            )
         }
 
         test("backup.. stays isolated from Ktor, Exposed, SQL, repositories, HTTP, analytics, services, and adapters") {
@@ -899,6 +987,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.library.collector",
                     "$ROOT_PKG.scheduler.engine",
                     "$ROOT_PKG.webhook.engine",
+                    "$ROOT_PKG.webhook.inbound.engine",
                     "$ROOT_PKG.notification.engine",
                     "$ROOT_PKG.backup.engine",
                     "$ROOT_PKG.session.SessionStateEngine",

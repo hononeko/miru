@@ -5131,6 +5131,303 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/webhooks/inbound/{endpointId}:
+    post:
+      tags: [Webhooks]
+      operationId: receiveInboundWebhook
+      summary: Receive an authenticated inbound webhook nudge (supports Bearer, custom header token, or raw-body HMAC-SHA256)
+      description: >
+        Provider-agnostic authenticated HTTP ingress edge (ADR-006). Enforces dedicated endpoint
+        credentials even when AUTH_MODE=NONE, rejects non-identity Content-Encoding (415), enforces
+        a 16 KiB raw-body limit (413), applies two-tier pre-auth IP and post-auth endpoint rate
+        limits (429), and responds immediately with 200 OK (TestPing) or 202 Accepted.
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        description: Optional raw webhook payload (<= 16 KiB, uncompressed). Empty or non-JSON bodies are accepted.
+        content:
+          '*/*':
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Test ping verified and recorded without triggering domain syncs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookReceiptResponse'
+        '202':
+          description: Authenticated webhook accepted (dispatched locally, relayed to leader, or ignored)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookReceiptResponse'
+        '401':
+          description: Invalid webhook credentials (uniform non-enumerable response)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          description: Unsupported non-identity Content-Encoding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Pre-auth IP or post-auth endpoint rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Database lookup or HA leader trigger relay temporarily unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/webhooks/inbound:
+    get:
+      tags: [Admin]
+      operationId: listInboundWebhooks
+      summary: List configured inbound webhook receiver endpoints (secrets never returned)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Configured inbound webhook receiver endpoints
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookListResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    post:
+      tags: [Admin]
+      operationId: createInboundWebhook
+      summary: Create an inbound webhook receiver endpoint (returns one-time plaintext secret)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInboundWebhookEndpointRequest'
+      responses:
+        '201':
+          description: Created inbound webhook endpoint with one-time plaintext secret reveal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateInboundWebhookEndpointResponse'
+        '400':
+          description: Invalid inbound webhook configuration or missing MIRU_ENCRYPTION_KEY for hmac_sha256
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Leader-only mutation unavailable while standing by as HA follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/webhooks/inbound/{id}:
+    patch:
+      tags: [Admin]
+      operationId: updateInboundWebhook
+      summary: Update an inbound webhook receiver endpoint's name, classifier, allowed topics, header name, or enabled state
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateInboundWebhookEndpointRequest'
+      responses:
+        '200':
+          description: Updated inbound webhook endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        '400':
+          description: Invalid update payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Inbound webhook endpoint not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Leader-only mutation unavailable while standing by as HA follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin]
+      operationId: deleteInboundWebhook
+      summary: Delete an inbound webhook receiver endpoint
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Inbound webhook endpoint deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Inbound webhook endpoint not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Leader-only mutation unavailable while standing by as HA follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/webhooks/inbound/{id}/rotate-secret:
+    post:
+      tags: [Admin]
+      operationId: rotateInboundWebhookSecret
+      summary: Atomically rotate an inbound webhook endpoint's credential (returns one-time plaintext secret)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Rotated inbound webhook endpoint with one-time plaintext secret reveal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RotateInboundWebhookSecretResponse'
+        '400':
+          description: Missing MIRU_ENCRYPTION_KEY for hmac_sha256 secret rotation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Inbound webhook endpoint not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Leader-only mutation unavailable while standing by as HA follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/plex/oauth/start:
     post:
       tags: [Admin]
@@ -20768,6 +21065,176 @@ components:
           type: integer
         offset:
           type: integer
+
+    InboundWebhookAuthMode:
+      type: string
+      enum: [bearer_token, header_token, hmac_sha256]
+      description: Credential verification mode for an inbound webhook receiver endpoint.
+
+    InboundWebhookTopic:
+      type: string
+      enum: [media_requests, reported_issues]
+      description: Coarse domain topic an inbound webhook endpoint is permitted to nudge.
+
+    InboundWebhookEndpointDto:
+      type: object
+      required:
+        - id
+        - name
+        - classifierKey
+        - allowedTopics
+        - authMode
+        - secretPrefix
+        - hasSecret
+        - enabled
+        - receiverPath
+        - createdAtMs
+        - updatedAtMs
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        classifierKey:
+          type: string
+        sourceType:
+          type: string
+          nullable: true
+        sourceInstanceId:
+          type: string
+          nullable: true
+        allowedTopics:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhookTopic'
+        authMode:
+          $ref: '#/components/schemas/InboundWebhookAuthMode'
+        authHeaderName:
+          type: string
+          nullable: true
+        secretPrefix:
+          type: string
+        hasSecret:
+          type: boolean
+        enabled:
+          type: boolean
+        receiverPath:
+          type: string
+          description: Relative receiver path (/api/v1/webhooks/inbound/{id}) composed client-side with window.location.origin.
+        lastReceivedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastEventLabel:
+          type: string
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
+        updatedAtMs:
+          type: integer
+          format: int64
+
+    InboundWebhookListResponse:
+      type: object
+      required: [endpoints, encryptionKeyConfigured, availableClassifiers]
+      properties:
+        endpoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        encryptionKeyConfigured:
+          type: boolean
+        availableClassifiers:
+          type: array
+          items:
+            type: string
+
+    CreateInboundWebhookEndpointRequest:
+      type: object
+      required: [name, allowedTopics, authMode]
+      properties:
+        name:
+          type: string
+          maxLength: 120
+        classifierKey:
+          type: string
+          default: generic
+        sourceType:
+          type: string
+          nullable: true
+        sourceInstanceId:
+          type: string
+          nullable: true
+        allowedTopics:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhookTopic'
+        authMode:
+          $ref: '#/components/schemas/InboundWebhookAuthMode'
+        authHeaderName:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+          default: true
+
+    UpdateInboundWebhookEndpointRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 120
+          nullable: true
+        classifierKey:
+          type: string
+          nullable: true
+        allowedTopics:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhookTopic'
+          nullable: true
+        authHeaderName:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+          nullable: true
+
+    CreateInboundWebhookEndpointResponse:
+      type: object
+      required: [endpoint, secret]
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        secret:
+          type: string
+          description: One-time plaintext webhook credential revealed strictly upon creation.
+
+    RotateInboundWebhookSecretResponse:
+      type: object
+      required: [endpoint, secret]
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        secret:
+          type: string
+          description: One-time plaintext webhook credential revealed strictly upon rotation.
+
+    InboundWebhookReceiptResponse:
+      type: object
+      required: [status, endpointId, topics, relayed]
+      properties:
+        status:
+          type: string
+        endpointId:
+          type: string
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/InboundWebhookTopic'
+        relayed:
+          type: boolean
 
     ScheduledJobRunStatus:
       type: string

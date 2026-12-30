@@ -35,6 +35,8 @@ import app.hononeko.miru.resolveAppVersion
 import app.hononeko.miru.scheduler.engine.ScheduledJobService
 import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
+import app.hononeko.miru.service.InboundWebhookRateLimiter
+import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -168,6 +170,8 @@ data class OperationsRouteDeps(
     val tautulliTempDir: Path? = null,
     val webhookService: WebhookService? = null,
     val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    val inboundWebhookService: InboundWebhookService? = null,
+    val inboundWebhookRateLimiter: InboundWebhookRateLimiter = InboundWebhookRateLimiter(),
     val metricsService: MiruMetricsService? = null,
     val releaseCheckService: ReleaseCheckService? = null,
     val scheduledJobService: ScheduledJobService? = null,

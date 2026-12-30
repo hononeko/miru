@@ -24,6 +24,7 @@ import app.hononeko.miru.createStreamsAndUsersService
 import app.hononeko.miru.createSyncServices
 import app.hononeko.miru.createTautulliCompatService
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.UserNotificationEmitter
@@ -40,6 +41,8 @@ import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
 import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
+import app.hononeko.miru.service.InboundWebhookRateLimiter
+import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -67,6 +70,8 @@ import app.hononeko.miru.service.http.ReleaseCheckService
 import app.hononeko.miru.service.http.VersionTelemetryService
 import app.hononeko.miru.service.http.createReleaseCheckHttpClient
 import app.hononeko.miru.service.http.createTelemetryHttpClient
+import app.hononeko.miru.webhook.inbound.TriggerRelayBus
+import app.hononeko.miru.webhook.inbound.engine.InboundTriggerCoordinator
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -141,8 +146,18 @@ internal class CoreRuntime(
     val requestFunnelService: RequestFunnelService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
     val reportedIssueQueryService: ReportedIssueQueryService? = null,
+    private val inboundWebhookComponents: InboundWebhookRuntimeComponents? = null,
 ) : RuntimeBundle {
     override val name: String = "core"
+
+    val inboundTriggerCoordinator: InboundTriggerCoordinator?
+        get() = inboundWebhookComponents?.coordinator
+
+    val inboundWebhookRateLimiter: InboundWebhookRateLimiter
+        get() = inboundWebhookComponents?.rateLimiter ?: InboundWebhookRateLimiter()
+
+    val inboundWebhookService: InboundWebhookService?
+        get() = inboundWebhookComponents?.service
 
     val artworkCache: TieredArtworkCache
         get() = platformRuntime.artworkCache
@@ -175,6 +190,7 @@ internal class CoreRuntime(
             syncServices.scheduledJobService?.let { scheduler ->
                 add(leaderManagedLifecycle("scheduled-jobs", start = scheduler::start, stop = scheduler::stop))
             }
+            inboundWebhookComponents?.let { add(it.toLeaderManagedLifecycle()) }
         }
 
     override val alwaysOnStartHooks: List<() -> Unit> =
@@ -242,6 +258,7 @@ internal class CoreRuntime(
             add(telemetryHttpClient)
             s3BackupClient?.let(::add)
             webPushPosterCloseable?.let(::add)
+            inboundWebhookComponents?.let { add(it.toCloseable()) }
             metricsRuntime?.service?.let { service ->
                 add(AutoCloseable { service.close() })
             }
@@ -324,6 +341,8 @@ internal fun createCoreRuntime(
     platformRuntime: PlatformRuntime,
     integrationRuntime: IntegrationRuntime? = null,
     metricsTelemetry: MiruMetricsTelemetry? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    triggerRelayBus: TriggerRelayBus = TriggerRelayBus.Noop,
 ): CoreRuntime =
     buildCoreRuntime(
         appConfig = appConfig,
@@ -335,6 +354,8 @@ internal fun createCoreRuntime(
         platformRuntime = platformRuntime,
         integrationRuntime = integrationRuntime,
         metricsTelemetry = metricsTelemetry,
+        leadershipState = leadershipState,
+        triggerRelayBus = triggerRelayBus,
         jellyfinQuickConnectServiceOverride = null,
         activeSessionRepositoryOverride = null,
     )
@@ -351,6 +372,8 @@ internal fun createCoreRuntimeForTesting(
     platformRuntime: PlatformRuntime,
     integrationRuntime: IntegrationRuntime? = null,
     metricsTelemetry: MiruMetricsTelemetry? = null,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    triggerRelayBus: TriggerRelayBus = TriggerRelayBus.Noop,
     jellyfinQuickConnectServiceOverride: JellyfinQuickConnectService? = null,
     activeSessionRepositoryOverride: ActiveSessionRepository? = null,
 ): CoreRuntime =
@@ -364,6 +387,8 @@ internal fun createCoreRuntimeForTesting(
         platformRuntime = platformRuntime,
         integrationRuntime = integrationRuntime,
         metricsTelemetry = metricsTelemetry,
+        leadershipState = leadershipState,
+        triggerRelayBus = triggerRelayBus,
         jellyfinQuickConnectServiceOverride = jellyfinQuickConnectServiceOverride,
         activeSessionRepositoryOverride = activeSessionRepositoryOverride,
     )
@@ -379,6 +404,8 @@ private fun buildCoreRuntime(
     platformRuntime: PlatformRuntime,
     integrationRuntime: IntegrationRuntime?,
     metricsTelemetry: MiruMetricsTelemetry?,
+    leadershipState: LeadershipState,
+    triggerRelayBus: TriggerRelayBus,
     jellyfinQuickConnectServiceOverride: JellyfinQuickConnectService?,
     activeSessionRepositoryOverride: ActiveSessionRepository?,
 ): CoreRuntime {
@@ -627,6 +654,18 @@ private fun buildCoreRuntime(
                 authRuntime = authRuntime,
             )
 
+        val inboundWebhookComponents =
+            createInboundWebhookRuntimeComponents(
+                appConfig = appConfig,
+                persistenceRuntime = persistenceRuntime,
+                mediaRequestSyncService = mediaRequestSyncService,
+                reportedIssueSyncService = reportedIssueSyncService,
+                leadershipState = leadershipState,
+                triggerRelayBus = triggerRelayBus,
+                metricsTelemetry = metricsTelemetry,
+                cleanup = cleanup,
+            )
+
         CoreRuntime(
             mediaInfrastructure = mediaInfrastructure,
             platformRuntime = platformRuntime,
@@ -675,6 +714,7 @@ private fun buildCoreRuntime(
             requestFunnelService = requestFunnelService,
             reportedIssueSyncService = reportedIssueSyncService,
             reportedIssueQueryService = reportedIssueQueryService,
+            inboundWebhookComponents = inboundWebhookComponents,
         )
     } catch (t: Throwable) {
         cleanup.cleanupAll(phase = "core runtime initialization failure")

@@ -1519,6 +1519,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/webhooks/inbound/{endpointId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive an authenticated inbound webhook nudge (supports Bearer, custom header token, or raw-body HMAC-SHA256)
+         * @description Provider-agnostic authenticated HTTP ingress edge (ADR-006). Enforces dedicated endpoint credentials even when AUTH_MODE=NONE, rejects non-identity Content-Encoding (415), enforces a 16 KiB raw-body limit (413), applies two-tier pre-auth IP and post-auth endpoint rate limits (429), and responds immediately with 200 OK (TestPing) or 202 Accepted.
+         */
+        post: operations["receiveInboundWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/webhooks/inbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List configured inbound webhook receiver endpoints (secrets never returned) */
+        get: operations["listInboundWebhooks"];
+        put?: never;
+        /** Create an inbound webhook receiver endpoint (returns one-time plaintext secret) */
+        post: operations["createInboundWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/webhooks/inbound/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete an inbound webhook receiver endpoint */
+        delete: operations["deleteInboundWebhook"];
+        options?: never;
+        head?: never;
+        /** Update an inbound webhook receiver endpoint's name, classifier, allowed topics, header name, or enabled state */
+        patch: operations["updateInboundWebhook"];
+        trace?: never;
+    };
+    "/api/v1/admin/webhooks/inbound/{id}/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Atomically rotate an inbound webhook endpoint's credential (returns one-time plaintext secret) */
+        post: operations["rotateInboundWebhookSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/plex/oauth/start": {
         parameters: {
             query?: never;
@@ -7157,6 +7230,78 @@ export interface components {
             totalCount: number;
             limit: number;
             offset: number;
+        };
+        /**
+         * @description Credential verification mode for an inbound webhook receiver endpoint.
+         * @enum {string}
+         */
+        InboundWebhookAuthMode: "bearer_token" | "header_token" | "hmac_sha256";
+        /**
+         * @description Coarse domain topic an inbound webhook endpoint is permitted to nudge.
+         * @enum {string}
+         */
+        InboundWebhookTopic: "media_requests" | "reported_issues";
+        InboundWebhookEndpointDto: {
+            id: string;
+            name: string;
+            classifierKey: string;
+            sourceType?: string | null;
+            sourceInstanceId?: string | null;
+            allowedTopics: components["schemas"]["InboundWebhookTopic"][];
+            authMode: components["schemas"]["InboundWebhookAuthMode"];
+            authHeaderName?: string | null;
+            secretPrefix: string;
+            hasSecret: boolean;
+            enabled: boolean;
+            /** @description Relative receiver path (/api/v1/webhooks/inbound/{id}) composed client-side with window.location.origin. */
+            receiverPath: string;
+            /** Format: int64 */
+            lastReceivedAtMs?: number | null;
+            lastEventLabel?: string | null;
+            /** Format: int64 */
+            createdAtMs: number;
+            /** Format: int64 */
+            updatedAtMs: number;
+        };
+        InboundWebhookListResponse: {
+            endpoints: components["schemas"]["InboundWebhookEndpointDto"][];
+            encryptionKeyConfigured: boolean;
+            availableClassifiers: string[];
+        };
+        CreateInboundWebhookEndpointRequest: {
+            name: string;
+            /** @default generic */
+            classifierKey: string;
+            sourceType?: string | null;
+            sourceInstanceId?: string | null;
+            allowedTopics: components["schemas"]["InboundWebhookTopic"][];
+            authMode: components["schemas"]["InboundWebhookAuthMode"];
+            authHeaderName?: string | null;
+            /** @default true */
+            enabled: boolean;
+        };
+        UpdateInboundWebhookEndpointRequest: {
+            name?: string | null;
+            classifierKey?: string | null;
+            allowedTopics?: components["schemas"]["InboundWebhookTopic"][] | null;
+            authHeaderName?: string | null;
+            enabled?: boolean | null;
+        };
+        CreateInboundWebhookEndpointResponse: {
+            endpoint: components["schemas"]["InboundWebhookEndpointDto"];
+            /** @description One-time plaintext webhook credential revealed strictly upon creation. */
+            secret: string;
+        };
+        RotateInboundWebhookSecretResponse: {
+            endpoint: components["schemas"]["InboundWebhookEndpointDto"];
+            /** @description One-time plaintext webhook credential revealed strictly upon rotation. */
+            secret: string;
+        };
+        InboundWebhookReceiptResponse: {
+            status: string;
+            endpointId: string;
+            topics: components["schemas"]["InboundWebhookTopic"][];
+            relayed: boolean;
         };
         /** @enum {string} */
         ScheduledJobRunStatus: "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
@@ -14419,6 +14564,373 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    receiveInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Optional raw webhook payload (<= 16 KiB, uncompressed). Empty or non-JSON bodies are accepted. */
+        requestBody?: {
+            content: {
+                "*/*": string;
+            };
+        };
+        responses: {
+            /** @description Test ping verified and recorded without triggering domain syncs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookReceiptResponse"];
+                };
+            };
+            /** @description Authenticated webhook accepted (dispatched locally, relayed to leader, or ignored) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookReceiptResponse"];
+                };
+            };
+            /** @description Invalid webhook credentials (uniform non-enumerable response) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Unsupported non-identity Content-Encoding */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Pre-auth IP or post-auth endpoint rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Database lookup or HA leader trigger relay temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listInboundWebhooks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured inbound webhook receiver endpoints */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookListResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateInboundWebhookEndpointRequest"];
+            };
+        };
+        responses: {
+            /** @description Created inbound webhook endpoint with one-time plaintext secret reveal */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateInboundWebhookEndpointResponse"];
+                };
+            };
+            /** @description Invalid inbound webhook configuration or missing MIRU_ENCRYPTION_KEY for hmac_sha256 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Leader-only mutation unavailable while standing by as HA follower */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inbound webhook endpoint deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Inbound webhook endpoint not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Leader-only mutation unavailable while standing by as HA follower */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateInboundWebhookEndpointRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated inbound webhook endpoint */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookEndpointDto"];
+                };
+            };
+            /** @description Invalid update payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Inbound webhook endpoint not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Leader-only mutation unavailable while standing by as HA follower */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    rotateInboundWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Rotated inbound webhook endpoint with one-time plaintext secret reveal */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateInboundWebhookSecretResponse"];
+                };
+            };
+            /** @description Missing MIRU_ENCRYPTION_KEY for hmac_sha256 secret rotation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Inbound webhook endpoint not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Leader-only mutation unavailable while standing by as HA follower */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

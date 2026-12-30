@@ -281,6 +281,15 @@ class RouteAuthPolicyTest :
                     leadershipByKey["PATCH /api/v1/admin/webhooks/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["DELETE /api/v1/admin/webhooks/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/webhooks/{id}/test"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}"]?.policy shouldBe
+                        RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PATCH /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/webhooks/inbound/{id}/rotate-secret"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["DELETE /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PUT /api/v1/admin/guardrails/{ruleType}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PATCH /api/v1/users/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PATCH /api/v1/auth/me/profile"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
@@ -350,6 +359,14 @@ class RouteAuthPolicyTest :
                     byKey["GET /api/v1/admin/system/update"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/jobs"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/webhooks"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK)
+                    byKey["GET /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["PATCH /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/webhooks/inbound/{id}/rotate-secret"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["DELETE /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/servers/connect"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/streams/{sessionId}/terminate"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/libraries/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)

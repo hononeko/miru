@@ -53,6 +53,9 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.event.StopReason
+import app.hononeko.miru.webhook.inbound.InboundTriggerOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
+import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -1179,6 +1182,33 @@ class MiruMetricsServiceTest :
                 out shouldContain """miru_artwork_transcode_duration_seconds_count{format="jpeg",outcome="success"} 1"""
                 out shouldContain """miru_artwork_transcode_duration_seconds_count{format="jpeg",outcome="failure"} 1"""
                 out shouldContain """miru_artwork_transcode_duration_seconds_count{format="webp",outcome="failure"} 2"""
+            } finally {
+                service.close()
+            }
+        }
+
+        test("ADR-006: inboundWebhookMetricsListener records bounded request, trigger outcome, and duration metrics") {
+            val service = MiruMetricsService()
+            try {
+                val listener = service.telemetry.inboundWebhookMetricsListener()
+                listener.onRequest("generic", InboundWebhookRequestOutcome.ACCEPTED)
+                listener.onRequest("generic", InboundWebhookRequestOutcome.TEST_PING)
+                listener.onRequest("bad/classifier with spaces!", InboundWebhookRequestOutcome.UNAUTHORIZED)
+                listener.onTriggerOutcome(InboundWebhookTopic.MEDIA_REQUESTS, InboundTriggerOutcome.SUCCEEDED)
+                listener.onTriggerOutcome(InboundWebhookTopic.MEDIA_REQUESTS, InboundTriggerOutcome.COALESCED)
+                listener.onTriggerOutcome(InboundWebhookTopic.REPORTED_ISSUES, InboundTriggerOutcome.OVERFLOW_FALLBACK)
+                listener.onTriggerExecutionDuration(InboundWebhookTopic.MEDIA_REQUESTS, 15_000_000L)
+
+                val out = service.scrape()
+                out shouldContain """miru_inbound_webhook_requests_total{classifier="generic",outcome="accepted"} 1.0"""
+                out shouldContain """miru_inbound_webhook_requests_total{classifier="generic",outcome="test_ping"} 1.0"""
+                out shouldContain """miru_inbound_webhook_requests_total{classifier="unknown",outcome="unauthorized"} 1.0"""
+                out shouldContain """miru_inbound_trigger_executions_total{outcome="succeeded",topic="media_requests"} 1.0"""
+                out shouldContain """miru_inbound_trigger_executions_total{outcome="coalesced",topic="media_requests"} 1.0"""
+                out shouldContain
+                    """miru_inbound_trigger_executions_total{outcome="overflow_fallback",topic="reported_issues"} 1.0"""
+                out shouldContain """miru_inbound_trigger_duration_seconds_count{topic="media_requests"} 1"""
+                out shouldNotContain "bad/classifier"
             } finally {
                 service.close()
             }

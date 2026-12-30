@@ -1,11 +1,14 @@
 <script lang="ts" module>
 	const loadWebhookComposerModal = () => import('./WebhookComposerModal.svelte');
+	const loadInboundWebhooksSection = () => import('./InboundWebhooksSection.svelte');
 </script>
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
+	import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import KeyRound from '@lucide/svelte/icons/key-round';
@@ -61,6 +64,29 @@
 
 	const DELIVERY_PAGE_SIZE = 20;
 	const MAX_VISIBLE_TARGET_EVENTS = 3;
+
+	type WebhookDirection = 'outbound' | 'inbound';
+	const WEBHOOK_DIRECTION_OPTIONS: ReadonlyArray<SegmentOption<WebhookDirection>> = [
+		{ value: 'outbound', label: 'Outbound', icon: ArrowUpRight },
+		{ value: 'inbound', label: 'Inbound', icon: ArrowDownLeft }
+	];
+
+	let activeDirection = $state<WebhookDirection>('outbound');
+	let inboundMounted = $state(false);
+	const inboundWebhooksSection = createLazyComponent(loadInboundWebhooksSection);
+
+	$effect(() => {
+		if (inboundMounted) {
+			void inboundWebhooksSection.load();
+		}
+	});
+
+	function selectDirection(direction: WebhookDirection) {
+		activeDirection = direction;
+		if (direction === 'inbound') {
+			inboundMounted = true;
+		}
+	}
 
 	interface CachedWebhookTargets {
 		targets: WebhookTargetDto[];
@@ -533,6 +559,25 @@
 </script>
 
 <div class="flex flex-col gap-5">
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<SegmentedControl
+			role="tablist"
+			idPrefix="webhooks"
+			label="Webhook direction"
+			variant="subtle"
+			options={WEBHOOK_DIRECTION_OPTIONS}
+			value={activeDirection}
+			onchange={selectDirection}
+		/>
+	</div>
+
+	<div
+		role="tabpanel"
+		id="webhooks-panel-outbound"
+		aria-labelledby="webhooks-tab-outbound"
+		hidden={activeDirection !== 'outbound'}
+		class={activeDirection === 'outbound' ? 'flex flex-col gap-5' : 'hidden'}
+	>
 	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 			<div class="min-w-0 flex-1">
@@ -982,6 +1027,40 @@
 			{/if}
 		</ModeCrossfade>
 	</section>
+	</div>
+
+	{#if inboundMounted}
+		<div
+			role="tabpanel"
+			id="webhooks-panel-inbound"
+			aria-labelledby="webhooks-tab-inbound"
+			hidden={activeDirection !== 'inbound'}
+			class={activeDirection === 'inbound' ? 'flex flex-col gap-5' : 'hidden'}
+		>
+			{#if inboundWebhooksSection.Component}
+				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
+				<InboundWebhooksSection />
+			{:else if inboundWebhooksSection.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Inbound Webhooks"
+					error={inboundWebhooksSection.error}
+					onretry={() => void inboundWebhooksSection.retry()}
+				/>
+			{:else}
+				<div
+					role="status"
+					aria-busy="true"
+					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+				>
+					<span class="sr-only">Loading Inbound Webhooks…</span>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+					<Skeleton class="h-20 w-full rounded-lg" />
+				</div>
+			{/if}
+		</div>
+	{/if}
 </div>
 
 <!-- Create / Edit Webhook Composer Modal -->

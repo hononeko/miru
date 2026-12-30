@@ -287,6 +287,19 @@ export function resolveReleaseBaseline(releaseHistory, baselineTag = '', current
 				return extractBaseline(fallbackSummary.previousRelease, tag);
 			}
 		}
+		if (
+			fallbackSummary?.previous &&
+			typeof fallbackSummary.previous === 'object' &&
+			fallbackSummary.previous.releaseTag === tag
+		) {
+			if (
+				!currentCommit ||
+				!fallbackSummary.previous.commit ||
+				fallbackSummary.previous.commit !== currentCommit
+			) {
+				return extractBaseline(fallbackSummary.previous, tag);
+			}
+		}
 		return null;
 	}
 
@@ -2865,6 +2878,26 @@ export function buildReport(options) {
 			releasedAt: options.currentReleaseDate || generatedAt,
 			summary
 		});
+	}
+
+	// Migrate legacy release baseline stored in previous.releaseTag (pre-releases.json schema)
+	// when neither the existing ledger nor newly fetched snapshots already contain that release.
+	const legacyPrev = rawPrevious?.previous;
+	const legacyTag = typeof legacyPrev?.releaseTag === 'string' ? legacyPrev.releaseTag.trim() : '';
+	if (legacyTag) {
+		const knownTags = new Set([
+			...(Array.isArray(existingReleaseHistory?.releases)
+				? existingReleaseHistory.releases.map((r) => r?.tag)
+				: []),
+			...releaseAdditions.map((r) => r?.tag ?? r?.summary?.tag)
+		]);
+		if (!knownTags.has(legacyTag)) {
+			releaseAdditions.push({
+				tag: legacyTag,
+				releasedAt: legacyPrev.releasedAt || legacyPrev.generatedAt || '',
+				summary: legacyPrev
+			});
+		}
 	}
 
 	const releaseHistory = mergeReleaseHistory(existingReleaseHistory, releaseAdditions, {

@@ -763,7 +763,51 @@ test('buildReport supports dual commit/release toggleable deltas and durable Rel
 		assert.equal(summaryC2.previousRelease.releaseTag, '2.12.0');
 		assert.equal(summaryC2.releaseDeltas.suites['backend-unit'].passed, 8);
 
-		// 6. Malformed previousSummary and releasesJson degrade gracefully without throwing
+		// 6. Migrates legacy previous.releaseTag into releases.json when upgrading without releasesJson
+		const legacySummaryPath = path.join(tmp, 'legacy-summary.json');
+		const baseA = JSON.parse(fs.readFileSync(path.join(outDirA, 'summary.json'), 'utf8'));
+		fs.writeFileSync(
+			legacySummaryPath,
+			JSON.stringify({
+				...JSON.parse(fs.readFileSync(path.join(outDirB, 'summary.json'), 'utf8')),
+				previous: {
+					releaseTag: '2.12.0',
+					commit: baseA.commit,
+					shortCommit: baseA.shortCommit,
+					generatedAt: baseA.generatedAt,
+					totals: baseA.totals,
+					suites: baseA.suites,
+					coverage: baseA.coverage,
+					scanTotals: baseA.scanTotals,
+					scans: baseA.scans
+				},
+				previousRelease: undefined,
+				releaseDeltas: undefined
+			})
+		);
+		const outDirMigrated = path.join(tmp, 'site-migrated');
+		const { summary: summaryMigrated, releaseHistory: historyMigrated } = buildReport({
+			backendUnitDir: unitDir,
+			e2eJson,
+			koverXml,
+			detektDir,
+			previousSummary: legacySummaryPath,
+			baselineTag: '2.12.0',
+			outDir: outDirMigrated,
+			commit: '3333333cccccccc',
+			generatedAt: '2026-12-21T12:00:00.000Z'
+		});
+		assert.deepEqual(
+			historyMigrated.releases.map((r) => r.tag),
+			['2.12.0']
+		);
+		assert.equal(summaryMigrated.previous.shortCommit, '2222222');
+		assert.equal(summaryMigrated.previous.releaseTag, undefined);
+		assert.equal(summaryMigrated.previousRelease.releaseTag, '2.12.0');
+		assert.equal(summaryMigrated.previousRelease.shortCommit, '1111111');
+		assert.equal(summaryMigrated.releaseDeltas.suites['backend-unit'].passed, 8);
+
+		// 7. Malformed previousSummary and releasesJson degrade gracefully without throwing
 		const badPrev = path.join(tmp, 'bad.json');
 		fs.writeFileSync(badPrev, '{ not valid json');
 		const outDirBad = path.join(tmp, 'site-bad');

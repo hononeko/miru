@@ -612,47 +612,69 @@ jobs:
           rm -rf "$prev_summary_file" "$releases_file" "$new_releases_dir"
           mkdir -p "$new_releases_dir"
 
+          fetch_pages_json() {
+            local url="$1" dest="$2"
+            local http_code
+            http_code=$(curl -sSL --max-time 15 --retry 3 --retry-delay 2 \
+              -H "Cache-Control: no-cache" \
+              -o "$dest" -w '%{http_code}' "$url" || true)
+            printf '%s' "$http_code"
+          }
+
           cache_bust="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           if [ -n "$PAGES_URL" ]; then
-            if curl -fsSL --max-time 15 -H "Cache-Control: no-cache" \
-              "${PAGES_URL%/}/summary.json?_=${cache_bust}" -o "$prev_summary_file"; then
+            summary_status=$(fetch_pages_json "${PAGES_URL%/}/summary.json?_=${cache_bust}" "$prev_summary_file")
+            if [ "$summary_status" = "200" ]; then
               if ! jq -e '.schemaVersion and .totals' "$prev_summary_file" >/dev/null 2>&1; then
                 rm -f "$prev_summary_file"
                 echo "::warning::Fetched published summary.json failed validation; skipping commit deltas."
               fi
-            else
+            elif [ "$summary_status" = "404" ]; then
               rm -f "$prev_summary_file"
               echo "No previous published summary.json found."
-            fi
-
-            if curl -fsSL --max-time 15 -H "Cache-Control: no-cache" \
-              "${PAGES_URL%/}/releases.json?_=${cache_bust}" -o "$releases_file"; then
-              if ! jq -e '.schemaVersion and (.releases | type == "array")' "$releases_file" >/dev/null 2>&1; then
-                rm -f "$releases_file"
-                echo "::warning::Fetched published releases.json failed validation; starting fresh release ledger."
-              fi
             else
+              rm -f "$prev_summary_file"
+              echo "::warning::Failed to fetch published summary.json (HTTP ${summary_status:-000}); skipping commit deltas."
+            fi
+
+            releases_status=$(fetch_pages_json "${PAGES_URL%/}/releases.json?_=${cache_bust}" "$releases_file")
+            if [ "$releases_status" = "200" ]; then
+              if ! jq -e '.schemaVersion and (.releases | type == "array")' "$releases_file" >/dev/null 2>&1; then
+                echo "::error::Fetched published releases.json failed validation; aborting publish to preserve release history."
+                exit 1
+              fi
+            elif [ "$releases_status" = "404" ]; then
               rm -f "$releases_file"
-              echo "No previous published releases.json found; initializing release ledger."
+              echo "No previous published releases.json found (HTTP 404); initializing release ledger."
+            else
+              echo "::error::Failed to fetch published releases.json (HTTP ${releases_status:-000}); aborting publish to preserve release history."
+              exit 1
             fi
           fi
 
-          # Collect any stable release tags strictly newer than the newest archived release
-          # (or bootstrap with baseline_tag when releases.json is still empty).
-          newest_recorded_tag=""
+          # Collect any missing stable release tags from HEAD down to the oldest archived release
+          # (retrying interior gaps from earlier transient failures within the 90-day artifact window),
+          # or bootstrap with baseline_tag when releases.json is still empty.
+          oldest_recorded_tag=""
           if [ -f "$releases_file" ]; then
-            newest_recorded_tag=$(jq -r '.releases[0].tag // empty' "$releases_file")
+            oldest_recorded_tag=$(jq -r '.releases[-1].tag // empty' "$releases_file")
           fi
+
+          now_epoch=$(date -u +%s)
+          artifact_cutoff_epoch=$((now_epoch - 90 * 86400))
 
           missing_tags=()
-          if [ -n "$newest_recorded_tag" ]; then
+          if [ -n "$oldest_recorded_tag" ]; then
             all_tags=$(git tag --merged HEAD --sort=-v:refname | awk '/^v?[0-9]+\.[0-9]+\.[0-9]+$/ { print }')
             while IFS= read -r tag; do
               [ -z "$tag" ] && continue
-              [ "$tag" = "$newest_recorded_tag" ] && break
+              [ "$tag" = "$oldest_recorded_tag" ] && break
               [ "$tag" = "$current_release_tag" ] && continue
               if ! jq -e --arg t "$tag" 'any(.releases[]; .tag == $t)' "$releases_file" >/dev/null 2>&1; then
-                missing_tags+=("$tag")
+                tag_epoch=$(git for-each-ref --format='%(creatordate:unix)' "refs/tags/${tag}")
+                if [ -z "$tag_epoch" ] || [ "$tag_epoch" -ge "$artifact_cutoff_epoch" ]; then
+                  missing_tags+=("$tag")
+                fi
               fi
             done <<< "$all_tags"
           elif [ -n "$baseline_tag" ]; then

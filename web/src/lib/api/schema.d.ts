@@ -653,6 +653,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/jellystat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import historical users and playback history from a Jellystat backup file */
+        post: operations["importJellystatBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a staged chunked upload session for a Jellystat backup file */
+        post: operations["createJellystatUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/uploads/{uploadId}/chunks/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Upload a sequential binary chunk for a staged Jellystat backup */
+        put: operations["uploadJellystatChunk"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/uploads/{uploadId}/finalize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finalize, optionally decompress, sniff format, and suggest target server for a staged Jellystat upload */
+        post: operations["finalizeJellystatUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/uploads/{uploadId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel any running import job and delete a staged Jellystat upload */
+        delete: operations["deleteJellystatUpload"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/uploads/{uploadId}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous dry-run or full import job against a finalized staged Jellystat upload */
+        post: operations["startJellystatImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/jellystat/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, report, or failure details of an async Jellystat import job */
+        get: operations["getJellystatImportJob"];
+        put?: never;
+        post?: never;
+        /** Cancel a running Jellystat import job or remove a finished job snapshot */
+        delete: operations["cancelJellystatImportJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/imports/tautulli": {
         parameters: {
             query?: never;
@@ -4888,6 +5008,107 @@ export interface components {
             historySkippedSemanticDuplicate?: number;
             malformedRows: number;
             warnings: string[];
+        };
+        /** @enum {string} */
+        JellystatBackupFormat: "JSONL" | "LEGACY_JSON";
+        /** @enum {string} */
+        JellystatUploadEncoding: "identity" | "gzip";
+        CreateJellystatUploadRequest: {
+            fileName?: string;
+            contentEncoding?: components["schemas"]["JellystatUploadEncoding"];
+            /** Format: int64 */
+            totalSizeBytes?: number | null;
+        };
+        CreateJellystatUploadResponse: {
+            uploadId: string;
+            /** Format: int64 */
+            maxChunkBytes: number;
+            /** Format: int64 */
+            maxUncompressedBytes: number;
+            /** Format: int64 */
+            expiresAtMs: number;
+        };
+        JellystatUploadChunkResponse: {
+            uploadId: string;
+            chunkIndex: number;
+            /** Format: int64 */
+            receivedBytes: number;
+        };
+        FinalizeJellystatUploadResponse: {
+            uploadId: string;
+            ready: boolean;
+            /** Format: int64 */
+            uncompressedBytes: number;
+            detectedFormat: components["schemas"]["JellystatBackupFormat"];
+            suggestedServerId?: string | null;
+        };
+        RunJellystatImportRequest: {
+            /** @default false */
+            dryRun: boolean;
+            serverId?: string | null;
+            /** @description Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true) */
+            upgradeSparsePlays?: boolean;
+            /** @description Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true) */
+            deduplicateExistingPlays?: boolean;
+        };
+        /** @enum {string} */
+        JellystatImportPhase: "OPENING" | "INDEXING_METADATA" | "IMPORTING_HISTORY" | "DONE";
+        JellystatImportProgress: {
+            phase: components["schemas"]["JellystatImportPhase"];
+            usersIndexed?: number;
+            metadataIndexed?: number;
+            rowsRead?: number;
+            historyImported?: number;
+            historyUpgraded?: number;
+            historySkippedDuplicate?: number;
+            historySkippedSemanticDuplicate?: number;
+            historySkippedShort?: number;
+            malformedRows?: number;
+        };
+        /** @enum {string} */
+        JellystatImportJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        JellystatImportUserReport: {
+            userId: string;
+            externalUserId: string;
+            username: string;
+            linkedAccountId?: string | null;
+            playsRead: number;
+            playsImported: number;
+            playsUpgraded?: number;
+            playsSkippedExactDuplicate: number;
+            playsSkippedSemanticDuplicate: number;
+            playsSkippedShort?: number;
+            malformedPlays: number;
+        };
+        JellystatImportReport: {
+            dryRun: boolean;
+            serverId: string;
+            suggestedServerId?: string | null;
+            detectedFormat: components["schemas"]["JellystatBackupFormat"];
+            usersDiscovered: number;
+            usersUpserted: number;
+            historyRowsRead: number;
+            historyImported: number;
+            historyUpgraded?: number;
+            historySkippedDuplicate: number;
+            historySkippedSemanticDuplicate?: number;
+            historySkippedShort?: number;
+            malformedRows: number;
+            users?: components["schemas"]["JellystatImportUserReport"][];
+            warnings: string[];
+        };
+        JellystatImportJobResponse: {
+            jobId: string;
+            uploadId?: string | null;
+            dryRun: boolean;
+            status: components["schemas"]["JellystatImportJobStatus"];
+            progress: components["schemas"]["JellystatImportProgress"];
+            report?: components["schemas"]["JellystatImportReport"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
         };
         /** @enum {string} */
         TautulliUploadEncoding: "identity" | "gzip";
@@ -10036,6 +10257,513 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    importJellystatBackup: {
+        parameters: {
+            query?: {
+                dryRun?: boolean;
+                serverId?: string;
+                upgradeSparsePlays?: boolean;
+                deduplicateExistingPlays?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    dryRun?: boolean;
+                    serverId?: string;
+                    upgradeSparsePlays?: boolean;
+                    deduplicateExistingPlays?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Jellystat import or dry-run report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellystatImportReport"];
+                };
+            };
+            /** @description Invalid backup file or query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Target media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Another mutating import job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createJellystatUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateJellystatUploadRequest"];
+            };
+        };
+        responses: {
+            /** @description Staged upload session created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateJellystatUploadResponse"];
+                };
+            };
+            /** @description Invalid upload metadata */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Maximum active staged upload limit reached */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    uploadJellystatChunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Chunk appended */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellystatUploadChunkResponse"];
+                };
+            };
+            /** @description Invalid chunk index or empty chunk */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is already finalized */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    finalizeJellystatUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Staged upload validated and ready for import */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FinalizeJellystatUploadResponse"];
+                };
+            };
+            /** @description No chunks uploaded, invalid gzip stream, or unrecognized backup format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is already finalized */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteJellystatUpload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Staged upload deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startJellystatImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                uploadId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunJellystatImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Background import job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellystatImportJobResponse"];
+                };
+            };
+            /** @description Invalid import request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Staged upload is not finalized or already has a running job */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getJellystatImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current import job snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellystatImportJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelJellystatImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Import job cancelled or removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     importTautulliDatabase: {

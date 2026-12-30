@@ -1,4 +1,4 @@
-export type AdminImportSource = 'server' | 'tautulli' | 'tracearr' | 'reconcile';
+export type AdminImportSource = 'server' | 'tautulli' | 'jellystat' | 'tracearr' | 'reconcile';
 
 export function parseAdminImportSource(raw: string | null | undefined): AdminImportSource | null {
 	if (!raw) return null;
@@ -6,6 +6,7 @@ export function parseAdminImportSource(raw: string | null | undefined): AdminImp
 	if (
 		normalized === 'server' ||
 		normalized === 'tautulli' ||
+		normalized === 'jellystat' ||
 		normalized === 'tracearr' ||
 		normalized === 'reconcile'
 	) {

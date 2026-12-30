@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	AVATAR_MAX_BYTES,
+	JELLYSTAT_IMPORT_MAX_BYTES,
 	MiruApiError,
 	TAUTULLI_IMPORT_MAX_BYTES,
+	jellystatImportTooLargeMessage,
 	tautulliImportTooLargeMessage,
 	uploadBinaryAvatar,
 	validateAvatarFile,
+	validateJellystatImportFile,
 	validateTautulliImportFile
 } from './client';
 
@@ -38,6 +41,26 @@ describe('Tautulli import file validation', () => {
 
 	it('explains the limit without a size when the size is unknown', () => {
 		expect(tautulliImportTooLargeMessage()).toMatch(/^This Tautulli database exceeds the maximum upload size of 1 GiB\./);
+	});
+});
+
+describe('Jellystat import file validation', () => {
+	it('accepts .jsonl, .json, and .gz backups up to 1 GiB and rejects invalid extensions, empty, or oversized files', () => {
+		expect(JELLYSTAT_IMPORT_MAX_BYTES).toBe(1024 * 1024 * 1024);
+		expect(validateJellystatImportFile(sizedFile(1024, 'jellystat-backup.jsonl'))).toBeNull();
+		expect(validateJellystatImportFile(sizedFile(1024, 'jellystat-backup.JSON'))).toBeNull();
+		expect(validateJellystatImportFile(sizedFile(1024, 'jellystat-backup.jsonl.gz'))).toBeNull();
+		expect(validateJellystatImportFile(sizedFile(JELLYSTAT_IMPORT_MAX_BYTES, 'backup.json'))).toBeNull();
+
+		const tooLarge = validateJellystatImportFile(sizedFile(JELLYSTAT_IMPORT_MAX_BYTES + 1, 'backup.jsonl'));
+		expect(tooLarge).toContain('1 GiB');
+		expect(tooLarge).toContain('miru import jellystat');
+		expect(validateJellystatImportFile(sizedFile(0, 'backup.jsonl'))).toContain('empty');
+		expect(validateJellystatImportFile(sizedFile(1024, 'tautulli.db'))).toContain('Unsupported file type');
+	});
+
+	it('explains the limit without a size when the size is unknown', () => {
+		expect(jellystatImportTooLargeMessage()).toMatch(/^This Jellystat backup exceeds the maximum upload size of 1 GiB\./);
 	});
 });
 

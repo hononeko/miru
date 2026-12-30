@@ -1886,6 +1886,457 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/admin/imports/jellystat:
+    post:
+      tags: [Admin]
+      operationId: importJellystatBackup
+      summary: Import historical users and playback history from a Jellystat backup file
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: upgradeSparsePlays
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: deduplicateExistingPlays
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                dryRun:
+                  type: boolean
+                serverId:
+                  type: string
+                upgradeSparsePlays:
+                  type: boolean
+                deduplicateExistingPlays:
+                  type: boolean
+      responses:
+        '200':
+          description: Jellystat import or dry-run report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellystatImportReport'
+        '400':
+          description: Invalid backup file or query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Target media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another mutating import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/uploads:
+    post:
+      tags: [Admin]
+      operationId: createJellystatUpload
+      summary: Create a staged chunked upload session for a Jellystat backup file
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJellystatUploadRequest'
+      responses:
+        '201':
+          description: Staged upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateJellystatUploadResponse'
+        '400':
+          description: Invalid upload metadata
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Maximum active staged upload limit reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/uploads/{uploadId}/chunks/{index}:
+    put:
+      tags: [Admin]
+      operationId: uploadJellystatChunk
+      summary: Upload a sequential binary chunk for a staged Jellystat backup
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: index
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk appended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellystatUploadChunkResponse'
+        '400':
+          description: Invalid chunk index or empty chunk
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/uploads/{uploadId}/finalize:
+    post:
+      tags: [Admin]
+      operationId: finalizeJellystatUpload
+      summary: Finalize, optionally decompress, sniff format, and suggest target server for a staged Jellystat upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Staged upload validated and ready for import
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinalizeJellystatUploadResponse'
+        '400':
+          description: No chunks uploaded, invalid gzip stream, or unrecognized backup format
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/uploads/{uploadId}:
+    delete:
+      tags: [Admin]
+      operationId: deleteJellystatUpload
+      summary: Cancel any running import job and delete a staged Jellystat upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Staged upload deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/uploads/{uploadId}/run:
+    post:
+      tags: [Admin]
+      operationId: startJellystatImportJob
+      summary: Start an asynchronous dry-run or full import job against a finalized staged Jellystat upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunJellystatImportRequest'
+      responses:
+        '202':
+          description: Background import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellystatImportJobResponse'
+        '400':
+          description: Invalid import request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Staged upload is not finalized or already has a running job
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/jellystat/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getJellystatImportJob
+      summary: Poll status, progress, report, or failure details of an async Jellystat import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellystatImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelJellystatImportJob
+      summary: Cancel a running Jellystat import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Import job cancelled or removed
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/imports/tautulli:
     post:
       tags: [Admin]
@@ -14946,6 +15397,237 @@ components:
           type: array
           items:
             type: string
+
+    JellystatBackupFormat:
+      type: string
+      enum: [JSONL, LEGACY_JSON]
+
+    JellystatUploadEncoding:
+      type: string
+      enum: [identity, gzip]
+
+    CreateJellystatUploadRequest:
+      type: object
+      properties:
+        fileName:
+          type: string
+        contentEncoding:
+          $ref: '#/components/schemas/JellystatUploadEncoding'
+        totalSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreateJellystatUploadResponse:
+      type: object
+      required: [uploadId, maxChunkBytes, maxUncompressedBytes, expiresAtMs]
+      properties:
+        uploadId:
+          type: string
+        maxChunkBytes:
+          type: integer
+          format: int64
+        maxUncompressedBytes:
+          type: integer
+          format: int64
+        expiresAtMs:
+          type: integer
+          format: int64
+
+    JellystatUploadChunkResponse:
+      type: object
+      required: [uploadId, chunkIndex, receivedBytes]
+      properties:
+        uploadId:
+          type: string
+        chunkIndex:
+          type: integer
+        receivedBytes:
+          type: integer
+          format: int64
+
+    FinalizeJellystatUploadResponse:
+      type: object
+      required: [uploadId, ready, uncompressedBytes, detectedFormat]
+      properties:
+        uploadId:
+          type: string
+        ready:
+          type: boolean
+        uncompressedBytes:
+          type: integer
+          format: int64
+        detectedFormat:
+          $ref: '#/components/schemas/JellystatBackupFormat'
+        suggestedServerId:
+          type: string
+          nullable: true
+
+    RunJellystatImportRequest:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          default: false
+        serverId:
+          type: string
+          nullable: true
+        upgradeSparsePlays:
+          type: boolean
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (defaults to true)
+        deduplicateExistingPlays:
+          type: boolean
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (defaults to true)
+
+    JellystatImportPhase:
+      type: string
+      enum: [OPENING, INDEXING_METADATA, IMPORTING_HISTORY, DONE]
+
+    JellystatImportProgress:
+      type: object
+      required: [phase]
+      properties:
+        phase:
+          $ref: '#/components/schemas/JellystatImportPhase'
+        usersIndexed:
+          type: integer
+        metadataIndexed:
+          type: integer
+        rowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historyUpgraded:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        historySkippedShort:
+          type: integer
+        malformedRows:
+          type: integer
+
+    JellystatImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    JellystatImportUserReport:
+      type: object
+      required:
+        - userId
+        - externalUserId
+        - username
+        - playsRead
+        - playsImported
+        - playsSkippedExactDuplicate
+        - playsSkippedSemanticDuplicate
+        - malformedPlays
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        linkedAccountId:
+          type: string
+          nullable: true
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsUpgraded:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedShort:
+          type: integer
+        malformedPlays:
+          type: integer
+
+    JellystatImportReport:
+      type: object
+      required:
+        - dryRun
+        - serverId
+        - detectedFormat
+        - usersDiscovered
+        - usersUpserted
+        - historyRowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - malformedRows
+        - warnings
+      properties:
+        dryRun:
+          type: boolean
+        serverId:
+          type: string
+        suggestedServerId:
+          type: string
+          nullable: true
+        detectedFormat:
+          $ref: '#/components/schemas/JellystatBackupFormat'
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        historyRowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historyUpgraded:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        historySkippedShort:
+          type: integer
+        malformedRows:
+          type: integer
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/JellystatImportUserReport'
+        warnings:
+          type: array
+          items:
+            type: string
+
+    JellystatImportJobResponse:
+      type: object
+      required: [jobId, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        uploadId:
+          type: string
+          nullable: true
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/JellystatImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/JellystatImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/JellystatImportReport'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
 
     TautulliUploadEncoding:
       type: string

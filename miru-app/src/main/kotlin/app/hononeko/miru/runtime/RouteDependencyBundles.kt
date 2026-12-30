@@ -17,6 +17,8 @@ import app.hononeko.miru.http.MAX_TAUTULLI_UPLOAD_BYTES
 import app.hononeko.miru.http.SseShutdownController
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.jellystat.JellystatImportJobManager
+import app.hononeko.miru.importer.jellystat.JellystatImporterService
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
@@ -149,6 +151,8 @@ data class OperationsRouteDeps(
     val importRuntime: AdminImportRuntime? = null,
     val tautulliImporterService: TautulliImporterService? = null,
     val tautulliImportJobManager: TautulliImportJobManager? = null,
+    val jellystatImporterService: JellystatImporterService? = null,
+    val jellystatImportJobManager: JellystatImportJobManager? = null,
     val tracearrImportJobManager: TracearrImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,

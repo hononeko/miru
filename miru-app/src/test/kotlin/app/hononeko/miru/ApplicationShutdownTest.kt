@@ -192,6 +192,7 @@ class ApplicationShutdownTest :
                         "scheduled-jobs",
                         "metrics-service",
                         "tautulli-import-jobs",
+                        "jellystat-import-jobs",
                         "tracearr-import-jobs",
                         "server-history-import-jobs",
                         "duplicate-reconciliation-jobs",

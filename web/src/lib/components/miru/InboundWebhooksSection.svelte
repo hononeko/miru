@@ -51,6 +51,7 @@
 	let saveNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 	let addWebhookBtnEl = $state<HTMLButtonElement | null>(null);
 	let receiptsCardRef = $state<InboundWebhookReceiptsCard | null>(null);
+	let secretBannerRef = $state<InboundWebhookSecretBanner | null>(null);
 
 	// Row action states
 	let togglingId = $state<string | null>(null);
@@ -61,7 +62,9 @@
 	let editingEndpoint = $state<InboundWebhookEndpointDto | null>(null);
 
 	// Persistent inline one-time secret banner (immune to accidental Escape/backdrop/swipe dismissal)
+	let secretRevealSeq = 0;
 	let revealedSecret = $state<{
+		revealId: number;
 		endpoint: InboundWebhookEndpointDto;
 		secret: string;
 		mode: 'created' | 'rotated';
@@ -127,6 +130,14 @@
 		clipboard.clear();
 	}
 
+	async function dismissPanelError() {
+		clearTransientErrors();
+		await tick();
+		if (addWebhookBtnEl && addWebhookBtnEl.isConnected) {
+			addWebhookBtnEl.focus();
+		}
+	}
+
 	function showNotice(message: string) {
 		saveNotice = message;
 		if (saveNoticeTimer !== null) clearTimeout(saveNoticeTimer);
@@ -173,6 +184,7 @@
 	function handleEndpointCreated(created: CreateInboundWebhookEndpointResponse) {
 		updateEndpointsList((list) => [...list, created.endpoint]);
 		revealedSecret = {
+			revealId: ++secretRevealSeq,
 			endpoint: created.endpoint,
 			secret: created.secret,
 			mode: 'created',
@@ -241,6 +253,7 @@
 				list.map((ep) => (ep.id === rotated.endpoint.id ? rotated.endpoint : ep))
 			);
 			revealedSecret = {
+				revealId: ++secretRevealSeq,
 				endpoint: rotated.endpoint,
 				secret: rotated.secret,
 				mode: 'rotated',
@@ -294,12 +307,6 @@
 		} finally {
 			deleteBusy = false;
 		}
-	}
-
-	function handleRefreshAll() {
-		clearTransientErrors();
-		void endpointsQuery.refetch();
-		receiptsCardRef?.refresh({ animate: true });
 	}
 
 	function copyReceiverUrl(endpoint: InboundWebhookEndpointDto) {
@@ -364,31 +371,16 @@
 					Accept authenticated push webhooks from Seerr or external automations to trigger immediate syncs instead of waiting for scheduled polls.
 				</p>
 			</div>
-			<div class="flex shrink-0 flex-wrap items-center gap-2 self-start">
-				<Button
-					variant="outline"
-					size="sm"
-					disabled={endpointsQuery.fetching}
-					onclick={handleRefreshAll}
-					class="min-h-11 sm:min-h-8"
-				>
-					<RefreshCw
-						class={cn('h-3.5 w-3.5', endpointsQuery.fetching && 'animate-spin motion-reduce:animate-none')}
-						aria-hidden="true"
-					/>
-					Refresh
-				</Button>
-				<Button
-					bind:ref={addWebhookBtnEl}
-					variant="primary"
-					size="sm"
-					onclick={openCreateModal}
-					class="min-h-11 sm:min-h-8"
-				>
-					<Plus class="h-3.5 w-3.5" aria-hidden="true" />
-					Add Inbound Webhook
-				</Button>
-			</div>
+			<Button
+				bind:ref={addWebhookBtnEl}
+				variant="primary"
+				size="sm"
+				onclick={openCreateModal}
+				class="min-h-11 shrink-0 self-start sm:min-h-8"
+			>
+				<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+				Add Inbound Webhook
+			</Button>
 		</div>
 
 		<span role="status" aria-live="polite" class="sr-only">
@@ -396,12 +388,15 @@
 		</span>
 
 		{#if revealedSecret}
-			<InboundWebhookSecretBanner
-				endpoint={revealedSecret.endpoint}
-				secret={revealedSecret.secret}
-				mode={revealedSecret.mode}
-				onDismiss={() => void handleDismissSecretBanner()}
-			/>
+			{#key revealedSecret.revealId}
+				<InboundWebhookSecretBanner
+					bind:this={secretBannerRef}
+					endpoint={revealedSecret.endpoint}
+					secret={revealedSecret.secret}
+					mode={revealedSecret.mode}
+					onDismiss={() => void handleDismissSecretBanner()}
+				/>
+			{/key}
 		{/if}
 
 		{#if panelError}
@@ -415,8 +410,8 @@
 					<button
 						type="button"
 						aria-label="Dismiss error"
-						onclick={clearTransientErrors}
-						class="-m-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger transition-colors hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						onclick={() => void dismissPanelError()}
+						class="-m-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger transition-colors hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:-m-1 sm:h-7 sm:w-7"
 					>
 						<X class="h-3.5 w-3.5" aria-hidden="true" />
 					</button>
@@ -529,6 +524,7 @@
 		}}
 		onCreated={handleEndpointCreated}
 		onUpdated={handleEndpointUpdated}
+		onCreatedCloseAutoFocus={() => secretBannerRef?.focusPrimary()}
 	/>
 {:else if composerOpen && composerModal.error}
 	<LazyLoadFallback
@@ -556,6 +552,8 @@
 	confirmLabel="Rotate secret"
 	busyLabel="Rotating…"
 	returnFocusTo={rotateReturnFocusEl}
+	skipReturnFocusOnConfirm
+	onConfirmCloseAutoFocus={() => secretBannerRef?.focusPrimary()}
 	onconfirm={handleConfirmRotate}
 />
 

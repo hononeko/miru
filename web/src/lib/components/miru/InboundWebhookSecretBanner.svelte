@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -11,9 +11,10 @@
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { createClipboardFeedback } from '$lib/clipboard.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
+		buildInboundAuthSetupCue,
 		buildInboundAuthUsageHint,
 		composeInboundReceiverUrl,
 		formatInboundAuthBadge
@@ -35,12 +36,39 @@
 	let hasCopiedSecret = $state(false);
 	let confirmDismissUncopied = $state(false);
 	let curlExpanded = $state(false);
+	let bannerEl = $state<HTMLDivElement | null>(null);
 	let preEl = $state<HTMLPreElement | null>(null);
+	let copySecretBtnEl = $state<HTMLButtonElement | null>(null);
+	let dismissBtnEl = $state<HTMLButtonElement | null>(null);
 	let keepOpenBtnEl = $state<HTMLButtonElement | null>(null);
 
 	const receiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
+	const setupCue = $derived(buildInboundAuthSetupCue(endpoint));
 	const usageHint = $derived(buildInboundAuthUsageHint(endpoint, secret, receiverUrl));
 	const bearerHeaderValue = $derived(`Bearer ${secret}`);
+	const arrivalAnnouncement = $derived(
+		mode === 'rotated'
+			? `Webhook secret rotated for ${endpoint.name}. Copy the new one-time secret now.`
+			: `Inbound webhook ${endpoint.name} created. Copy the one-time secret now.`
+	);
+
+	export function focusPrimary() {
+		if (bannerEl && typeof bannerEl.scrollIntoView === 'function') {
+			bannerEl.scrollIntoView({
+				block: 'nearest',
+				behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+			});
+		}
+		void tick().then(() => {
+			if (copySecretBtnEl && copySecretBtnEl.isConnected) {
+				copySecretBtnEl.focus({ preventScroll: true });
+			}
+		});
+	}
+
+	onMount(() => {
+		focusPrimary();
+	});
 
 	async function copyField(target: CopyTarget, value: string, label: string) {
 		const ok = await clipboard.copy(
@@ -66,6 +94,16 @@
 		onDismiss();
 	}
 
+	async function keepBannerOpen() {
+		confirmDismissUncopied = false;
+		await tick();
+		if (dismissBtnEl && dismissBtnEl.isConnected) {
+			dismissBtnEl.focus();
+		} else {
+			copySecretBtnEl?.focus();
+		}
+	}
+
 	function confirmDismissAnyway() {
 		clipboard.clear();
 		onDismiss();
@@ -77,11 +115,20 @@
 </script>
 
 <div
+	bind:this={bannerEl}
+	role="region"
+	aria-label={mode === 'rotated'
+		? `Rotated one-time secret for ${endpoint.name}`
+		: `One-time secret for ${endpoint.name}`}
 	transition:modalBanner={{ duration: 220, slideY: 0 }}
 	data-testid="inbound-secret-banner"
 	class="flex flex-col gap-3.5 border-b border-border bg-success-soft px-4 py-4"
 >
-	<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+	<span role="status" aria-live="polite" class="sr-only">
+		{arrivalAnnouncement}
+	</span>
+
+	<div class="flex items-start justify-between gap-2">
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-center gap-2">
 				<p class="font-heading text-xs font-semibold text-success text-pretty">
@@ -99,15 +146,16 @@
 		</div>
 
 		<Button
+			bind:ref={dismissBtnEl}
 			type="button"
 			variant="ghost"
 			size="sm"
 			aria-label="Dismiss secret banner"
 			onclick={() => void requestDismiss()}
-			class="min-h-11 shrink-0 self-start sm:min-h-8"
+			class="-mt-1 -mr-1 min-h-11 min-w-11 shrink-0 sm:mt-0 sm:mr-0 sm:min-h-8 sm:min-w-0"
 		>
 			<X class="h-3.5 w-3.5" aria-hidden="true" />
-			<span>Dismiss</span>
+			<span class="hidden sm:inline">Dismiss</span>
 		</Button>
 	</div>
 
@@ -130,9 +178,7 @@
 					type="button"
 					variant="outline"
 					size="sm"
-					onclick={() => {
-						confirmDismissUncopied = false;
-					}}
+					onclick={() => void keepBannerOpen()}
 					class="min-h-11 bg-surface sm:min-h-8"
 				>
 					Keep open
@@ -153,10 +199,10 @@
 	<div class="grid gap-3 lg:grid-cols-2">
 		<div class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Receiver URL</span>
-			<div class="flex items-center gap-2 rounded-xl border border-success/25 bg-surface/90 p-1.5 pl-3">
+			<div class="flex flex-col gap-2 rounded-xl border border-success/25 bg-surface/90 p-1.5 sm:flex-row sm:items-center sm:pl-3">
 				<code
 					data-testid="inbound-secret-banner-url"
-					class="min-w-0 flex-1 select-all break-all font-mono text-xs text-fg-primary"
+					class="min-w-0 flex-1 select-all break-all px-1.5 pt-1 font-mono text-xs text-fg-primary sm:px-0 sm:pt-0"
 				>
 					{receiverUrl}
 				</code>
@@ -166,7 +212,7 @@
 					size="sm"
 					aria-label={clipboard.copiedKey === 'url' ? 'Copied receiver URL' : 'Copy URL'}
 					onclick={() => void copyField('url', receiverUrl, 'Receiver URL')}
-					class="min-h-11 shrink-0 bg-surface sm:min-h-8"
+					class="min-h-11 shrink-0 rounded-md bg-surface sm:min-h-8"
 				>
 					{#if clipboard.copiedKey === 'url'}
 						<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -181,21 +227,25 @@
 
 		<div class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Webhook Secret</span>
-			<div class="flex flex-wrap items-center gap-2 rounded-xl border border-success/35 bg-surface p-1.5 pl-3">
+			<div class="flex flex-col gap-2 rounded-xl border border-success/35 bg-surface p-1.5 sm:flex-row sm:items-center sm:pl-3">
 				<code
 					data-testid="inbound-secret-banner-secret"
-					class="min-w-0 flex-1 select-all break-all font-mono text-xs font-semibold text-fg-primary"
+					class="min-w-0 flex-1 select-all break-all px-1.5 pt-1 font-mono text-xs font-semibold text-fg-primary sm:px-0 sm:pt-0"
 				>
 					{secret}
 				</code>
 				<div class="flex shrink-0 flex-wrap items-center gap-1.5">
 					<Button
+						bind:ref={copySecretBtnEl}
 						type="button"
 						variant={hasCopiedSecret ? 'outline' : 'primary'}
 						size="sm"
 						aria-label={clipboard.copiedKey === 'secret' ? 'Copied secret' : 'Copy Secret'}
 						onclick={() => void copyField('secret', secret, 'Webhook secret')}
-						class={cn('min-h-11 shrink-0 sm:min-h-8', hasCopiedSecret && 'bg-surface')}
+						class={cn(
+							'min-h-11 flex-1 shrink-0 rounded-md sm:min-h-8 sm:flex-none',
+							hasCopiedSecret && 'bg-surface'
+						)}
 					>
 						{#if clipboard.copiedKey === 'secret'}
 							<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -214,7 +264,7 @@
 								? 'Copied Bearer header'
 								: 'Copy Bearer header for Authorization field'}
 							onclick={() => void copyField('bearer', bearerHeaderValue, 'Bearer header')}
-							class="min-h-11 shrink-0 bg-surface sm:min-h-8"
+							class="min-h-11 flex-1 shrink-0 rounded-md bg-surface sm:min-h-8 sm:flex-none"
 						>
 							{#if clipboard.copiedKey === 'bearer'}
 								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -227,6 +277,7 @@
 					{/if}
 				</div>
 			</div>
+			<p class="text-xs text-fg-secondary text-pretty">{setupCue}</p>
 		</div>
 	</div>
 
@@ -269,45 +320,46 @@
 			</div>
 		</div>
 
-		{#if curlExpanded}
-			<div
-				id="inbound-secret-test-snippet"
-				transition:modalBanner={{ duration: 180, slideY: 0 }}
-				class="flex flex-col gap-2"
-			>
-				<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-					<p class="text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						aria-label={clipboard.copiedKey === 'command'
-							? 'Copied snippet'
-							: 'Copy snippet: test curl command'}
-						onclick={() => void copyField('command', usageHint.testCommand, 'Test command')}
-						class="min-h-11 shrink-0 self-start bg-surface sm:min-h-8"
-					>
-						{#if clipboard.copiedKey === 'command'}
-							<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-							<span class="text-success">Copied</span>
-						{:else}
-							<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-							<span>Copy snippet</span>
-						{/if}
-					</Button>
+		<div id="inbound-secret-test-snippet" hidden={!curlExpanded}>
+			{#if curlExpanded}
+				<div
+					transition:modalBanner={{ duration: 180, slideY: 0 }}
+					class="flex flex-col gap-2"
+				>
+					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+						<p class="text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							aria-label={clipboard.copiedKey === 'command'
+								? 'Copied snippet'
+								: 'Copy snippet: test curl command'}
+							onclick={() => void copyField('command', usageHint.testCommand, 'Test command')}
+							class="min-h-11 shrink-0 self-start rounded-md bg-surface sm:min-h-8"
+						>
+							{#if clipboard.copiedKey === 'command'}
+								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+								<span class="text-success">Copied</span>
+							{:else}
+								<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Copy snippet</span>
+							{/if}
+						</Button>
+					</div>
+					<div class="relative rounded-lg border border-border bg-canvas">
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+						<pre
+							bind:this={preEl}
+							tabindex="0"
+							role="region"
+							aria-label="Test curl command"
+							class="miru-overlay-scroll overflow-x-auto rounded-lg px-3 py-2.5 font-mono text-xs text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						><code>{usageHint.testCommand}</code></pre>
+						<OverlayScrollbar target={preEl} orientation="horizontal" alwaysVisible />
+					</div>
 				</div>
-				<div class="relative rounded-lg border border-border bg-canvas">
-					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-					<pre
-						bind:this={preEl}
-						tabindex="0"
-						role="region"
-						aria-label="Test curl command"
-						class="miru-overlay-scroll overflow-x-auto rounded-lg px-3 py-2.5 font-mono text-xs text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-					><code>{usageHint.testCommand}</code></pre>
-					<OverlayScrollbar target={preEl} orientation="horizontal" alwaysVisible />
-				</div>
-			</div>
-		{/if}
+			{/if}
+		</div>
 	</div>
 </div>

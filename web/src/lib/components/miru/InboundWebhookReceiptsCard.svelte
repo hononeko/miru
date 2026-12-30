@@ -15,6 +15,7 @@
 	import ModeCrossfade from '$components/ui/ModeCrossfade.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -47,10 +48,10 @@
 	const RECEIPT_PAGE_SIZE = 20;
 	const RECEIPT_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | InboundWebhookReceiptStatus>> = [
 		{ value: 'ALL', label: 'All' },
+		{ value: 'FAILED', label: 'Failed' },
 		{ value: 'ACCEPTED', label: 'Accepted' },
 		{ value: 'TEST_PING', label: 'Test Ping' },
-		{ value: 'IGNORED', label: 'Ignored' },
-		{ value: 'FAILED', label: 'Failed' }
+		{ value: 'IGNORED', label: 'Ignored' }
 	];
 
 	interface CachedInboundReceipts {
@@ -177,12 +178,26 @@
 
 	const items = $derived(receiptsQuery.data?.items ?? []);
 	const totalCount = $derived(receiptsQuery.data?.totalCount ?? 0);
-	const loading = $derived(receiptsQuery.fetching);
+	const initialLoading = $derived(receiptsQuery.loading);
+	const fetching = $derived(receiptsQuery.fetching);
 	const refreshing = $derived(receiptsQuery.refreshing);
 	const hasLoaded = $derived(receiptsQuery.hasLoaded);
 	const loadError = $derived(receiptsQuery.error);
-	const bodyMode = $derived<'error' | 'empty' | 'rows'>(
-		loadError && !hasLoaded ? 'error' : items.length === 0 ? 'empty' : 'rows'
+	const hasStaleRefreshError = $derived(Boolean(loadError && hasLoaded));
+	const hasFilterMismatch = $derived(
+		hasStaleRefreshError &&
+			(statusFilter !== loadedStatusFilter ||
+				endpointFilter !== loadedEndpointFilter ||
+				offset !== loadedOffset)
+	);
+	const bodyMode = $derived<'loading' | 'error' | 'empty' | 'rows'>(
+		!hasLoaded && initialLoading
+			? 'loading'
+			: loadError && !hasLoaded
+				? 'error'
+				: items.length === 0
+					? 'empty'
+					: 'rows'
 	);
 	const pageKey = $derived(`${loadedStatusFilter}:${loadedEndpointFilter}:${loadedOffset}`);
 	const canPrevPage = $derived(offset > 0);
@@ -202,7 +217,11 @@
 		<div class="min-w-0">
 			<div class="flex items-center gap-2">
 				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Receipts</h3>
-				<Tag tone="neutral" mono>{totalCount}</Tag>
+				{#if hasLoaded}
+					<Tag tone="neutral" mono>{totalCount}</Tag>
+				{:else if initialLoading}
+					<Skeleton tone="muted" rounded="md" class="h-5 w-7" />
+				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 				Incoming webhook requests, HTTP status codes, and rejection diagnostics.
@@ -239,12 +258,12 @@
 			<Button
 				variant="outline"
 				size="sm"
-				disabled={loading}
+				disabled={fetching}
 				onclick={() => void loadReceipts(statusFilter, endpointFilter, offset, { animate: true })}
 				class="min-h-11 sm:min-h-8"
 			>
 				<RefreshCw
-					class={cn('h-3.5 w-3.5', loading && 'animate-spin motion-reduce:animate-none')}
+					class={cn('h-3.5 w-3.5', fetching && 'animate-spin motion-reduce:animate-none')}
 					aria-hidden="true"
 				/>
 				<span>Refresh</span>
@@ -252,18 +271,45 @@
 		</div>
 	</div>
 
-	{#if loadError && hasLoaded}
+	{#if hasStaleRefreshError}
 		<div
 			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="alert"
-			class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+			class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 		>
-			{loadError}
+			<p class="min-w-0 flex-1 text-pretty">
+				{loadError}{#if hasFilterMismatch} Showing previous results.{/if}
+			</p>
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				disabled={fetching}
+				onclick={() => void receiptsQuery.refetch()}
+				class="min-h-11 shrink-0 bg-surface sm:min-h-7"
+			>
+				Retry
+			</Button>
 		</div>
 	{/if}
 
 	<ModeCrossfade mode={bodyMode}>
-		{#if bodyMode === 'error'}
+		{#if bodyMode === 'loading'}
+			<div role="status" aria-busy="true" class="divide-y divide-border">
+				<span class="sr-only">Loading recent inbound webhook receipts…</span>
+				{#each [0, 1, 2] as idx (idx)}
+					<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+						<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+							<Skeleton rounded="full" class="h-5 w-16" />
+							<Skeleton class="h-4 w-28" />
+							<Skeleton tone="muted" rounded="md" class="h-5 w-16" />
+							<Skeleton tone="muted" rounded="md" class="h-5 w-24" />
+						</div>
+						<Skeleton tone="muted" class="h-3.5 w-20" />
+					</div>
+				{/each}
+			</div>
+		{:else if bodyMode === 'error'}
 			<div class="p-4">
 				<EmptyState
 					compact
@@ -306,7 +352,7 @@
 					class={cn(
 						'divide-y divide-border transition-opacity duration-150',
 						animateSettle && 'animate-content-settle',
-						refreshing && 'opacity-65'
+						hasStaleRefreshError ? 'opacity-50' : refreshing && 'opacity-65'
 					)}
 				>
 					{#each items as item (item.id)}
@@ -316,6 +362,11 @@
 						{@const arrivalIdx = receiptArrivals.arrivalIndex(item.id)}
 						{@const formattedEvent = formatInboundEventLabel(item.eventLabel)}
 						{@const outcomeLabel = formatInboundReceiptOutcomeLabel(item.outcomeCode)}
+						{@const showOutcomeReason =
+							item.status === 'FAILED' ||
+							(item.status === 'IGNORED' &&
+								Boolean(item.outcomeCode) &&
+								item.outcomeCode.toLowerCase() !== 'ignored')}
 						{@const topicLabelSet = new Set(
 							item.triggeredTopics.map((t) => (INBOUND_TOPIC_LABELS[t] ?? t).toLowerCase())
 						)}
@@ -344,7 +395,7 @@
 										{item.endpointName}
 									</span>
 									<Tag tone="neutral" mono>HTTP {item.httpStatus}</Tag>
-									{#if item.status === 'FAILED'}
+									{#if showOutcomeReason}
 										<Tag tone="neutral">{outcomeLabel}</Tag>
 									{:else if showEventTag}
 										<Tag tone="neutral">{formattedEvent}</Tag>
@@ -381,7 +432,7 @@
 											/>
 										</button>
 									{/if}
-									<span class="min-w-[4.5rem] text-right font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem]">
+									<span class="text-left font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem] sm:text-right">
 										<Timestamp at={item.receivedAtMs} />
 									</span>
 								</div>
@@ -390,7 +441,7 @@
 							{#if item.errorMessage}
 								<div id={`inbound-receipt-error-${item.id}`}>
 									{#if errorExpanded}
-										<p class="animate-panel-in break-words rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger">
+										<p class="animate-panel-in break-words rounded-lg bg-danger-soft px-3 py-2 font-mono text-xs text-danger">
 											{item.errorMessage}
 										</p>
 									{/if}

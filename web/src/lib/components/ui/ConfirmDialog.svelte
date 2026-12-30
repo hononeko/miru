@@ -32,6 +32,10 @@
 		onconfirm: () => Promise<string | null>;
 		/** Optional trigger element to return focus to when the confirmation is cancelled */
 		returnFocusTo?: HTMLElement | null;
+		/** When true, skips returning focus to `returnFocusTo` after a successful confirmation (e.g. when a newly revealed banner takes focus) */
+		skipReturnFocusOnConfirm?: boolean;
+		/** Optional callback invoked during `onCloseAutoFocus` when `skipReturnFocusOnConfirm` prevented default focus restoration */
+		onConfirmCloseAutoFocus?: () => void;
 	};
 
 	let {
@@ -51,17 +55,22 @@
 		holdLabel,
 		holdDurationMs,
 		onconfirm,
-		returnFocusTo = null
+		returnFocusTo = null,
+		skipReturnFocusOnConfirm = false,
+		onConfirmCloseAutoFocus
 	}: Props = $props();
 
 	const titleId = $derived(`confirm-dialog-${id}`);
 
 	let contentEl = $state<HTMLDivElement | null>(null);
 	let busy = $state(false);
+	let confirmed = false;
 	let error = $state<string | null>(null);
 
 	$effect(() => {
-		if (!open) {
+		if (open) {
+			confirmed = false;
+		} else {
 			error = null;
 		}
 	});
@@ -84,6 +93,7 @@
 			busy = false;
 		}
 		if (error === null) {
+			confirmed = true;
 			onOpenChange(false);
 		}
 	}
@@ -110,6 +120,11 @@
 				}
 			}}
 			onCloseAutoFocus={(e) => {
+				if (confirmed && skipReturnFocusOnConfirm) {
+					e.preventDefault();
+					onConfirmCloseAutoFocus?.();
+					return;
+				}
 				if (returnFocusTo?.isConnected) {
 					e.preventDefault();
 					returnFocusTo.focus();

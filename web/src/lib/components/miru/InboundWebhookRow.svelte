@@ -91,24 +91,22 @@
 					Key missing
 				</Tag>
 			{/if}
-			{#if showClassifierTag}
-				<Tag tone="neutral">{formatInboundClassifierLabel(endpoint.classifierKey)}</Tag>
-			{/if}
-			{#if sourceLabel}
-				<Tag tone="neutral" class="max-w-full min-w-0">
-					<span class="truncate" title={sourceLabel}>{sourceLabel}</span>
-				</Tag>
-			{/if}
 		</div>
 
 		<div class="mt-2 flex max-w-xl items-center gap-2 rounded-xl bg-elevated/55 p-1.5 pl-3">
 			<code
 				title={fullReceiverUrl}
-				class="flex min-w-0 flex-1 select-all font-mono text-xs text-fg-secondary"
+				class="flex min-w-0 flex-1 items-center overflow-hidden select-all font-mono text-xs text-fg-secondary"
 			>
-				<span class="min-w-0 truncate">{receiverUrlParts.prefix}</span>
+				<span class="min-w-0 shrink-[10000] truncate">{receiverUrlParts.prefix}</span>
 				{#if receiverUrlParts.tail}
-					<span class="shrink-0">{receiverUrlParts.tail}</span>
+					<span
+						class={cn(
+							receiverUrlParts.tail.length <= 20
+								? 'shrink-0'
+								: 'min-w-0 max-w-full shrink truncate'
+						)}
+					>{receiverUrlParts.tail}</span>
 				{/if}
 			</code>
 			<Button
@@ -117,7 +115,7 @@
 				size="sm"
 				aria-label={copied ? `Copied URL for ${endpoint.name}` : `Copy URL for ${endpoint.name}`}
 				onclick={onCopyUrl}
-				class="min-h-11 shrink-0 bg-surface sm:h-7 sm:min-h-7 sm:px-2"
+				class="min-h-11 shrink-0 rounded-md bg-surface sm:h-7 sm:min-h-7 sm:px-2"
 			>
 				{#if copied}
 					<Check class="h-3 w-3 text-success" aria-hidden="true" />
@@ -150,6 +148,14 @@
 				{/if}
 			{:else}
 				<span>Never received</span>
+			{/if}
+			{#if showClassifierTag}
+				<span aria-hidden="true">·</span>
+				<span>Classifier: <span class="text-fg-secondary">{formatInboundClassifierLabel(endpoint.classifierKey)}</span></span>
+			{/if}
+			{#if sourceLabel}
+				<span aria-hidden="true">·</span>
+				<span class="break-words text-fg-secondary">{sourceLabel}</span>
 			{/if}
 		</p>
 

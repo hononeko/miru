@@ -34,6 +34,7 @@
 		onOpenChange: (open: boolean) => void;
 		onCreated: (created: CreateInboundWebhookEndpointResponse) => void;
 		onUpdated: (updated: InboundWebhookEndpointDto) => void;
+		onCreatedCloseAutoFocus?: () => void;
 	};
 
 	let {
@@ -43,7 +44,8 @@
 		availableClassifiers,
 		onOpenChange,
 		onCreated,
-		onUpdated
+		onUpdated,
+		onCreatedCloseAutoFocus
 	}: Props = $props();
 
 	let name = $state('');
@@ -68,6 +70,7 @@
 	let topicsError = $state<string | null>(null);
 	let authHeaderError = $state<string | null>(null);
 	let wasOpen = false;
+	let skipReturnFocusOnClose = false;
 
 	const isEdit = $derived(editingEndpoint !== null);
 	const modalTitle = $derived(
@@ -129,6 +132,7 @@
 	$effect(() => {
 		if (open && !wasOpen) {
 			wasOpen = true;
+			skipReturnFocusOnClose = false;
 			submitError = null;
 			nameError = null;
 			topicsError = null;
@@ -162,6 +166,12 @@
 			});
 		} else if (!open && wasOpen) {
 			wasOpen = false;
+			confirmDiscardOpen = false;
+		}
+	});
+
+	$effect(() => {
+		if (!isDirty && confirmDiscardOpen) {
 			confirmDiscardOpen = false;
 		}
 	});
@@ -291,7 +301,8 @@
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		if (submitting) return;
+		if (submitting || (isEdit && !isDirty)) return;
+		confirmDiscardOpen = false;
 		submitError = null;
 		if (!validateForm()) return;
 
@@ -328,6 +339,7 @@
 					})
 				);
 				confirmDiscardOpen = false;
+				skipReturnFocusOnClose = true;
 				onCreated(created);
 				onOpenChange(false);
 			}
@@ -350,11 +362,17 @@
 	{onOpenChange}
 	onBeforeClose={handleBeforeClose}
 	title={modalTitle}
-	titleClass="truncate"
+	titleClass="line-clamp-2 break-words text-balance"
 	description={modalDescription}
 	size="md"
 	busy={submitting}
 	onsubmit={handleSubmit}
+	onCloseAutoFocus={(e) => {
+		if (skipReturnFocusOnClose) {
+			e.preventDefault();
+			onCreatedCloseAutoFocus?.();
+		}
+	}}
 	novalidate
 	autoFocusSelector="#inbound-webhook-name"
 	smoothHeight
@@ -429,7 +447,7 @@
 					if (nameError && name.trim()) nameError = null;
 				}}
 				class={cn(
-					'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+					'min-h-11 rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9',
 					nameError ? 'border-danger' : 'border-input-border'
 				)}
 			/>
@@ -580,7 +598,7 @@
 						if (authHeaderError) authHeaderError = validateInboundAuthHeaderName(authHeaderName);
 					}}
 					class={cn(
-						'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+						'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9',
 						authHeaderError ? 'border-danger' : 'border-input-border'
 					)}
 				/>
@@ -606,6 +624,7 @@
 				<Select
 					id="inbound-webhook-classifier"
 					ariaLabel="Payload classifier"
+					ariaDescribedby="inbound-webhook-classifier-hint"
 					size="md"
 					surface="canvas"
 					mobileTouchTarget
@@ -631,7 +650,13 @@
 		>
 			Cancel
 		</Button>
-		<Button type="submit" variant="primary" size="sm" disabled={submitting} class="min-h-11 sm:min-h-8">
+		<Button
+			type="submit"
+			variant="primary"
+			size="sm"
+			disabled={submitting || (isEdit && !isDirty)}
+			class="min-h-11 sm:min-h-8"
+		>
 			{#if submitting}
 				{isEdit ? 'Saving…' : 'Creating…'}
 			{:else}

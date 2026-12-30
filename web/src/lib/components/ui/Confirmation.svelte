@@ -184,7 +184,7 @@
 				data-confirm-cancel="true"
 				variant="ghost"
 				size="sm"
-				class="min-h-10 shrink-0 md:min-h-8"
+				class="min-h-11 shrink-0 md:min-h-8"
 				disabled={busy}
 				onclick={oncancel}
 			>
@@ -200,7 +200,7 @@
 				data-confirm-cancel="true"
 				variant="ghost"
 				size="sm"
-				class="min-h-10 md:min-h-8"
+				class="min-h-11 md:min-h-8"
 				disabled={busy}
 				onclick={oncancel}
 			>
@@ -209,7 +209,7 @@
 			<Button
 				variant={confirmVariant}
 				size="sm"
-				class="min-h-10 md:min-h-8"
+				class="min-h-11 md:min-h-8"
 				disabled={busy}
 				onclick={onconfirm}
 			>
@@ -225,7 +225,7 @@
 				data-confirm-cancel="true"
 				variant="ghost"
 				size="sm"
-				class="min-h-10 md:min-h-8"
+				class="min-h-11 md:min-h-8"
 				disabled={busy}
 				onclick={oncancel}
 			>
@@ -234,7 +234,7 @@
 			<Button
 				variant={confirmVariant}
 				size="sm"
-				class="min-h-10 md:min-h-8"
+				class="min-h-11 md:min-h-8"
 				disabled={busy}
 				onclick={onconfirm}
 			>

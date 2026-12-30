@@ -36,6 +36,7 @@
 		loading: boolean;
 		refreshing: boolean;
 		busy: boolean;
+		configured?: boolean;
 	}
 
 	interface Props {
@@ -102,7 +103,8 @@
 		onStateChange?.({
 			loading,
 			refreshing,
-			busy: anyMutating
+			busy: anyMutating,
+			configured: Boolean(config?.configured)
 		});
 	});
 

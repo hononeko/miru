@@ -34,8 +34,12 @@
 	let seerrState = $state<SeerrCardState>({
 		loading: false,
 		refreshing: false,
-		busy: false
+		busy: false,
+		configured: false
 	});
+	const showStripInboundWebhookLink = $derived(
+		Boolean(onOpenInboundWebhooks) && !(seerrIntegrationEnabled && seerrState.configured)
+	);
 
 	const serverIntegrationsQuery = createMiruQuery<ServerIntegrationsConfigResponse>(() => ({
 		key: showMediaServerIntegrations ? queryKeys.adminServerIntegrations() : null,
@@ -90,15 +94,17 @@
 {#if showMediaServerIntegrations || seerrIntegrationEnabled}
 	<div class="flex flex-col gap-5" data-testid="integrations-hub">
 		<!-- Hub orientation strip -->
-		<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-			<div class="min-w-0 flex-1">
+		<div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0 max-w-2xl flex-1">
 				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
 					Choose which features each integration syncs. Turning one off pauses sync and hides its items without deleting cached records.
-					<span class="mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 sm:mt-0 sm:ml-1.5">
+				</p>
+				{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks || showStripInboundWebhookLink}
+					<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:mt-1.5 sm:gap-y-1">
 						{#if capabilitiesStore.mediaRequestsEnabled}
 							<a
 								href="/requests"
-								class="whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+								class="inline-flex min-h-11 items-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
 							>
 								Requests
 							</a>
@@ -109,7 +115,7 @@
 							{/if}
 							<a
 								href="/issues"
-								class="whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+								class="inline-flex min-h-11 items-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
 							>
 								Issues
 							</a>
@@ -121,25 +127,25 @@
 							<button
 								type="button"
 								onclick={onOpenTasks}
-								class="inline cursor-pointer text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+								class="inline-flex min-h-11 cursor-pointer items-center text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
 							>
 								Manage schedule in Tasks
 							</button>
 						{/if}
-						{#if onOpenInboundWebhooks}
+						{#if showStripInboundWebhookLink}
 							{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks}
 								<span aria-hidden="true" class="text-fg-muted">·</span>
 							{/if}
 							<button
 								type="button"
 								onclick={onOpenInboundWebhooks}
-								class="inline cursor-pointer text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+								class="inline-flex min-h-11 cursor-pointer items-center text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
 							>
 								Instant sync via Inbound Webhooks
 							</button>
 						{/if}
-					</span>
-				</p>
+					</div>
+				{/if}
 			</div>
 
 			<div class="flex shrink-0 items-center gap-1.5 self-start sm:self-auto">

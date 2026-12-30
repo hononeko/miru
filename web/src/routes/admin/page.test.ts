@@ -629,6 +629,27 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			expect(webhookCalls()).toBe(1);
 		});
 
+		it('syncs Webhooks direction back to Outbound on popstate/hashchange to /admin#webhooks', async () => {
+			window.history.replaceState(null, '', '/admin?direction=inbound#webhooks');
+			render(AdminPage);
+
+			const directionTabs = await waitFor(() =>
+				screen.getByRole('tablist', { name: 'Webhook direction' })
+			);
+			expect(
+				within(directionTabs).getByRole('tab', { name: /Inbound/i }).getAttribute('aria-selected')
+			).toBe('true');
+
+			window.history.replaceState(null, '', '/admin#webhooks');
+			await fireEvent(window, new PopStateEvent('popstate'));
+
+			await waitFor(() => {
+				expect(
+					within(directionTabs).getByRole('tab', { name: /Outbound/i }).getAttribute('aria-selected')
+				).toBe('true');
+			});
+		});
+
 		it('shows Loading API keys instead of flashing No API keys yet on initial direct navigation', async () => {
 			let resolveKeys!: (value: unknown) => void;
 			const baseImpl = vi.mocked(api.GET).getMockImplementation() as (

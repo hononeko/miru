@@ -7,6 +7,7 @@ import { testToken } from '$testing/testCredentials';
 import InboundWebhooksSection from './InboundWebhooksSection.svelte';
 import WebhooksPanel from './WebhooksPanel.svelte';
 import {
+	buildInboundAuthSetupCue,
 	buildInboundAuthUsageHint,
 	composeInboundReceiverUrl,
 	formatInboundAuthBadge,
@@ -93,6 +94,16 @@ describe('inboundWebhookCatalog', () => {
 		).toBe('Header: X-Custom-Hook');
 		expect(formatInboundAuthBadge({ authMode: 'hmac_sha256', authHeaderName: null })).toBe(
 			'HMAC-SHA256'
+		);
+
+		expect(buildInboundAuthSetupCue({ authMode: 'bearer_token', authHeaderName: null })).toContain(
+			'Authorization: Bearer'
+		);
+		expect(
+			buildInboundAuthSetupCue({ authMode: 'header_token', authHeaderName: 'X-Hook-Secret' })
+		).toContain('X-Hook-Secret');
+		expect(buildInboundAuthSetupCue({ authMode: 'hmac_sha256', authHeaderName: null })).toContain(
+			'X-Miru-Signature-256'
 		);
 
 		const bearerHint = buildInboundAuthUsageHint(
@@ -396,13 +407,27 @@ describe('InboundWebhooksSection', () => {
 			`${window.location.origin}/api/v1/webhooks/inbound/inb-new`
 		);
 
-		// Dismissing before copying prompts inline confirmation
-		await fireEvent.click(within(banner).getByRole('button', { name: 'Dismiss secret banner' }));
+		// Dismissing before copying prompts inline confirmation; Keep open restores focus to Dismiss
+		const dismissBtn = within(banner).getByRole('button', { name: 'Dismiss secret banner' });
+		await fireEvent.click(dismissBtn);
 		expect(within(banner).getByText(/Dismiss without copying the secret/i)).toBeTruthy();
 		await fireEvent.click(within(banner).getByRole('button', { name: 'Keep open' }));
+		await waitFor(() => {
+			expect(document.activeElement).toBe(dismissBtn);
+		});
+
+		// Collapsed curl disclosure keeps its aria-controls target mounted in the DOM
+		const curlToggle = within(banner).getByRole('button', { name: /Test connectivity with curl/i });
+		expect(curlToggle.getAttribute('aria-expanded')).toBe('false');
+		const controlsId = curlToggle.getAttribute('aria-controls');
+		expect(controlsId).toBeTruthy();
+		expect(document.getElementById(controlsId!)).not.toBeNull();
+
+		// Auth setup cue is visible directly beside the secret before expanding curl
+		expect(within(banner).getByText(/Send this secret in the X-Custom-Hook HTTP header/i)).toBeTruthy();
 
 		// Expand curl snippet and copy secret -> Dismiss works immediately
-		await fireEvent.click(within(banner).getByRole('button', { name: /Test connectivity with curl/i }));
+		await fireEvent.click(curlToggle);
 		expect(within(banner).getByLabelText('Test curl command').getAttribute('tabindex')).toBe('0');
 
 		await fireEvent.click(within(banner).getByRole('button', { name: 'Copy Secret' }));
@@ -444,15 +469,29 @@ describe('InboundWebhooksSection', () => {
 		render(InboundWebhooksSection);
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Seerr Nudge' })).toBeTruthy());
 
-		// Edit first webhook
+		// Edit first webhook — Save Changes stays disabled while clean and clears discard banner if reverted
 		await fireEvent.click(screen.getAllByRole('button', { name: /^Edit$/i })[0]);
 		await waitFor(() =>
 			expect(screen.getByRole('heading', { name: /Edit Inbound Webhook · Seerr Nudge/i })).toBeTruthy()
 		);
+		const saveBtn = screen.getByRole('button', { name: 'Save Changes' }) as HTMLButtonElement;
+		expect(saveBtn.disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText('Webhook Name'), {
+			target: { value: 'Seerr Nudge Temp' }
+		});
+		expect(saveBtn.disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.getByText(/Discard unsaved changes\?/i)).toBeTruthy());
+		await fireEvent.input(screen.getByLabelText('Webhook Name'), {
+			target: { value: 'Seerr Nudge' }
+		});
+		await waitFor(() => expect(screen.queryByText(/Discard unsaved changes\?/i)).toBeNull());
+		expect(saveBtn.disabled).toBe(true);
+
 		await fireEvent.input(screen.getByLabelText('Webhook Name'), {
 			target: { value: 'Seerr Nudge Renamed' }
 		});
-		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+		await fireEvent.click(saveBtn);
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/inbound/{id}', {
@@ -518,6 +557,141 @@ describe('InboundWebhooksSection', () => {
 			},
 			{ timeout: 2500 }
 		);
+	});
+
+	it('resets uncopied-secret guard when rotating a second webhook while a copied banner is open', async () => {
+		const secretA = testToken('miru_wh', { seed: 'rotate-a' });
+		const secretB = testToken('miru_wh', { seed: 'rotate-b' });
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+
+		vi.spyOn(api, 'POST')
+			.mockResolvedValueOnce({
+				data: { endpoint: makeEndpoint({ secretPrefix: secretA.slice(0, 12) }), secret: secretA },
+				response: new Response(null, { status: 200 })
+			} as never)
+			.mockResolvedValueOnce({
+				data: {
+					endpoint: makeEndpoint({
+						id: 'inb-2',
+						name: 'Issues Bot',
+						secretPrefix: secretB.slice(0, 12)
+					}),
+					secret: secretB
+				},
+				response: new Response(null, { status: 200 })
+			} as never);
+
+		render(InboundWebhooksSection);
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Seerr Nudge' })).toBeTruthy());
+
+		// Rotate webhook A and copy its secret
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Seerr Nudge' }));
+		await fireEvent.click(within(await waitFor(() => screen.getByRole('menu'))).getByRole('menuitem', { name: 'Rotate Secret' }));
+		await fireEvent.click(
+			within(await waitFor(() => screen.getByRole('dialog', { name: 'Rotate secret for “Seerr Nudge”?' }))).getByRole('button', { name: 'Rotate secret' })
+		);
+		const bannerA = await waitFor(() => screen.getByTestId('inbound-secret-banner'));
+		await fireEvent.click(within(bannerA).getByRole('button', { name: 'Copy Secret' }));
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith(secretA));
+
+		// Without dismissing banner A, rotate webhook B -> uncopied guard MUST re-arm for secret B
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Issues Bot' }));
+		await fireEvent.click(within(await waitFor(() => screen.getByRole('menu'))).getByRole('menuitem', { name: 'Rotate Secret' }));
+		await fireEvent.click(
+			within(await waitFor(() => screen.getByRole('dialog', { name: 'Rotate secret for “Issues Bot”?' }))).getByRole('button', { name: 'Rotate secret' })
+		);
+		const bannerB = await waitFor(() => {
+			const el = screen.getByTestId('inbound-secret-banner');
+			expect(within(el).getByTestId('inbound-secret-banner-secret').textContent?.trim()).toBe(secretB);
+			return el;
+		});
+
+		await fireEvent.click(within(bannerB).getByRole('button', { name: 'Dismiss secret banner' }));
+		expect(within(bannerB).getByText(/Dismiss without copying the secret/i)).toBeTruthy();
+	});
+
+	it('places Failed second in receipt filters, shows a loading skeleton before first load, surfaces IGNORED reasons, and offers Retry on refetch errors', async () => {
+		let resolveInitialReceipts: ((v: unknown) => void) | null = null;
+		let receiptRequestCount = 0;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks/inbound') {
+				return {
+					data: {
+						endpoints: [makeEndpoint()],
+						encryptionKeyConfigured: true,
+						availableClassifiers: ['generic']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/inbound/receipts') {
+				receiptRequestCount += 1;
+				if (receiptRequestCount === 1) {
+					return await new Promise((resolve) => {
+						resolveInitialReceipts = resolve;
+					});
+				}
+				return {
+					error: { title: 'Unavailable', status: 503, detail: 'Receipts backend busy' },
+					response: new Response(null, { status: 503 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(InboundWebhooksSection);
+
+		// Only a single Refresh button exists (on Recent Receipts, not duplicated in top Inbound header)
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Seerr Nudge' })).toBeTruthy());
+		expect(screen.getAllByRole('button', { name: /^Refresh$/i })).toHaveLength(1);
+
+		const receiptsCard = screen.getByTestId('inbound-webhook-receipts-card');
+		// Loading skeleton renders instead of false "No receipts yet"
+		expect(within(receiptsCard).getByText('Loading recent inbound webhook receipts…')).toBeTruthy();
+		expect(within(receiptsCard).queryByText('No receipts yet')).toBeNull();
+
+		// Status filter puts Failed directly after All
+		const statusGroup = within(receiptsCard).getByRole('radiogroup', { name: 'Receipt status' });
+		const labels = within(statusGroup)
+			.getAllByRole('radio')
+			.map((el) => el.textContent?.trim());
+		expect(labels).toEqual(['All', 'Failed', 'Accepted', 'Test Ping', 'Ignored']);
+
+		// Resolve initial load with an IGNORED receipt bearing a specific outcome code
+		resolveInitialReceipts!({
+			data: {
+				items: [
+					makeReceipt({
+						id: 'rcpt-ignored',
+						status: 'IGNORED',
+						httpStatus: 202,
+						outcomeCode: 'topic_not_allowed',
+						errorMessage: null
+					})
+				],
+				totalCount: 1,
+				limit: 20,
+				offset: 0
+			},
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => {
+			expect(within(receiptsCard).getByText('Topic not allowed')).toBeTruthy();
+		});
+
+		// Switching filter when API fails shows inline alert with Retry button
+		await fireEvent.click(within(statusGroup).getByRole('radio', { name: 'Failed' }));
+		await waitFor(() => {
+			const alert = within(receiptsCard).getByRole('alert');
+			expect(alert.textContent).toContain('Receipts backend busy');
+			expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+		});
 	});
 });
 

@@ -477,13 +477,13 @@
 				targets: (prev?.targets ?? []).map((t) => (t.id === saved.id ? saved : t)),
 				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
 			}));
-			showSaveNotice(`Saved changes to '${saved.name}'.`);
+			showSaveNotice(`Saved changes to “${saved.name}”.`);
 		} else {
 			targetsQuery.setData((prev) => ({
 				targets: [...(prev?.targets ?? []), saved],
 				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
 			}));
-			showSaveNotice(`Created webhook '${saved.name}'.`);
+			showSaveNotice(`Created webhook “${saved.name}”.`);
 		}
 		if (saved.enabled) {
 			badgePulses.trigger(`webhook:${saved.id}`);
@@ -675,8 +675,8 @@
 					Send signed JSON webhooks when streams transcode, buffer, get stopped, or when a media server goes offline.
 				</p>
 			</div>
-			<Button variant="primary" size="sm" onclick={openCreateModal} class="self-start shrink-0">
-				<Plus class="h-3.5 w-3.5" />
+			<Button variant="primary" size="sm" onclick={openCreateModal} class="min-h-11 self-start shrink-0 sm:min-h-8">
+				<Plus class="h-3.5 w-3.5" aria-hidden="true" />
 				Add Webhook
 			</Button>
 		</div>
@@ -742,7 +742,7 @@
 				<EmptyState
 					compact
 					title="No webhooks yet"
-					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru's events."
+					description="Add an HTTP endpoint, such as media-webhook-notifier or your own automation, to receive Miru’s events."
 				/>
 			</div>
 		{:else}
@@ -847,14 +847,15 @@
 							</div>
 
 							<div class="flex shrink-0 items-center gap-1.5">
-								<Button variant="outline" size="sm" onclick={() => openEditModal(target)}>
-									<Pencil class="h-3.5 w-3.5" />
+								<Button variant="outline" size="sm" onclick={() => openEditModal(target)} class="min-h-11 sm:min-h-8">
+									<Pencil class="h-3.5 w-3.5" aria-hidden="true" />
 									Edit
 								</Button>
 								<ActionMenu
 									label={`More actions for ${target.name}`}
 									items={webhookMenuItems(target)}
 									bind:triggerRef={menuTriggerRefs[target.id]}
+									class="h-11 w-11 sm:h-8 sm:w-8"
 								/>
 							</div>
 						</div>
@@ -922,6 +923,7 @@
 						void loadDeliveries(status, deliveryTargetFilter, 0);
 					}}
 					label="Delivery status"
+					mobileTouchTarget
 				/>
 
 				{#if targets.length > 0}
@@ -930,6 +932,7 @@
 						size="sm"
 						surface="canvas"
 						fullWidth={false}
+						mobileTouchTarget
 						options={[
 							{ value: 'ALL', label: 'All targets' },
 							...targets.map((t) => ({ value: t.id, label: t.name }))
@@ -945,8 +948,12 @@
 					disabled={loadingDeliveries}
 					onclick={() =>
 						void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, deliveryOffset, { animate: true })}
+					class="min-h-11 sm:min-h-8"
 				>
-					<RefreshCw class={cn('h-3.5 w-3.5', loadingDeliveries && 'animate-spin motion-reduce:animate-none')} />
+					<RefreshCw
+						class={cn('h-3.5 w-3.5', loadingDeliveries && 'animate-spin motion-reduce:animate-none')}
+						aria-hidden="true"
+					/>
 					Refresh
 				</Button>
 			</div>
@@ -1037,13 +1044,13 @@
 										aria-expanded={errorExpanded}
 										aria-controls={`webhook-delivery-error-${item.id}`}
 										class={cn(
-											'inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-heading text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+											'inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md border px-2.5 py-1 font-heading text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2 sm:py-0.5',
 											errorExpanded
-												? 'border-danger/40 bg-danger-soft font-semibold text-danger'
-												: 'border-border bg-elevated/45 text-fg-secondary hover:border-border-strong hover:bg-elevated hover:text-fg-primary'
+												? 'border-danger/40 bg-danger-soft text-danger'
+												: 'border-input-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
 										)}
 									>
-										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
+										<span>{errorExpanded ? 'Hide details' : 'Error details'}</span>
 										<ChevronDown
 											aria-hidden="true"
 											class={cn(
@@ -1053,7 +1060,7 @@
 										/>
 									</button>
 								{/if}
-								<span class="min-w-[4.5rem] text-right font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem]">
+								<span class="text-left font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem] sm:text-right">
 									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
@@ -1089,6 +1096,7 @@
 									deliveryTargetFilter,
 									Math.max(0, deliveryOffset - DELIVERY_PAGE_SIZE)
 								)}
+							class="min-h-11 sm:min-h-8"
 						>
 							Previous
 						</Button>
@@ -1102,6 +1110,7 @@
 									deliveryTargetFilter,
 									deliveryOffset + DELIVERY_PAGE_SIZE
 								)}
+							class="min-h-11 sm:min-h-8"
 						>
 							Next
 						</Button>
@@ -1188,8 +1197,8 @@
 	customAnchor={deleteTriggerEl}
 	returnFocusTo={deleteTriggerEl}
 	titleId={deleteTitleId}
-	title={`Delete webhook '${deleteTarget?.name ?? ''}'?`}
-	description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
+	title={`Delete webhook “${deleteTarget?.name ?? ''}”?`}
+	description="Miru stops sending events to it, and its delivery log is deleted with it. This can’t be undone."
 	confirmLabel="Delete webhook"
 	busyLabel="Deleting…"
 	busy={deleteBusy}

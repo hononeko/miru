@@ -224,7 +224,7 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Alert Receiver' })).toBeTruthy();
-			expect(screen.getByRole('status').textContent).toContain("Created webhook 'Alert Receiver'.");
+			expect(screen.getByRole('status').textContent).toContain('Created webhook “Alert Receiver”.');
 		});
 	});
 
@@ -345,14 +345,14 @@ describe('WebhooksPanel', () => {
 				})
 			});
 			expect(screen.getByRole('heading', { name: 'Media Notifier Updated' })).toBeTruthy();
-			expect(screen.getByRole('status').textContent).toContain("Saved changes to 'Media Notifier Updated'.");
+			expect(screen.getByRole('status').textContent).toContain('Saved changes to “Media Notifier Updated”.');
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Media Notifier Updated' }));
 		const menu = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete' }));
 		const confirmation = await waitFor(() =>
-			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
+			screen.getByRole('dialog', { name: 'Delete webhook “Media Notifier Updated”?' })
 		);
 		expect(confirmation.className).toContain('miru-popover');
 		expect(confirmation.textContent).toContain('its delivery log is deleted with it');
@@ -888,7 +888,7 @@ describe('WebhooksPanel', () => {
 		const deleteMenu = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(deleteMenu).getByRole('menuitem', { name: 'Delete' }));
 		const dialog = await waitFor(() =>
-			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier'?" })
+			screen.getByRole('dialog', { name: 'Delete webhook “Media Notifier”?' })
 		);
 		await fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Hold to delete webhook' }), {
 			button: 0,

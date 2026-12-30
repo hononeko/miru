@@ -12,7 +12,7 @@
 </script>
 
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -42,7 +42,7 @@
 		type AdminSectionId
 	} from '$lib/admin/sections';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -104,6 +104,7 @@
 
 	let activeSection = $state<AdminSectionId>(initialSection);
 	let webhookDirection = $state<'outbound' | 'inbound'>(readWebhookDirectionFromUrl());
+	let pendingFocusInboundTab = $state(false);
 	let animateTabPanel = $state(false);
 	let serversMounted = $state(initialSection === 'servers');
 	let apiKeysMounted = $state(initialSection === 'api-keys');
@@ -379,6 +380,17 @@
 	});
 
 	$effect(() => {
+		if (!pendingFocusInboundTab || activeSection !== 'webhooks' || !webhooksPanel.Component) return;
+		pendingFocusInboundTab = false;
+		void tick().then(() => {
+			const inboundTab = document.getElementById('webhooks-tab-inbound');
+			if (inboundTab && inboundTab.isConnected) {
+				inboundTab.focus({ preventScroll: true });
+			}
+		});
+	});
+
+	$effect(() => {
 		if (tasksMounted) void scheduledTasksPanel.load();
 	});
 
@@ -408,9 +420,17 @@
 		if (nextServer !== null) {
 			importServerRef = nextServer;
 		}
-		const nextDirection = parseWebhookDirection(params.get('direction'));
-		if (nextDirection && nextDirection !== webhookDirection) {
-			webhookDirection = nextDirection;
+		const effectiveSection = nextSection ?? activeSection;
+		if (effectiveSection === 'webhooks') {
+			const nextDirection = parseWebhookDirection(params.get('direction')) ?? 'outbound';
+			if (nextDirection !== webhookDirection) {
+				webhookDirection = nextDirection;
+			}
+		} else {
+			const nextDirection = parseWebhookDirection(params.get('direction'));
+			if (nextDirection && nextDirection !== webhookDirection) {
+				webhookDirection = nextDirection;
+			}
 		}
 	});
 
@@ -429,6 +449,9 @@
 	function selectSection(section: AdminSectionId) {
 		if (section !== activeSection) {
 			animateTabPanel = true;
+		}
+		if (section !== 'webhooks') {
+			pendingFocusInboundTab = false;
 		}
 		activeSection = section;
 		if (section === 'servers') {
@@ -477,9 +500,34 @@
 		}
 	}
 
+	function focusInboundWebhooksTarget() {
+		if (typeof document === 'undefined') return;
+		const target =
+			document.getElementById('webhooks-tab-inbound') ??
+			document.getElementById('admin-tab-webhooks') ??
+			document.getElementById('admin-mobile-section');
+		if (target && target.isConnected) {
+			target.focus({ preventScroll: true });
+		}
+	}
+
 	function openInboundWebhooks() {
 		webhookDirection = 'inbound';
+		pendingFocusInboundTab = true;
 		selectSection('webhooks');
+		if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+			window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+		}
+		void tick().then(() => {
+			if (typeof document === 'undefined') return;
+			const inboundTab = document.getElementById('webhooks-tab-inbound');
+			if (inboundTab && inboundTab.isConnected) {
+				pendingFocusInboundTab = false;
+				inboundTab.focus({ preventScroll: true });
+			} else {
+				focusInboundWebhooksTarget();
+			}
+		});
 	}
 
 	function openServerHistoryImport(serverRef: string) {
@@ -530,6 +578,9 @@
 				return;
 			}
 			activeSection = readSectionFromUrl();
+			if (activeSection === 'webhooks') {
+				webhookDirection = readWebhookDirectionFromUrl();
+			}
 			const urlSource = readAdminImportSourceFromUrl();
 			if (urlSource) {
 				importSourceExplicit = true;

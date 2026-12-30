@@ -89,6 +89,9 @@ const KNOWN_OUTCOME_LABELS: Record<string, string> = {
 	relayed: 'Relayed to leader',
 	test_ping: 'Test ping',
 	ignored: 'Ignored',
+	topic_not_allowed: 'Topic not allowed',
+	no_matching_topics: 'No matching topics',
+	unrecognized_event: 'Unrecognized event',
 	disabled: 'Webhook disabled',
 	missing_auth_header: 'Auth header missing',
 	invalid_auth_scheme: 'Missing Bearer prefix',
@@ -250,29 +253,44 @@ export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 	return KNOWN_OUTCOME_LABELS[key] ?? humanizeToken(outcomeCode);
 }
 
+export function buildInboundAuthSetupCue(
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
+): string {
+	switch (endpoint.authMode) {
+		case 'bearer_token':
+			return 'Send header Authorization: Bearer <secret> (in Seerr’s Authorization Header field, paste “Bearer <secret>”).';
+		case 'header_token': {
+			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
+			return `Send this secret in the ${headerName} HTTP header on each incoming request.`;
+		}
+		case 'hmac_sha256':
+			return 'Sign "<unix-seconds>.<raw-body>" with HMAC-SHA256 using this secret and send X-Miru-Timestamp plus X-Miru-Signature-256: sha256=<hex>.';
+	}
+}
+
 export function buildInboundAuthUsageHint(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>,
 	secret: string,
 	receiverUrl: string
 ): { summary: string; testCommand: string } {
+	const testOutcomeNote =
+		'Run this snippet to verify connectivity. X-Miru-Test: true returns HTTP 200 and records a Test Ping in Recent Receipts without triggering a sync.';
 	switch (endpoint.authMode) {
 		case 'bearer_token':
 			return {
-				summary:
-					'Include Authorization: Bearer <secret> on each request (in Seerr’s Authorization Header field, paste “Bearer <secret>”). Adding X-Miru-Test: true returns HTTP 200 and records a Test Ping without running a sync.',
+				summary: testOutcomeNote,
 				testCommand: `curl -X POST '${receiverUrl}' \\\n  -H 'Authorization: Bearer ${secret}' \\\n  -H 'X-Miru-Test: true'`
 			};
 		case 'header_token': {
 			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
 			return {
-				summary: `Send the secret in the ${headerName} header on each request. Adding X-Miru-Test: true returns HTTP 200 and records a Test Ping without running a sync.`,
+				summary: testOutcomeNote,
 				testCommand: `curl -X POST '${receiverUrl}' \\\n  -H '${headerName}: ${secret}' \\\n  -H 'X-Miru-Test: true'`
 			};
 		}
 		case 'hmac_sha256':
 			return {
-				summary:
-					'Sign "<unix-seconds>.<raw-body>" with HMAC-SHA256 using this secret and send X-Miru-Timestamp plus X-Miru-Signature-256: sha256=<hex>. Adding X-Miru-Test: true returns HTTP 200 and records a Test Ping without running a sync.',
+				summary: testOutcomeNote,
 				testCommand:
 					`TS=$(date +%s)\nBODY='{}'\nSIG=$(printf '%s.%s' "$TS" "$BODY" \\\n  | openssl dgst -sha256 -hmac '${secret}' \\\n  | awk '{print $2}')\ncurl -X POST '${receiverUrl}' \\\n  -H 'Content-Type: application/json' \\\n  -H "X-Miru-Timestamp: $TS" \\\n  -H "X-Miru-Signature-256: sha256=$SIG" \\\n  -H 'X-Miru-Test: true' \\\n  --data-raw "$BODY"`
 			};

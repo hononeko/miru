@@ -10,6 +10,7 @@ import app.hononeko.miru.importer.port.STREAMYSTATS_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.port.StreamystatsDirectImporter
 import app.hononeko.miru.importer.port.StreamystatsImportJobPort
 import app.hononeko.miru.importer.port.StreamystatsImportOptions
+import app.hononeko.miru.importer.port.StreamystatsImportReport
 import app.hononeko.miru.importer.port.streamystatsUploadTooLarge
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.notification.interactiveAccountIdOrNull
@@ -20,8 +21,10 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
@@ -47,7 +50,22 @@ private const val STREAMYSTATS_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val STREAMYSTATS_STREAM_BUFFER_SIZE = 16 * 1024
 private const val STREAMYSTATS_MAX_MULTIPART_PARTS = 16
 
-@Suppress("LongMethod", "LongParameterList")
+private data class StreamystatsDirectImportConfig(
+    val directImporter: StreamystatsDirectImporter,
+    val watchedThresholdPercent: Int,
+    val maxUploadBytes: Long,
+    val importCoordinator: ImportOperationCoordinator,
+    val tempDir: Path?,
+)
+
+private data class StreamystatsDirectQueryParams(
+    val dryRun: Boolean?,
+    val includeInferred: Boolean?,
+    val upgradeSparsePlays: Boolean?,
+    val deduplicateExistingPlays: Boolean?,
+    val serverId: String?,
+)
+
 internal fun Route.streamystatsImportRoutes(
     directImporter: StreamystatsDirectImporter? = null,
     jobManager: StreamystatsImportJobPort? = null,
@@ -65,160 +83,33 @@ internal fun Route.streamystatsImportRoutes(
                     "during a rolling update; please retry shortly.",
         ) {
             if (directImporter != null) {
+                val config =
+                    StreamystatsDirectImportConfig(
+                        directImporter = directImporter,
+                        watchedThresholdPercent = watchedThresholdPercent,
+                        maxUploadBytes = maxUploadBytes,
+                        importCoordinator = importCoordinator,
+                        tempDir = tempDir,
+                    )
                 routeBodyLimit(
                     maxBytes = maxUploadBytes + MULTIPART_OVERHEAD_BYTES,
                     onPayloadTooLarge = { call ->
                         streamystatsUploadTooLarge(maxUploadBytes, receivedBytes = call.request.contentLength())
                     },
                 ) {
-                    post {
-                        handleStreamystatsMultipartImport(
-                            call = call,
-                            directImporter = directImporter,
-                            watchedThresholdPercent = watchedThresholdPercent,
-                            maxUploadBytes = maxUploadBytes,
-                            importCoordinator = importCoordinator,
-                            tempDir = tempDir,
-                        )
-                    }
+                    post { handleStreamystatsMultipartImport(call, config) }
                 }
             }
 
             if (jobManager != null) {
-                registerStreamystatsChunkedRoutes(jobManager)
+                registerStreamystatsUploadRoutes(jobManager)
+                registerStreamystatsJobRoutes(jobManager)
             }
         }
     }
 }
 
-@Suppress("LongMethod", "LongParameterList")
-private suspend fun handleStreamystatsMultipartImport(
-    call: io.ktor.server.application.ApplicationCall,
-    directImporter: StreamystatsDirectImporter,
-    watchedThresholdPercent: Int,
-    maxUploadBytes: Long,
-    importCoordinator: ImportOperationCoordinator,
-    tempDir: Path?,
-) {
-    val query = call.request.queryParameters
-    val queryDryRun =
-        parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryIncludeInferred =
-        parseOptionalBooleanParam(query, "includeInferred", message = "Invalid parameter 'includeInferred'").fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryUpgradeSparse =
-        parseOptionalBooleanParam(query, "upgradeSparsePlays", message = "Invalid parameter 'upgradeSparsePlays'").fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryDedupExisting =
-        parseOptionalBooleanParam(
-            query,
-            "deduplicateExistingPlays",
-            message = "Invalid parameter 'deduplicateExistingPlays'",
-        ).fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-
-    if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
-        call.respondError(MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"))
-        return
-    }
-
-    val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
-    val declaredLength = call.request.contentLength()
-    if (declaredLength != null && declaredLength > requestLimit) {
-        call.respondError(streamystatsUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
-        return
-    }
-
-    var tempFile: Path? = null
-    var lease: ImportOperationCoordinator.Lease? = null
-    try {
-        val upload =
-            readStreamystatsMultipartUpload(
-                multipart = call.receiveMultipart(formFieldLimit = requestLimit),
-                maxUploadBytes = maxUploadBytes,
-            ) {
-                withContext(Dispatchers.IO) {
-                    Either
-                        .catch {
-                            val created =
-                                if (tempDir != null) {
-                                    Files.createDirectories(tempDir)
-                                    Files.createTempFile(tempDir, "miru-streamystats-", ".json")
-                                } else {
-                                    Files.createTempFile("miru-streamystats-", ".json")
-                                }
-                            created.also { tempFile = it }
-                        }.mapLeft { ex ->
-                            MiruError.InternalError(
-                                "Failed to create temp file for Streamystats upload: ${ex.message ?: "I/O error"}",
-                                ex,
-                            )
-                        }
-                }
-            }
-        val result =
-            either {
-                val parsed = upload.bind()
-                val effectiveDryRun = queryDryRun ?: parsed.formDryRun ?: false
-                val effectiveServerId = queryServerId ?: parsed.formServerId
-                val effectiveIncludeInferred = queryIncludeInferred ?: parsed.formIncludeInferred ?: false
-                val effectiveUpgradeSparse = queryUpgradeSparse ?: parsed.formUpgradeSparsePlays ?: true
-                val effectiveDedupExisting = queryDedupExisting ?: parsed.formDeduplicateExistingPlays ?: true
-                if (!effectiveDryRun) {
-                    lease =
-                        importCoordinator
-                            .tryAcquire("Streamystats import", "streamystats-direct:${UUID.randomUUID()}")
-                            .bind()
-                }
-                withBackgroundWritePriority {
-                    directImporter.import(
-                        file = parsed.file,
-                        options =
-                            StreamystatsImportOptions(
-                                dryRun = effectiveDryRun,
-                                serverId = effectiveServerId,
-                                includeInferred = effectiveIncludeInferred,
-                                watchedThresholdPercent = watchedThresholdPercent,
-                                upgradeSparsePlays = effectiveUpgradeSparse,
-                                deduplicateExistingPlays = effectiveDedupExisting,
-                            ),
-                    )
-                }.bind()
-            }
-        call.respondEither(result)
-    } finally {
-        lease?.release()
-        tempFile?.let { path ->
-            withContext(NonCancellable + Dispatchers.IO) {
-                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
-            }
-        }
-    }
-}
-
-private fun Route.registerStreamystatsChunkedRoutes(jobManager: StreamystatsImportJobPort) {
+private fun Route.registerStreamystatsUploadRoutes(jobManager: StreamystatsImportJobPort) {
     post("/uploads") {
         val request = call.receive<CreateStreamystatsUploadRequest>()
         val result =
@@ -232,81 +123,55 @@ private fun Route.registerStreamystatsChunkedRoutes(jobManager: StreamystatsImpo
 
     routeBodyLimit(maxBytes = STREAMYSTATS_MAX_CHUNK_BYTES + STREAMYSTATS_CHUNK_OVERHEAD_BYTES) {
         put("/uploads/{uploadId}/chunks/{index}") {
-            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-            if (uploadId == null) {
-                call.respondError(
-                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                )
-                return@put
-            }
-            val chunkIndex = call.parameters["index"]?.toIntOrNull()
-            if (chunkIndex == null || chunkIndex < 0) {
-                call.respondError(
-                    MiruError.ValidationError(
-                        "Chunk index must be a non-negative integer",
-                        fieldErrors = mapOf("index" to "must be a non-negative integer"),
-                    ),
-                )
-                return@put
-            }
             val result =
-                jobManager.appendChunk(
-                    uploadId = uploadId,
-                    chunkIndex = chunkIndex,
-                    reader = call.receiveChannel().asImportChunkReader(),
-                    declaredLength = call.request.contentLength(),
-                )
+                either {
+                    val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                    val chunkIndex = call.parseNonNegativeChunkIndex().bind()
+                    jobManager
+                        .appendChunk(
+                            uploadId = uploadId,
+                            chunkIndex = chunkIndex,
+                            reader = call.receiveChannel().asImportChunkReader(),
+                            declaredLength = call.request.contentLength(),
+                        ).bind()
+                }
             call.respondEither(result)
         }
     }
 
     post("/uploads/{uploadId}/finalize") {
-        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (uploadId == null) {
-            call.respondError(
-                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-            )
-            return@post
-        }
-        call.respondEither(jobManager.finalizeUpload(uploadId))
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                jobManager.finalizeUpload(uploadId).bind()
+            }
+        call.respondEither(result)
     }
 
     delete("/uploads/{uploadId}") {
-        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (uploadId == null) {
-            call.respondError(
-                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-            )
-            return@delete
-        }
-        jobManager.deleteUpload(uploadId).fold(
+        either {
+            val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+            jobManager.deleteUpload(uploadId).bind()
+        }.fold(
             ifLeft = { call.respondError(it) },
             ifRight = { call.respond(HttpStatusCode.NoContent) },
         )
     }
 
     post("/uploads/{uploadId}/inspect") {
-        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (uploadId == null) {
-            call.respondError(
-                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-            )
-            return@post
-        }
-        call.respondEither(jobManager.inspectUpload(uploadId))
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                jobManager.inspectUpload(uploadId).bind()
+            }
+        call.respondEither(result)
     }
 
     post("/uploads/{uploadId}/run") {
-        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (uploadId == null) {
-            call.respondError(
-                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-            )
-            return@post
-        }
         val request = call.receive<RunStreamystatsImportRequest>()
         val result =
             either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
                 val principal = call.requireMiruPrincipal().bind()
                 jobManager
                     .startJob(
@@ -317,32 +182,182 @@ private fun Route.registerStreamystatsChunkedRoutes(jobManager: StreamystatsImpo
             }
         call.respondEither(result, HttpStatusCode.Accepted)
     }
+}
 
+private fun Route.registerStreamystatsJobRoutes(jobManager: StreamystatsImportJobPort) {
     get("/jobs/{jobId}") {
-        val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (jobId == null) {
-            call.respondError(
-                MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-            )
-            return@get
-        }
-        call.respondEither(jobManager.getJob(jobId))
+        val result =
+            either {
+                val jobId = call.requireNonBlankPathParam("jobId").bind()
+                jobManager.getJob(jobId).bind()
+            }
+        call.respondEither(result)
     }
 
     delete("/jobs/{jobId}") {
-        val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (jobId == null) {
-            call.respondError(
-                MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-            )
-            return@delete
-        }
-        jobManager.cancelOrDeleteJob(jobId).fold(
+        either {
+            val jobId = call.requireNonBlankPathParam("jobId").bind()
+            jobManager.cancelOrDeleteJob(jobId).bind()
+        }.fold(
             ifLeft = { call.respondError(it) },
             ifRight = { call.respond(HttpStatusCode.NoContent) },
         )
     }
 }
+
+private fun ApplicationCall.requireNonBlankPathParam(name: String): Either<MiruError, String> {
+    val value = parameters[name]?.trim()?.takeIf { it.isNotEmpty() }
+    return if (value != null) {
+        Either.Right(value)
+    } else {
+        Either.Left(MiruError.ValidationError("$name is required", fieldErrors = mapOf(name to "is required")))
+    }
+}
+
+private fun ApplicationCall.parseNonNegativeChunkIndex(): Either<MiruError, Int> {
+    val index = parameters["index"]?.toIntOrNull()
+    return if (index != null && index >= 0) {
+        Either.Right(index)
+    } else {
+        Either.Left(
+            MiruError.ValidationError(
+                "Chunk index must be a non-negative integer",
+                fieldErrors = mapOf("index" to "must be a non-negative integer"),
+            ),
+        )
+    }
+}
+
+private suspend fun handleStreamystatsMultipartImport(
+    call: ApplicationCall,
+    config: StreamystatsDirectImportConfig,
+) {
+    val queryParams =
+        parseStreamystatsDirectQueryParams(call.request.queryParameters).fold(
+            ifLeft = {
+                call.respondError(it)
+                return
+            },
+            ifRight = { it },
+        )
+    val requestLimit =
+        validateMultipartHeaders(call, config.maxUploadBytes).fold(
+            ifLeft = {
+                call.respondError(it)
+                return
+            },
+            ifRight = { it },
+        )
+
+    var tempFile: Path? = null
+    try {
+        val result =
+            either {
+                val parsed =
+                    readStreamystatsMultipartUpload(
+                        multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                        maxUploadBytes = config.maxUploadBytes,
+                    ) {
+                        createUploadTempFile(config.tempDir).onRight { tempFile = it }
+                    }.bind()
+                executeDirectImport(config, queryParams, parsed).bind()
+            }
+        call.respondEither(result)
+    } finally {
+        tempFile?.let { path ->
+            withContext(NonCancellable + Dispatchers.IO) {
+                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+            }
+        }
+    }
+}
+
+private fun parseStreamystatsDirectQueryParams(query: Parameters): Either<MiruError, StreamystatsDirectQueryParams> =
+    either {
+        StreamystatsDirectQueryParams(
+            dryRun = parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").bind(),
+            includeInferred =
+                parseOptionalBooleanParam(query, "includeInferred", message = "Invalid parameter 'includeInferred'").bind(),
+            upgradeSparsePlays =
+                parseOptionalBooleanParam(query, "upgradeSparsePlays", message = "Invalid parameter 'upgradeSparsePlays'").bind(),
+            deduplicateExistingPlays =
+                parseOptionalBooleanParam(
+                    query,
+                    "deduplicateExistingPlays",
+                    message = "Invalid parameter 'deduplicateExistingPlays'",
+                ).bind(),
+            serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+private fun validateMultipartHeaders(
+    call: ApplicationCall,
+    maxUploadBytes: Long,
+): Either<MiruError, Long> =
+    either {
+        ensure(call.request.contentType().match(ContentType.MultiPart.FormData)) {
+            MiruError.ValidationError("Request must be multipart/form-data with a 'file' part")
+        }
+        val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+        val declaredLength = call.request.contentLength()
+        ensure(declaredLength == null || declaredLength <= requestLimit) {
+            streamystatsUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength)
+        }
+        requestLimit
+    }
+
+private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+    withContext(Dispatchers.IO) {
+        Either
+            .catch {
+                if (tempDir != null) {
+                    Files.createDirectories(tempDir)
+                    Files.createTempFile(tempDir, "miru-streamystats-", ".json")
+                } else {
+                    Files.createTempFile("miru-streamystats-", ".json")
+                }
+            }.mapLeft { ex ->
+                MiruError.InternalError(
+                    "Failed to create temp file for Streamystats upload: ${ex.message ?: "I/O error"}",
+                    ex,
+                )
+            }
+    }
+
+private suspend fun executeDirectImport(
+    config: StreamystatsDirectImportConfig,
+    query: StreamystatsDirectQueryParams,
+    parsed: ParsedStreamystatsMultipartUpload,
+): Either<MiruError, StreamystatsImportReport> =
+    either {
+        val effectiveDryRun = query.dryRun ?: parsed.formDryRun ?: false
+        val lease =
+            if (!effectiveDryRun) {
+                config.importCoordinator
+                    .tryAcquire("Streamystats import", "streamystats-direct:${UUID.randomUUID()}")
+                    .bind()
+            } else {
+                null
+            }
+        try {
+            withBackgroundWritePriority {
+                config.directImporter.import(
+                    file = parsed.file,
+                    options =
+                        StreamystatsImportOptions(
+                            dryRun = effectiveDryRun,
+                            serverId = query.serverId ?: parsed.formServerId,
+                            includeInferred = query.includeInferred ?: parsed.formIncludeInferred ?: false,
+                            watchedThresholdPercent = config.watchedThresholdPercent,
+                            upgradeSparsePlays = query.upgradeSparsePlays ?: parsed.formUpgradeSparsePlays ?: true,
+                            deduplicateExistingPlays = query.deduplicateExistingPlays ?: parsed.formDeduplicateExistingPlays ?: true,
+                        ),
+                )
+            }.bind()
+        } finally {
+            lease?.release()
+        }
+    }
 
 private data class ParsedStreamystatsMultipartUpload(
     val file: Path,
@@ -353,133 +368,139 @@ private data class ParsedStreamystatsMultipartUpload(
     val formDeduplicateExistingPlays: Boolean?,
 )
 
-@Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
-private suspend fun readStreamystatsMultipartUpload(
-    multipart: MultiPartData,
-    maxUploadBytes: Long,
-    tempFileSupplier: suspend () -> Either<MiruError, Path>,
-): Either<MiruError, ParsedStreamystatsMultipartUpload> {
+private class MultipartUploadAccumulator {
     var tempFile: Path? = null
-    var bytesWritten = 0L
-    var hasFilePart = false
+    var bytesWritten: Long = 0L
+    var hasFilePart: Boolean = false
     var formDryRun: Boolean? = null
     var formServerId: String? = null
     var formIncludeInferred: Boolean? = null
     var formUpgradeSparsePlays: Boolean? = null
     var formDeduplicateExistingPlays: Boolean? = null
     var uploadError: MiruError? = null
-    var partCount = 0
+    var partCount: Int = 0
 
+    fun toParsedUpload(): Either<MiruError, ParsedStreamystatsMultipartUpload> =
+        either {
+            uploadError?.let { raise(it) }
+            val file = tempFile
+            ensure(hasFilePart && file != null && bytesWritten > 0L) {
+                MiruError.ValidationError(
+                    message = "Missing or empty 'file' part in multipart upload",
+                    fieldErrors = mapOf("file" to "is required and must not be empty"),
+                )
+            }
+            ParsedStreamystatsMultipartUpload(
+                file = file,
+                formDryRun = formDryRun,
+                formServerId = formServerId,
+                formIncludeInferred = formIncludeInferred,
+                formUpgradeSparsePlays = formUpgradeSparsePlays,
+                formDeduplicateExistingPlays = formDeduplicateExistingPlays,
+            )
+        }
+}
+
+private suspend fun readStreamystatsMultipartUpload(
+    multipart: MultiPartData,
+    maxUploadBytes: Long,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
+): Either<MiruError, ParsedStreamystatsMultipartUpload> {
+    val acc = MultipartUploadAccumulator()
     try {
-        while (uploadError !is MiruError.PayloadTooLarge) {
+        while (acc.uploadError !is MiruError.PayloadTooLarge) {
             val part = multipart.readPart() ?: break
             try {
-                if (uploadError != null) continue
-                partCount++
-                if (partCount > STREAMYSTATS_MAX_MULTIPART_PARTS) {
-                    uploadError =
-                        MiruError.ValidationError(
-                            message =
-                                "Multipart upload exceeds maximum supported part count ($STREAMYSTATS_MAX_MULTIPART_PARTS)",
-                            fieldErrors = mapOf("multipart" to "must contain at most $STREAMYSTATS_MAX_MULTIPART_PARTS parts"),
-                        )
-                    continue
-                }
-                when (part) {
-                    is PartData.FileItem -> {
-                        if (part.name == "file" && !hasFilePart) {
-                            hasFilePart = true
-                            tempFileSupplier().fold(
-                                ifLeft = { uploadError = it },
-                                ifRight = { target ->
-                                    tempFile = target
-                                    copyStreamystatsPartWithLimit(part, target, maxUploadBytes).fold(
-                                        ifLeft = { uploadError = it },
-                                        ifRight = { bytesWritten = it },
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    is PartData.FormItem -> {
-                        val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
-                        val fieldValue = part.value
-                        if (fieldValue.length > MAX_MULTIPART_FORM_FIELD_LENGTH) {
-                            uploadError =
-                                MiruError.ValidationError(
-                                    message =
-                                        "Multipart form field '$fieldName' exceeds maximum length " +
-                                            "($MAX_MULTIPART_FORM_FIELD_LENGTH characters)",
-                                    fieldErrors = mapOf(fieldName to "must be <= $MAX_MULTIPART_FORM_FIELD_LENGTH characters"),
-                                )
-                            continue
-                        }
-                        when (part.name) {
-                            "dryRun" ->
-                                parseBooleanValue("dryRun", fieldValue, message = "Invalid parameter 'dryRun'").fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formDryRun = it },
-                                )
-                            "serverId" -> formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
-                            "includeInferred" ->
-                                parseBooleanValue(
-                                    "includeInferred",
-                                    fieldValue,
-                                    message = "Invalid parameter 'includeInferred'",
-                                ).fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formIncludeInferred = it },
-                                )
-                            "upgradeSparsePlays" ->
-                                parseBooleanValue(
-                                    "upgradeSparsePlays",
-                                    fieldValue,
-                                    message = "Invalid parameter 'upgradeSparsePlays'",
-                                ).fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formUpgradeSparsePlays = it },
-                                )
-                            "deduplicateExistingPlays" ->
-                                parseBooleanValue(
-                                    "deduplicateExistingPlays",
-                                    fieldValue,
-                                    message = "Invalid parameter 'deduplicateExistingPlays'",
-                                ).fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formDeduplicateExistingPlays = it },
-                                )
-                        }
-                    }
-
-                    else -> Unit
-                }
+                handleMultipartPart(part, acc, maxUploadBytes, tempFileSupplier)
             } finally {
                 part.release()
             }
         }
     } catch (e: IOException) {
-        uploadError = if (isLimitExceededIo(e)) streamystatsUploadTooLarge(maxUploadBytes) else throw e
+        acc.uploadError = if (isLimitExceededIo(e)) streamystatsUploadTooLarge(maxUploadBytes) else throw e
     }
+    return acc.toParsedUpload()
+}
 
-    return either {
-        uploadError?.let { raise(it) }
-        val file = tempFile
-        ensure(hasFilePart && file != null && bytesWritten > 0L) {
+private suspend fun handleMultipartPart(
+    part: PartData,
+    acc: MultipartUploadAccumulator,
+    maxUploadBytes: Long,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
+) {
+    if (acc.uploadError != null) return
+    acc.partCount++
+    if (acc.partCount > STREAMYSTATS_MAX_MULTIPART_PARTS) {
+        acc.uploadError =
             MiruError.ValidationError(
-                message = "Missing or empty 'file' part in multipart upload",
-                fieldErrors = mapOf("file" to "is required and must not be empty"),
+                message = "Multipart upload exceeds maximum supported part count ($STREAMYSTATS_MAX_MULTIPART_PARTS)",
+                fieldErrors = mapOf("multipart" to "must contain at most $STREAMYSTATS_MAX_MULTIPART_PARTS parts"),
             )
-        }
-        ParsedStreamystatsMultipartUpload(
-            file = file,
-            formDryRun = formDryRun,
-            formServerId = formServerId,
-            formIncludeInferred = formIncludeInferred,
-            formUpgradeSparsePlays = formUpgradeSparsePlays,
-            formDeduplicateExistingPlays = formDeduplicateExistingPlays,
-        )
+        return
     }
+    when (part) {
+        is PartData.FileItem -> handleMultipartFilePart(part, acc, maxUploadBytes, tempFileSupplier)
+        is PartData.FormItem -> handleMultipartFormField(part, acc)
+        else -> Unit
+    }
+}
+
+private suspend fun handleMultipartFilePart(
+    part: PartData.FileItem,
+    acc: MultipartUploadAccumulator,
+    maxUploadBytes: Long,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
+) {
+    if (part.name != "file" || acc.hasFilePart) return
+    acc.hasFilePart = true
+    tempFileSupplier().fold(
+        ifLeft = { acc.uploadError = it },
+        ifRight = { target ->
+            acc.tempFile = target
+            copyStreamystatsPartWithLimit(part, target, maxUploadBytes).fold(
+                ifLeft = { acc.uploadError = it },
+                ifRight = { acc.bytesWritten = it },
+            )
+        },
+    )
+}
+
+private fun handleMultipartFormField(
+    part: PartData.FormItem,
+    acc: MultipartUploadAccumulator,
+) {
+    val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
+    val fieldValue = part.value
+    if (fieldValue.length > MAX_MULTIPART_FORM_FIELD_LENGTH) {
+        acc.uploadError =
+            MiruError.ValidationError(
+                message =
+                    "Multipart form field '$fieldName' exceeds maximum length " +
+                        "($MAX_MULTIPART_FORM_FIELD_LENGTH characters)",
+                fieldErrors = mapOf(fieldName to "must be <= $MAX_MULTIPART_FORM_FIELD_LENGTH characters"),
+            )
+        return
+    }
+    when (part.name) {
+        "dryRun" -> parseFormBoolean("dryRun", fieldValue, acc) { acc.formDryRun = it }
+        "serverId" -> acc.formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
+        "includeInferred" -> parseFormBoolean("includeInferred", fieldValue, acc) { acc.formIncludeInferred = it }
+        "upgradeSparsePlays" -> parseFormBoolean("upgradeSparsePlays", fieldValue, acc) { acc.formUpgradeSparsePlays = it }
+        "deduplicateExistingPlays" ->
+            parseFormBoolean("deduplicateExistingPlays", fieldValue, acc) { acc.formDeduplicateExistingPlays = it }
+    }
+}
+
+private inline fun parseFormBoolean(
+    name: String,
+    value: String,
+    acc: MultipartUploadAccumulator,
+    assign: (Boolean) -> Unit,
+) {
+    parseBooleanValue(name, value, message = "Invalid parameter '$name'").fold(
+        ifLeft = { acc.uploadError = it },
+        ifRight = assign,
+    )
 }
 
 private fun isLimitExceededIo(e: IOException): Boolean =

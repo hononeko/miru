@@ -138,6 +138,15 @@ class StreamystatsImportJobManager(
                 }.bind()
         }
 
+    private data class StreamystatsJobLaunchContext(
+        val jobId: String,
+        val uploadId: String,
+        val stagedPath: Path,
+        val request: RunStreamystatsImportRequest,
+        val normalizedServerId: String?,
+        val actorAccountId: String?,
+    )
+
     override suspend fun startJob(
         uploadId: String,
         request: RunStreamystatsImportRequest,
@@ -150,8 +159,8 @@ class StreamystatsImportJobManager(
                     val jobId = idGenerator()
                     val normalizedServerId = request.serverId?.trim()?.takeIf { it.isNotEmpty() }
                     val meta = StreamystatsJobMetadata(uploadId, request.dryRun, normalizedServerId)
-                    val spec =
-                        buildJobSpec(
+                    val ctx =
+                        StreamystatsJobLaunchContext(
                             jobId = jobId,
                             uploadId = uploadId,
                             stagedPath = stagedPath,
@@ -159,25 +168,19 @@ class StreamystatsImportJobManager(
                             normalizedServerId = normalizedServerId,
                             actorAccountId = actorAccountId,
                         )
-                    registry.submit(spec).map { it.toResponse(meta) }
+                    registry.submit(buildJobSpec(ctx)).map { it.toResponse(meta) }
                 }.bind()
         }
 
-    @Suppress("LongParameterList")
     private fun buildJobSpec(
-        jobId: String,
-        uploadId: String,
-        stagedPath: Path,
-        request: RunStreamystatsImportRequest,
-        normalizedServerId: String?,
-        actorAccountId: String?,
+        launch: StreamystatsJobLaunchContext,
     ): BackgroundJobSpec<StreamystatsImportProgress, StreamystatsImportReport> =
         BackgroundJobSpec(
-            jobId = jobId,
+            jobId = launch.jobId,
             initialProgress = StreamystatsImportProgress(phase = StreamystatsImportPhase.OPENING),
             leaseSpec =
-                if (!request.dryRun) {
-                    BackgroundJobLeaseSpec("Streamystats import", "streamystats:$jobId")
+                if (!launch.request.dryRun) {
+                    BackgroundJobLeaseSpec("Streamystats import", "streamystats:${launch.jobId}")
                 } else {
                     null
                 },
@@ -186,12 +189,11 @@ class StreamystatsImportJobManager(
             logLabel = "Streamystats import",
             finalizeProgress = { _, report -> report.toDoneProgress() },
             onRegistered = { id, _ ->
-                val meta = StreamystatsJobMetadata(uploadId, request.dryRun, normalizedServerId)
-                jobMeta[id] = meta
-                uploadStager.bindActiveJob(uploadId, id)
+                jobMeta[id] = StreamystatsJobMetadata(launch.uploadId, launch.request.dryRun, launch.normalizedServerId)
+                uploadStager.bindActiveJob(launch.uploadId, id)
             },
             onBeforeCompleted = { id, _ ->
-                uploadStager.completeUploadJob(uploadId, id, deleteAfterCommit = !request.dryRun)
+                uploadStager.completeUploadJob(launch.uploadId, id, deleteAfterCommit = !launch.request.dryRun)
             },
             onCompletedWebhook = { completion ->
                 WebhookEvent.ImportCompleted(
@@ -207,14 +209,14 @@ class StreamystatsImportJobManager(
                 )
             },
             onCompletedNotification = { completion ->
-                buildCompletedNotification(actorAccountId, completion.jobId, completion.report, completion.finishedAtMs)
+                buildCompletedNotification(launch.actorAccountId, completion.jobId, completion.report, completion.finishedAtMs)
             },
-            onFailed = { id, finishedAtMs, _ -> uploadStager.releaseActiveJob(uploadId, id, finishedAtMs) },
+            onFailed = { id, finishedAtMs, _ -> uploadStager.releaseActiveJob(launch.uploadId, id, finishedAtMs) },
             onFailedWebhook = { failure ->
                 WebhookEvent.ImportFailed(
-                    serverId = normalizedServerId,
+                    serverId = launch.normalizedServerId,
                     jobId = failure.jobId,
-                    dryRun = request.dryRun,
+                    dryRun = launch.request.dryRun,
                     reason = failure.problem.detail,
                     durationMs = failure.durationMs,
                     timestampMs = failure.finishedAtMs,
@@ -222,7 +224,7 @@ class StreamystatsImportJobManager(
             },
             onFailedNotification = { failure, cancelled ->
                 buildImportFailureNotification(
-                    actorAccountId = actorAccountId,
+                    actorAccountId = launch.actorAccountId,
                     sourceLabel = "Streamystats import",
                     sourceParam = "streamystats",
                     jobId = failure.jobId,
@@ -230,18 +232,18 @@ class StreamystatsImportJobManager(
                     cancelled = cancelled,
                 )
             },
-            onRemoved = { id -> uploadStager.releaseActiveJob(uploadId, id) },
+            onRemoved = { id -> uploadStager.releaseActiveJob(launch.uploadId, id) },
             execute = { ctx ->
                 streamystatsImporterService.import(
-                    file = stagedPath,
+                    file = launch.stagedPath,
                     options =
                         StreamystatsImportOptions(
-                            dryRun = request.dryRun,
-                            serverId = normalizedServerId,
-                            includeInferred = request.includeInferred,
+                            dryRun = launch.request.dryRun,
+                            serverId = launch.normalizedServerId,
+                            includeInferred = launch.request.includeInferred,
                             watchedThresholdPercent = watchedThresholdPercent,
-                            upgradeSparsePlays = request.upgradeSparsePlays,
-                            deduplicateExistingPlays = request.deduplicateExistingPlays,
+                            upgradeSparsePlays = launch.request.upgradeSparsePlays,
+                            deduplicateExistingPlays = launch.request.deduplicateExistingPlays,
                         ),
                     onProgress = ctx::updateProgress,
                 )

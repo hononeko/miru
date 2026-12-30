@@ -16,7 +16,6 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
-import java.io.Reader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.GZIPInputStream
@@ -28,19 +27,14 @@ private const val UTF8_BOM_BYTE_1 = 0xBB
 private const val UTF8_BOM_BYTE_2 = 0xBF
 private const val UTF8_BOM_LENGTH = 3
 private const val BYTE_MASK = 0xFF
-private const val UTF8_BOM = '\uFEFF'
 private const val READER_BUFFER_CHARS = 64 * 1024
-private const val MAX_KEY_LENGTH = 256
-private const val MAX_SCALAR_LENGTH = 128
-private const val MAX_HEADER_OBJECT_STRING_LENGTH = 4_096
 private const val PROBE_PEEK_BYTES = 4_096
-private const val CANCEL_CHECK_MASK = 0xFFFL
 
 /**
  * Memory-bounded streaming JSON reader for Streamystats `/api/export/[serverId]` backups.
  *
- * Reads top-level envelope metadata and streams `sessions[]` strictly one object at a time over a
- * buffered UTF-8 reader (supporting transparent zip-bomb-safe gzip decompression). Unknown fields
+ * Reads top-level envelope metadata and streams `sessions[]` strictly one object at a time over
+ * [StreamystatsJsonCursor] (supporting transparent zip-bomb-safe gzip decompression). Unknown fields
  * inside each session's embedded Jellyfin `rawData` blob are skipped iteratively in O(1) memory,
  * extracting only the minimal catalog/provider fields required by Miru.
  */
@@ -127,73 +121,16 @@ object StreamystatsBackupReader {
     ): Either<MiruError, StreamystatsBackupEnvelope> =
         either {
             val buffered = if (input is BufferedInputStream) input else BufferedInputStream(input, READER_BUFFER_CHARS)
-            val isGzip = isGzipStream(buffered)
             val decodedStream: InputStream =
-                if (isGzip) {
+                if (isGzipStream(buffered)) {
                     BoundedInputStream(GZIPInputStream(buffered, READER_BUFFER_CHARS), maxUncompressedBytes)
                 } else {
                     BoundedInputStream(buffered, maxUncompressedBytes)
                 }
 
             BufferedReader(InputStreamReader(decodedStream, Charsets.UTF_8), READER_BUFFER_CHARS).use { reader ->
-                val cursor = JsonStreamCursor(reader, currentCoroutineContext()[Job])
-                cursor.consumeOptionalBom()
-                cursor.expectChar('{', "top-level Streamystats backup object")
-
-                var exportInfo = StreamystatsRawExportInfo()
-                var counts = StreamystatsRawCounts()
-                var server = StreamystatsRawServer()
-                var userMerges = StreamystatsRawUserMerges()
-                var sessionsSeen = 0L
-                var hasSessionsArray = false
-
-                fun snapshot() =
-                    StreamystatsBackupEnvelope(
-                        exportInfo = exportInfo,
-                        counts = counts,
-                        server = server,
-                        userMerges = userMerges,
-                        sessionsSeen = sessionsSeen,
-                        hasSessionsArray = hasSessionsArray,
-                    )
-
-                if (!cursor.tryConsumeEmptyObjectEnd()) {
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val key = cursor.readString(MAX_KEY_LENGTH)
-                        cursor.expectChar(':', "after top-level key '$key'")
-                        when (key) {
-                            "exportInfo" -> exportInfo = cursor.readExportInfo()
-                            "counts" -> counts = cursor.readCounts()
-                            "server" -> server = cursor.readServer()
-                            "userMerges" -> userMerges = cursor.readUserMerges()
-                            "sessions" -> {
-                                hasSessionsArray = true
-                                sessionsSeen =
-                                    cursor.streamSessionsArray(
-                                        envelopeSupplier = ::snapshot,
-                                        onSession = { session, env ->
-                                            sessionsSeen++
-                                            onSession(session, env.copy(sessionsSeen = sessionsSeen))
-                                        },
-                                    ).bind()
-                            }
-                            else -> cursor.skipValue()
-                        }
-                        if (!cursor.readObjectSeparatorOrEnd("top-level backup object")) break
-                    }
-                }
-
-                if (!hasSessionsArray) {
-                    raise(
-                        MiruError.ValidationError(
-                            message = "Invalid Streamystats backup: missing required 'sessions' array",
-                            fieldErrors = mapOf("file" to "missing 'sessions' array"),
-                        ),
-                    )
-                }
-
-                snapshot()
+                val cursor = StreamystatsJsonCursor(reader, currentCoroutineContext()[Job])
+                StreamystatsBackupParser(cursor).parseDocument(onSession).bind()
             }
         }
 
@@ -217,14 +154,6 @@ object StreamystatsBackupReader {
     private fun isAsciiWhitespace(byteVal: Int): Boolean =
         byteVal == ' '.code || byteVal == '\t'.code || byteVal == '\r'.code || byteVal == '\n'.code
 }
-
-private class StreamystatsFormatException(
-    message: String,
-) : RuntimeException(message)
-
-private class StreamystatsTooLargeException(
-    val bytesRead: Long,
-) : RuntimeException("Streamystats backup exceeded maximum uncompressed byte limit")
 
 private class BoundedInputStream(
     private val delegate: InputStream,
@@ -259,116 +188,110 @@ private class BoundedInputStream(
     }
 }
 
-@Suppress("TooManyFunctions")
-private class JsonStreamCursor(
-    private val reader: Reader,
-    private val job: Job? = null,
+private class StreamystatsBackupParser(
+    private val cursor: StreamystatsJsonCursor,
 ) {
-    private var peeked: Int = NO_PEEK
-    private var charBudgetRemaining: Int = Int.MAX_VALUE
-    private var charsRead: Long = 0L
-    private val scratch = StringBuilder(256)
+    suspend fun parseDocument(
+        onSession: suspend (StreamystatsRawSession, StreamystatsBackupEnvelope) -> Either<MiruError, Unit>,
+    ): Either<MiruError, StreamystatsBackupEnvelope> =
+        either {
+            cursor.consumeOptionalBom()
+            cursor.expectChar('{', "top-level Streamystats backup object")
 
-    fun consumeOptionalBom() {
-        val ch = peekChar()
-        if (ch == UTF8_BOM.code) {
-            readChar()
+            var exportInfo = StreamystatsRawExportInfo()
+            var counts = StreamystatsRawCounts()
+            var server = StreamystatsRawServer()
+            var userMerges = StreamystatsRawUserMerges()
+            var sessionsSeen = 0L
+            var hasSessionsArray = false
+
+            fun snapshot() =
+                StreamystatsBackupEnvelope(
+                    exportInfo = exportInfo,
+                    counts = counts,
+                    server = server,
+                    userMerges = userMerges,
+                    sessionsSeen = sessionsSeen,
+                    hasSessionsArray = hasSessionsArray,
+                )
+
+            if (!cursor.tryConsumeEmptyObjectEnd()) {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val key = cursor.readString(MAX_JSON_KEY_LENGTH)
+                    cursor.expectChar(':', "after top-level key '$key'")
+                    when (key) {
+                        "exportInfo" -> exportInfo = readExportInfo()
+                        "counts" -> counts = readCounts()
+                        "server" -> server = readServer()
+                        "userMerges" -> userMerges = readUserMerges()
+                        "sessions" -> {
+                            hasSessionsArray = true
+                            sessionsSeen =
+                                streamSessionsArray(
+                                    envelopeSupplier = ::snapshot,
+                                    onSession = { session, env ->
+                                        sessionsSeen++
+                                        onSession(session, env.copy(sessionsSeen = sessionsSeen))
+                                    },
+                                ).bind()
+                        }
+                        else -> cursor.skipValue()
+                    }
+                    if (!cursor.readObjectSeparatorOrEnd("top-level backup object")) break
+                }
+            }
+
+            if (!hasSessionsArray) {
+                raise(
+                    MiruError.ValidationError(
+                        message = "Invalid Streamystats backup: missing required 'sessions' array",
+                        fieldErrors = mapOf("file" to "missing 'sessions' array"),
+                    ),
+                )
+            }
+            snapshot()
         }
-    }
 
-    fun expectChar(
-        expected: Char,
-        context: String,
-    ) {
-        val ch = nextNonWhitespace()
-        if (ch != expected.code) {
-            throw StreamystatsFormatException("Expected '$expected' ($context), found ${describeChar(ch)}")
-        }
-    }
-
-    fun tryConsumeEmptyObjectEnd(): Boolean {
-        val ch = peekNonWhitespace()
-        if (ch == '}'.code) {
-            readChar()
-            return true
-        }
-        return false
-    }
-
-    fun tryConsumeEmptyArrayEnd(): Boolean {
-        val ch = peekNonWhitespace()
-        if (ch == ']'.code) {
-            readChar()
-            return true
-        }
-        return false
-    }
-
-    fun readObjectSeparatorOrEnd(context: String): Boolean {
-        return when (val ch = nextNonWhitespace()) {
-            ','.code -> true
-            '}'.code -> false
-            else -> throw StreamystatsFormatException("Expected ',' or '}' in $context, found ${describeChar(ch)}")
-        }
-    }
-
-    fun readArraySeparatorOrEnd(context: String): Boolean {
-        return when (val ch = nextNonWhitespace()) {
-            ','.code -> true
-            ']'.code -> false
-            else -> throw StreamystatsFormatException("Expected ',' or ']' in $context, found ${describeChar(ch)}")
-        }
-    }
-
-    fun readExportInfo(): StreamystatsRawExportInfo {
-        if (tryConsumeNull()) return StreamystatsRawExportInfo()
-        expectChar('{', "exportInfo")
+    private fun readExportInfo(): StreamystatsRawExportInfo {
+        if (cursor.tryConsumeNull()) return StreamystatsRawExportInfo()
+        cursor.expectChar('{', "exportInfo")
         var timestamp: String? = null
         var serverName: String? = null
         var serverId: String? = null
         var version: String? = null
         var exportType: String? = null
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "exportInfo.$key")
-                when (key) {
-                    "timestamp" -> timestamp = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "serverName" -> serverName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "serverId" -> serverId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "version" -> version = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "exportType" -> exportType = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    else -> skipValue()
-                }
-                if (!readObjectSeparatorOrEnd("exportInfo")) break
+        readObjectEntries("exportInfo") { key ->
+            when (key) {
+                "timestamp" -> timestamp = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "serverName" -> serverName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "serverId" -> serverId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "version" -> version = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "exportType" -> exportType = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                else -> cursor.skipValue()
             }
         }
         return StreamystatsRawExportInfo(timestamp, serverName, serverId, version, exportType)
     }
 
-    fun readCounts(): StreamystatsRawCounts {
-        if (tryConsumeNull()) return StreamystatsRawCounts()
-        expectChar('{', "counts")
+    private fun readCounts(): StreamystatsRawCounts {
+        if (cursor.tryConsumeNull()) return StreamystatsRawCounts()
+        cursor.expectChar('{', "counts")
         var sessions: Long? = null
         var hiddenRecommendations: Long? = null
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "counts.$key")
-                when (key) {
-                    "sessions" -> sessions = readNullableLong()
-                    "hiddenRecommendations" -> hiddenRecommendations = readNullableLong()
-                    else -> skipValue()
-                }
-                if (!readObjectSeparatorOrEnd("counts")) break
+        readObjectEntries("counts") { key ->
+            when (key) {
+                "sessions" -> sessions = cursor.readNullableLong()
+                "hiddenRecommendations" -> hiddenRecommendations = cursor.readNullableLong()
+                else -> cursor.skipValue()
             }
         }
         return StreamystatsRawCounts(sessions, hiddenRecommendations)
     }
 
-    fun readServer(): StreamystatsRawServer {
-        if (tryConsumeNull()) return StreamystatsRawServer()
-        expectChar('{', "server")
+    private fun readServer(): StreamystatsRawServer {
+        if (cursor.tryConsumeNull()) return StreamystatsRawServer()
+        cursor.expectChar('{', "server")
         var id: String? = null
         var name: String? = null
         var url: String? = null
@@ -376,163 +299,290 @@ private class JsonStreamCursor(
         var jellyfinSystemId: String? = null
         var excludedUserCount = 0
         var excludedLibraryCount = 0
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "server.$key")
-                when (key) {
-                    "id" -> id = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "name" -> name = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "url" -> url = readNullableString(MAX_HEADER_OBJECT_STRING_LENGTH)
-                    "version" -> version = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "jellyfinSystemId" -> jellyfinSystemId = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                    "excludedUserIds" -> excludedUserCount = countArrayItems(MAX_STREAMYSTATS_EXCLUDED_IDS)
-                    "excludedLibraryIds" -> excludedLibraryCount = countArrayItems(MAX_STREAMYSTATS_EXCLUDED_IDS)
-                    else -> skipValue()
-                }
-                if (!readObjectSeparatorOrEnd("server")) break
+        readObjectEntries("server") { key ->
+            when (key) {
+                "id" -> id = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "name" -> name = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "url" -> url = cursor.readNullableString(MAX_HEADER_OBJECT_STRING_LENGTH)
+                "version" -> version = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "jellyfinSystemId" -> jellyfinSystemId = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "excludedUserIds" -> excludedUserCount = cursor.countArrayItems(MAX_STREAMYSTATS_EXCLUDED_IDS)
+                "excludedLibraryIds" -> excludedLibraryCount = cursor.countArrayItems(MAX_STREAMYSTATS_EXCLUDED_IDS)
+                else -> cursor.skipValue()
             }
         }
         return StreamystatsRawServer(id, name, url, version, jellyfinSystemId, excludedUserCount, excludedLibraryCount)
     }
 
-    fun readUserMerges(): StreamystatsRawUserMerges {
-        if (tryConsumeNull()) return StreamystatsRawUserMerges()
-        expectChar('{', "userMerges")
+    private fun readUserMerges(): StreamystatsRawUserMerges {
+        if (cursor.tryConsumeNull()) return StreamystatsRawUserMerges()
+        cursor.expectChar('{', "userMerges")
         var retiredCount = 0
         val accounts = LinkedHashMap<String, String>()
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "userMerges.$key")
-                when (key) {
-                    "retiredUsers" -> retiredCount = countArrayItems(MAX_STREAMYSTATS_USERS)
-                    "accounts" -> readAccountsArray(accounts)
-                    else -> skipValue()
-                }
-                if (!readObjectSeparatorOrEnd("userMerges")) break
+        readObjectEntries("userMerges") { key ->
+            when (key) {
+                "retiredUsers" -> retiredCount = cursor.countArrayItems(MAX_STREAMYSTATS_USERS)
+                "accounts" -> readAccountsArray(accounts)
+                else -> cursor.skipValue()
             }
         }
         return StreamystatsRawUserMerges(retiredUsersCount = retiredCount, accounts = accounts)
     }
 
-    suspend fun streamSessionsArray(
+    private suspend fun streamSessionsArray(
         envelopeSupplier: () -> StreamystatsBackupEnvelope,
         onSession: suspend (StreamystatsRawSession, StreamystatsBackupEnvelope) -> Either<MiruError, Unit>,
     ): Either<MiruError, Long> =
         either {
-            expectChar('[', "sessions")
+            cursor.expectChar('[', "sessions")
             var count = 0L
-            if (!tryConsumeEmptyArrayEnd()) {
+            if (!cursor.tryConsumeEmptyArrayEnd()) {
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    if (tryConsumeNull()) {
-                        if (!readArraySeparatorOrEnd("sessions")) break
+                    if (cursor.tryConsumeNull()) {
+                        if (!cursor.readArraySeparatorOrEnd("sessions")) break
                         continue
                     }
                     val session = readSingleSession()
                     count++
                     onSession(session, envelopeSupplier()).bind()
-                    if (!readArraySeparatorOrEnd("sessions")) break
+                    if (!cursor.readArraySeparatorOrEnd("sessions")) break
                 }
             }
             count
         }
 
-    private fun readSingleSession(): StreamystatsRawSession {
-        val prevBudget = charBudgetRemaining
-        charBudgetRemaining = MAX_STREAMYSTATS_SESSION_CHARS
-        try {
-            expectChar('{', "sessions[] element")
+    private fun readSingleSession(): StreamystatsRawSession =
+        cursor.withCharBudget(MAX_STREAMYSTATS_SESSION_CHARS) {
+            cursor.expectChar('{', "sessions[] element")
             val acc = SessionAccumulator()
-            if (!tryConsumeEmptyObjectEnd()) {
-                readSessionEntries(acc)
+            readObjectEntries("session") { key ->
+                if (key == "rawData") {
+                    // Raw Jellyfin JSONB blobs can exceed the non-rawData session budget; skip unknown fields in O(1).
+                    acc.rawData = cursor.withCharBudget(Int.MAX_VALUE) { readRawItemData() }
+                } else {
+                    readSessionField(acc, key)
+                }
             }
-            return acc.toSession()
-        } finally {
-            charBudgetRemaining = prevBudget
+            acc.toSession()
         }
-    }
 
-    private fun readSessionEntries(acc: SessionAccumulator) {
-        while (true) {
-            val key = readString(MAX_KEY_LENGTH)
-            expectChar(':', "session.$key")
-            if (key == "rawData") {
-                acc.rawData = readUnboundedRawItemData()
-            } else {
-                readSessionField(acc, key)
-            }
-            if (!readObjectSeparatorOrEnd("session")) break
-        }
-    }
-
-    private fun readUnboundedRawItemData(): StreamystatsRawItemData? {
-        // Raw Jellyfin JSONB blobs can exceed the non-rawData session budget; skip unknown fields in O(1).
-        val saved = charBudgetRemaining
-        charBudgetRemaining = Int.MAX_VALUE
-        return try {
-            readRawItemData()
-        } finally {
-            charBudgetRemaining = saved
-        }
-    }
-
-    @Suppress("CyclomaticComplexMethod")
     private fun readSessionField(
         acc: SessionAccumulator,
         key: String,
     ) {
+        val handled =
+            readSessionIdentityField(acc, key) ||
+                readSessionClientField(acc, key) ||
+                readSessionPlaybackField(acc, key) ||
+                readSessionMediaTechField(acc, key) ||
+                readSessionTranscodeField(acc, key)
+        if (!handled) {
+            cursor.skipValue()
+        }
+    }
+
+    private fun readSessionIdentityField(
+        acc: SessionAccumulator,
+        key: String,
+    ): Boolean {
         when (key) {
-            "id" -> acc.id = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "serverId" -> acc.serverId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "userId" -> acc.userId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "userName" -> acc.userName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "userServerId" -> acc.userServerId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "itemId" -> acc.itemId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "itemName" -> acc.itemName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "seriesId" -> acc.seriesId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "seriesName" -> acc.seriesName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "seasonId" -> acc.seasonId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "deviceId" -> acc.deviceId = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "deviceName" -> acc.deviceName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "clientName" -> acc.clientName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "applicationVersion" -> acc.applicationVersion = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "remoteEndPoint" -> acc.remoteEndPoint = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-            "playDuration" -> acc.playDuration = readNullableLong()
-            "startTime" -> acc.startTime = readNullableString(MAX_SCALAR_LENGTH)
-            "endTime" -> acc.endTime = readNullableString(MAX_SCALAR_LENGTH)
-            "lastActivityDate" -> acc.lastActivityDate = readNullableString(MAX_SCALAR_LENGTH)
-            "runtimeTicks" -> acc.runtimeTicks = readNullableLong()
-            "positionTicks" -> acc.positionTicks = readNullableLong()
-            "percentComplete" -> acc.percentComplete = readNullableDouble()
-            "completed" -> acc.completed = readNullableBoolean()
-            "isPaused" -> acc.isPaused = readNullableBoolean()
-            "isActive" -> acc.isActive = readNullableBoolean()
-            "playMethod" -> acc.playMethod = readNullableString(MAX_SCALAR_LENGTH)
-            "videoCodec" -> acc.videoCodec = readNullableString(MAX_SCALAR_LENGTH)
-            "audioCodec" -> acc.audioCodec = readNullableString(MAX_SCALAR_LENGTH)
-            "resolutionWidth" -> acc.resolutionWidth = readNullableInt()
-            "resolutionHeight" -> acc.resolutionHeight = readNullableInt()
-            "videoBitRate" -> acc.videoBitRate = readNullableLong()
-            "audioBitRate" -> acc.audioBitRate = readNullableLong()
-            "audioChannels" -> acc.audioChannels = readNullableInt()
-            "videoRangeType" -> acc.videoRangeType = readNullableString(MAX_SCALAR_LENGTH)
-            "isInferred" -> acc.isInferred = readNullableBoolean() ?: false
-            "isTranscoded" -> acc.isTranscoded = readNullableBoolean()
-            "transcodingWidth" -> acc.transcodingWidth = readNullableInt()
-            "transcodingHeight" -> acc.transcodingHeight = readNullableInt()
-            "transcodingVideoCodec" -> acc.transcodingVideoCodec = readNullableString(MAX_SCALAR_LENGTH)
-            "transcodingAudioCodec" -> acc.transcodingAudioCodec = readNullableString(MAX_SCALAR_LENGTH)
-            "transcodingContainer" -> acc.transcodingContainer = readNullableString(MAX_SCALAR_LENGTH)
-            "transcodingIsVideoDirect" -> acc.transcodingIsVideoDirect = readNullableBoolean()
-            "transcodingIsAudioDirect" -> acc.transcodingIsAudioDirect = readNullableBoolean()
-            "transcodingBitrate" -> acc.transcodingBitrate = readNullableLong()
-            "transcodingAudioChannels" -> acc.transcodingAudioChannels = readNullableInt()
+            "id" -> acc.id = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "serverId" -> acc.serverId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "userId" -> acc.userId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "userName" -> acc.userName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "userServerId" -> acc.userServerId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "itemId" -> acc.itemId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "itemName" -> acc.itemName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "seriesId" -> acc.seriesId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "seriesName" -> acc.seriesName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "seasonId" -> acc.seasonId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun readSessionClientField(
+        acc: SessionAccumulator,
+        key: String,
+    ): Boolean {
+        when (key) {
+            "deviceId" -> acc.deviceId = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "deviceName" -> acc.deviceName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "clientName" -> acc.clientName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "applicationVersion" -> acc.applicationVersion = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            "remoteEndPoint" -> acc.remoteEndPoint = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun readSessionPlaybackField(
+        acc: SessionAccumulator,
+        key: String,
+    ): Boolean {
+        when (key) {
+            "playDuration" -> acc.playDuration = cursor.readNullableLong()
+            "startTime" -> acc.startTime = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "endTime" -> acc.endTime = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "lastActivityDate" -> acc.lastActivityDate = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "runtimeTicks" -> acc.runtimeTicks = cursor.readNullableLong()
+            "positionTicks" -> acc.positionTicks = cursor.readNullableLong()
+            "percentComplete" -> acc.percentComplete = cursor.readNullableDouble()
+            "completed" -> acc.completed = cursor.readNullableBoolean()
+            "isPaused" -> acc.isPaused = cursor.readNullableBoolean()
+            "isActive" -> acc.isActive = cursor.readNullableBoolean()
+            "isInferred" -> acc.isInferred = cursor.readNullableBoolean() ?: false
+            else -> return false
+        }
+        return true
+    }
+
+    private fun readSessionMediaTechField(
+        acc: SessionAccumulator,
+        key: String,
+    ): Boolean {
+        when (key) {
+            "playMethod" -> acc.playMethod = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "videoCodec" -> acc.videoCodec = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "audioCodec" -> acc.audioCodec = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "resolutionWidth" -> acc.resolutionWidth = cursor.readNullableInt()
+            "resolutionHeight" -> acc.resolutionHeight = cursor.readNullableInt()
+            "videoBitRate" -> acc.videoBitRate = cursor.readNullableLong()
+            "audioBitRate" -> acc.audioBitRate = cursor.readNullableLong()
+            "audioChannels" -> acc.audioChannels = cursor.readNullableInt()
+            "videoRangeType" -> acc.videoRangeType = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun readSessionTranscodeField(
+        acc: SessionAccumulator,
+        key: String,
+    ): Boolean {
+        when (key) {
+            "isTranscoded" -> acc.isTranscoded = cursor.readNullableBoolean()
+            "transcodingWidth" -> acc.transcodingWidth = cursor.readNullableInt()
+            "transcodingHeight" -> acc.transcodingHeight = cursor.readNullableInt()
+            "transcodingVideoCodec" -> acc.transcodingVideoCodec = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "transcodingAudioCodec" -> acc.transcodingAudioCodec = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "transcodingContainer" -> acc.transcodingContainer = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "transcodingIsVideoDirect" -> acc.transcodingIsVideoDirect = cursor.readNullableBoolean()
+            "transcodingIsAudioDirect" -> acc.transcodingIsAudioDirect = cursor.readNullableBoolean()
+            "transcodingBitrate" -> acc.transcodingBitrate = cursor.readNullableLong()
+            "transcodingAudioChannels" -> acc.transcodingAudioChannels = cursor.readNullableInt()
             "transcodingHardwareAccelerationType" ->
-                acc.transcodingHardwareAccelerationType = readNullableString(MAX_SCALAR_LENGTH)
-            "transcodeReasons" -> acc.transcodeReasons = readStringArray(MAX_STREAMYSTATS_REASONS, MAX_SCALAR_LENGTH)
-            else -> skipValue()
+                acc.transcodingHardwareAccelerationType = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH)
+            "transcodeReasons" -> acc.transcodeReasons = cursor.readStringArray(MAX_STREAMYSTATS_REASONS, MAX_JSON_SCALAR_LENGTH)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun readRawItemData(): StreamystatsRawItemData? {
+        if (cursor.tryConsumeNull()) return null
+        if (cursor.peekNonWhitespace() != '{'.code) {
+            cursor.skipValue()
+            return null
+        }
+        val root = RawItemAccumulator()
+        val nowPlaying = RawItemAccumulator()
+        readRawItemObject(target = root, nestedNowPlaying = nowPlaying, context = "rawData")
+        root.mergeFrom(nowPlaying)
+        return root.toItemData()
+    }
+
+    private fun readRawItemObject(
+        target: RawItemAccumulator,
+        nestedNowPlaying: RawItemAccumulator?,
+        context: String,
+    ) {
+        cursor.expectChar('{', context)
+        readObjectEntries(context) { key ->
+            when (key) {
+                "NowPlayingItem" ->
+                    if (!cursor.tryConsumeNull()) {
+                        if (nestedNowPlaying != null && cursor.peekNonWhitespace() == '{'.code) {
+                            readRawItemObject(target = nestedNowPlaying, nestedNowPlaying = null, context = "rawData.NowPlayingItem")
+                        } else {
+                            cursor.skipValue()
+                        }
+                    }
+                "Type" -> target.type = cursor.readNullableString(MAX_JSON_SCALAR_LENGTH) ?: target.type
+                "IndexNumber" -> target.indexNumber = cursor.readNullableInt() ?: target.indexNumber
+                "ParentIndexNumber" -> target.parentIndexNumber = cursor.readNullableInt() ?: target.parentIndexNumber
+                "ProductionYear" -> target.productionYear = cursor.readNullableInt() ?: target.productionYear
+                "SeasonName" -> target.seasonName = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.seasonName
+                "ParentId" -> target.parentId = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.parentId
+                "ProviderIds" ->
+                    readProviderIdsMap().forEach { (k, v) ->
+                        if (target.providerIds.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
+                            target.providerIds[k] = v
+                        }
+                    }
+                else -> cursor.skipValue()
+            }
+        }
+    }
+
+    private fun readProviderIdsMap(): Map<String, String> {
+        if (cursor.tryConsumeNull()) return emptyMap()
+        if (cursor.peekNonWhitespace() != '{'.code) {
+            cursor.skipValue()
+            return emptyMap()
+        }
+        cursor.expectChar('{', "ProviderIds")
+        val map = LinkedHashMap<String, String>()
+        readObjectEntries("ProviderIds") { key ->
+            val value = cursor.readNullableScalarAsString(MAX_JSON_SCALAR_LENGTH)
+            if (value != null && map.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
+                map[key] = value
+            }
+        }
+        return map
+    }
+
+    private fun readAccountsArray(out: MutableMap<String, String>) {
+        if (cursor.tryConsumeNull()) return
+        cursor.expectChar('[', "userMerges.accounts")
+        if (cursor.tryConsumeEmptyArrayEnd()) return
+        while (true) {
+            if (!cursor.tryConsumeNull()) {
+                readAccountEntry(out)
+            }
+            if (!cursor.readArraySeparatorOrEnd("userMerges.accounts")) break
+        }
+    }
+
+    private fun readAccountEntry(out: MutableMap<String, String>) {
+        cursor.expectChar('{', "userMerges.accounts[]")
+        var id: String? = null
+        var name: String? = null
+        readObjectEntries("account") { key ->
+            when (key) {
+                "id" -> id = cursor.readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                "name" -> name = cursor.readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
+                else -> cursor.skipValue()
+            }
+        }
+        val cleanId = boundStreamystatsField(id)
+        val cleanName = boundStreamystatsField(name)
+        if (cleanId != null && cleanName != null && out.size < MAX_STREAMYSTATS_USERS) {
+            out[cleanId] = cleanName
+        }
+    }
+
+    private inline fun readObjectEntries(
+        context: String,
+        onField: (key: String) -> Unit,
+    ) {
+        if (cursor.tryConsumeEmptyObjectEnd()) return
+        while (true) {
+            val key = cursor.readString(MAX_JSON_KEY_LENGTH)
+            cursor.expectChar(':', "$context.$key")
+            onField(key)
+            if (!cursor.readObjectSeparatorOrEnd(context)) break
         }
     }
 
@@ -570,418 +620,6 @@ private class JsonStreamCursor(
                 providerIds = providerIds,
             )
     }
-
-    private fun readRawItemData(): StreamystatsRawItemData? {
-        if (tryConsumeNull()) return null
-        if (peekNonWhitespace() != '{'.code) {
-            skipValue()
-            return null
-        }
-        val root = RawItemAccumulator()
-        val nowPlaying = RawItemAccumulator()
-        readRawItemObject(target = root, nestedNowPlaying = nowPlaying, context = "rawData")
-        root.mergeFrom(nowPlaying)
-        return root.toItemData()
-    }
-
-    private fun readRawItemObject(
-        target: RawItemAccumulator,
-        nestedNowPlaying: RawItemAccumulator?,
-        context: String,
-    ) {
-        expectChar('{', context)
-        if (tryConsumeEmptyObjectEnd()) return
-        while (true) {
-            val key = readString(MAX_KEY_LENGTH)
-            expectChar(':', "$context.$key")
-            when (key) {
-                "NowPlayingItem" ->
-                    if (!tryConsumeNull()) {
-                        if (nestedNowPlaying != null && peekNonWhitespace() == '{'.code) {
-                            readRawItemObject(target = nestedNowPlaying, nestedNowPlaying = null, context = "rawData.NowPlayingItem")
-                        } else {
-                            skipValue()
-                        }
-                    }
-                "Type" -> target.type = readNullableString(MAX_SCALAR_LENGTH) ?: target.type
-                "IndexNumber" -> target.indexNumber = readNullableInt() ?: target.indexNumber
-                "ParentIndexNumber" -> target.parentIndexNumber = readNullableInt() ?: target.parentIndexNumber
-                "ProductionYear" -> target.productionYear = readNullableInt() ?: target.productionYear
-                "SeasonName" -> target.seasonName = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.seasonName
-                "ParentId" -> target.parentId = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH) ?: target.parentId
-                "ProviderIds" ->
-                    readProviderIdsMap().forEach { (k, v) ->
-                        if (target.providerIds.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
-                            target.providerIds[k] = v
-                        }
-                    }
-                else -> skipValue()
-            }
-            if (!readObjectSeparatorOrEnd(context)) break
-        }
-    }
-
-    private fun readProviderIdsMap(): Map<String, String> {
-        if (tryConsumeNull()) return emptyMap()
-        if (peekNonWhitespace() != '{'.code) {
-            skipValue()
-            return emptyMap()
-        }
-        expectChar('{', "ProviderIds")
-        val map = LinkedHashMap<String, String>()
-        if (!tryConsumeEmptyObjectEnd()) {
-            while (true) {
-                val key = readString(MAX_KEY_LENGTH)
-                expectChar(':', "ProviderIds.$key")
-                val value = readNullableScalarAsString(MAX_SCALAR_LENGTH)
-                if (value != null && map.size < MAX_STREAMYSTATS_PROVIDER_IDS) {
-                    map[key] = value
-                }
-                if (!readObjectSeparatorOrEnd("ProviderIds")) break
-            }
-        }
-        return map
-    }
-
-    private fun readAccountsArray(out: MutableMap<String, String>) {
-        if (tryConsumeNull()) return
-        expectChar('[', "userMerges.accounts")
-        if (tryConsumeEmptyArrayEnd()) return
-        while (true) {
-            if (tryConsumeNull()) {
-                if (!readArraySeparatorOrEnd("userMerges.accounts")) break
-                continue
-            }
-            expectChar('{', "userMerges.accounts[]")
-            var id: String? = null
-            var name: String? = null
-            if (!tryConsumeEmptyObjectEnd()) {
-                while (true) {
-                    val key = readString(MAX_KEY_LENGTH)
-                    expectChar(':', "account.$key")
-                    when (key) {
-                        "id" -> id = readNullableScalarAsString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                        "name" -> name = readNullableString(MAX_STREAMYSTATS_FIELD_LENGTH)
-                        else -> skipValue()
-                    }
-                    if (!readObjectSeparatorOrEnd("account")) break
-                }
-            }
-            val cleanId = boundStreamystatsField(id)
-            val cleanName = boundStreamystatsField(name)
-            if (cleanId != null && cleanName != null && out.size < MAX_STREAMYSTATS_USERS) {
-                out[cleanId] = cleanName
-            }
-            if (!readArraySeparatorOrEnd("userMerges.accounts")) break
-        }
-    }
-
-    private fun countArrayItems(maxCount: Int): Int {
-        if (tryConsumeNull()) return 0
-        expectChar('[', "array count")
-        var count = 0
-        if (tryConsumeEmptyArrayEnd()) return 0
-        while (true) {
-            skipValue()
-            if (count < maxCount) count++
-            if (!readArraySeparatorOrEnd("array count")) break
-        }
-        return count
-    }
-
-    private fun readStringArray(
-        maxItems: Int,
-        maxItemLen: Int,
-    ): List<String> {
-        if (tryConsumeNull()) return emptyList()
-        if (peekNonWhitespace() != '['.code) {
-            skipValue()
-            return emptyList()
-        }
-        expectChar('[', "string array")
-        if (tryConsumeEmptyArrayEnd()) return emptyList()
-        val items = ArrayList<String>()
-        while (true) {
-            val value = readNullableScalarAsString(maxItemLen)
-            if (value != null && items.size < maxItems) {
-                items += value
-            }
-            if (!readArraySeparatorOrEnd("string array")) break
-        }
-        return items
-    }
-
-    private fun readNullableString(maxLen: Int): String? {
-        val ch = peekNonWhitespace()
-        return when (ch) {
-            '"'.code -> readString(maxLen)
-            'n'.code -> {
-                consumeLiteral("null")
-                null
-            }
-            else -> {
-                skipValue()
-                null
-            }
-        }
-    }
-
-    private fun readNullableScalarAsString(maxLen: Int): String? {
-        val ch = peekNonWhitespace()
-        return when (ch) {
-            '"'.code -> readString(maxLen)
-            'n'.code -> {
-                consumeLiteral("null")
-                null
-            }
-            '{'.code, '['.code -> {
-                skipValue()
-                null
-            }
-            else -> readRawToken(maxLen)
-        }
-    }
-
-    private fun readNullableLong(): Long? {
-        val raw = readNullableScalarAsString(MAX_SCALAR_LENGTH) ?: return null
-        raw.toLongOrNull()?.let { return it }
-        val asDouble = raw.toDoubleOrNull() ?: return null
-        return if (asDouble.isFinite()) asDouble.toLong() else null
-    }
-
-    private fun readNullableInt(): Int? =
-        readNullableLong()?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt()
-
-    private fun readNullableDouble(): Double? {
-        val raw = readNullableScalarAsString(MAX_SCALAR_LENGTH) ?: return null
-        return raw.toDoubleOrNull()?.takeIf { it.isFinite() }
-    }
-
-    private fun readNullableBoolean(): Boolean? =
-        when (readNullableScalarAsString(MAX_SCALAR_LENGTH)?.lowercase()) {
-            "true", "1" -> true
-            "false", "0" -> false
-            else -> null
-        }
-
-    fun readString(maxLen: Int): String {
-        expectChar('"', "string start")
-        scratch.setLength(0)
-        while (true) {
-            val ch = readChar()
-            if (ch < 0) throw StreamystatsFormatException("Unterminated JSON string")
-            if (ch == '"'.code) return scratch.toString()
-            val resolved =
-                if (ch == '\\'.code) {
-                    decodeEscape()
-                } else {
-                    if (ch < 0x20) throw StreamystatsFormatException("Unescaped control character in JSON string")
-                    ch.toChar()
-                }
-            if (scratch.length < maxLen) {
-                scratch.append(resolved)
-            }
-        }
-    }
-
-    private fun decodeEscape(): Char {
-        val esc = readChar()
-        if (esc < 0) throw StreamystatsFormatException("Unterminated escape sequence in JSON string")
-        return when (esc.toChar()) {
-            '"' -> '"'
-            '\\' -> '\\'
-            '/' -> '/'
-            'b' -> '\b'
-            'f' -> '\u000C'
-            'n' -> '\n'
-            'r' -> '\r'
-            't' -> '\t'
-            'u' -> decodeUnicodeHex()
-            else -> throw StreamystatsFormatException("Invalid JSON escape '\\${esc.toChar()}'")
-        }
-    }
-
-    private fun decodeUnicodeHex(): Char {
-        var code = 0
-        repeat(4) {
-            val hex = readChar()
-            val digit =
-                when (hex.toChar()) {
-                    in '0'..'9' -> hex - '0'.code
-                    in 'a'..'f' -> 10 + hex - 'a'.code
-                    in 'A'..'F' -> 10 + hex - 'A'.code
-                    else -> throw StreamystatsFormatException("Invalid hex digit in \\u escape")
-                }
-            code = (code shl 4) or digit
-        }
-        return code.toChar()
-    }
-
-    /** Iteratively skips any JSON value with bounded nesting depth so huge subtrees use O(1) memory. */
-    fun skipValue() {
-        val first = peekNonWhitespace()
-        if (first < 0) throw StreamystatsFormatException("Unexpected EOF while expecting JSON value")
-        if (first != '{'.code && first != '['.code) {
-            skipSimpleValue(first)
-            return
-        }
-        val stack = ArrayDeque<Char>()
-        stack.addLast(readChar().toChar())
-        if (stack.size > MAX_STREAMYSTATS_NESTING_DEPTH) {
-            throw StreamystatsFormatException("JSON nesting depth exceeded maximum ($MAX_STREAMYSTATS_NESTING_DEPTH)")
-        }
-        while (stack.isNotEmpty()) {
-            val ch = nextNonWhitespace()
-            if (ch < 0) throw StreamystatsFormatException("Unexpected EOF inside JSON container")
-            when (ch.toChar()) {
-                '"' -> skipStringAfterQuote()
-                '{' -> pushContainer(stack, '{')
-                '[' -> pushContainer(stack, '[')
-                '}' -> popContainer(stack, '{')
-                ']' -> popContainer(stack, '[')
-                ':', ',' -> Unit
-                else -> skipBareTokenTail()
-            }
-        }
-    }
-
-    private fun pushContainer(
-        stack: ArrayDeque<Char>,
-        opener: Char,
-    ) {
-        if (stack.size >= MAX_STREAMYSTATS_NESTING_DEPTH) {
-            throw StreamystatsFormatException("JSON nesting depth exceeded maximum ($MAX_STREAMYSTATS_NESTING_DEPTH)")
-        }
-        stack.addLast(opener)
-    }
-
-    private fun popContainer(
-        stack: ArrayDeque<Char>,
-        expectedOpener: Char,
-    ) {
-        if (stack.isEmpty() || stack.removeLast() != expectedOpener) {
-            throw StreamystatsFormatException("Mismatched JSON closing delimiter")
-        }
-    }
-
-    private fun skipSimpleValue(first: Int) {
-        if (first == '"'.code) {
-            readChar()
-            skipStringAfterQuote()
-        } else {
-            readRawToken(MAX_SCALAR_LENGTH)
-        }
-    }
-
-    private fun skipStringAfterQuote() {
-        while (true) {
-            val ch = readChar()
-            if (ch < 0) throw StreamystatsFormatException("Unterminated JSON string")
-            if (ch == '"'.code) return
-            if (ch == '\\'.code) {
-                val esc = readChar()
-                if (esc < 0) throw StreamystatsFormatException("Unterminated JSON string escape")
-                if (esc == 'u'.code) {
-                    repeat(4) {
-                        if (readChar() < 0) throw StreamystatsFormatException("Unterminated \\u escape")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun skipBareTokenTail() {
-        while (true) {
-            val ch = peekChar()
-            if (ch < 0 || isTokenDelimiter(ch)) return
-            readChar()
-        }
-    }
-
-    private fun readRawToken(maxLen: Int): String {
-        scratch.setLength(0)
-        while (true) {
-            val ch = peekChar()
-            if (ch < 0 || isTokenDelimiter(ch)) break
-            readChar()
-            if (scratch.length < maxLen) {
-                scratch.append(ch.toChar())
-            }
-        }
-        if (scratch.isEmpty()) throw StreamystatsFormatException("Expected JSON scalar token")
-        return scratch.toString()
-    }
-
-    private fun tryConsumeNull(): Boolean {
-        val ch = peekNonWhitespace()
-        if (ch == 'n'.code) {
-            consumeLiteral("null")
-            return true
-        }
-        return false
-    }
-
-    private fun consumeLiteral(expected: String) {
-        for (c in expected) {
-            val ch = readChar()
-            if (ch != c.code) {
-                throw StreamystatsFormatException("Expected literal '$expected'")
-            }
-        }
-    }
-
-    private fun peekNonWhitespace(): Int {
-        while (true) {
-            val ch = peekChar()
-            if (ch < 0 || !isJsonWhitespace(ch)) return ch
-            readChar()
-        }
-    }
-
-    private fun nextNonWhitespace(): Int {
-        while (true) {
-            val ch = readChar()
-            if (ch < 0 || !isJsonWhitespace(ch)) return ch
-        }
-    }
-
-    private fun peekChar(): Int {
-        if (peeked == NO_PEEK) {
-            peeked = reader.read()
-        }
-        return peeked
-    }
-
-    private fun readChar(): Int {
-        val ch =
-            if (peeked != NO_PEEK) {
-                val tmp = peeked
-                peeked = NO_PEEK
-                tmp
-            } else {
-                reader.read()
-            }
-        if (ch >= 0) {
-            if ((++charsRead and CANCEL_CHECK_MASK) == 0L) {
-                job?.ensureActive()
-            }
-            charBudgetRemaining--
-            if (charBudgetRemaining < 0) {
-                throw StreamystatsFormatException(
-                    "Streamystats session object exceeded maximum size ($MAX_STREAMYSTATS_SESSION_CHARS characters)",
-                )
-            }
-        }
-        return ch
-    }
-
-    private fun isJsonWhitespace(ch: Int): Boolean =
-        ch == ' '.code || ch == '\t'.code || ch == '\r'.code || ch == '\n'.code
-
-    private fun isTokenDelimiter(ch: Int): Boolean =
-        isJsonWhitespace(ch) || ch == ','.code || ch == '}'.code || ch == ']'.code || ch == ':'.code
-
-    private fun describeChar(ch: Int): String = if (ch < 0) "EOF" else "'${ch.toChar()}'"
 
     private class SessionAccumulator {
         var id: String? = null
@@ -1084,9 +722,5 @@ private class JsonStreamCursor(
                 transcodeReasons = transcodeReasons,
                 rawData = rawData,
             )
-    }
-
-    private companion object {
-        const val NO_PEEK = -2
     }
 }

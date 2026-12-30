@@ -103,6 +103,36 @@ class StreamystatsUploadStager(
         totalSizeBytes: Long? = null,
     ): Either<MiruError, CreateStreamystatsUploadResponse> =
         either {
+            val parsedEncoding = validateCreateUploadParams(fileName, contentEncoding, totalSizeBytes).bind()
+            purgeExpiredUploads()
+
+            val uploadId = idGenerator()
+            val expiresAtMs = clock() + uploadIdleTtlMs
+            val tempFile = createStagedTempFile(uploadId, parsedEncoding).bind()
+            val entry =
+                StagedUploadEntry(
+                    uploadId = uploadId,
+                    encoding = parsedEncoding,
+                    gzFile = if (parsedEncoding == UploadEncoding.GZIP) tempFile else null,
+                    jsonFile = if (parsedEncoding == UploadEncoding.IDENTITY) tempFile else null,
+                    expiresAtMs = expiresAtMs,
+                )
+            registerUploadEntry(entry, tempFile).bind()
+
+            CreateStreamystatsUploadResponse(
+                uploadId = uploadId,
+                maxChunkBytes = maxChunkBytes,
+                maxUncompressedBytes = maxUncompressedBytes,
+                expiresAtMs = expiresAtMs,
+            )
+        }
+
+    private fun validateCreateUploadParams(
+        fileName: String,
+        contentEncoding: String,
+        totalSizeBytes: Long?,
+    ): Either<MiruError, UploadEncoding> =
+        either {
             ensure(!isStopped()) { MiruError.Conflict("Streamystats import manager is shutting down") }
             ensure(fileName.trim().isNotEmpty()) {
                 MiruError.ValidationError(
@@ -129,41 +159,38 @@ class StreamystatsUploadStager(
                     streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = totalSizeBytes)
                 }
             }
+            parsedEncoding
+        }
 
-            purgeExpiredUploads()
+    private suspend fun createStagedTempFile(
+        uploadId: String,
+        encoding: UploadEncoding,
+    ): Either<MiruError, Path> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    Files.createDirectories(stagingDir)
+                    val suffix = if (encoding == UploadEncoding.GZIP) ".json.gz" else ".json"
+                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        "Failed to create Streamystats upload staging file: ${ex.message ?: "I/O error"}",
+                        ex,
+                    )
+                }
+        }
 
-            val uploadId = idGenerator()
-            val expiresAtMs = clock() + uploadIdleTtlMs
-            val tempFile =
-                withContext(Dispatchers.IO) {
-                    Either
-                        .catch {
-                            Files.createDirectories(stagingDir)
-                            val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".json.gz" else ".json"
-                            Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
-                        }.mapLeft { ex ->
-                            MiruError.InternalError(
-                                "Failed to create Streamystats upload staging file: ${ex.message ?: "I/O error"}",
-                                ex,
-                            )
-                        }
-                }.bind()
-
-            val entry =
-                StagedUploadEntry(
-                    uploadId = uploadId,
-                    encoding = parsedEncoding,
-                    gzFile = if (parsedEncoding == UploadEncoding.GZIP) tempFile else null,
-                    jsonFile = if (parsedEncoding == UploadEncoding.IDENTITY) tempFile else null,
-                    expiresAtMs = expiresAtMs,
-                )
-
+    private fun registerUploadEntry(
+        entry: StagedUploadEntry,
+        tempFile: Path,
+    ): Either<MiruError, Unit> =
+        either {
             val registered =
                 synchronized(stateLock) {
                     if (isStopped() || uploads.size >= maxActiveStagedUploads) {
                         false
                     } else {
-                        uploads[uploadId] = entry
+                        uploads[entry.uploadId] = entry
                         true
                     }
                 }
@@ -179,13 +206,6 @@ class StreamystatsUploadStager(
                     ),
                 )
             }
-
-            CreateStreamystatsUploadResponse(
-                uploadId = uploadId,
-                maxChunkBytes = maxChunkBytes,
-                maxUncompressedBytes = maxUncompressedBytes,
-                expiresAtMs = expiresAtMs,
-            )
         }
 
     suspend fun appendChunk(

@@ -9,8 +9,10 @@ import app.hononeko.miru.importer.core.CanonicalImportMedia
 import app.hononeko.miru.importer.core.CanonicalImportOptions
 import app.hononeko.miru.importer.core.CanonicalImportPlayer
 import app.hononeko.miru.importer.core.CanonicalImportRecord
+import app.hononeko.miru.importer.core.CanonicalImportResult
 import app.hononeko.miru.importer.core.CanonicalImportStreamTech
 import app.hononeko.miru.importer.core.CanonicalImportTargetServer
+import app.hononeko.miru.importer.core.CanonicalImportWriter
 import app.hononeko.miru.importer.core.CanonicalPlaceholderServerRequest
 import app.hononeko.miru.importer.core.ImportPlayNormalizer
 import app.hononeko.miru.importer.port.DEFAULT_STREAMYSTATS_MAX_UPLOAD_BYTES
@@ -76,55 +78,17 @@ class StreamystatsImporterService(
     override suspend fun inspect(file: Path): Either<MiruError, StreamystatsInspectResponse> =
         either {
             currentCoroutineContext().ensureActive()
-            val warnings = mutableListOf<String>()
-            var totalSessionsScanned = 0L
-            var inferredPlayCount = 0L
-            var activeZeroDurationSkipped = 0L
-            val discoveredUserIds = LinkedHashSet<String>()
-
+            val stats = InspectScanStats()
             val envelope =
                 StreamystatsBackupReader
-                    .streamBackup(
-                        file = file,
-                        maxUncompressedBytes = maxUncompressedBytes,
-                    ) { row, _ ->
-                        totalSessionsScanned++
-                        if (row.isInferred) {
-                            inferredPlayCount++
-                        } else if (isActiveZeroDurationSession(row)) {
-                            activeZeroDurationSkipped++
-                        }
-                        val rawUserId = boundStreamystatsField(row.userId) ?: boundStreamystatsField(row.userServerId)
-                        if (rawUserId != null && discoveredUserIds.size < MAX_STREAMYSTATS_USERS) {
-                            discoveredUserIds += normalizeJellyfinId(rawUserId)
-                        }
+                    .streamBackup(file = file, maxUncompressedBytes = maxUncompressedBytes) { row, _ ->
+                        stats.record(row)
                         Either.Right(Unit)
                     }.bind()
+            stats.recordMergedAccounts(envelope.userMerges.accounts.keys)
 
-            for (accountId in envelope.userMerges.accounts.keys) {
-                if (discoveredUserIds.size < MAX_STREAMYSTATS_USERS) {
-                    discoveredUserIds += normalizeJellyfinId(accountId)
-                }
-            }
-
-            if (inferredPlayCount > 0L) {
-                warnings.addStreamystatsWarning(
-                    "Detected $inferredPlayCount inferred play(s) synthesized from Jellyfin played flags; " +
-                        "they are skipped by default so unmeasured plays do not inflate history.",
-                )
-            }
-            if (envelope.userMerges.retiredUsersCount > 0) {
-                warnings.addStreamystatsWarning(
-                    "Streamystats recorded ${envelope.userMerges.retiredUsersCount} retired merged user(s). " +
-                        "Miru does not merge or mutate accounts automatically; sessions use Streamystats' remapped userId.",
-                )
-            }
-
-            val jellyfinServers =
-                importPort
-                    .listTargetServers()
-                    .bind()
-                    .filter { it.serverType.equals("jellyfin", ignoreCase = true) }
+            val warnings = buildInspectWarnings(stats.inferredPlayCount, envelope.userMerges.retiredUsersCount)
+            val jellyfinServers = listJellyfinTargetServers().bind()
             val suggestedServerId = suggestTargetJellyfinServerId(envelope.server.jellyfinSystemId, jellyfinServers)
             val miruTargetServers =
                 jellyfinServers.map { server ->
@@ -136,37 +100,9 @@ class StreamystatsImporterService(
                     )
                 }
 
-            StreamystatsInspectResponse(
-                exportInfo =
-                    StreamystatsExportInfoDto(
-                        timestamp = envelope.exportInfo.timestamp,
-                        serverName = envelope.exportInfo.serverName,
-                        serverId = envelope.exportInfo.serverId,
-                        version = envelope.exportInfo.version,
-                        exportType = envelope.exportInfo.exportType,
-                    ),
-                server =
-                    StreamystatsSourceServerDto(
-                        id = envelope.server.id,
-                        name = envelope.server.name,
-                        version = envelope.server.version,
-                        jellyfinSystemId = envelope.server.jellyfinSystemId,
-                        excludedUserCount = envelope.server.excludedUserCount,
-                        excludedLibraryCount = envelope.server.excludedLibraryCount,
-                    ),
-                totalSessionsReported = envelope.counts.sessions,
-                totalSessionsScanned = totalSessionsScanned,
-                inferredPlayCount = inferredPlayCount,
-                activeZeroDurationSkipped = activeZeroDurationSkipped,
-                userCount = discoveredUserIds.size,
-                retiredMergedUsersCount = envelope.userMerges.retiredUsersCount,
-                suggestedMiruServerId = suggestedServerId,
-                miruServers = miruTargetServers,
-                warnings = warnings.take(MAX_STREAMYSTATS_IMPORT_WARNINGS),
-            )
+            buildInspectResponse(envelope, stats, suggestedServerId, miruTargetServers, warnings)
         }
 
-    @Suppress("LongMethod")
     override suspend fun import(
         file: Path,
         options: StreamystatsImportOptions,
@@ -177,229 +113,225 @@ class StreamystatsImporterService(
             onProgress(StreamystatsImportProgress(phase = StreamystatsImportPhase.OPENING))
 
             val targetResolution = resolveInitialTargetServer(file, options).bind()
-            val targetServerId = targetResolution.serverId
-            val existingUsers =
-                if (options.dryRun && targetResolution.isDryRunPlaceholder) {
-                    emptyList()
-                } else {
-                    importPort.listExistingUsers(targetServerId).bind()
-                }
-            val existingByCompactId =
-                existingUsers.associateByTo(LinkedHashMap()) { normalizeJellyfinId(it.externalUserId) }
-
-            val warnings = mutableListOf<String>()
-            val nowMs = clock()
-            val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
-            val batchSize = options.batchSize.coerceAtLeast(1)
-
-            val counters = ImportRunCounters()
-            val emittedUserIds = LinkedHashSet<String>()
-            var lastReportedRows = 0
-            var reportedTotal: Int? = null
-            var capturedEnvelope = StreamystatsBackupEnvelope()
-
-            fun emitProgress(phase: StreamystatsImportPhase = StreamystatsImportPhase.IMPORTING_HISTORY) {
-                onProgress(
-                    StreamystatsImportProgress(
-                        phase = phase,
-                        rowsRead = counters.rowsRead,
-                        totalRows = reportedTotal,
-                        historyImported = counters.imported,
-                        historyUpgraded = counters.upgraded,
-                        historySkippedDuplicate = counters.skippedDuplicate,
-                        historySkippedSemanticDuplicate = counters.skippedSemanticDuplicate,
-                        inferredPlaysSkipped = counters.inferredSkipped,
-                        activeZeroDurationSkipped = counters.activeZeroDurationSkipped,
-                        malformedRows = counters.malformedRows,
-                    ),
+            val existingByCompactId = loadExistingUsersByCompactId(options, targetResolution).bind()
+            val state =
+                SessionImportState(
+                    includeInferred = options.includeInferred,
+                    existingByCompactId = existingByCompactId,
+                    onProgress = onProgress,
                 )
-            }
-
-            emitProgress(StreamystatsImportPhase.IMPORTING_HISTORY)
-
-            val manifest =
-                CanonicalImportRecord.Manifest(
-                    source = STREAMYSTATS_SOURCE_NAME,
-                    exportedAtMs = nowMs,
-                    sourceVersion = targetResolution.exportVersion,
-                    sourceServerId = targetResolution.sourceServerId,
-                    sourceServerName = targetResolution.sourceServerName,
-                    sourceServerType = "jellyfin",
-                )
+            state.emitProgress(StreamystatsImportPhase.IMPORTING_HISTORY)
 
             val portResult =
                 importPort
                     .importStream(
-                        manifest = manifest,
-                        options =
-                            CanonicalImportOptions(
-                                serverId = targetServerId,
-                                dryRun = options.dryRun,
-                                watchedThresholdPercent = thresholdPercent,
-                                minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
-                                batchSize = batchSize,
-                                upgradeSparsePlays = options.upgradeSparsePlays,
-                                deduplicateCrossServer = options.deduplicateExistingPlays,
-                                deduplicateWithinImport = false,
-                                invalidateAfterImport = true,
-                                onBatchFlushed = { delta ->
-                                    counters.imported += delta.imported
-                                    counters.upgraded += delta.upgraded
-                                    counters.skippedDuplicate += delta.skippedDuplicate
-                                    counters.skippedSemanticDuplicate += delta.skippedSemanticDuplicate
-                                    lastReportedRows = counters.rowsRead
-                                    emitProgress()
-                                },
-                            ),
+                        manifest = buildManifest(targetResolution),
+                        options = buildCanonicalOptions(targetResolution.serverId, options, state),
                     ) { writer ->
-                        either {
-                            capturedEnvelope =
-                                StreamystatsBackupReader
-                                    .streamBackup(
-                                        file = file,
-                                        maxUncompressedBytes = maxUncompressedBytes,
-                                    ) { rawRow, envelope ->
-                                        either {
-                                            if (reportedTotal == null) {
-                                                reportedTotal = envelope.counts.sessions?.takeIf { it > 0L }?.toInt()
-                                            }
-                                            counters.rowsRead++
-
-                                            val mapped =
-                                                processSessionRow(
-                                                    rawRow = rawRow,
-                                                    envelope = envelope,
-                                                    includeInferred = options.includeInferred,
-                                                    existingByCompactId = existingByCompactId,
-                                                    counters = counters,
-                                                    warnings = warnings,
-                                                )
-                                            if (mapped != null) {
-                                                if (emittedUserIds.add(mapped.user.externalUserId)) {
-                                                    ensure(emittedUserIds.size <= MAX_STREAMYSTATS_USERS) {
-                                                        MiruError.ValidationError(
-                                                            message =
-                                                                "Streamystats backup exceeds maximum supported user count " +
-                                                                    "($MAX_STREAMYSTATS_USERS)",
-                                                        )
-                                                    }
-                                                    writer.emitUser(mapped.user).bind()
-                                                }
-                                                writer.emitPlay(mapped.play).bind()
-                                            }
-
-                                            if (counters.rowsRead - lastReportedRows >= PROGRESS_ROW_INTERVAL) {
-                                                lastReportedRows = counters.rowsRead
-                                                emitProgress()
-                                            }
-                                        }
-                                    }.bind()
-                        }
+                        streamSessionsIntoWriter(file, state, writer)
                     }.bind()
 
-            if (capturedEnvelope.userMerges.retiredUsersCount > 0) {
-                warnings.addStreamystatsWarning(
-                    "Streamystats backup includes ${capturedEnvelope.userMerges.retiredUsersCount} retired merged user(s). " +
-                        "Miru preserved existing accounts and linked logins without merging them.",
-                )
-            }
-            if (!options.includeInferred && counters.inferredSkipped > 0) {
-                warnings.addStreamystatsWarning(
-                    "Skipped ${counters.inferredSkipped} inferred play(s) synthesized from Jellyfin played flags " +
-                        "(enable 'Include inferred plays' only if you want them imported as sparse plays).",
-                )
-            }
-            for (portWarning in portResult.warnings) {
-                warnings.addStreamystatsWarning(portWarning)
-            }
+            recordImportWarnings(options, state, portResult.warnings)
+            val jellyfinServers = listJellyfinTargetServers().bind()
+            val suggestedServerId = suggestTargetJellyfinServerId(state.capturedEnvelope.server.jellyfinSystemId, jellyfinServers)
+            val report = buildImportReport(options, targetResolution.serverId, state, portResult, suggestedServerId)
 
-            val totalMalformed = counters.malformedRows + portResult.malformedPlays
-            val jellyfinServers =
-                importPort
-                    .listTargetServers()
-                    .bind()
-                    .filter { it.serverType.equals("jellyfin", ignoreCase = true) }
-            val suggestedServerId = suggestTargetJellyfinServerId(capturedEnvelope.server.jellyfinSystemId, jellyfinServers)
-
-            logger.info(
-                "Streamystats import completed (dryRun={}, serverId={}, users={}, rowsRead={}, imported={}, upgraded={}, " +
-                    "skippedDup={}, skippedSemantic={}, inferredCount={}, inferredSkipped={}, inferredEmitted={}, " +
-                    "activeZeroSkipped={}, malformed={})",
-                options.dryRun,
-                targetServerId,
-                portResult.usersDiscovered,
-                counters.rowsRead,
-                portResult.playsImported,
-                portResult.playsUpgraded,
-                portResult.playsSkippedDuplicate,
-                portResult.playsSkippedSemanticDuplicate,
-                counters.inferredCount,
-                counters.inferredSkipped,
-                counters.inferredEmitted,
-                counters.activeZeroDurationSkipped,
-                totalMalformed,
-            )
-
-            val report =
-                StreamystatsImportReport(
-                    dryRun = options.dryRun,
-                    serverId = targetServerId,
-                    sourceServerId = capturedEnvelope.server.id ?: capturedEnvelope.exportInfo.serverId,
-                    sourceServerName = capturedEnvelope.server.name ?: capturedEnvelope.exportInfo.serverName,
-                    jellyfinSystemId = capturedEnvelope.server.jellyfinSystemId,
-                    suggestedMiruServerId = suggestedServerId,
-                    exportVersion = capturedEnvelope.exportInfo.version,
-                    usersDiscovered = portResult.usersDiscovered,
-                    usersUpserted = portResult.usersUpserted,
-                    retiredMergedUsersCount = capturedEnvelope.userMerges.retiredUsersCount,
-                    historyRowsRead = counters.rowsRead,
-                    historyImported = portResult.playsImported,
-                    historyUpgraded = portResult.playsUpgraded,
-                    historySkippedDuplicate = portResult.playsSkippedDuplicate,
-                    historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
-                    historySkippedShort = portResult.playsSkippedShort,
-                    historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
-                    inferredPlaysCount = counters.inferredCount,
-                    inferredPlaysSkipped = counters.inferredSkipped,
-                    inferredPlaysEmitted = counters.inferredEmitted,
-                    activeZeroDurationSkipped = counters.activeZeroDurationSkipped,
-                    malformedRows = totalMalformed,
-                    userSummaries =
-                        portResult.userSummaries.map { summary ->
-                            StreamystatsImportUserSummary(
-                                userId = summary.userId,
-                                externalUserId = summary.externalUserId,
-                                username = summary.username,
-                                linkedAccountId = summary.linkedAccountId,
-                                playsRead = summary.playsRead,
-                                playsImported = summary.playsImported,
-                                playsUpgraded = summary.playsUpgraded,
-                                playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
-                                playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
-                                playsSkippedShort = summary.playsSkippedShort,
-                                playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
-                                malformedPlays = summary.malformedPlays,
-                            )
-                        },
-                    warnings = warnings.take(MAX_STREAMYSTATS_IMPORT_WARNINGS),
-                )
-
-            onProgress(
-                StreamystatsImportProgress(
-                    phase = StreamystatsImportPhase.DONE,
-                    rowsRead = report.historyRowsRead,
-                    totalRows = report.historyRowsRead,
-                    historyImported = report.historyImported,
-                    historyUpgraded = report.historyUpgraded,
-                    historySkippedDuplicate = report.historySkippedDuplicate,
-                    historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
-                    inferredPlaysSkipped = report.inferredPlaysSkipped,
-                    activeZeroDurationSkipped = report.activeZeroDurationSkipped,
-                    malformedRows = report.malformedRows,
-                ),
-            )
+            logImportCompletion(options, report, state.counters)
+            state.emitDoneProgress(report)
             report
         }
+
+    private suspend fun listJellyfinTargetServers(): Either<MiruError, List<CanonicalImportTargetServer>> =
+        importPort
+            .listTargetServers()
+            .map { servers -> servers.filter { it.serverType.equals("jellyfin", ignoreCase = true) } }
+
+    private suspend fun loadExistingUsersByCompactId(
+        options: StreamystatsImportOptions,
+        targetResolution: TargetServerResolution,
+    ): Either<MiruError, Map<String, CanonicalExistingUserHint>> =
+        either {
+            val existingUsers =
+                if (options.dryRun && targetResolution.isDryRunPlaceholder) {
+                    emptyList()
+                } else {
+                    importPort.listExistingUsers(targetResolution.serverId).bind()
+                }
+            existingUsers.associateByTo(LinkedHashMap()) { normalizeJellyfinId(it.externalUserId) }
+        }
+
+    private fun buildManifest(targetResolution: TargetServerResolution): CanonicalImportRecord.Manifest =
+        CanonicalImportRecord.Manifest(
+            source = STREAMYSTATS_SOURCE_NAME,
+            exportedAtMs = clock(),
+            sourceVersion = targetResolution.exportVersion,
+            sourceServerId = targetResolution.sourceServerId,
+            sourceServerName = targetResolution.sourceServerName,
+            sourceServerType = "jellyfin",
+        )
+
+    private fun buildCanonicalOptions(
+        targetServerId: String,
+        options: StreamystatsImportOptions,
+        state: SessionImportState,
+    ): CanonicalImportOptions =
+        CanonicalImportOptions(
+            serverId = targetServerId,
+            dryRun = options.dryRun,
+            watchedThresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100),
+            minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
+            batchSize = options.batchSize.coerceAtLeast(1),
+            upgradeSparsePlays = options.upgradeSparsePlays,
+            deduplicateCrossServer = options.deduplicateExistingPlays,
+            deduplicateWithinImport = false,
+            invalidateAfterImport = true,
+            onBatchFlushed = { delta ->
+                state.counters.recordFlushedBatch(delta.imported, delta.upgraded, delta.skippedDuplicate, delta.skippedSemanticDuplicate)
+                state.lastReportedRows = state.counters.rowsRead
+                state.emitProgress()
+            },
+        )
+
+    private suspend fun streamSessionsIntoWriter(
+        file: Path,
+        state: SessionImportState,
+        writer: CanonicalImportWriter,
+    ): Either<MiruError, Unit> =
+        either {
+            state.capturedEnvelope =
+                StreamystatsBackupReader
+                    .streamBackup(file = file, maxUncompressedBytes = maxUncompressedBytes) { rawRow, envelope ->
+                        either {
+                            if (state.reportedTotal == null) {
+                                state.reportedTotal = envelope.counts.sessions?.takeIf { it > 0L }?.toInt()
+                            }
+                            state.counters.rowsRead++
+                            val mapped = processSessionRow(rawRow, envelope, state)
+                            if (mapped != null) {
+                                emitMappedSession(mapped, state, writer).bind()
+                            }
+                            if (state.counters.rowsRead - state.lastReportedRows >= PROGRESS_ROW_INTERVAL) {
+                                state.lastReportedRows = state.counters.rowsRead
+                                state.emitProgress()
+                            }
+                        }
+                    }.bind()
+        }
+
+    private suspend fun emitMappedSession(
+        mapped: MappedSession,
+        state: SessionImportState,
+        writer: CanonicalImportWriter,
+    ): Either<MiruError, Unit> =
+        either {
+            if (state.emittedUserIds.add(mapped.user.externalUserId)) {
+                ensure(state.emittedUserIds.size <= MAX_STREAMYSTATS_USERS) {
+                    MiruError.ValidationError(
+                        message = "Streamystats backup exceeds maximum supported user count ($MAX_STREAMYSTATS_USERS)",
+                    )
+                }
+                writer.emitUser(mapped.user).bind()
+            }
+            writer.emitPlay(mapped.play).bind()
+        }
+
+    private fun recordImportWarnings(
+        options: StreamystatsImportOptions,
+        state: SessionImportState,
+        portWarnings: List<String>,
+    ) {
+        if (state.capturedEnvelope.userMerges.retiredUsersCount > 0) {
+            state.warnings.addStreamystatsWarning(
+                "Streamystats backup includes ${state.capturedEnvelope.userMerges.retiredUsersCount} retired merged user(s). " +
+                    "Miru preserved existing accounts and linked logins without merging them.",
+            )
+        }
+        if (!options.includeInferred && state.counters.inferredSkipped > 0) {
+            state.warnings.addStreamystatsWarning(
+                "Skipped ${state.counters.inferredSkipped} inferred play(s) synthesized from Jellyfin played flags " +
+                    "(enable 'Include inferred plays' only if you want them imported as sparse plays).",
+            )
+        }
+        portWarnings.forEach { state.warnings.addStreamystatsWarning(it) }
+    }
+
+    private fun buildImportReport(
+        options: StreamystatsImportOptions,
+        targetServerId: String,
+        state: SessionImportState,
+        portResult: CanonicalImportResult,
+        suggestedServerId: String?,
+    ): StreamystatsImportReport {
+        val envelope = state.capturedEnvelope
+        val counters = state.counters
+        return StreamystatsImportReport(
+            dryRun = options.dryRun,
+            serverId = targetServerId,
+            sourceServerId = envelope.server.id ?: envelope.exportInfo.serverId,
+            sourceServerName = envelope.server.name ?: envelope.exportInfo.serverName,
+            jellyfinSystemId = envelope.server.jellyfinSystemId,
+            suggestedMiruServerId = suggestedServerId,
+            exportVersion = envelope.exportInfo.version,
+            usersDiscovered = portResult.usersDiscovered,
+            usersUpserted = portResult.usersUpserted,
+            retiredMergedUsersCount = envelope.userMerges.retiredUsersCount,
+            historyRowsRead = counters.rowsRead,
+            historyImported = portResult.playsImported,
+            historyUpgraded = portResult.playsUpgraded,
+            historySkippedDuplicate = portResult.playsSkippedDuplicate,
+            historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
+            historySkippedShort = portResult.playsSkippedShort,
+            historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
+            inferredPlaysCount = counters.inferredCount,
+            inferredPlaysSkipped = counters.inferredSkipped,
+            inferredPlaysEmitted = counters.inferredEmitted,
+            activeZeroDurationSkipped = counters.activeZeroDurationSkipped,
+            malformedRows = counters.malformedRows + portResult.malformedPlays,
+            userSummaries =
+                portResult.userSummaries.map { summary ->
+                    StreamystatsImportUserSummary(
+                        userId = summary.userId,
+                        externalUserId = summary.externalUserId,
+                        username = summary.username,
+                        linkedAccountId = summary.linkedAccountId,
+                        playsRead = summary.playsRead,
+                        playsImported = summary.playsImported,
+                        playsUpgraded = summary.playsUpgraded,
+                        playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
+                        playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
+                        playsSkippedShort = summary.playsSkippedShort,
+                        playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
+                        malformedPlays = summary.malformedPlays,
+                    )
+                },
+            warnings = state.warnings.take(MAX_STREAMYSTATS_IMPORT_WARNINGS),
+        )
+    }
+
+    private fun logImportCompletion(
+        options: StreamystatsImportOptions,
+        report: StreamystatsImportReport,
+        counters: ImportRunCounters,
+    ) {
+        logger.info(
+            "Streamystats import completed (dryRun={}, serverId={}, users={}, rowsRead={}, imported={}, upgraded={}, " +
+                "skippedDup={}, skippedSemantic={}, inferredCount={}, inferredSkipped={}, inferredEmitted={}, " +
+                "activeZeroSkipped={}, malformed={})",
+            options.dryRun,
+            report.serverId,
+            report.usersDiscovered,
+            report.historyRowsRead,
+            report.historyImported,
+            report.historyUpgraded,
+            report.historySkippedDuplicate,
+            report.historySkippedSemanticDuplicate,
+            counters.inferredCount,
+            counters.inferredSkipped,
+            counters.inferredEmitted,
+            counters.activeZeroDurationSkipped,
+            report.malformedRows,
+        )
+    }
 
     private data class TargetServerResolution(
         val serverId: String,
@@ -432,11 +364,7 @@ class StreamystatsImporterService(
 
             // No explicit serverId: inspect metadata in a fast streaming pass so jellyfinSystemId matching works.
             val meta = inspect(file).bind()
-            val jellyfinServers =
-                importPort
-                    .listTargetServers()
-                    .bind()
-                    .filter { it.serverType.equals("jellyfin", ignoreCase = true) }
+            val jellyfinServers = listJellyfinTargetServers().bind()
             val suggested = suggestTargetJellyfinServerId(meta.server.jellyfinSystemId, jellyfinServers)
             if (suggested != null) {
                 return@either TargetServerResolution(
@@ -491,6 +419,34 @@ class StreamystatsImporterService(
             )
         }
 
+    private class InspectScanStats {
+        var totalSessionsScanned: Long = 0L
+        var inferredPlayCount: Long = 0L
+        var activeZeroDurationSkipped: Long = 0L
+        val discoveredUserIds = LinkedHashSet<String>()
+
+        fun record(row: StreamystatsRawSession) {
+            totalSessionsScanned++
+            if (row.isInferred) {
+                inferredPlayCount++
+            } else if (isActiveZeroDurationSession(row)) {
+                activeZeroDurationSkipped++
+            }
+            val rawUserId = boundStreamystatsField(row.userId) ?: boundStreamystatsField(row.userServerId)
+            if (rawUserId != null && discoveredUserIds.size < MAX_STREAMYSTATS_USERS) {
+                discoveredUserIds += normalizeJellyfinId(rawUserId)
+            }
+        }
+
+        fun recordMergedAccounts(accountIds: Iterable<String>) {
+            for (accountId in accountIds) {
+                if (discoveredUserIds.size < MAX_STREAMYSTATS_USERS) {
+                    discoveredUserIds += normalizeJellyfinId(accountId)
+                }
+            }
+        }
+    }
+
     private class ImportRunCounters {
         var rowsRead: Int = 0
         var imported: Int = 0
@@ -502,6 +458,65 @@ class StreamystatsImporterService(
         var inferredEmitted: Int = 0
         var activeZeroDurationSkipped: Int = 0
         var malformedRows: Int = 0
+
+        fun recordFlushedBatch(
+            importedDelta: Int,
+            upgradedDelta: Int,
+            duplicateDelta: Int,
+            semanticDelta: Int,
+        ) {
+            imported += importedDelta
+            upgraded += upgradedDelta
+            skippedDuplicate += duplicateDelta
+            skippedSemanticDuplicate += semanticDelta
+        }
+    }
+
+    private class SessionImportState(
+        val includeInferred: Boolean,
+        val existingByCompactId: Map<String, CanonicalExistingUserHint>,
+        private val onProgress: (StreamystatsImportProgress) -> Unit,
+    ) {
+        val counters = ImportRunCounters()
+        val emittedUserIds = LinkedHashSet<String>()
+        val warnings = mutableListOf<String>()
+        var lastReportedRows: Int = 0
+        var reportedTotal: Int? = null
+        var capturedEnvelope: StreamystatsBackupEnvelope = StreamystatsBackupEnvelope()
+
+        fun emitProgress(phase: StreamystatsImportPhase = StreamystatsImportPhase.IMPORTING_HISTORY) {
+            onProgress(
+                StreamystatsImportProgress(
+                    phase = phase,
+                    rowsRead = counters.rowsRead,
+                    totalRows = reportedTotal,
+                    historyImported = counters.imported,
+                    historyUpgraded = counters.upgraded,
+                    historySkippedDuplicate = counters.skippedDuplicate,
+                    historySkippedSemanticDuplicate = counters.skippedSemanticDuplicate,
+                    inferredPlaysSkipped = counters.inferredSkipped,
+                    activeZeroDurationSkipped = counters.activeZeroDurationSkipped,
+                    malformedRows = counters.malformedRows,
+                ),
+            )
+        }
+
+        fun emitDoneProgress(report: StreamystatsImportReport) {
+            onProgress(
+                StreamystatsImportProgress(
+                    phase = StreamystatsImportPhase.DONE,
+                    rowsRead = report.historyRowsRead,
+                    totalRows = report.historyRowsRead,
+                    historyImported = report.historyImported,
+                    historyUpgraded = report.historyUpgraded,
+                    historySkippedDuplicate = report.historySkippedDuplicate,
+                    historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
+                    inferredPlaysSkipped = report.inferredPlaysSkipped,
+                    activeZeroDurationSkipped = report.activeZeroDurationSkipped,
+                    malformedRows = report.malformedRows,
+                ),
+            )
+        }
     }
 
     private data class MappedSession(
@@ -509,18 +524,15 @@ class StreamystatsImporterService(
         val play: CanonicalImportRecord.Play,
     )
 
-    @Suppress("LongParameterList")
     private fun processSessionRow(
         rawRow: StreamystatsRawSession,
         envelope: StreamystatsBackupEnvelope,
-        includeInferred: Boolean,
-        existingByCompactId: Map<String, CanonicalExistingUserHint>,
-        counters: ImportRunCounters,
-        warnings: MutableList<String>,
+        state: SessionImportState,
     ): MappedSession? {
+        val counters = state.counters
         if (rawRow.isInferred) {
             counters.inferredCount++
-            if (!includeInferred) {
+            if (!state.includeInferred) {
                 counters.inferredSkipped++
                 return null
             }
@@ -533,8 +545,8 @@ class StreamystatsImporterService(
             mapSessionToCanonical(
                 row = rawRow,
                 envelope = envelope,
-                existingByCompactId = existingByCompactId,
-                warnings = warnings,
+                existingByCompactId = state.existingByCompactId,
+                warnings = state.warnings,
             )
         if (mapped == null) {
             if (rawRow.isInferred) {
@@ -549,6 +561,61 @@ class StreamystatsImporterService(
         }
         return mapped
     }
+
+    private fun buildInspectWarnings(
+        inferredPlayCount: Long,
+        retiredMergedUsersCount: Int,
+    ): List<String> =
+        mutableListOf<String>().apply {
+            if (inferredPlayCount > 0L) {
+                addStreamystatsWarning(
+                    "Detected $inferredPlayCount inferred play(s) synthesized from Jellyfin played flags; " +
+                        "they are skipped by default so unmeasured plays do not inflate history.",
+                )
+            }
+            if (retiredMergedUsersCount > 0) {
+                addStreamystatsWarning(
+                    "Streamystats recorded $retiredMergedUsersCount retired merged user(s). " +
+                        "Miru does not merge or mutate accounts automatically; sessions use Streamystats' remapped userId.",
+                )
+            }
+        }
+
+    private fun buildInspectResponse(
+        envelope: StreamystatsBackupEnvelope,
+        stats: InspectScanStats,
+        suggestedServerId: String?,
+        miruTargetServers: List<MiruImportTargetServer>,
+        warnings: List<String>,
+    ): StreamystatsInspectResponse =
+        StreamystatsInspectResponse(
+            exportInfo =
+                StreamystatsExportInfoDto(
+                    timestamp = envelope.exportInfo.timestamp,
+                    serverName = envelope.exportInfo.serverName,
+                    serverId = envelope.exportInfo.serverId,
+                    version = envelope.exportInfo.version,
+                    exportType = envelope.exportInfo.exportType,
+                ),
+            server =
+                StreamystatsSourceServerDto(
+                    id = envelope.server.id,
+                    name = envelope.server.name,
+                    version = envelope.server.version,
+                    jellyfinSystemId = envelope.server.jellyfinSystemId,
+                    excludedUserCount = envelope.server.excludedUserCount,
+                    excludedLibraryCount = envelope.server.excludedLibraryCount,
+                ),
+            totalSessionsReported = envelope.counts.sessions,
+            totalSessionsScanned = stats.totalSessionsScanned,
+            inferredPlayCount = stats.inferredPlayCount,
+            activeZeroDurationSkipped = stats.activeZeroDurationSkipped,
+            userCount = stats.discoveredUserIds.size,
+            retiredMergedUsersCount = envelope.userMerges.retiredUsersCount,
+            suggestedMiruServerId = suggestedServerId,
+            miruServers = miruTargetServers,
+            warnings = warnings.take(MAX_STREAMYSTATS_IMPORT_WARNINGS),
+        )
 
     companion object {
         /**
@@ -629,41 +696,19 @@ class StreamystatsImporterService(
             }
 
             val timestamps = resolveTimestamps(row, sessionId, warnings) ?: return null
-
-            val rawUserId =
-                boundStreamystatsField(row.userId)
-                    ?: boundStreamystatsField(row.userServerId)
-                    ?: "unknown"
-            val compactUserId = normalizeJellyfinId(rawUserId)
-            val externalUserId = existingByCompactId[compactUserId]?.externalUserId ?: compactUserId
-            val userName =
-                boundStreamystatsField(row.userName)
-                    ?: envelope.userMerges.accounts[rawUserId]
-                    ?: envelope.userMerges.accounts[compactUserId]
-                    ?: "user-$externalUserId"
-
+            val (externalUserId, userName) = resolveSessionUser(row, envelope, existingByCompactId)
             val rawItem = row.rawData
             val mediaType = mapJellyfinMediaType(rawItem?.type, row.seriesId, row.seriesName)
             val parentIndex = rawItem?.parentIndexNumber
-            val parentTitle =
-                boundStreamystatsField(rawItem?.seasonName)
-                    ?: parentIndex?.let { "Season $it" }
             val durationMs = (row.runtimeTicks?.takeIf { it > 0L }?.div(TICKS_PER_MILLISECOND)) ?: 0L
             val viewOffsetMs = (row.positionTicks?.takeIf { it > 0L }?.div(TICKS_PER_MILLISECOND)) ?: 0L
             val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(rawItem?.providerIds, mediaType = mediaType)
-
-            val playerName = boundStreamystatsField(row.deviceName) ?: boundStreamystatsField(row.clientName)
-            val playerProduct = boundStreamystatsField(row.clientName)
             val playDurationSec =
                 if (row.isInferred) {
                     0
                 } else {
-                    (row.playDuration?.takeIf { it >= 0L } ?: 0L)
-                        .coerceAtMost(Int.MAX_VALUE.toLong())
-                        .toInt()
+                    (row.playDuration?.takeIf { it >= 0L } ?: 0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 }
-            val hasMeasuredDuration = !row.isInferred && row.playDuration != null && row.playDuration > 0L
-
             val user =
                 CanonicalImportRecord.User(
                     externalUserId = externalUserId,
@@ -680,7 +725,7 @@ class StreamystatsImporterService(
                             ratingKey = normalizeJellyfinId(itemId),
                             mediaType = mediaType,
                             title = itemName,
-                            parentTitle = parentTitle,
+                            parentTitle = boundStreamystatsField(rawItem?.seasonName) ?: parentIndex?.let { "Season $it" },
                             grandparentTitle = boundStreamystatsField(row.seriesName),
                             parentIndex = parentIndex,
                             mediaIndex = rawItem?.indexNumber,
@@ -690,39 +735,58 @@ class StreamystatsImporterService(
                             providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
                             externalGuids = externalGuids,
                         ),
-                    player =
-                        CanonicalImportPlayer(
-                            playerName = playerName,
-                            playerPlatform =
-                                PlayerPlatformNormalizer.resolvePlatform(
-                                    platform = null,
-                                    device = boundStreamystatsField(row.deviceName),
-                                    product = playerProduct,
-                                    title = playerName,
-                                ),
-                            playerPlatformVersion = boundStreamystatsField(row.applicationVersion),
-                            playerProduct = playerProduct,
-                            playerMachineId = boundStreamystatsField(row.deviceId),
-                            ipAddress = boundStreamystatsField(row.remoteEndPoint),
-                        ),
-                    streamTech =
-                        if (row.isInferred) {
-                            CanonicalImportStreamTech()
-                        } else {
-                            mapStreamTech(row, mediaType)
-                        },
+                    player = buildCanonicalPlayer(row),
+                    streamTech = if (row.isInferred) CanonicalImportStreamTech() else mapStreamTech(row, mediaType),
                     viewOffsetMs = viewOffsetMs,
                     watchedDurationSec = playDurationSec,
                     pausedDurationSec = 0,
                     reportedCompletionPercent = row.percentComplete?.coerceIn(0.0, MAX_PERCENT),
                     reportedWatched = row.completed,
                     trackWatchedHint = row.completed == true,
-                    hasMeasuredDuration = hasMeasuredDuration,
+                    hasMeasuredDuration = !row.isInferred && row.playDuration != null && row.playDuration > 0L,
                     isSynthesizedSparse = row.isInferred,
                     startedAtMs = timestamps.startedAtMs,
                     stoppedAtMs = timestamps.stoppedAtMs,
                 )
             return MappedSession(user = user, play = play)
+        }
+
+        private fun resolveSessionUser(
+            row: StreamystatsRawSession,
+            envelope: StreamystatsBackupEnvelope,
+            existingByCompactId: Map<String, CanonicalExistingUserHint>,
+        ): Pair<String, String> {
+            val rawUserId =
+                boundStreamystatsField(row.userId)
+                    ?: boundStreamystatsField(row.userServerId)
+                    ?: "unknown"
+            val compactUserId = normalizeJellyfinId(rawUserId)
+            val externalUserId = existingByCompactId[compactUserId]?.externalUserId ?: compactUserId
+            val userName =
+                boundStreamystatsField(row.userName)
+                    ?: envelope.userMerges.accounts[rawUserId]
+                    ?: envelope.userMerges.accounts[compactUserId]
+                    ?: "user-$externalUserId"
+            return externalUserId to userName
+        }
+
+        private fun buildCanonicalPlayer(row: StreamystatsRawSession): CanonicalImportPlayer {
+            val playerName = boundStreamystatsField(row.deviceName) ?: boundStreamystatsField(row.clientName)
+            val playerProduct = boundStreamystatsField(row.clientName)
+            return CanonicalImportPlayer(
+                playerName = playerName,
+                playerPlatform =
+                    PlayerPlatformNormalizer.resolvePlatform(
+                        platform = null,
+                        device = boundStreamystatsField(row.deviceName),
+                        product = playerProduct,
+                        title = playerName,
+                    ),
+                playerPlatformVersion = boundStreamystatsField(row.applicationVersion),
+                playerProduct = playerProduct,
+                playerMachineId = boundStreamystatsField(row.deviceId),
+                ipAddress = boundStreamystatsField(row.remoteEndPoint),
+            )
         }
     }
 }
@@ -742,14 +806,8 @@ private fun resolveTimestamps(
     val lastActivityMs = parseIsoEpochMs(row.lastActivityDate)
     val playDurationMs = if (row.isInferred) 0L else (row.playDuration?.takeIf { it >= 0L } ?: 0L) * MILLIS_PER_SECOND
 
-    val stoppedAtMs =
-        endMs
-            ?: lastActivityMs
-            ?: startMs?.let { it + playDurationMs }
-            ?: 0L
-    val startedAtMs =
-        startMs
-            ?: if (stoppedAtMs > 0L) (stoppedAtMs - playDurationMs).coerceAtLeast(1L) else 0L
+    val stoppedAtMs = endMs ?: lastActivityMs ?: startMs?.let { it + playDurationMs } ?: 0L
+    val startedAtMs = startMs ?: if (stoppedAtMs > 0L) (stoppedAtMs - playDurationMs).coerceAtLeast(1L) else 0L
 
     if (startedAtMs <= 0L || stoppedAtMs <= 0L) {
         warnings.addStreamystatsWarning("Skipped Streamystats session id=$sessionId: missing or invalid timestamp")

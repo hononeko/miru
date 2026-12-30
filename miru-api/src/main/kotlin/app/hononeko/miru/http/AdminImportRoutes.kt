@@ -14,6 +14,8 @@ import app.hononeko.miru.importer.port.InspectTracearrRequest
 import app.hononeko.miru.importer.port.JellystatDirectImporter
 import app.hononeko.miru.importer.port.JellystatImportJobPort
 import app.hononeko.miru.importer.port.MAX_RECONCILE_PAIRS_LIMIT
+import app.hononeko.miru.importer.port.PlaybackReportingDirectImporter
+import app.hononeko.miru.importer.port.PlaybackReportingImportJobPort
 import app.hononeko.miru.importer.port.RunTautulliImportRequest
 import app.hononeko.miru.importer.port.ServerHistoryImportJobPort
 import app.hononeko.miru.importer.port.StartReconcileApplyRequest
@@ -82,6 +84,8 @@ fun Route.adminImportRoutes(
     tracearrImportJobManager: TracearrImportJobPort? = null,
     serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobPort? = null,
+    playbackReportingImporterService: PlaybackReportingDirectImporter? = null,
+    playbackReportingImportJobManager: PlaybackReportingImportJobPort? = null,
     importCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
@@ -256,6 +260,24 @@ fun Route.adminImportRoutes(
                 duplicateReconciliationRoutes(
                     jobManager = duplicateReconciliationJobManager,
                     probeRateLimiter = probeRateLimiter,
+                    leadershipState = leadershipState,
+                )
+            }
+
+            if (playbackReportingImporterService != null) {
+                playbackReportingDirectUploadRoute(
+                    importerService = playbackReportingImporterService,
+                    watchedThresholdPercent = watchedThresholdPercent,
+                    maxUploadBytes = maxUploadBytes,
+                    importCoordinator = importCoordinator,
+                    leadershipState = leadershipState,
+                    tempDir = tempDir,
+                )
+            }
+
+            if (playbackReportingImportJobManager != null) {
+                playbackReportingChunkedImportRoutes(
+                    jobManager = playbackReportingImportJobManager,
                     leadershipState = leadershipState,
                 )
             }

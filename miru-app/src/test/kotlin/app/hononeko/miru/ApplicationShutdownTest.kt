@@ -196,6 +196,7 @@ class ApplicationShutdownTest :
                         "tracearr-import-jobs",
                         "server-history-import-jobs",
                         "duplicate-reconciliation-jobs",
+                        "playback-reporting-import-jobs",
                     )
 
                 // Exercise stopping all tasks under budget via bundle-driven cleanupOnStartupFailure too.

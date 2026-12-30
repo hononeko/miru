@@ -12,6 +12,8 @@
 	const loadTautulliImportPanel = () => import('$components/miru/TautulliImportPanel.svelte');
 	const loadJellystatImportPanel = () => import('$components/miru/JellystatImportPanel.svelte');
 	const loadTracearrImportPanel = () => import('$components/miru/TracearrImportPanel.svelte');
+	const loadPlaybackReportingImportPanel = () =>
+		import('$components/miru/PlaybackReportingImportPanel.svelte');
 	const loadDuplicateReconciliationPanel = () =>
 		import('$components/miru/DuplicateReconciliationPanel.svelte');
 </script>
@@ -31,13 +33,15 @@
 		{ value: 'server', label: 'Media Server' },
 		{ value: 'tautulli', label: 'Tautulli' },
 		{ value: 'jellystat', label: 'Jellystat' },
-		{ value: 'tracearr', label: 'Tracearr' }
+		{ value: 'tracearr', label: 'Tracearr' },
+		{ value: 'playback-reporting', label: 'Playback Reporting' }
 	];
 	const ALL_IMPORT_TABS: ReadonlyArray<AdminImportSource> = [
 		'server',
 		'tautulli',
 		'jellystat',
 		'tracearr',
+		'playback-reporting',
 		'reconcile'
 	];
 
@@ -73,6 +77,7 @@
 	const tautulliImportPanel = createLazyComponent(loadTautulliImportPanel);
 	const jellystatImportPanel = createLazyComponent(loadJellystatImportPanel);
 	const tracearrImportPanel = createLazyComponent(loadTracearrImportPanel);
+	const playbackReportingImportPanel = createLazyComponent(loadPlaybackReportingImportPanel);
 	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
 
 	let importTabButtons = $state<(HTMLButtonElement | null)[]>([]);
@@ -82,6 +87,7 @@
 			tautulli: importDefaultResolved && importSource === 'tautulli',
 			jellystat: importDefaultResolved && importSource === 'jellystat',
 			tracearr: importDefaultResolved && importSource === 'tracearr',
+			'playback-reporting': importDefaultResolved && importSource === 'playback-reporting',
 			reconcile: importDefaultResolved && importSource === 'reconcile'
 		}))
 	);
@@ -90,6 +96,7 @@
 		tautulli: false,
 		jellystat: false,
 		tracearr: false,
+		'playback-reporting': false,
 		reconcile: false
 	});
 
@@ -124,6 +131,12 @@
 	});
 
 	$effect(() => {
+		if (visitedImportSources['playback-reporting']) {
+			void playbackReportingImportPanel.load();
+		}
+	});
+
+	$effect(() => {
 		if (visitedImportSources.reconcile) {
 			void duplicateReconciliationPanel.load();
 		}
@@ -133,7 +146,14 @@
 		if (importActivityBySource[source] === sourceActive) return;
 		const next = { ...importActivityBySource, [source]: sourceActive };
 		importActivityBySource = next;
-		onActivityChange(next.server || next.tautulli || next.jellystat || next.tracearr || next.reconcile);
+		onActivityChange(
+			next.server ||
+				next.tautulli ||
+				next.jellystat ||
+				next.tracearr ||
+				next['playback-reporting'] ||
+				next.reconcile
+		);
 	}
 
 	function syncImportUrl(targetUrl: string) {
@@ -418,6 +438,40 @@
 			{:else}
 				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 					<span class="sr-only">Loading Tracearr import…</span>
+					<Skeleton class="h-4 w-44" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+					<Skeleton tone="muted" class="h-9 w-64" />
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if visitedImportSources['playback-reporting']}
+		<div
+			role="tabpanel"
+			id="import-panel-playback-reporting"
+			aria-labelledby="import-tab-playback-reporting"
+			hidden={importSource !== 'playback-reporting'}
+			class={importSource === 'playback-reporting' ? '' : 'hidden'}
+		>
+			{#if playbackReportingImportPanel.Component}
+				{@const PlaybackReportingImportPanel = playbackReportingImportPanel.Component}
+				<PlaybackReportingImportPanel
+					{servers}
+					onImportCompleted={onImportCompleted}
+					onActivityChange={(sourceActive) =>
+						setImportSourceActivity('playback-reporting', sourceActive)}
+				/>
+			{:else if playbackReportingImportPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Playback Reporting import"
+					error={playbackReportingImportPanel.error}
+					onretry={() => void playbackReportingImportPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Playback Reporting import…</span>
 					<Skeleton class="h-4 w-44" />
 					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
 					<Skeleton tone="muted" class="h-9 w-64" />

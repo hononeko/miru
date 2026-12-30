@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.exposed.ExposedMediaGraphReadRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
@@ -52,6 +53,7 @@ fun createCanonicalHistoryImportPort(
             ),
         historyReadRepository = ExposedHistoryReadRepository(handle),
         featurePolicy = featurePolicy,
+        mediaGraphReadRepository = ExposedMediaGraphReadRepository(handle),
     )
 }
 

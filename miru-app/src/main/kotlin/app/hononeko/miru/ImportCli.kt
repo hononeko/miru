@@ -2,6 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.importer.cli.JellystatCli
+import app.hononeko.miru.importer.cli.PlaybackReportingCli
 import app.hononeko.miru.importer.cli.ReconcileCli
 import app.hononeko.miru.importer.cli.ServerHistoryCli
 import app.hononeko.miru.importer.cli.TautulliCli
@@ -10,11 +11,11 @@ import java.io.PrintStream
 
 /**
  * Unified CLI router for `miru import <source> ...` supporting `tautulli`, `jellystat`,
- * `tracearr`, `server`, and `reconcile`.
+ * `tracearr`, `playback-reporting`, `server`, and `reconcile`.
  */
 object ImportCli {
     private const val USAGE =
-        "Usage: import <tautulli|jellystat|tracearr|server|reconcile> [options]  " +
+        "Usage: import <tautulli|jellystat|tracearr|playback-reporting|server|reconcile> [options]  " +
             "(run 'import <source> --help' for source options)"
 
     fun run(
@@ -37,11 +38,13 @@ object ImportCli {
             "tautulli" -> TautulliCli.run(args = args, out = out, err = err, env = env, hocon = hocon)
             "jellystat" -> JellystatCli.run(args = args.drop(1), out = out, err = err, env = env, hocon = hocon)
             "tracearr" -> TracearrCli.run(args = args.drop(1), out = out, err = err, env = env, hocon = hocon)
+            "playback-reporting" -> PlaybackReportingCli.run(args = args.drop(1), out = out, err = err, env = env, hocon = hocon)
             "server" -> ServerHistoryCli.run(args = args.drop(1), out = out, err = err, env = env, hocon = hocon)
             "reconcile" -> ReconcileCli.run(args = args.drop(1), out = out, err = err, env = env, hocon = hocon)
             else -> {
                 err.println(
-                    "Unsupported import source '$subcommand'. Expected 'tautulli', 'jellystat', 'tracearr', 'server', or 'reconcile'.",
+                    "Unsupported import source '$subcommand'. Expected 'tautulli', 'jellystat', 'tracearr', " +
+                        "'playback-reporting', 'server', or 'reconcile'.",
                 )
                 err.println(USAGE)
                 1

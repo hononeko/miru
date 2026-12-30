@@ -2859,6 +2859,477 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/playback-reporting:
+    post:
+      tags: [Admin]
+      operationId: importPlaybackReportingFile
+      summary: Import playback history from a Jellyfin Playback Reporting Plugin SQLite or TSV file
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: dryRun
+          in: query
+          required: false
+          description: Preview import counts without mutating the database
+          schema:
+            type: boolean
+            default: false
+        - name: serverId
+          in: query
+          required: false
+          description: Optional target Miru Jellyfin media server ID
+          schema:
+            type: string
+        - name: sourceTimezone
+          in: query
+          required: false
+          description: IANA timezone for local DateCreated timestamps (defaults to UTC)
+          schema:
+            type: string
+            default: UTC
+        - name: upgradeSparsePlays
+          in: query
+          required: false
+          description: Upgrade matching same-server sparse native plays in place with richer telemetry (default true)
+          schema:
+            type: boolean
+            default: true
+        - name: deduplicateExistingPlays
+          in: query
+          required: false
+          description: Skip plays that semantically overlap existing live or cross-server Miru history (default true)
+          schema:
+            type: boolean
+            default: true
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Playback Reporting playback_reporting.db SQLite file or PlaybackReportingBackup-*.tsv[.gz] backup (max 256 MiB)
+                dryRun:
+                  type: boolean
+                  description: Optional form field override when dryRun query parameter is omitted
+                serverId:
+                  type: string
+                  description: Optional target Miru media server ID when serverId query parameter is omitted
+                sourceTimezone:
+                  type: string
+                  description: Optional IANA timezone override when sourceTimezone query parameter is omitted
+                upgradeSparsePlays:
+                  type: boolean
+                  description: Optional form field override when upgradeSparsePlays query parameter is omitted
+                deduplicateExistingPlays:
+                  type: boolean
+                  description: Optional form field override when deduplicateExistingPlays query parameter is omitted
+      responses:
+        '200':
+          description: Playback Reporting import or dry-run report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackReportingImportReport'
+        '400':
+          description: Invalid upload, unsupported format, invalid timezone, or missing PlaybackActivity table
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Target media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another mutating import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/uploads:
+    post:
+      tags: [Admin]
+      operationId: createPlaybackReportingUpload
+      summary: Create a staged chunked upload session for a Jellyfin Playback Reporting SQLite or TSV file
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlaybackReportingUploadRequest'
+      responses:
+        '201':
+          description: Staged upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePlaybackReportingUploadResponse'
+        '400':
+          description: Invalid upload metadata
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Maximum active staged upload limit reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/uploads/{uploadId}/chunks/{index}:
+    put:
+      tags: [Admin]
+      operationId: uploadPlaybackReportingChunk
+      summary: Upload a sequential binary chunk for a staged Playback Reporting file
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: index
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk appended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackReportingUploadChunkResponse'
+        '400':
+          description: Invalid chunk index, empty chunk, or out-of-order chunk
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Upload already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize:
+    post:
+      tags: [Admin]
+      operationId: finalizePlaybackReportingUpload
+      summary: Finalize a staged Playback Reporting upload, decompressing gzip if needed and detecting format
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Upload verified and ready for dry-run or import
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FinalizePlaybackReportingUploadResponse'
+        '400':
+          description: Invalid gzip stream, empty file, or unrecognized format
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Upload already finalized
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/uploads/{uploadId}:
+    delete:
+      tags: [Admin]
+      operationId: deletePlaybackReportingUpload
+      summary: Cancel and delete a staged Playback Reporting upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Staged upload deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/uploads/{uploadId}/run:
+    post:
+      tags: [Admin]
+      operationId: runPlaybackReportingImportJob
+      summary: Start an asynchronous dry-run or full import job for a finalized Playback Reporting upload
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: uploadId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunPlaybackReportingImportRequest'
+      responses:
+        '202':
+          description: Background import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackReportingImportJobResponse'
+        '400':
+          description: Invalid sourceTimezone or request payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Staged upload not found or expired
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Upload not finalized or another mutating import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/playback-reporting/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getPlaybackReportingImportJob
+      summary: Poll status, progress, report, or failure details of an async Playback Reporting import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackReportingImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelPlaybackReportingImportJob
+      summary: Cancel a running Playback Reporting import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Import job cancelled or removed
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/imports/tracearr/inspect:
     post:
       tags: [Admin]
@@ -15783,6 +16254,223 @@ components:
         report:
           allOf:
             - $ref: '#/components/schemas/TautulliImportResponse'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    PlaybackReportingFormat:
+      type: string
+      enum: [SQLITE, TSV]
+
+    PlaybackReportingImportPhase:
+      type: string
+      enum: [OPENING, READING_USERS, IMPORTING_HISTORY, DONE]
+
+    PlaybackReportingImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    CreatePlaybackReportingUploadRequest:
+      type: object
+      properties:
+        fileName:
+          type: string
+          default: playback_reporting.db
+        contentEncoding:
+          $ref: '#/components/schemas/TautulliUploadEncoding'
+        totalSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+
+    CreatePlaybackReportingUploadResponse:
+      type: object
+      required: [uploadId, maxChunkBytes, maxUncompressedBytes, expiresAtMs]
+      properties:
+        uploadId:
+          type: string
+        maxChunkBytes:
+          type: integer
+          format: int64
+        maxUncompressedBytes:
+          type: integer
+          format: int64
+        expiresAtMs:
+          type: integer
+          format: int64
+
+    PlaybackReportingUploadChunkResponse:
+      type: object
+      required: [uploadId, chunkIndex, receivedBytes]
+      properties:
+        uploadId:
+          type: string
+        chunkIndex:
+          type: integer
+        receivedBytes:
+          type: integer
+          format: int64
+
+    FinalizePlaybackReportingUploadResponse:
+      type: object
+      required: [uploadId, ready, uncompressedBytes, format]
+      properties:
+        uploadId:
+          type: string
+        ready:
+          type: boolean
+        uncompressedBytes:
+          type: integer
+          format: int64
+        format:
+          $ref: '#/components/schemas/PlaybackReportingFormat'
+
+    RunPlaybackReportingImportRequest:
+      type: object
+      properties:
+        dryRun:
+          type: boolean
+          default: false
+        serverId:
+          type: string
+          nullable: true
+        sourceTimezone:
+          type: string
+          default: UTC
+        upgradeSparsePlays:
+          type: boolean
+          default: true
+        deduplicateExistingPlays:
+          type: boolean
+          default: true
+
+    PlaybackReportingImportProgress:
+      type: object
+      required: [phase]
+      properties:
+        phase:
+          $ref: '#/components/schemas/PlaybackReportingImportPhase'
+        rowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historyUpgraded:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        malformedRows:
+          type: integer
+
+    PlaybackReportingUserSummaryDto:
+      type: object
+      required: [userId, externalUserId, username, resolvedFromServer]
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+        username:
+          type: string
+        resolvedFromServer:
+          type: boolean
+        playsRead:
+          type: integer
+        playsImported:
+          type: integer
+        playsUpgraded:
+          type: integer
+        playsSkippedExactDuplicate:
+          type: integer
+        playsSkippedSemanticDuplicate:
+          type: integer
+        playsSkippedShort:
+          type: integer
+        playsSkippedUnsupportedMedia:
+          type: integer
+        malformedPlays:
+          type: integer
+
+    PlaybackReportingImportReport:
+      type: object
+      required:
+        - dryRun
+        - serverId
+        - format
+        - sourceTimezone
+        - usersDiscovered
+        - usersUpserted
+        - historyRowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - malformedRows
+        - warnings
+      properties:
+        dryRun:
+          type: boolean
+        serverId:
+          type: string
+        format:
+          $ref: '#/components/schemas/PlaybackReportingFormat'
+        sourceTimezone:
+          type: string
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        historyRowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        malformedRows:
+          type: integer
+        warnings:
+          type: array
+          items:
+            type: string
+        historyUpgraded:
+          type: integer
+        historySkippedSemanticDuplicate:
+          type: integer
+        historySkippedShort:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
+        userSummaries:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaybackReportingUserSummaryDto'
+
+    PlaybackReportingImportJobResponse:
+      type: object
+      required: [jobId, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        uploadId:
+          type: string
+          nullable: true
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/PlaybackReportingImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/PlaybackReportingImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/PlaybackReportingImportReport'
           nullable: true
         error:
           allOf:

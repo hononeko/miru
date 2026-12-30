@@ -757,6 +757,8 @@ fun Application.miruModule(
             tracearrImportJobManager = operations.tracearrImportJobManager,
             serverHistoryImportJobManager = operations.serverHistoryImportJobManager,
             duplicateReconciliationJobManager = operations.duplicateReconciliationJobManager,
+            playbackReportingImporterService = operations.playbackReportingImporterService,
+            playbackReportingImportJobManager = operations.playbackReportingImportJobManager,
         )
     if (serverOptions.sseShutdownController != null) {
         installSseShutdownController(serverOptions.sseShutdownController)
@@ -984,6 +986,8 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             tracearrImportJobManager = importRuntime.tracearrImportJobManager,
             serverHistoryImportJobManager = importRuntime.serverHistoryImportJobManager,
             duplicateReconciliationJobManager = importRuntime.duplicateReconciliationJobManager,
+            playbackReportingImporterService = importRuntime.playbackReportingImporterService,
+            playbackReportingImportJobManager = importRuntime.playbackReportingImportJobManager,
             importCoordinator = importRuntime.importOperationCoordinator,
             probeRateLimiter = auth.adminProbeRateLimiter,
             leadershipState = leadershipState,

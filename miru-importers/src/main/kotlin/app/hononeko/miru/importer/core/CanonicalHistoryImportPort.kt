@@ -94,6 +94,12 @@ interface CanonicalHistoryImportPort {
 
     suspend fun listExistingUsers(serverId: String): Either<MiruError, List<CanonicalExistingUserHint>>
 
+    /** Batch-loads cached media metadata hints from `media_items_cache` for [ratingKeys] on [serverId]. */
+    suspend fun findCachedMediaHints(
+        serverId: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError, Map<String, CanonicalMediaCacheHint>> = Either.Right(emptyMap())
+
     /** Counts sparse native plays (`plex-native:` / `jellyfin-native:`) on [serverId] via partial index. */
     suspend fun countSparseNativePlays(serverId: String): Either<MiruError, Long> = Either.Right(0L)
 

@@ -19,6 +19,8 @@ import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImportJobManager
+import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImporterService
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationService
@@ -58,6 +60,8 @@ data class AdminImportRuntime(
     val tracearrImportJobManager: TracearrImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val playbackReportingImporterService: PlaybackReportingImporterService? = null,
+    val playbackReportingImportJobManager: PlaybackReportingImportJobManager? = null,
     val importOperationCoordinator: ImportOperationCoordinator = ImportOperationCoordinator(),
 ) {
     val jobLifecycles: List<ImportJobLifecycle>
@@ -68,6 +72,7 @@ data class AdminImportRuntime(
                 tracearrImportJobManager,
                 serverHistoryImportJobManager,
                 duplicateReconciliationJobManager,
+                playbackReportingImportJobManager,
             )
 
     val hasAnyRoutes: Boolean
@@ -78,7 +83,9 @@ data class AdminImportRuntime(
                 jellystatImportJobManager != null ||
                 tracearrImportJobManager != null ||
                 serverHistoryImportJobManager != null ||
-                duplicateReconciliationJobManager != null
+                duplicateReconciliationJobManager != null ||
+                playbackReportingImporterService != null ||
+                playbackReportingImportJobManager != null
 }
 
 /**
@@ -98,6 +105,8 @@ internal class ImportRuntime(
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationService: DuplicateReconciliationService? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val playbackReportingImporterService: PlaybackReportingImporterService? = null,
+    val playbackReportingImportJobManager: PlaybackReportingImportJobManager? = null,
     private val tautulliHttpEngine: SharedMediaServerHttpEngine? = null,
 ) : RuntimeBundle {
     override val name: String = "import"
@@ -114,6 +123,8 @@ internal class ImportRuntime(
             tracearrImportJobManager = tracearrImportJobManager,
             serverHistoryImportJobManager = serverHistoryImportJobManager,
             duplicateReconciliationJobManager = duplicateReconciliationJobManager,
+            playbackReportingImporterService = playbackReportingImporterService,
+            playbackReportingImportJobManager = playbackReportingImportJobManager,
             importOperationCoordinator = importOperationCoordinator,
         )
 
@@ -208,6 +219,7 @@ internal fun createImportRuntime(
             onHistoryImported = onHistoryImported,
             historyReadRepository = historyReadRepository,
             featurePolicy = featurePolicy,
+            mediaGraphReadRepository = libraryRepository,
         )
     val importOperationCoordinator = ImportOperationCoordinator()
     // Tautulli enforces ALLOW_PRIVATE_BLOCK_LOOPBACK, so it MUST NOT share the ALLOW_PRIVATE_AND_LOOPBACK
@@ -324,6 +336,22 @@ internal fun createImportRuntime(
                     importCoordinator = importOperationCoordinator,
                 )
             }
+        val playbackReportingImporterService =
+            PlaybackReportingImporterService(
+                importPort = importPort,
+                defaultMinPlayDurationSeconds = appConfig.session.minPlayDurationSeconds,
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+            )
+        val playbackReportingImportJobManager =
+            PlaybackReportingImportJobManager(
+                importerService = playbackReportingImporterService,
+                stagingDir = resolveTautulliImportStagingDir(appConfig),
+                maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+                watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+                webhookEmitter = webhookEmitter,
+                userNotificationEmitter = userNotificationEmitter,
+                importCoordinator = importOperationCoordinator,
+            )
         ImportRuntime(
             importPort = importPort,
             importOperationCoordinator = importOperationCoordinator,
@@ -337,6 +365,8 @@ internal fun createImportRuntime(
             serverHistoryImportJobManager = serverHistoryImportJobManager,
             duplicateReconciliationService = duplicateReconciliationService,
             duplicateReconciliationJobManager = duplicateReconciliationJobManager,
+            playbackReportingImporterService = playbackReportingImporterService,
+            playbackReportingImportJobManager = playbackReportingImportJobManager,
             tautulliHttpEngine = tautulliHttpEngine,
         )
     } catch (t: Throwable) {
@@ -355,6 +385,8 @@ internal fun Application.resolveEffectiveImportRuntime(
     tracearrImportJobManager: TracearrImportJobManager?,
     serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    playbackReportingImporterService: PlaybackReportingImporterService? = null,
+    playbackReportingImportJobManager: PlaybackReportingImportJobManager? = null,
 ): AdminImportRuntime {
     val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
     val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
@@ -364,6 +396,10 @@ internal fun Application.resolveEffectiveImportRuntime(
     val resolvedServerHistoryJobManager = importRuntime?.serverHistoryImportJobManager ?: serverHistoryImportJobManager
     val resolvedReconcileJobManager =
         importRuntime?.duplicateReconciliationJobManager ?: duplicateReconciliationJobManager
+    val resolvedPlaybackReportingImporterService =
+        importRuntime?.playbackReportingImporterService ?: playbackReportingImporterService
+    val resolvedPlaybackReportingJobManager =
+        importRuntime?.playbackReportingImportJobManager ?: playbackReportingImportJobManager
     val resolvedImportCoordinator = importRuntime?.importOperationCoordinator ?: ImportOperationCoordinator()
     val effectiveTautulliJobManager =
         providedTautulliJobManager
@@ -410,6 +446,8 @@ internal fun Application.resolveEffectiveImportRuntime(
         tracearrImportJobManager = resolvedTracearrJobManager,
         serverHistoryImportJobManager = resolvedServerHistoryJobManager,
         duplicateReconciliationJobManager = resolvedReconcileJobManager,
+        playbackReportingImporterService = resolvedPlaybackReportingImporterService,
+        playbackReportingImportJobManager = resolvedPlaybackReportingJobManager,
         importOperationCoordinator = resolvedImportCoordinator,
     )
 }

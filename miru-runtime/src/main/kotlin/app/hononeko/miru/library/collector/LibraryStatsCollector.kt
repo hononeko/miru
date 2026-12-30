@@ -1077,16 +1077,19 @@ class LibraryStatsCollector(
                 cursor = cursorTracker.nextCursor(page.nextCursor, pageWasEmpty = items.isEmpty()).bind() ?: break
             }
 
-            val counts =
+            val resolution =
                 finalizeDeepSectionCounts(
-                    serverId, section, fastHierarchyCounts, itemsSynced, parentMetadata, countAccumulator, emptyParentTracker,
+                    fastHierarchyCounts, section, itemsSynced, parentMetadata, countAccumulator,
                 ) { libraryCatalogRepository.findSection(serverId, section.sectionKey) }.bind()
             val completedAtMs = clock()
             val pruned =
                 libraryCatalogRepository.deleteItemsUpdatedBefore(serverId, section.sectionKey, syncGenerationMs).bind()
-            val aggregates =
-                LibraryAggregates(byResolution.toMap(), byVideoCodec.toMap(), byAudioCodec.toMap())
-            persistDeepSectionResult(serverId, section, counts, totalSizeBytes, totalDurationMs, completedAtMs, aggregates).bind()
+            val aggregates = LibraryAggregates(byResolution.toMap(), byVideoCodec.toMap(), byAudioCodec.toMap())
+            persistDeepSectionResult(serverId, section, resolution.counts, totalSizeBytes, totalDurationMs, completedAtMs, aggregates)
+                .bind()
+            if (resolution.shouldUpdateEmptyParents) {
+                emptyParentTracker.replace(serverId, section.sectionKey, resolution.nextEmptyParentKeys)
+            }
             emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
             DeepSectionOutcome(itemsSynced = itemsSynced, prunedItems = pruned)
         }

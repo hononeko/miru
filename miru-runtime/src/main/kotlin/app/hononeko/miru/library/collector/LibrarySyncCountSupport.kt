@@ -10,7 +10,9 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 internal const val MAX_CONSECUTIVE_EMPTY_CURSOR_PAGES = 16
 
@@ -28,43 +30,48 @@ internal data class ParentMetadataResult(
 }
 
 /**
- * Bounded per-section memory of empty parent IDs (shows/artists with zero cached leaf items) so
- * incremental syncs on `!hasFastSectionCounts` servers distinguish newly added shows from empty ones.
+ * Lock-free bounded per-section memory of empty parent IDs (shows/artists with zero cached leaf
+ * items) so incremental syncs on `!hasFastSectionCounts` servers distinguish newly added shows
+ * from empty ones without blocking locks.
  */
 internal class EmptyParentTracker(
-    maxSections: Int = DEFAULT_MAX_SECTIONS,
+    private val maxSections: Int = DEFAULT_MAX_SECTIONS,
     val maxKeysPerSection: Int = DEFAULT_MAX_KEYS_PER_SECTION,
 ) {
-    private val lock = Any()
-    private val emptyKeysBySection =
-        object : LinkedHashMap<Pair<String, String>, MutableSet<String>>(INITIAL_MAP_CAPACITY, LOAD_FACTOR, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<Pair<String, String>, MutableSet<String>>?,
-            ): Boolean = size > maxSections
-        }
+    private val stateRef = AtomicReference<Map<Pair<String, String>, Set<String>>>(emptyMap())
 
     fun hasSection(
         serverId: String,
         sectionKey: String,
-    ): Boolean = synchronized(lock) { (serverId to sectionKey) in emptyKeysBySection }
+    ): Boolean = (serverId to sectionKey) in stateRef.get()
 
     fun copyKeys(
         serverId: String,
         sectionKey: String,
-    ): MutableSet<String>? = synchronized(lock) { emptyKeysBySection[serverId to sectionKey]?.toMutableSet() }
+    ): MutableSet<String>? = stateRef.get()[serverId to sectionKey]?.toMutableSet()
 
     fun replace(
         serverId: String,
         sectionKey: String,
         emptyKeys: Set<String>?,
     ) {
-        synchronized(lock) {
-            val sectionId = serverId to sectionKey
-            if (emptyKeys == null || emptyKeys.size > maxKeysPerSection) {
-                emptyKeysBySection.remove(sectionId)
-            } else {
-                emptyKeysBySection[sectionId] = LinkedHashSet(emptyKeys)
+        val sectionId = serverId to sectionKey
+        stateRef.updateAndGet { current ->
+            val next = LinkedHashMap<Pair<String, String>, Set<String>>(current)
+            next.remove(sectionId)
+            if (emptyKeys != null && emptyKeys.size <= maxKeysPerSection) {
+                next[sectionId] = Collections.unmodifiableSet(LinkedHashSet(emptyKeys))
             }
+            val bounded =
+                if (next.size > maxSections) {
+                    val dropCount = next.size - maxSections
+                    LinkedHashMap<Pair<String, String>, Set<String>>().apply {
+                        next.entries.drop(dropCount).forEach { (k, v) -> put(k, v) }
+                    }
+                } else {
+                    next
+                }
+            Collections.unmodifiableMap(bounded)
         }
     }
 
@@ -72,20 +79,27 @@ internal class EmptyParentTracker(
         serverId: String,
         sectionKey: String,
         populatedParentKeys: Set<String>,
-    ): Int? =
-        synchronized(lock) {
-            val tracked = emptyKeysBySection[serverId to sectionKey] ?: return null
-            if (populatedParentKeys.isNotEmpty()) {
-                tracked.removeAll(populatedParentKeys)
+    ): Int? {
+        val sectionId = serverId to sectionKey
+        while (true) {
+            val current = stateRef.get()
+            val tracked = current[sectionId] ?: return null
+            if (populatedParentKeys.isEmpty() || populatedParentKeys.none { it in tracked }) {
+                return tracked.size
             }
-            tracked.size
+            val pruned = Collections.unmodifiableSet(tracked.filterTo(LinkedHashSet()) { it !in populatedParentKeys })
+            val next = LinkedHashMap<Pair<String, String>, Set<String>>(current)
+            next.remove(sectionId)
+            next[sectionId] = pruned
+            if (stateRef.compareAndSet(current, Collections.unmodifiableMap(next))) {
+                return pruned.size
+            }
         }
+    }
 
     companion object {
         const val DEFAULT_MAX_SECTIONS = 128
         const val DEFAULT_MAX_KEYS_PER_SECTION = 4_096
-        private const val INITIAL_MAP_CAPACITY = 16
-        private const val LOAD_FACTOR = 0.75f
     }
 }
 
@@ -290,29 +304,33 @@ internal fun createDeepCountAccumulator(
     return SectionCountAccumulator(section.type, remainingEmptyKeys = seedEmptyKeys)
 }
 
+internal data class DeepSectionCountResolution(
+    val counts: LibrarySectionCounts,
+    val shouldUpdateEmptyParents: Boolean,
+    val nextEmptyParentKeys: Set<String>?,
+)
+
 internal suspend fun finalizeDeepSectionCounts(
-    serverId: String,
-    section: LibrarySectionInfo,
     fastHierarchyCounts: LibrarySectionCounts?,
+    section: LibrarySectionInfo,
     itemsSynced: Int,
     parentMetadata: ParentMetadataResult,
     countAccumulator: SectionCountAccumulator,
-    emptyParentTracker: EmptyParentTracker,
     findExistingSection: suspend () -> Either<MiruError, LibrarySectionRecord?>,
-): Either<MiruError, LibrarySectionCounts> =
+): Either<MiruError, DeepSectionCountResolution> =
     either {
-        if (fastHierarchyCounts != null) return@either fastHierarchyCounts
+        if (fastHierarchyCounts != null) {
+            return@either DeepSectionCountResolution(fastHierarchyCounts, shouldUpdateEmptyParents = false, nextEmptyParentKeys = null)
+        }
         val derived = countAccumulator.buildCounts(itemsSynced, parentMetadata, section.count)
         val isHierarchical = section.type == LibrarySectionType.SHOW || section.type == LibrarySectionType.ARTIST
-        if (!isHierarchical) return@either derived
+        if (!isHierarchical) {
+            return@either DeepSectionCountResolution(derived, shouldUpdateEmptyParents = false, nextEmptyParentKeys = null)
+        }
         val remainingEmptyKeys = countAccumulator.emptyKeysSnapshot()
         if (parentMetadata.fetchSucceeded) {
-            emptyParentTracker.replace(serverId, section.sectionKey, remainingEmptyKeys)
-            derived
+            DeepSectionCountResolution(derived, shouldUpdateEmptyParents = true, nextEmptyParentKeys = remainingEmptyKeys)
         } else {
-            if (remainingEmptyKeys != null) {
-                emptyParentTracker.replace(serverId, section.sectionKey, remainingEmptyKeys)
-            }
             val existingSection = findExistingSection().bind()
             val leafPlusTrackedEmpty =
                 if (remainingEmptyKeys != null) {
@@ -321,7 +339,11 @@ internal suspend fun finalizeDeepSectionCounts(
                     derived.itemCount
                 }
             val safeItemCount = maxOf(derived.itemCount, leafPlusTrackedEmpty, existingSection?.itemCount ?: 0)
-            derived.copy(itemCount = safeItemCount)
+            DeepSectionCountResolution(
+                counts = derived.copy(itemCount = safeItemCount),
+                shouldUpdateEmptyParents = remainingEmptyKeys != null,
+                nextEmptyParentKeys = remainingEmptyKeys,
+            )
         }
     }
 

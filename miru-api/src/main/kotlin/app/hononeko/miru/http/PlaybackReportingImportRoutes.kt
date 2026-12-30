@@ -44,6 +44,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYBACK_REPORTING_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val PLAYBACK_REPORTING_STREAM_BUFFER_SIZE = 16 * 1024
@@ -151,7 +152,7 @@ private suspend fun handleDirectPlaybackReportingUpload(
         )
 
     val requestLimit = config.maxUploadBytes + MULTIPART_OVERHEAD_BYTES
-    var tempFile: Path? = null
+    val tempFileRef = AtomicReference<Path?>(null)
     var lease: ImportOperationCoordinator.Lease? = null
     try {
         val upload =
@@ -159,7 +160,7 @@ private suspend fun handleDirectPlaybackReportingUpload(
                 multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                 maxUploadBytes = config.maxUploadBytes,
             ) {
-                createUploadTempFile(config.tempDir).onRight { tempFile = it }
+                createUploadTempFile(config.tempDir, tempFileRef)
             }
         val result =
             either {
@@ -174,7 +175,7 @@ private suspend fun handleDirectPlaybackReportingUpload(
         call.respondEither(result)
     } finally {
         lease?.release()
-        tempFile?.let { deleteTempFileQuietly(it) }
+        tempFileRef.get()?.let { deleteTempFileQuietly(it) }
     }
 }
 
@@ -214,16 +215,22 @@ private fun validateDirectUploadRequest(
         }
     }
 
-private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+private suspend fun createUploadTempFile(
+    tempDir: Path?,
+    tempFileRef: AtomicReference<Path?>,
+): Either<MiruError, Path> =
     withContext(Dispatchers.IO) {
         Either
             .catch {
-                if (tempDir != null) {
-                    Files.createDirectories(tempDir)
-                    Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
-                } else {
-                    Files.createTempFile("miru-playback-reporting-", ".upload")
-                }
+                val created =
+                    if (tempDir != null) {
+                        Files.createDirectories(tempDir)
+                        Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
+                    } else {
+                        Files.createTempFile("miru-playback-reporting-", ".upload")
+                    }
+                tempFileRef.set(created)
+                created
             }.mapLeft { ex ->
                 MiruError.InternalError(
                     message = "Failed to create temporary upload file: ${ex.message ?: "I/O error"}",

@@ -171,10 +171,17 @@ describe('InboundWebhooksSection', () => {
 		});
 	});
 
-	it('guards HMAC-SHA256 when MIRU_ENCRYPTION_KEY is unconfigured', async () => {
+	it('guards HMAC-SHA256 when MIRU_ENCRYPTION_KEY is unconfigured and flags existing HMAC endpoints', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValueOnce({
 			data: {
-				endpoints: [],
+				endpoints: [
+					makeEndpoint({
+						id: 'inb-hmac',
+						name: 'Signed Hook',
+						authMode: 'hmac_sha256',
+						authHeaderName: null
+					})
+				],
 				encryptionKeyConfigured: false,
 				availableClassifiers: ['generic']
 			},
@@ -184,9 +191,10 @@ describe('InboundWebhooksSection', () => {
 		render(InboundWebhooksSection);
 
 		await waitFor(() => {
-			expect(screen.getByText('No inbound webhooks yet')).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Signed Hook' })).toBeTruthy();
 		});
 		expect(screen.getByText('MIRU_ENCRYPTION_KEY is not configured')).toBeTruthy();
+		expect(screen.getByText('Key missing')).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('button', { name: /Add Inbound Endpoint/i }));
 		await waitFor(() =>

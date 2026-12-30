@@ -261,4 +261,61 @@ class PostgresTriggerRelayBusTest :
             bus.isListening shouldBe false
             listenStates.last().closed.get() shouldBe true
         }
+
+        test("overlapping stop and start isolates exiting loop cleanup from restarted listener connection") {
+            val listenStates = CopyOnWriteArrayList<FakeRelayConnState>()
+            val firstPollEntered = CountDownLatch(1)
+            val allowFirstPollExit = CountDownLatch(1)
+            val pollCallIndex = AtomicInteger(0)
+
+            val bus =
+                PostgresTriggerRelayBus(
+                    channel = TriggerRelayCodec.DEFAULT_CHANNEL,
+                    publishConnectionProvider = { fakeRelayConnection(FakeRelayConnState()) },
+                    listenConnectionFactory = {
+                        val st = FakeRelayConnState()
+                        listenStates += st
+                        fakeRelayConnection(st)
+                    },
+                    notificationPoller = { _, _ ->
+                        if (pollCallIndex.incrementAndGet() == 1) {
+                            firstPollEntered.countDown()
+                            allowFirstPollExit.await(3L, TimeUnit.SECONDS)
+                            throw SQLException("first connection interrupted during stop")
+                        } else {
+                            CountDownLatch(1).await(10L, TimeUnit.MILLISECONDS)
+                            emptyList()
+                        }
+                    },
+                    pollTimeoutMs = 20,
+                    healthCheckIntervalMs = 5_000L,
+                    initialBackoffMs = 20L,
+                    maxBackoffMs = 60L,
+                )
+
+            try {
+                bus.start()
+                firstPollEntered.await(3L, TimeUnit.SECONDS) shouldBe true
+                waitUntilRelay { bus.isListening }
+
+                // Begin stop() while first poll is still unwinding, then immediately start() a new generation
+                val stopThread = Thread { kotlinx.coroutines.runBlocking { bus.stop() } }
+                stopThread.start()
+                waitUntilRelay { listenStates.first().closed.get() }
+
+                bus.start()
+                waitUntilRelay { listenStates.size >= 2 && bus.isListening }
+
+                // Now let the first loop exit -> must NOT close second connection or clear isListening
+                allowFirstPollExit.countDown()
+                stopThread.join(3_000L)
+                waitUntilRelay { bus.isListening }
+                listenStates[0].closed.get() shouldBe true
+                listenStates[1].closed.get() shouldBe false
+                bus.isListening shouldBe true
+            } finally {
+                allowFirstPollExit.countDown()
+                bus.close()
+            }
+        }
     })

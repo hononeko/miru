@@ -7,9 +7,10 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.Either
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,7 +119,16 @@ class InboundTriggerCoordinator(
             timerJob = timers
             handlerJob = handlers
             timerScope = CoroutineScope(timers + dispatcher + CoroutineName("inbound-trigger-timers"))
-            handlerScope = CoroutineScope(handlers + dispatcher + CoroutineName("inbound-trigger-handlers"))
+            val handlerExceptionLogger =
+                CoroutineExceptionHandler { _, throwable ->
+                    logger.error(
+                        "Uncaught fatal error in inbound webhook handler coroutine: {}",
+                        throwable.message ?: throwable::class.simpleName,
+                        throwable,
+                    )
+                }
+            handlerScope =
+                CoroutineScope(handlers + dispatcher + CoroutineName("inbound-trigger-handlers") + handlerExceptionLogger)
             running = true
         }
     }
@@ -162,15 +172,15 @@ class InboundTriggerCoordinator(
         }
     }
 
-    override fun submit(trigger: InboundWebhookTrigger): Boolean {
+    override fun submit(trigger: InboundWebhookTrigger): TriggerSubmissionResult {
         synchronized(stateLock) {
             val activeTimerScope = timerScope
             if (!running || activeTimerScope == null) {
-                return false
+                return TriggerSubmissionResult.NOT_RUNNING
             }
             if (handlersFor(trigger.topic).isEmpty()) {
                 metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.DROPPED_NO_HANDLER)
-                return false
+                return TriggerSubmissionResult.NO_HANDLER
             }
             val requestedKey =
                 TriggerCoalescingKey(
@@ -188,7 +198,7 @@ class InboundTriggerCoordinator(
                         delay(debounceDelay)
                         onDebounceFired(effectiveKey)
                     }
-                return true
+                return TriggerSubmissionResult.ACCEPTED
             }
 
             existing.latestTrigger = effectiveTrigger
@@ -196,7 +206,7 @@ class InboundTriggerCoordinator(
                 existing.dirty = true
             }
             metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.COALESCED)
-            return true
+            return TriggerSubmissionResult.ACCEPTED
         }
     }
 
@@ -243,6 +253,7 @@ class InboundTriggerCoordinator(
         key: TriggerCoalescingKey,
         trigger: InboundWebhookTrigger,
     ) {
+        var completedNormally = false
         try {
             handlerSemaphore.withPermit {
                 val snapshot = handlersFor(trigger.topic)
@@ -284,9 +295,11 @@ class InboundTriggerCoordinator(
                     )
                 }
             }
-        } catch (cancel: CancellationException) {
-            synchronized(stateLock) { entries.remove(key) }
-            throw cancel
+            completedNormally = true
+        } finally {
+            if (!completedNormally) {
+                synchronized(stateLock) { entries.remove(key) }
+            }
         }
         onExecutionCompleted(key)
     }

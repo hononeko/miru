@@ -20,6 +20,7 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.Locale
 
 private const val UNKNOWN_CLASSIFIER_TAG = "unknown"
@@ -78,7 +79,9 @@ private val InboundWebhookAuthPlugin =
             val rawBody =
                 readBoundedRequestBytes(call, maxBodyBytes).fold(
                     ifLeft = { err ->
-                        service.recordIngressMetric(UNKNOWN_CLASSIFIER_TAG, InboundWebhookRequestOutcome.PAYLOAD_TOO_LARGE)
+                        if (err is MiruError.PayloadTooLarge) {
+                            service.recordIngressMetric(UNKNOWN_CLASSIFIER_TAG, InboundWebhookRequestOutcome.PAYLOAD_TOO_LARGE)
+                        }
                         call.respondError(err)
                         return@onCall
                     },
@@ -162,7 +165,7 @@ private fun extractRawHeaders(call: ApplicationCall): Map<String, List<String>> 
 private suspend fun readBoundedRequestBytes(
     call: ApplicationCall,
     maxBodyBytes: Long,
-): Either<MiruError.PayloadTooLarge, ByteArray> {
+): Either<MiruError, ByteArray> {
     val declaredLength = call.request.headers[HttpHeaders.ContentLength]?.trim()?.toLongOrNull()
     if (declaredLength != null && declaredLength > maxBodyBytes) {
         return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
@@ -170,8 +173,11 @@ private suspend fun readBoundedRequestBytes(
     val channel =
         try {
             call.receiveChannel()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (io: IOException) {
+            return Either.Left(mapBodyReadFailure(io, maxBodyBytes))
         } catch (cause: Throwable) {
-            if (cause is CancellationException) throw cause
             if (findPayloadTooLargeCause(cause) != null) {
                 return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
             }
@@ -180,10 +186,10 @@ private suspend fun readBoundedRequestBytes(
     return readBoundedChannel(channel, maxBodyBytes)
 }
 
-private suspend fun readBoundedChannel(
+internal suspend fun readBoundedChannel(
     channel: ByteReadChannel,
     maxBodyBytes: Long,
-): Either<MiruError.PayloadTooLarge, ByteArray> {
+): Either<MiruError, ByteArray> {
     val initialCapacity = minOf(maxBodyBytes, INITIAL_BODY_BUFFER_BYTES.toLong()).toInt().coerceAtLeast(0)
     val buffer = ByteArrayOutputStream(initialCapacity)
     val chunk = ByteArray(BODY_READ_CHUNK_BYTES)
@@ -192,8 +198,11 @@ private suspend fun readBoundedChannel(
         val read =
             try {
                 channel.readAvailable(chunk, 0, chunk.size)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (io: IOException) {
+                return Either.Left(mapBodyReadFailure(io, maxBodyBytes))
             } catch (cause: Throwable) {
-                if (cause is CancellationException) throw cause
                 if (findPayloadTooLargeCause(cause) != null) {
                     return Either.Left(inboundPayloadTooLargeError(maxBodyBytes))
                 }
@@ -207,8 +216,28 @@ private suspend fun readBoundedChannel(
         }
         buffer.write(chunk, 0, read)
     }
+    channel.closedCause?.let { closedCause ->
+        if (closedCause is CancellationException) throw closedCause
+        return Either.Left(
+            if (findPayloadTooLargeCause(closedCause) != null) {
+                inboundPayloadTooLargeError(maxBodyBytes)
+            } else {
+                MiruError.ValidationError("Malformed or interrupted inbound webhook request body")
+            },
+        )
+    }
     return Either.Right(buffer.toByteArray())
 }
+
+private fun mapBodyReadFailure(
+    io: IOException,
+    maxBodyBytes: Long,
+): MiruError =
+    if (findPayloadTooLargeCause(io) != null) {
+        inboundPayloadTooLargeError(maxBodyBytes)
+    } else {
+        MiruError.ValidationError("Malformed or interrupted inbound webhook request body")
+    }
 
 private fun inboundPayloadTooLargeError(maxBodyBytes: Long): MiruError.PayloadTooLarge =
     MiruError.PayloadTooLarge(

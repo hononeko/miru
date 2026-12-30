@@ -164,9 +164,16 @@ fun interface InboundWebhookHandler {
     suspend fun handle(trigger: InboundWebhookTrigger): Either<MiruError, Unit>
 }
 
+/** Result of submitting a verified trigger to the local coalescing coordinator. */
+enum class TriggerSubmissionResult {
+    ACCEPTED,
+    NO_HANDLER,
+    NOT_RUNNING,
+}
+
 /** Non-blocking local submission port implemented by the coalescing coordinator. */
 fun interface InboundTriggerSink {
-    fun submit(trigger: InboundWebhookTrigger): Boolean
+    fun submit(trigger: InboundWebhookTrigger): TriggerSubmissionResult
 }
 
 /** Compact JSON wire codec for cross-replica PostgreSQL `LISTEN/NOTIFY` trigger relay payloads. */

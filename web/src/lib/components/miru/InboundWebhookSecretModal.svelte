@@ -20,9 +20,10 @@
 		secret: string | null;
 		mode: 'created' | 'rotated';
 		onClose: () => void;
+		onOpenChangeComplete?: (open: boolean) => void;
 	};
 
-	let { open, endpoint, secret, mode, onClose }: Props = $props();
+	let { open, endpoint, secret, mode, onClose, onOpenChangeComplete }: Props = $props();
 
 	let copiedField = $state<'url' | 'secret' | 'command' | null>(null);
 	let copyFeedback = $state('');
@@ -85,6 +86,7 @@
 <Modal
 	{open}
 	onOpenChange={handleOpenChange}
+	{onOpenChangeComplete}
 	title={mode === 'rotated' ? 'Inbound Webhook Secret Rotated' : 'Inbound Webhook Ready'}
 	description={endpoint
 		? `Configure '${endpoint.name}' using the receiver URL and one-time secret below.`

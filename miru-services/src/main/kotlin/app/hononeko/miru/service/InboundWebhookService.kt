@@ -19,6 +19,7 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -424,7 +425,17 @@ class InboundWebhookService(
                 }
 
             if (leadershipState.isLeader) {
-                triggers.forEach { triggerSink.submit(it) }
+                for (trigger in triggers) {
+                    if (triggerSink.submit(trigger) == TriggerSubmissionResult.NOT_RUNNING) {
+                        raise(
+                            MiruError.ServiceUnavailable(
+                                message =
+                                    "Inbound webhook trigger coordinator is starting or stopping; please retry shortly",
+                                retryAfterSeconds = 2L,
+                            ),
+                        )
+                    }
+                }
                 recordThrottledReceipt(endpoint.id, verified.receivedAtMs, eventLabel)
                 metricsListener.onRequest(verified.classifierTag, InboundWebhookRequestOutcome.ACCEPTED)
                 InboundWebhookProcessResult(

@@ -130,9 +130,12 @@ class PostgresTriggerRelayBus(
     }
 
     override suspend fun stop() {
-        stopping.set(true)
-        listening.set(false)
-        val currentJob = synchronized(lifecycleLock) { listenerJob.also { listenerJob = null } }
+        val currentJob =
+            synchronized(lifecycleLock) {
+                stopping.set(true)
+                listening.set(false)
+                listenerJob.also { listenerJob = null }
+            }
         currentJob?.cancel()
         withContext(NonCancellable + Dispatchers.IO) { closeActiveConnection() }
         currentJob?.cancelAndJoin()
@@ -149,50 +152,92 @@ class PostgresTriggerRelayBus(
     }
 
     private suspend fun runListenerLoop() {
+        val ownJob = currentCoroutineContext()[Job]
         var backoffMs = initialBackoffMs
-        while (currentCoroutineContext().isActive && !stopping.get() && !closed.get()) {
-            val error =
-                Either
-                    .catch {
-                        val conn = withContext(Dispatchers.IO) { openAndSubscribe() }
-                        if (stopping.get() || closed.get() || !currentCoroutineContext().isActive) {
-                            withContext(Dispatchers.IO) { closeConnectionIfSame(conn) }
-                            return@catch
-                        }
-                        listening.set(true)
-                        backoffMs = initialBackoffMs
-                        logger.info("PostgreSQL inbound trigger relay listener active on channel '{}'", channel)
-                        listenOnConnection(conn)
-                    }.leftOrNull()
-            if (error != null) {
-                if (error is Error) throw error
-                listening.set(false)
-                withContext(Dispatchers.IO) { closeActiveConnection() }
-                currentCoroutineContext().ensureActive()
-                if (stopping.get() || closed.get()) break
-                logger.warn(
-                    "PostgreSQL inbound trigger relay listener disconnected ({}); retrying in {}ms",
-                    redact(error.message),
-                    backoffMs,
-                )
-                delay(backoffMs)
-                backoffMs = (backoffMs * 2L).coerceAtMost(maxBackoffMs)
+        var activeConn: Connection? = null
+        try {
+            while (currentCoroutineContext().isActive && isCurrentListenerJob(ownJob)) {
+                val error =
+                    Either
+                        .catch {
+                            val conn = withContext(Dispatchers.IO) { openAndSubscribe(ownJob) }
+                            activeConn = conn
+                            if (!markListeningIfCurrent(ownJob)) {
+                                activeConn = null
+                                withContext(NonCancellable + Dispatchers.IO) { closeConnectionIfSame(conn) }
+                                return@catch
+                            }
+                            backoffMs = initialBackoffMs
+                            logger.info("PostgreSQL inbound trigger relay listener active on channel '{}'", channel)
+                            listenOnConnection(conn, ownJob)
+                        }.leftOrNull()
+                if (error != null) {
+                    if (error is Error) throw error
+                    clearListeningIfCurrent(ownJob)
+                    val failedConn = activeConn
+                    activeConn = null
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        failedConn?.let(::closeConnectionIfSame)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (!isCurrentListenerJob(ownJob)) break
+                    logger.warn(
+                        "PostgreSQL inbound trigger relay listener disconnected ({}); retrying in {}ms",
+                        redact(error.message),
+                        backoffMs,
+                    )
+                    delay(backoffMs)
+                    backoffMs = (backoffMs * 2L).coerceAtMost(maxBackoffMs)
+                }
+            }
+        } finally {
+            clearListeningIfCurrent(ownJob)
+            val exitingConn = activeConn
+            activeConn = null
+            if (exitingConn != null) {
+                withContext(NonCancellable + Dispatchers.IO) { closeConnectionIfSame(exitingConn) }
             }
         }
-        listening.set(false)
-        withContext(Dispatchers.IO) { closeActiveConnection() }
     }
 
-    private fun openAndSubscribe(): Connection {
-        closeActiveConnection()
+    private fun isCurrentListenerJob(ownJob: Job?): Boolean =
+        synchronized(lifecycleLock) {
+            !stopping.get() && !closed.get() && listenerJob === ownJob
+        }
+
+    private fun markListeningIfCurrent(ownJob: Job?): Boolean =
+        synchronized(lifecycleLock) {
+            val active = !stopping.get() && !closed.get() && listenerJob === ownJob
+            if (active) {
+                listening.set(true)
+            }
+            active
+        }
+
+    private fun clearListeningIfCurrent(ownJob: Job?) {
+        synchronized(lifecycleLock) {
+            if (listenerJob === ownJob || listenerJob == null) {
+                listening.set(false)
+            }
+        }
+    }
+
+    private fun openAndSubscribe(ownJob: Job?): Connection {
+        if (!isCurrentListenerJob(ownJob)) {
+            throw SQLException("Relay listener stopping")
+        }
         val conn = listenConnectionFactory()
         try {
             synchronized(connLock) {
-                if (stopping.get() || closed.get()) {
+                if (!isCurrentListenerJob(ownJob)) {
                     closeQuietly(conn)
                     throw SQLException("Relay listener stopping")
                 }
+                val previous = connection
                 connection = conn
+                if (previous != null && previous !== conn) {
+                    closeQuietly(previous)
+                }
             }
             conn.createStatement().use { stmt ->
                 stmt.execute("LISTEN $channel")
@@ -204,9 +249,12 @@ class PostgresTriggerRelayBus(
         }
     }
 
-    private suspend fun listenOnConnection(conn: Connection) {
+    private suspend fun listenOnConnection(
+        conn: Connection,
+        ownJob: Job?,
+    ) {
         var lastHealthCheckMs = clock()
-        while (currentCoroutineContext().isActive && !stopping.get() && !closed.get()) {
+        while (currentCoroutineContext().isActive && isCurrentListenerJob(ownJob)) {
             val notifications = withContext(Dispatchers.IO) { notificationPoller(conn, pollTimeoutMs) }
             if (notifications.isNotEmpty()) {
                 lastHealthCheckMs = clock()

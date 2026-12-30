@@ -6,6 +6,7 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.throwables.shouldThrow
@@ -99,21 +100,21 @@ class InboundTriggerCoordinatorTest :
                         metricsListener = metrics,
                     )
 
-                // Submitting while stopped returns false cleanly
-                coordinator.submit(sampleTrigger(receivedAtMs = 1L)) shouldBe false
+                // Submitting while stopped returns NOT_RUNNING cleanly
+                coordinator.submit(sampleTrigger(receivedAtMs = 1L)) shouldBe TriggerSubmissionResult.NOT_RUNNING
 
                 coordinator.start()
                 // Submit continuous trickle every 500ms during the 2s debounce window
-                coordinator.submit(sampleTrigger(receivedAtMs = 100L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 100L)) shouldBe TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(500.milliseconds)
                 runCurrent()
-                coordinator.submit(sampleTrigger(receivedAtMs = 600L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 600L)) shouldBe TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(500.milliseconds)
                 runCurrent()
-                coordinator.submit(sampleTrigger(receivedAtMs = 1_100L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 1_100L)) shouldBe TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(500.milliseconds)
                 runCurrent()
-                coordinator.submit(sampleTrigger(receivedAtMs = 1_600L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 1_600L)) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 // Still at t = 1500ms: handler must NOT have fired yet
                 executed.size shouldBe 0
@@ -166,7 +167,7 @@ class InboundTriggerCoordinatorTest :
 
                 coordinator.start()
                 // t = 0: initial trigger -> scheduled for t = 2000ms
-                coordinator.submit(sampleTrigger(receivedAtMs = 10L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 10L)) shouldBe TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(2.seconds)
                 runCurrent()
                 runTimestamps.shouldContainExactly(2_000L to 10L)
@@ -174,7 +175,7 @@ class InboundTriggerCoordinatorTest :
                 // t = 3000ms (while RUNNING): arrive dirty trigger -> absorbed
                 advanceTimeBy(1.seconds)
                 runCurrent()
-                coordinator.submit(sampleTrigger(receivedAtMs = 3_000L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 3_000L)) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 // t = 5000ms: handler completes -> enters 5s COOLDOWN (expires at t = 10_000ms)
                 advanceTimeBy(2.seconds)
@@ -197,7 +198,7 @@ class InboundTriggerCoordinatorTest :
                 // t = 14_000ms (during COOLDOWN): another trigger arrives -> sets dirty=true
                 advanceTimeBy(1.seconds)
                 runCurrent()
-                coordinator.submit(sampleTrigger(receivedAtMs = 14_000L)) shouldBe true
+                coordinator.submit(sampleTrigger(receivedAtMs = 14_000L)) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 // t = 18_000ms: COOLDOWN expires -> transitions directly to RUNNING (3rd run)
                 advanceTimeBy(4.seconds)
@@ -237,18 +238,19 @@ class InboundTriggerCoordinatorTest :
                 }
 
                 coordinator.start()
-                // Unregistered topic drops cleanly with metric
-                coordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe false
+                // Unregistered topic drops cleanly with NO_HANDLER + metric
+                coordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe
+                    TriggerSubmissionResult.NO_HANDLER
                 metrics.triggerOutcomes shouldContainExactly
                     listOf(InboundWebhookTopic.REPORTED_ISSUES to InboundTriggerOutcome.DROPPED_NO_HANDLER)
 
                 // Fill maxTrackedKeys = 2 with two distinct scoped keys
-                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-1")) shouldBe true
-                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-2")) shouldBe true
+                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-1")) shouldBe TriggerSubmissionResult.ACCEPTED
+                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-2")) shouldBe TriggerSubmissionResult.ACCEPTED
                 // 3rd distinct scoped key overflows onto topic-global (MEDIA_REQUESTS, null, null)
-                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-3")) shouldBe true
+                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-3")) shouldBe TriggerSubmissionResult.ACCEPTED
                 // 4th distinct scoped key coalesces into the same topic-global key
-                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-4")) shouldBe true
+                coordinator.submit(sampleTrigger(sourceInstanceId = "inst-4")) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 metrics.triggerOutcomes.count { it.second == InboundTriggerOutcome.OVERFLOW_FALLBACK } shouldBe 2
 
@@ -302,7 +304,7 @@ class InboundTriggerCoordinatorTest :
 
                 coordinator.start()
                 repeat(4) { i ->
-                    coordinator.submit(sampleTrigger(sourceInstanceId = "inst-$i")) shouldBe true
+                    coordinator.submit(sampleTrigger(sourceInstanceId = "inst-$i")) shouldBe TriggerSubmissionResult.ACCEPTED
                 }
                 advanceTimeBy(1.seconds)
                 runCurrent()
@@ -338,7 +340,8 @@ class InboundTriggerCoordinatorTest :
                         dispatcher = dispatcher,
                     )
                 freshCoordinator.start()
-                freshCoordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe true
+                freshCoordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe
+                    TriggerSubmissionResult.ACCEPTED
                 // Stop BEFORE debounce fires -> timer cancelled, handler never invoked
                 freshCoordinator.stop()
                 advanceTimeBy(5.seconds)
@@ -347,11 +350,51 @@ class InboundTriggerCoordinatorTest :
 
                 // Re-start after stop (HA leader re-acquisition) executes normally
                 freshCoordinator.start()
-                freshCoordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe true
+                freshCoordinator.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe
+                    TriggerSubmissionResult.ACCEPTED
                 advanceTimeBy(1.seconds)
                 runCurrent()
                 secondRunCount.get() shouldBe 1
                 freshCoordinator.stop()
+            }
+        }
+
+        test("cleans up coalescing key if a handler throws a fatal Error so subsequent triggers never wedge") {
+            runTest {
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                val attempts = AtomicInteger(0)
+                val coordinator =
+                    InboundTriggerCoordinator(
+                        initialHandlers =
+                            mapOf(
+                                InboundWebhookTopic.MEDIA_REQUESTS to
+                                    listOf(
+                                        InboundWebhookHandler {
+                                            if (attempts.incrementAndGet() == 1) {
+                                                throw LinkageError("simulated fatal linkage error")
+                                            }
+                                            Unit.right()
+                                        },
+                                    ),
+                            ),
+                        debounceDelay = 1.seconds,
+                        minCooldown = 5.seconds,
+                        dispatcher = dispatcher,
+                    )
+
+                coordinator.start()
+                coordinator.submit(sampleTrigger(receivedAtMs = 1L)) shouldBe TriggerSubmissionResult.ACCEPTED
+                advanceTimeBy(1.seconds)
+                runCurrent()
+                attempts.get() shouldBe 1
+                coordinator.trackedKeyCount() shouldBe 0
+
+                // Key was not wedged in RUNNING; subsequent trigger schedules and completes cleanly
+                coordinator.submit(sampleTrigger(receivedAtMs = 2L)) shouldBe TriggerSubmissionResult.ACCEPTED
+                advanceTimeBy(1.seconds)
+                runCurrent()
+                attempts.get() shouldBe 2
+                coordinator.stop()
             }
         }
     })

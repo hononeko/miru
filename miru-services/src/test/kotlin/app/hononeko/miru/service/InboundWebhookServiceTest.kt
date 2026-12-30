@@ -17,6 +17,7 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -33,6 +34,7 @@ import java.util.HexFormat
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -164,7 +166,7 @@ class InboundWebhookServiceTest :
             val serviceWithoutKey =
                 InboundWebhookService(
                     repository = repo,
-                    triggerSink = InboundTriggerSink { true },
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
                     encryptionKey = null,
                     clock = { nowMs.get() },
                 )
@@ -293,7 +295,7 @@ class InboundWebhookServiceTest :
             val service =
                 InboundWebhookService(
                     repository = repo,
-                    triggerSink = InboundTriggerSink { true },
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
                     encryptionKey = encryptionKey,
                     metricsListener = metrics,
                     clock = { nowMs.get() },
@@ -393,7 +395,7 @@ class InboundWebhookServiceTest :
             val serviceKeyRemoved =
                 InboundWebhookService(
                     repository = repo,
-                    triggerSink = InboundTriggerSink { true },
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
                     encryptionKey = null,
                     metricsListener = metrics,
                     clock = { nowMs.get() },
@@ -464,10 +466,20 @@ class InboundWebhookServiceTest :
                     override fun addTriggerListener(listener: (InboundWebhookTrigger) -> Unit): () -> Unit = {}
                 }
 
+            val sinkMode = AtomicReference(TriggerSubmissionResult.ACCEPTED)
             val service =
                 InboundWebhookService(
                     repository = repo,
-                    triggerSink = InboundTriggerSink { submittedLocal.add(it) },
+                    triggerSink =
+                        InboundTriggerSink { trigger ->
+                            when (val mode = sinkMode.get()) {
+                                TriggerSubmissionResult.ACCEPTED -> {
+                                    submittedLocal.add(trigger)
+                                    TriggerSubmissionResult.ACCEPTED
+                                }
+                                else -> mode
+                            }
+                        },
                     triggerRelayBus = fakeRelay,
                     leadershipState = leadership,
                     classifiers = listOf(GenericInboundWebhookClassifier(), customClassifier),
@@ -552,5 +564,19 @@ class InboundWebhookServiceTest :
             failRelay.set(true)
             deliver("escalate").shouldBeLeft().shouldBeInstanceOf<MiruError.ServiceUnavailable>()
             metricsEvents.any { it == ("custom" to InboundWebhookRequestOutcome.RELAY_FAILED) } shouldBe true
+
+            // 7. Leader with stopped coordinator (NOT_RUNNING) returns 503 instead of silently dropping with 202;
+            //    NO_HANDLER (feature disabled) still returns 202 so upstream senders do not retry-storm
+            leadership.setLeader(true)
+            val receiptsBeforeNotRunning = repo.monotonicCalls.size
+            val acceptedCountBefore = metricsEvents.count { it.second == InboundWebhookRequestOutcome.ACCEPTED }
+            nowMs.addAndGet(35_000L)
+            sinkMode.set(TriggerSubmissionResult.NOT_RUNNING)
+            deliver("escalate").shouldBeLeft().shouldBeInstanceOf<MiruError.ServiceUnavailable>()
+            repo.monotonicCalls.size shouldBe receiptsBeforeNotRunning
+            metricsEvents.count { it.second == InboundWebhookRequestOutcome.ACCEPTED } shouldBe acceptedCountBefore
+
+            sinkMode.set(TriggerSubmissionResult.NO_HANDLER)
+            deliver("escalate").shouldBeRight().outcome shouldBe InboundWebhookReceiptOutcome.ACCEPTED
         }
     })

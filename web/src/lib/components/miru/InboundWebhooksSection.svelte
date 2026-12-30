@@ -67,7 +67,8 @@
 	let composerOpen = $state(false);
 	let editingEndpoint = $state<InboundWebhookEndpointDto | null>(null);
 
-	// One-time secret reveal modal state
+	// One-time secret reveal modal state (kept mounted until exit animation finishes to prevent blank-modal flash)
+	let secretModalOpen = $state(false);
 	let revealedSecret = $state<{
 		endpoint: InboundWebhookEndpointDto;
 		secret: string;
@@ -161,6 +162,7 @@
 			secret: created.secret,
 			mode: 'created'
 		};
+		secretModalOpen = true;
 		showNotice(`Created inbound webhook '${created.endpoint.name}'.`);
 		if (created.endpoint.enabled) {
 			badgePulses.trigger(`inbound:${created.endpoint.id}`);
@@ -227,6 +229,7 @@
 				secret: rotated.secret,
 				mode: 'rotated'
 			};
+			secretModalOpen = true;
 			showNotice(`Rotated secret for '${rotated.endpoint.name}'.`);
 			return null;
 		} catch (err) {
@@ -443,6 +446,16 @@
 								{/if}
 								{formatInboundAuthBadge(endpoint)}
 							</Tag>
+							{#if endpoint.authMode === 'hmac_sha256' && !encryptionKeyConfigured}
+								<span
+									title="MIRU_ENCRYPTION_KEY is not configured; incoming HMAC deliveries will fail with 401 until it is set."
+								>
+									<Tag tone="warning">
+										<AlertTriangle class="h-3 w-3" aria-hidden="true" />
+										Key missing
+									</Tag>
+								</span>
+							{/if}
 							{#if endpoint.classifierKey !== 'generic'}
 								<Tag tone="neutral">{formatInboundClassifierLabel(endpoint.classifierKey)}</Tag>
 							{/if}
@@ -464,7 +477,7 @@
 								type="button"
 								aria-label={`Copy receiver URL for ${endpoint.name}`}
 								onclick={() => void copyReceiverUrl(endpoint)}
-								class="inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="inline-flex min-h-10 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7 sm:px-2 sm:py-0.5"
 							>
 								{#if isCopied}
 									<Check class="h-3 w-3 text-success" aria-hidden="true" />
@@ -545,12 +558,17 @@
 {/if}
 
 <InboundWebhookSecretModal
-	open={revealedSecret !== null}
+	open={secretModalOpen}
 	endpoint={revealedSecret?.endpoint ?? null}
 	secret={revealedSecret?.secret ?? null}
 	mode={revealedSecret?.mode ?? 'created'}
 	onClose={() => {
-		revealedSecret = null;
+		secretModalOpen = false;
+	}}
+	onOpenChangeComplete={(next) => {
+		if (!next) {
+			revealedSecret = null;
+		}
 	}}
 />
 

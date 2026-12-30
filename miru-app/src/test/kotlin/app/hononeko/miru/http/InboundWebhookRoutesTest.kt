@@ -36,6 +36,7 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.InboundWebhookTrigger
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import app.hononeko.miru.webhook.inbound.engine.InboundTriggerCoordinator
 import arrow.core.Either
 import arrow.core.left
@@ -89,6 +90,7 @@ private class InboundRoutesHarness(
     val localTriggers: CopyOnWriteArrayList<InboundWebhookTrigger>,
     val relayedTriggers: CopyOnWriteArrayList<InboundWebhookTrigger>,
     val failRelay: AtomicBoolean,
+    val sinkStopped: AtomicBoolean,
     val clockMs: AtomicLong,
     private val closeDb: () -> Unit,
 ) : AutoCloseable {
@@ -129,6 +131,7 @@ private fun createInboundHarness(
     val localTriggers = CopyOnWriteArrayList<InboundWebhookTrigger>()
     val relayedTriggers = CopyOnWriteArrayList<InboundWebhookTrigger>()
     val failRelay = AtomicBoolean(false)
+    val sinkStopped = AtomicBoolean(false)
     val clockMs = AtomicLong(1_798_550_000_000L)
     val relayBus =
         object : TriggerRelayBus {
@@ -145,7 +148,14 @@ private fun createInboundHarness(
     val inboundService =
         InboundWebhookService(
             repository = ExposedInboundWebhookRepository(handle),
-            triggerSink = { trigger -> localTriggers.add(trigger) },
+            triggerSink = { trigger ->
+                if (sinkStopped.get()) {
+                    TriggerSubmissionResult.NOT_RUNNING
+                } else {
+                    localTriggers.add(trigger)
+                    TriggerSubmissionResult.ACCEPTED
+                }
+            },
             triggerRelayBus = relayBus,
             leadershipState = leadershipState,
             encryptionKey = encryptionKey,
@@ -177,6 +187,7 @@ private fun createInboundHarness(
         localTriggers = localTriggers,
         relayedTriggers = relayedTriggers,
         failRelay = failRelay,
+        sinkStopped = sinkStopped,
         clockMs = clockMs,
         closeDb = { handle.close() },
     )
@@ -463,6 +474,18 @@ class InboundWebhookRoutesTest :
                         }
                     relayErrResp.status shouldBe HttpStatusCode.ServiceUnavailable
                     relayErrResp.headers[HttpHeaders.RetryAfter] shouldBe "2"
+
+                    // 7. Leader with stopped coordinator returns 503 + Retry-After instead of silently dropping with 202
+                    h.leadershipState.setLeader(true)
+                    h.clockMs.addAndGet(65_000L) // clear post-auth endpoint window
+                    h.sinkStopped.set(true)
+                    val stoppedResp =
+                        client.post(hdrCreated.endpoint.receiverPath) {
+                            header(HttpHeaders.XForwardedFor, "198.51.100.32")
+                            header("X-Hook-Secret", hdrCreated.secret)
+                        }
+                    stoppedResp.status shouldBe HttpStatusCode.ServiceUnavailable
+                    stoppedResp.headers[HttpHeaders.RetryAfter] shouldBe "2"
                 }
             }
         }
@@ -500,7 +523,7 @@ class InboundWebhookRoutesTest :
                                     topic = InboundWebhookTopic.MEDIA_REQUESTS,
                                     receivedAtMs = 1L,
                                 ),
-                            )
+                            ) == TriggerSubmissionResult.ACCEPTED
                         events += "relay:start(coordinatorAccepted=$accepted)"
                     }
 

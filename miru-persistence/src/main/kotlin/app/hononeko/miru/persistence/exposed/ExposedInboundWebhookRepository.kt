@@ -56,7 +56,9 @@ class ExposedInboundWebhookRepository(
         }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, InboundWebhookEndpointRecord?> =
-        readDatabase.exposedReadQuery("inbound_webhook_find_by_id") {
+        // Read directly from primary writable database so rotated secrets, disables, and deletes
+        // take effect immediately even when DATABASE_READ_URL targets a lagging read replica.
+        database.exposedQuery("inbound_webhook_find_by_id") {
             InboundWebhookEndpointsTable
                 .selectAll()
                 .where { InboundWebhookEndpointsTable.id eq id }

@@ -15,14 +15,20 @@ import io.kotest.matchers.string.shouldNotContain
 class InboundWebhookContractsTest :
     FunSpec({
         test("InboundWebhookHeaders strips default and custom secret headers case-insensitively") {
+            val bearerToken = TestCredentials.webhookSecret(seed = "hdr-bearer")
+            val sessionCookie = TestCredentials.token(prefix = "sess", seed = "hdr-cookie")
+            val proxyToken = TestCredentials.token(prefix = "proxy", seed = "hdr-proxy")
+            val apiKey = TestCredentials.apiKey(seed = "hdr-apikey")
+            val sigToken = TestCredentials.token(prefix = "sig", seed = "hdr-sig")
+            val customToken = TestCredentials.webhookSecret(seed = "hdr-custom")
             val raw =
                 mapOf(
-                    "Authorization" to listOf("Bearer super-secret"),
-                    "Cookie" to listOf("miru_session=abc"),
-                    "Proxy-Authorization" to listOf("Basic xyz"),
-                    "X-Api-Key" to listOf("miru_key"),
-                    "X-Miru-Signature-256" to listOf("sha256=deadbeef"),
-                    "X-Custom-Token" to listOf("custom-secret"),
+                    "Authorization" to listOf("Bearer $bearerToken"),
+                    "Cookie" to listOf("miru_session=$sessionCookie"),
+                    "Proxy-Authorization" to listOf("Basic $proxyToken"),
+                    "X-Api-Key" to listOf(apiKey),
+                    "X-Miru-Signature-256" to listOf("sha256=$sigToken"),
+                    "X-Custom-Token" to listOf(customToken),
                     "X-Seerr-Event" to listOf("MEDIA_PENDING"),
                     "x-seerr-event" to listOf("EXTRA"),
                     "Content-Type" to listOf("application/json"),
@@ -37,8 +43,8 @@ class InboundWebhookContractsTest :
             headers.first("X-SEERR-EVENT") shouldBe "MEDIA_PENDING"
             headers.all("x-seerr-event").shouldContainExactly("MEDIA_PENDING", "EXTRA")
             headers.first("content-type") shouldBe "application/json"
-            headers.toString() shouldNotContain "super-secret"
-            headers.toString() shouldNotContain "custom-secret"
+            headers.toString() shouldNotContain bearerToken
+            headers.toString() shouldNotContain customToken
         }
 
         test("TriggerRelayCodec round-trips compact trigger JSON and enforces max payload size") {
@@ -93,7 +99,7 @@ class InboundWebhookContractsTest :
                     allowedTopics = setOf(InboundWebhookTopic.MEDIA_REQUESTS),
                     authMode = InboundWebhookAuthMode.HMAC_SHA256,
                     encryptedSecret = encrypted,
-                    secretPrefix = "miru_wh_abcd",
+                    secretPrefix = secret.take(12),
                     createdAtMs = 1L,
                     updatedAtMs = 1L,
                 )

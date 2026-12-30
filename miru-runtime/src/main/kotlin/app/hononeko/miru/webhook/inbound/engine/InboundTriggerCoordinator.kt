@@ -1,6 +1,7 @@
 package app.hononeko.miru.webhook.inbound.engine
 
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.webhook.inbound.InboundTriggerOutcome
 import app.hononeko.miru.webhook.inbound.InboundTriggerSink
 import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
@@ -56,6 +57,7 @@ class InboundTriggerCoordinator(
     private val minCooldown: Duration = DEFAULT_MIN_COOLDOWN,
     private val maxTrackedKeys: Int = DEFAULT_MAX_TRACKED_KEYS,
     maxConcurrentHandlers: Int = DEFAULT_MAX_CONCURRENT_HANDLERS,
+    private val maxConflictRetries: Int = DEFAULT_MAX_CONFLICT_RETRIES,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val metricsListener: InboundWebhookMetricsListener = InboundWebhookMetricsListener.Noop,
     private val nanoClock: () -> Long = System::nanoTime,
@@ -66,6 +68,7 @@ class InboundTriggerCoordinator(
         require(!minCooldown.isNegative()) { "minCooldown must be >= 0" }
         require(maxTrackedKeys >= 1) { "maxTrackedKeys must be >= 1" }
         require(maxConcurrentHandlers >= 1) { "maxConcurrentHandlers must be >= 1" }
+        require(maxConflictRetries >= 0) { "maxConflictRetries must be >= 0" }
     }
 
     private enum class KeyPhase {
@@ -78,6 +81,7 @@ class InboundTriggerCoordinator(
         var phase: KeyPhase,
         var latestTrigger: InboundWebhookTrigger,
         var dirty: Boolean = false,
+        var consecutiveConflicts: Int = 0,
         var activeJob: Job? = null,
     )
 
@@ -202,6 +206,7 @@ class InboundTriggerCoordinator(
             }
 
             existing.latestTrigger = effectiveTrigger
+            existing.consecutiveConflicts = 0
             if (existing.phase != KeyPhase.SCHEDULED) {
                 existing.dirty = true
             }
@@ -254,6 +259,7 @@ class InboundTriggerCoordinator(
         trigger: InboundWebhookTrigger,
     ) {
         var completedNormally = false
+        var hadRetryableConflict = false
         try {
             handlerSemaphore.withPermit {
                 val snapshot = handlersFor(trigger.topic)
@@ -262,37 +268,9 @@ class InboundTriggerCoordinator(
                     return@withPermit
                 }
                 for (handler in snapshot) {
-                    val startNanos = nanoClock()
-                    val invocation = Either.catch { handler.handle(trigger) }
-                    val elapsedNanos = (nanoClock() - startNanos).coerceAtLeast(0L)
-                    metricsListener.onTriggerExecutionDuration(trigger.topic, elapsedNanos)
-                    invocation.fold(
-                        ifLeft = { throwable ->
-                            logger.warn(
-                                "Inbound webhook handler threw for topic={} endpointId={}: {}",
-                                trigger.topic.wireValue,
-                                trigger.endpointId,
-                                throwable.message ?: throwable::class.simpleName,
-                            )
-                            metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.FAILED)
-                        },
-                        ifRight = { handlerResult ->
-                            handlerResult.fold(
-                                ifLeft = { error ->
-                                    logger.warn(
-                                        "Inbound webhook handler failed for topic={} endpointId={}: {}",
-                                        trigger.topic.wireValue,
-                                        trigger.endpointId,
-                                        error.message,
-                                    )
-                                    metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.FAILED)
-                                },
-                                ifRight = {
-                                    metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.SUCCEEDED)
-                                },
-                            )
-                        },
-                    )
+                    if (invokeHandler(handler, trigger)) {
+                        hadRetryableConflict = true
+                    }
                 }
             }
             completedNormally = true
@@ -301,10 +279,61 @@ class InboundTriggerCoordinator(
                 synchronized(stateLock) { entries.remove(key) }
             }
         }
-        onExecutionCompleted(key)
+        onExecutionCompleted(key, trigger, hadRetryableConflict)
     }
 
-    private fun onExecutionCompleted(key: TriggerCoalescingKey) {
+    /** Returns `true` when the handler returned [MiruError.Conflict] (another sync is currently running). */
+    private suspend fun invokeHandler(
+        handler: InboundWebhookHandler,
+        trigger: InboundWebhookTrigger,
+    ): Boolean {
+        val startNanos = nanoClock()
+        val invocation = Either.catch { handler.handle(trigger) }
+        val elapsedNanos = (nanoClock() - startNanos).coerceAtLeast(0L)
+        metricsListener.onTriggerExecutionDuration(trigger.topic, elapsedNanos)
+        return invocation.fold(
+            ifLeft = { throwable ->
+                logger.warn(
+                    "Inbound webhook handler threw for topic={} endpointId={}: {}",
+                    trigger.topic.wireValue,
+                    trigger.endpointId,
+                    throwable.message ?: throwable::class.simpleName,
+                )
+                metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.FAILED)
+                false
+            },
+            ifRight = { handlerResult ->
+                handlerResult.fold(
+                    ifLeft = { error ->
+                        if (error is MiruError.Conflict) {
+                            true
+                        } else {
+                            logger.warn(
+                                "Inbound webhook handler failed for topic={} endpointId={}: {}",
+                                trigger.topic.wireValue,
+                                trigger.endpointId,
+                                error.message,
+                            )
+                            metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.FAILED)
+                            false
+                        }
+                    },
+                    ifRight = {
+                        metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.SUCCEEDED)
+                        false
+                    },
+                )
+            },
+        )
+    }
+
+    private fun onExecutionCompleted(
+        key: TriggerCoalescingKey,
+        trigger: InboundWebhookTrigger,
+        hadRetryableConflict: Boolean,
+    ) {
+        var conflictExhausted = false
+        var deferredAttempt = 0
         synchronized(stateLock) {
             val activeTimerScope = timerScope
             if (!running || activeTimerScope == null) {
@@ -312,12 +341,41 @@ class InboundTriggerCoordinator(
                 return
             }
             val entry = entries[key] ?: return
+            if (hadRetryableConflict) {
+                if (entry.consecutiveConflicts < maxConflictRetries) {
+                    entry.consecutiveConflicts += 1
+                    deferredAttempt = entry.consecutiveConflicts
+                    entry.dirty = true
+                } else {
+                    conflictExhausted = true
+                }
+            } else {
+                entry.consecutiveConflicts = 0
+            }
             entry.phase = KeyPhase.COOLDOWN
             entry.activeJob =
                 activeTimerScope.launch {
                     delay(minCooldown)
                     onCooldownExpired(key)
                 }
+        }
+        if (deferredAttempt > 0) {
+            logger.info(
+                "Inbound webhook sync deferred because another sync is running (topic={} endpointId={} attempt={}/{})",
+                trigger.topic.wireValue,
+                trigger.endpointId,
+                deferredAttempt,
+                maxConflictRetries,
+            )
+            metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.COALESCED)
+        } else if (conflictExhausted) {
+            logger.warn(
+                "Inbound webhook sync exhausted conflict retries for topic={} endpointId={} after {} attempts",
+                trigger.topic.wireValue,
+                trigger.endpointId,
+                maxConflictRetries,
+            )
+            metricsListener.onTriggerOutcome(trigger.topic, InboundTriggerOutcome.FAILED)
         }
     }
 
@@ -350,5 +408,6 @@ class InboundTriggerCoordinator(
         val DEFAULT_MIN_COOLDOWN: Duration = 5.seconds
         const val DEFAULT_MAX_TRACKED_KEYS: Int = 512
         const val DEFAULT_MAX_CONCURRENT_HANDLERS: Int = 4
+        const val DEFAULT_MAX_CONFLICT_RETRIES: Int = 6
     }
 }

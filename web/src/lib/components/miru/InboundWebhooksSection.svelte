@@ -38,10 +38,14 @@
 	import { composeInboundReceiverUrl } from './inboundWebhookCatalog';
 
 	type Props = {
+		active?: boolean;
 		onEndpointsCountChange?: (count: number) => void;
 	};
 
-	let { onEndpointsCountChange }: Props = $props();
+	let { active = true, onEndpointsCountChange }: Props = $props();
+
+	const VISIBILITY_REFRESH_COOLDOWN_MS = 5_000;
+	let lastVisibilityRefreshMs = 0;
 
 	const badgePulses = createBadgePulseTracker();
 	const clipboard = createClipboardFeedback<string>();
@@ -362,11 +366,26 @@
 		];
 	}
 
+	function handleRefreshEndpoints() {
+		void endpointsQuery.refetch();
+	}
+
+	function handleVisibilityChange() {
+		if (!active || document.visibilityState !== 'visible' || !hasLoaded) return;
+		const now = Date.now();
+		if (now - lastVisibilityRefreshMs < VISIBILITY_REFRESH_COOLDOWN_MS) return;
+		lastVisibilityRefreshMs = now;
+		void endpointsQuery.refetch();
+		receiptsCardRef?.refresh({ animate: true });
+	}
+
 	onDestroy(() => {
 		if (saveNoticeTimer !== null) clearTimeout(saveNoticeTimer);
 		clipboard.dispose();
 	});
 </script>
+
+<svelte:document onvisibilitychange={handleVisibilityChange} />
 
 <div class="flex flex-col gap-5">
 	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
@@ -524,7 +543,11 @@
 		{/if}
 	</section>
 
-	<InboundWebhookReceiptsCard bind:this={receiptsCardRef} {endpoints} />
+	<InboundWebhookReceiptsCard
+		bind:this={receiptsCardRef}
+		{endpoints}
+		onRefreshEndpoints={handleRefreshEndpoints}
+	/>
 </div>
 
 {#if composerModal.Component}

@@ -75,6 +75,9 @@ class InboundTriggerCoordinatorTest :
             shouldThrow<IllegalArgumentException> {
                 InboundTriggerCoordinator(maxConcurrentHandlers = 0)
             }
+            shouldThrow<IllegalArgumentException> {
+                InboundTriggerCoordinator(maxConflictRetries = -1)
+            }
         }
 
         test("uses fixed non-resetting 2s leading-edge debounce preventing starvation and prunes key after 5s cooldown") {
@@ -395,6 +398,93 @@ class InboundTriggerCoordinatorTest :
                 runCurrent()
                 attempts.get() shouldBe 2
                 coordinator.stop()
+            }
+        }
+
+        test("retains nudges across transient Conflict sync overlaps and caps consecutive conflict retries") {
+            runTest {
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                val metrics = RecordingInboundMetrics()
+                val attempts = AtomicInteger(0)
+                val coordinator =
+                    InboundTriggerCoordinator(
+                        initialHandlers =
+                            mapOf(
+                                InboundWebhookTopic.MEDIA_REQUESTS to
+                                    listOf(
+                                        InboundWebhookHandler {
+                                            if (attempts.incrementAndGet() <= 2) {
+                                                MiruError.Conflict("Media request sync is already running").left()
+                                            } else {
+                                                Unit.right()
+                                            }
+                                        },
+                                    ),
+                            ),
+                        debounceDelay = 1.seconds,
+                        minCooldown = 3.seconds,
+                        maxConflictRetries = 3,
+                        dispatcher = dispatcher,
+                        metricsListener = metrics,
+                    )
+
+                coordinator.start()
+                coordinator.submit(sampleTrigger(receivedAtMs = 1L)) shouldBe TriggerSubmissionResult.ACCEPTED
+
+                // t=1s: attempt 1 -> Conflict (deferred 1/3, dirty=true)
+                advanceTimeBy(1.seconds)
+                runCurrent()
+                attempts.get() shouldBe 1
+
+                // t=4s: attempt 2 -> Conflict (deferred 2/3, dirty=true)
+                advanceTimeBy(3.seconds)
+                runCurrent()
+                attempts.get() shouldBe 2
+
+                // t=7s: attempt 3 -> succeeds without dropping the nudge!
+                advanceTimeBy(3.seconds)
+                runCurrent()
+                attempts.get() shouldBe 3
+                metrics.triggerOutcomes.count { it.second == InboundTriggerOutcome.SUCCEEDED } shouldBe 1
+                metrics.triggerOutcomes.count { it.second == InboundTriggerOutcome.FAILED } shouldBe 0
+
+                // Cooldown expires cleanly -> key pruned
+                advanceTimeBy(3.seconds)
+                runCurrent()
+                coordinator.trackedKeyCount() shouldBe 0
+                coordinator.stop()
+
+                // Verify bounded conflict retry cap prevents infinite spinning on permanently busy sync
+                val cappedAttempts = AtomicInteger(0)
+                val cappedMetrics = RecordingInboundMetrics()
+                val capped =
+                    InboundTriggerCoordinator(
+                        initialHandlers =
+                            mapOf(
+                                InboundWebhookTopic.REPORTED_ISSUES to
+                                    listOf(
+                                        InboundWebhookHandler {
+                                            cappedAttempts.incrementAndGet()
+                                            MiruError.Conflict("Reported issues sync is already running").left()
+                                        },
+                                    ),
+                            ),
+                        debounceDelay = 1.seconds,
+                        minCooldown = 2.seconds,
+                        maxConflictRetries = 2,
+                        dispatcher = dispatcher,
+                        metricsListener = cappedMetrics,
+                    )
+                capped.start()
+                capped.submit(sampleTrigger(topic = InboundWebhookTopic.REPORTED_ISSUES)) shouldBe
+                    TriggerSubmissionResult.ACCEPTED
+                // Initial attempt + 2 retries = 3 total attempts, then stops & records FAILED
+                advanceTimeBy(15.seconds)
+                runCurrent()
+                cappedAttempts.get() shouldBe 3
+                cappedMetrics.triggerOutcomes.count { it.second == InboundTriggerOutcome.FAILED } shouldBe 1
+                capped.trackedKeyCount() shouldBe 0
+                capped.stop()
             }
         }
     })

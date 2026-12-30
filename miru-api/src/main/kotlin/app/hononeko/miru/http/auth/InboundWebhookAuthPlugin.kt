@@ -60,9 +60,21 @@ private val InboundWebhookAuthPlugin =
             }
             val endpointId = call.parameters[endpointIdParam].orEmpty()
 
-            // 1. Reject non-identity Content-Encoding before reading any body bytes.
+            // 1. Pre-auth per-IP rate limit (failure-weighted) BEFORE any encoding check, body allocation, or DB lookup.
+            val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
+            rateLimiter.checkPreAuthIp(clientIp).onLeft { err ->
+                service.recordIngressMetric(
+                    InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
+                    InboundWebhookRequestOutcome.RATE_LIMITED,
+                )
+                call.respondError(err)
+                return@onCall
+            }
+
+            // 2. Reject non-identity Content-Encoding before reading any body bytes.
             val contentEncodings = call.request.headers.getAll(HttpHeaders.ContentEncoding).orEmpty()
             if (hasUnsupportedContentEncoding(contentEncodings)) {
+                rateLimiter.recordPreAuthFailure(clientIp)
                 service.recordIngressMetric(
                     InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
                     InboundWebhookRequestOutcome.UNSUPPORTED_ENCODING,
@@ -79,22 +91,12 @@ private val InboundWebhookAuthPlugin =
                 return@onCall
             }
 
-            // 2. Pre-auth per-IP rate limit (failure-weighted) before allocating body bytes.
-            val clientIp = resolveAuthClientIp(call, trustProxyHeaders)
-            rateLimiter.checkPreAuthIp(clientIp).onLeft { err ->
-                service.recordIngressMetric(
-                    InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
-                    InboundWebhookRequestOutcome.RATE_LIMITED,
-                )
-                call.respondError(err)
-                return@onCall
-            }
-
             // 3. Single-pass bounded raw byte read (<= 16 KiB) bypassing ContentNegotiation.
             val rawBody =
                 readBoundedRequestBytes(call, maxBodyBytes).fold(
                     ifLeft = { err ->
                         if (err is MiruError.PayloadTooLarge) {
+                            rateLimiter.recordPreAuthFailure(clientIp)
                             service.recordIngressMetric(
                                 InboundWebhookMetricsListener.UNKNOWN_CLASSIFIER,
                                 InboundWebhookRequestOutcome.PAYLOAD_TOO_LARGE,
@@ -142,7 +144,7 @@ private val InboundWebhookAuthPlugin =
  * Guards an inbound webhook ingress route with [AuthAccess.INBOUND_WEBHOOK] — never reading
  * `miru_session` cookies, Miru API keys, or relaxing under `AUTH_MODE=NONE`.
  *
- * Runs `Content-Encoding` defense (`415`), pre-auth per-IP rate limiting (`429`), single-pass
+ * Runs pre-auth per-IP rate limiting (`429`), `Content-Encoding` defense (`415`), single-pass
  * bounded raw-byte reading (`413`), constant-time credential verification (`401`), and post-auth
  * per-endpoint rate limiting (`429`) before invoking the leaf handler.
  */

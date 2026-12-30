@@ -799,6 +799,135 @@ describe('InboundWebhooksSection', () => {
 			expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
 		});
 	});
+
+	it('resets receipts pagination on deletion, clamps out-of-range pages, and refreshes endpoints on Refresh or tab return', async () => {
+		let endpointFetchCount = 0;
+		let totalReceipts = 25;
+		const seenOffsets: number[] = [];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { query?: { offset?: number } } }) => {
+			if (url === '/api/v1/admin/webhooks/inbound') {
+				endpointFetchCount += 1;
+				return {
+					data: {
+						endpoints: [
+							makeEndpoint({
+								lastEventLabel: endpointFetchCount === 1 ? null : 'test_ping',
+								lastReceivedAtMs: endpointFetchCount === 1 ? null : 1_700_000_500_000
+							}),
+							makeEndpoint({
+								id: 'inb-2',
+								name: 'Issues Bot',
+								receiverPath: '/api/v1/webhooks/inbound/inb-2',
+								lastEventLabel: 'generic:reported_issues'
+							})
+						],
+						encryptionKeyConfigured: true,
+						availableClassifiers: ['generic']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/inbound/receipts') {
+				const requestedOffset = opts?.params?.query?.offset ?? 0;
+				seenOffsets.push(requestedOffset);
+				const items =
+					requestedOffset < totalReceipts
+						? [
+								makeReceipt({
+									id: `rcpt-${requestedOffset}`,
+									status: 'ACCEPTED',
+									httpStatus: 202,
+									outcomeCode: 'accepted',
+									errorMessage: null
+								})
+							]
+						: [];
+				return {
+					data: {
+						items,
+						totalCount: totalReceipts,
+						limit: 20,
+						offset: requestedOffset
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
+			response: new Response(null, { status: 204 })
+		} as never);
+
+		render(InboundWebhooksSection);
+		await waitFor(() => expect(screen.getByText('Never received')).toBeTruthy());
+
+		const receiptsCard = screen.getByTestId('inbound-webhook-receipts-card');
+		await waitFor(() => {
+			expect(within(receiptsCard).getByRole('button', { name: 'Next' })).toBeTruthy();
+		});
+
+		// Clicking Refresh refreshes both receipts AND endpoints (updating Last event)
+		await fireEvent.click(within(receiptsCard).getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => {
+			expect(endpointFetchCount).toBe(2);
+			expect(screen.getByText('Last event: Test ping')).toBeTruthy();
+		});
+
+		// Returning to a visible browser tab also refreshes endpoints & receipts
+		Object.defineProperty(document, 'visibilityState', {
+			value: 'visible',
+			configurable: true
+		});
+		document.dispatchEvent(new Event('visibilitychange'));
+		await waitFor(() => {
+			expect(endpointFetchCount).toBe(3);
+		});
+
+		// Advance to page 2 (offset = 20), wait for page 2 to settle, then prune totalReceipts to 15 and refresh -> auto-clamps to offset 0
+		await fireEvent.click(within(receiptsCard).getByRole('button', { name: 'Next' }));
+		await waitFor(() => {
+			expect(within(receiptsCard).getByText('Showing 21–21 of 25')).toBeTruthy();
+			expect((within(receiptsCard).getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
+		});
+
+		totalReceipts = 15;
+		await fireEvent.click(within(receiptsCard).getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => {
+			expect(seenOffsets[seenOffsets.length - 1]).toBe(0);
+			expect((within(receiptsCard).getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
+		});
+
+		// Advance to page 2 again under "All webhooks" and delete an endpoint -> resets offset to 0
+		totalReceipts = 25;
+		await fireEvent.click(within(receiptsCard).getByRole('button', { name: 'Refresh' }));
+		await waitFor(() => {
+			expect((within(receiptsCard).getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false);
+		});
+		await fireEvent.click(within(receiptsCard).getByRole('button', { name: 'Next' }));
+		await waitFor(() => {
+			expect(within(receiptsCard).getByText('Showing 21–21 of 25')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Issues Bot' }));
+		const deleteMenu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(deleteMenu).getByRole('menuitem', { name: 'Delete' }));
+		const confirmation = await waitFor(() =>
+			screen.getByRole('dialog', { name: 'Delete inbound webhook “Issues Bot”?' })
+		);
+		await fireEvent.pointerDown(
+			within(confirmation).getByRole('button', { name: 'Hold to delete webhook' }),
+			{ button: 0, pointerType: 'mouse', pointerId: 1 }
+		);
+
+		await waitFor(
+			() => {
+				expect(seenOffsets[seenOffsets.length - 1]).toBe(0);
+			},
+			{ timeout: 2500 }
+		);
+	});
 });
 
 describe('WebhooksPanel Inbound tab integration', () => {

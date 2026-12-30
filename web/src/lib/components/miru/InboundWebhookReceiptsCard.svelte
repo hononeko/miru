@@ -41,9 +41,10 @@
 
 	type Props = {
 		endpoints: ReadonlyArray<InboundWebhookEndpointDto>;
+		onRefreshEndpoints?: () => void;
 	};
 
-	let { endpoints }: Props = $props();
+	let { endpoints, onRefreshEndpoints }: Props = $props();
 
 	const RECEIPT_PAGE_SIZE = 20;
 	const RECEIPT_STATUS_OPTIONS: ReadonlyArray<SegmentOption<'ALL' | InboundWebhookReceiptStatus>> = [
@@ -107,6 +108,16 @@
 						totalCount: data.totalCount
 					})),
 			onSuccess: (data) => {
+				if (pageOffset > 0 && data.items.length === 0) {
+					const clampedOffset =
+						data.totalCount > 0
+							? Math.floor((data.totalCount - 1) / RECEIPT_PAGE_SIZE) * RECEIPT_PAGE_SIZE
+							: 0;
+					if (clampedOffset < pageOffset) {
+						offset = clampedOffset;
+						return;
+					}
+				}
 				const animate = nextAnimate;
 				nextAnimate = false;
 				receiptArrivals.commit(data.items, {
@@ -144,7 +155,8 @@
 		const { resetEndpointFilterId, animate = true } = options;
 		const nextEp =
 			resetEndpointFilterId && endpointFilter === resetEndpointFilterId ? 'ALL' : endpointFilter;
-		void loadReceipts(statusFilter, nextEp, nextEp !== endpointFilter ? 0 : offset, { animate });
+		const nextOffset = resetEndpointFilterId ? 0 : offset;
+		void loadReceipts(statusFilter, nextEp, nextOffset, { animate });
 	}
 
 	function loadReceipts(
@@ -260,7 +272,10 @@
 				variant="outline"
 				size="sm"
 				disabled={fetching}
-				onclick={() => void loadReceipts(statusFilter, endpointFilter, offset, { animate: true })}
+				onclick={() => {
+					onRefreshEndpoints?.();
+					void loadReceipts(statusFilter, endpointFilter, offset, { animate: true });
+				}}
 				class="min-h-11 sm:min-h-8"
 			>
 				<RefreshCw

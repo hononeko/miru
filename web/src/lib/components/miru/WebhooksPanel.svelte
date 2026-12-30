@@ -1127,7 +1127,7 @@
 		{#if inboundMounted}
 			{#if inboundWebhooksSection.Component}
 				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
-				<InboundWebhooksSection />
+				<InboundWebhooksSection active={activeDirection === 'inbound'} />
 			{:else if inboundWebhooksSection.error}
 				<LazyLoadFallback
 					variant="panel"

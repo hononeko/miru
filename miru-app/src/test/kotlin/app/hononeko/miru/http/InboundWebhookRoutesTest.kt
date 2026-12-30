@@ -428,11 +428,12 @@ class InboundWebhookRoutesTest :
                     h.localTriggers.map { it.topic } shouldContainExactly listOf(InboundWebhookTopic.REPORTED_ISSUES)
 
                     // 5. Attacker IP hitting pre-auth failure limit gets 429 + Retry-After WITHOUT exhausting valid endpoint quota
+                    val wrongSecret = TestCredentials.webhookSecret(seed = "wrong-hdr-secret")
                     repeat(2) {
                         client
                             .post(hdrCreated.endpoint.receiverPath) {
                                 header(HttpHeaders.XForwardedFor, "203.0.113.99")
-                                header("X-Hook-Secret", "wrong-secret")
+                                header("X-Hook-Secret", wrongSecret)
                             }.status shouldBe HttpStatusCode.Unauthorized
                     }
                     val lockedIpResp =
@@ -442,6 +443,27 @@ class InboundWebhookRoutesTest :
                         }
                     lockedIpResp.status shouldBe HttpStatusCode.TooManyRequests
                     lockedIpResp.headers[HttpHeaders.RetryAfter].shouldNotBeNull()
+
+                    // Locked-out IP sending unsupported Content-Encoding gets 429 BEFORE 415/DB lookup,
+                    // and flooding unsupported Content-Encoding trips the pre-auth failure lockout too.
+                    client
+                        .post("/api/v1/webhooks/inbound/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") {
+                            header(HttpHeaders.XForwardedFor, "203.0.113.99")
+                            header(HttpHeaders.ContentEncoding, "gzip")
+                        }.status shouldBe HttpStatusCode.TooManyRequests
+
+                    repeat(2) { idx ->
+                        client
+                            .post("/api/v1/webhooks/inbound/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb0$idx") {
+                                header(HttpHeaders.XForwardedFor, "203.0.113.100")
+                                header(HttpHeaders.ContentEncoding, "gzip")
+                            }.status shouldBe HttpStatusCode.UnsupportedMediaType
+                    }
+                    client
+                        .post("/api/v1/webhooks/inbound/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb99") {
+                            header(HttpHeaders.XForwardedFor, "203.0.113.100")
+                            header(HttpHeaders.ContentEncoding, "gzip")
+                        }.status shouldBe HttpStatusCode.TooManyRequests
 
                     // Valid sender on clean IP still has remaining post-auth quota (used 1 of 2 on TestPing)
                     client

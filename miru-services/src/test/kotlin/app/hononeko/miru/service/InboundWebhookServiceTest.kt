@@ -556,11 +556,13 @@ class InboundWebhookServiceTest :
                     ).shouldBeRight()
 
             suspend fun deliver(mode: String?): Either<MiruError, InboundWebhookProcessResult> {
+                val decoyBearer = TestCredentials.webhookSecret(seed = "svc-decoy-bearer")
+                val decoyCookie = TestCredentials.token(prefix = "sess", seed = "svc-decoy-cookie")
                 val headers =
                     buildMap {
                         put("X-Secret-Hdr", listOf(created.secret))
-                        put("Authorization", listOf("Bearer decoy"))
-                        put("Cookie", listOf("miru_session=decoy"))
+                        put("Authorization", listOf("Bearer $decoyBearer"))
+                        put("Cookie", listOf("miru_session=$decoyCookie"))
                         if (mode != null) put("X-Test-Mode", listOf(mode))
                     }
                 val verified = service.authenticate(created.endpoint.id, headers, ByteArray(0)).shouldBeRight()

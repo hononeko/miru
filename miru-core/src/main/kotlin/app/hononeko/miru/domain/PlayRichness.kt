@@ -2,7 +2,7 @@ package app.hononeko.miru.domain
 
 import java.util.Locale
 
-private val SPARSE_NATIVE_KEY_PREFIXES = listOf("plex-native:", "jellyfin-native:")
+private val SPARSE_NATIVE_KEY_PREFIXES = listOf("plex-native:", "jellyfin-native:", "streamystats-inferred:")
 private val DEFAULT_DIRECT_PLAY_VALUES = setOf("direct_play", "directplay")
 
 private const val WEIGHT_CODECS = 2

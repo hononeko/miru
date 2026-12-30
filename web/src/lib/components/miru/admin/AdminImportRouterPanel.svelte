@@ -14,6 +14,8 @@
 	const loadTracearrImportPanel = () => import('$components/miru/TracearrImportPanel.svelte');
 	const loadPlaybackReportingImportPanel = () =>
 		import('$components/miru/PlaybackReportingImportPanel.svelte');
+	const loadStreamystatsImportPanel = () =>
+		import('$components/miru/StreamystatsImportPanel.svelte');
 	const loadDuplicateReconciliationPanel = () =>
 		import('$components/miru/DuplicateReconciliationPanel.svelte');
 </script>
@@ -34,7 +36,8 @@
 		{ value: 'tautulli', label: 'Tautulli' },
 		{ value: 'jellystat', label: 'Jellystat' },
 		{ value: 'tracearr', label: 'Tracearr' },
-		{ value: 'playback-reporting', label: 'Playback Reporting' }
+		{ value: 'playback-reporting', label: 'Playback Reporting' },
+		{ value: 'streamystats', label: 'Streamystats' }
 	];
 	const ALL_IMPORT_TABS: ReadonlyArray<AdminImportSource> = [
 		'server',
@@ -42,6 +45,7 @@
 		'jellystat',
 		'tracearr',
 		'playback-reporting',
+		'streamystats',
 		'reconcile'
 	];
 
@@ -78,6 +82,7 @@
 	const jellystatImportPanel = createLazyComponent(loadJellystatImportPanel);
 	const tracearrImportPanel = createLazyComponent(loadTracearrImportPanel);
 	const playbackReportingImportPanel = createLazyComponent(loadPlaybackReportingImportPanel);
+	const streamystatsImportPanel = createLazyComponent(loadStreamystatsImportPanel);
 	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
 
 	let importTabButtons = $state<(HTMLButtonElement | null)[]>([]);
@@ -88,6 +93,7 @@
 			jellystat: importDefaultResolved && importSource === 'jellystat',
 			tracearr: importDefaultResolved && importSource === 'tracearr',
 			'playback-reporting': importDefaultResolved && importSource === 'playback-reporting',
+			streamystats: importDefaultResolved && importSource === 'streamystats',
 			reconcile: importDefaultResolved && importSource === 'reconcile'
 		}))
 	);
@@ -97,6 +103,7 @@
 		jellystat: false,
 		tracearr: false,
 		'playback-reporting': false,
+		streamystats: false,
 		reconcile: false
 	});
 
@@ -137,6 +144,12 @@
 	});
 
 	$effect(() => {
+		if (visitedImportSources.streamystats) {
+			void streamystatsImportPanel.load();
+		}
+	});
+
+	$effect(() => {
 		if (visitedImportSources.reconcile) {
 			void duplicateReconciliationPanel.load();
 		}
@@ -152,6 +165,7 @@
 				next.jellystat ||
 				next.tracearr ||
 				next['playback-reporting'] ||
+				next.streamystats ||
 				next.reconcile
 		);
 	}
@@ -267,7 +281,7 @@
 			<span aria-hidden="true" class="mx-1.5 h-5 w-px shrink-0 bg-border"></span>
 
 			<button
-				bind:this={importTabButtons[4]}
+				bind:this={importTabButtons[IMPORT_SOURCE_TABS.length]}
 				type="button"
 				id="import-tab-reconcile"
 				role="tab"
@@ -290,7 +304,7 @@
 		</div>
 
 		<p class="text-xs text-fg-muted text-pretty">
-			Recommended order: import Tautulli, Jellystat, or Tracearr first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
+			Recommended order: import Tautulli, Jellystat, Tracearr, or Streamystats first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
 		</p>
 	</div>
 
@@ -472,6 +486,39 @@
 			{:else}
 				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 					<span class="sr-only">Loading Playback Reporting import…</span>
+					<Skeleton class="h-4 w-44" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+					<Skeleton tone="muted" class="h-9 w-64" />
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if visitedImportSources.streamystats}
+		<div
+			role="tabpanel"
+			id="import-panel-streamystats"
+			aria-labelledby="import-tab-streamystats"
+			hidden={importSource !== 'streamystats'}
+			class={importSource === 'streamystats' ? '' : 'hidden'}
+		>
+			{#if streamystatsImportPanel.Component}
+				{@const StreamystatsImportPanel = streamystatsImportPanel.Component}
+				<StreamystatsImportPanel
+					{servers}
+					onImportCompleted={onImportCompleted}
+					onActivityChange={(sourceActive) => setImportSourceActivity('streamystats', sourceActive)}
+				/>
+			{:else if streamystatsImportPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Streamystats import"
+					error={streamystatsImportPanel.error}
+					onretry={() => void streamystatsImportPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Streamystats import…</span>
 					<Skeleton class="h-4 w-44" />
 					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
 					<Skeleton tone="muted" class="h-9 w-64" />

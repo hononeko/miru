@@ -14,6 +14,8 @@ class PlayRichnessTest :
             PlayRichness.isSparseNativeImportKey("   ").shouldBeFalse()
             PlayRichness.isSparseNativeImportKey("plex-native:srv-1:123").shouldBeTrue()
             PlayRichness.isSparseNativeImportKey("  jellyfin-native:srv-2:u:item:ts  ").shouldBeTrue()
+            PlayRichness.isSparseNativeImportKey("streamystats-inferred:srv-2:sess-1").shouldBeTrue()
+            PlayRichness.isSparseNativeImportKey("streamystats:srv-2:sess-1").shouldBeFalse()
             PlayRichness.isSparseNativeImportKey("silo-native:srv-3:abc").shouldBeFalse()
             PlayRichness.isSparseNativeImportKey("tautulli:srv-1:99").shouldBeFalse()
             PlayRichness.isSparseNativeImportKey("tracearr:srv-1:99").shouldBeFalse()
@@ -22,6 +24,8 @@ class PlayRichnessTest :
             PlayRichness.classifyProvenanceTier("  ") shouldBe PlayProvenanceTier.LIVE_MIRU
             PlayRichness.classifyProvenanceTier("plex-native:srv-1:1") shouldBe PlayProvenanceTier.SPARSE_NATIVE
             PlayRichness.classifyProvenanceTier("jellyfin-native:srv-1:1") shouldBe PlayProvenanceTier.SPARSE_NATIVE
+            PlayRichness.classifyProvenanceTier("streamystats-inferred:srv-1:1") shouldBe PlayProvenanceTier.SPARSE_NATIVE
+            PlayRichness.classifyProvenanceTier("streamystats:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
             PlayRichness.classifyProvenanceTier("silo-native:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
             PlayRichness.classifyProvenanceTier("tautulli:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT
             PlayRichness.classifyProvenanceTier("tracearr:srv-1:1") shouldBe PlayProvenanceTier.RICH_IMPORT

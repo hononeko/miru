@@ -251,6 +251,21 @@ export type TracearrServerImportReport = Schemas['TracearrServerImportReport'];
 export type TracearrImportReport = Schemas['TracearrImportReport'];
 export type TracearrImportJobResponse = Schemas['TracearrImportJobResponse'];
 
+export type CreateStreamystatsUploadRequest = Schemas['CreateStreamystatsUploadRequest'];
+export type CreateStreamystatsUploadResponse = Schemas['CreateStreamystatsUploadResponse'];
+export type StreamystatsUploadChunkResponse = Schemas['StreamystatsUploadChunkResponse'];
+export type FinalizeStreamystatsUploadResponse = Schemas['FinalizeStreamystatsUploadResponse'];
+export type StreamystatsExportInfoDto = Schemas['StreamystatsExportInfoDto'];
+export type StreamystatsSourceServerDto = Schemas['StreamystatsSourceServerDto'];
+export type StreamystatsInspectResponse = Schemas['StreamystatsInspectResponse'];
+export type RunStreamystatsImportRequest = Schemas['RunStreamystatsImportRequest'];
+export type StreamystatsImportPhase = Schemas['StreamystatsImportPhase'];
+export type StreamystatsImportProgress = Schemas['StreamystatsImportProgress'];
+export type StreamystatsImportUserSummary = Schemas['StreamystatsImportUserSummary'];
+export type StreamystatsImportReport = Schemas['StreamystatsImportReport'];
+export type StreamystatsImportJobStatus = Schemas['StreamystatsImportJobStatus'];
+export type StreamystatsImportJobResponse = Schemas['StreamystatsImportJobResponse'];
+
 export type HistoryExportMode = MediaServerCapabilitiesDto['historyExportMode'];
 export type SparseNativePlayCountResponse = Schemas['SparseNativePlayCountResponse'];
 export type ServerHistoryImportPhase = Schemas['ServerHistoryImportPhase'];

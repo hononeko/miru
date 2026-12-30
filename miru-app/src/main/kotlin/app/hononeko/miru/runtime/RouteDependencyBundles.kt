@@ -23,6 +23,8 @@ import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImportJobMa
 import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImporterService
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
+import app.hononeko.miru.importer.streamystats.StreamystatsImportJobManager
+import app.hononeko.miru.importer.streamystats.StreamystatsImporterService
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.metrics.MiruMetricsService
@@ -156,6 +158,8 @@ data class OperationsRouteDeps(
     val jellystatImporterService: JellystatImporterService? = null,
     val jellystatImportJobManager: JellystatImportJobManager? = null,
     val tracearrImportJobManager: TracearrImportJobManager? = null,
+    val streamystatsImporterService: StreamystatsImporterService? = null,
+    val streamystatsImportJobManager: StreamystatsImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
     val playbackReportingImporterService: PlaybackReportingImporterService? = null,

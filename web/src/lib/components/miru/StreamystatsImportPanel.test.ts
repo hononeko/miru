@@ -1,0 +1,187 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { AdminServerStatusDto } from '$api/types';
+import StreamystatsImportPanel from './StreamystatsImportPanel.svelte';
+
+function makeJellyfinServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {
+	return {
+		id: 'srv-jf-1',
+		slug: 'jf-home',
+		name: 'Home Jellyfin',
+		serverType: 'jellyfin',
+		configured: true,
+		reachable: true,
+		baseUrl: 'http://jf.local:8096',
+		credentialSource: 'STORED_ENCRYPTED',
+		machineId: 'sys-abc-123',
+		websocketEnabled: true,
+		websocketState: 'CONNECTED',
+		capabilities: {
+			supportsLibraries: true,
+			supportsLibraryAccess: true,
+			supportsUserRoster: true,
+			supportsTermination: true,
+			supportsRealtime: true,
+			supportsDeepLinks: false,
+			supportsMediaChildren: true,
+			supportsMediaDetails: true,
+			supportsPlaybackProgress: true,
+			supportsUserIdentity: true,
+			supportsMediaRequests: false,
+			supportsReportedIssues: false,
+			historyExportMode: 'LAST_PLAYED_ONLY',
+			supportedMediaTypes: ['movie', 'episode']
+		},
+		envManaged: false,
+		canDisconnect: true,
+		canRemove: false,
+		...overrides
+	};
+}
+
+describe('StreamystatsImportPanel', () => {
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it('defaults includeInferred OFF, inspects backup with server match & retired merge notice, and renders user summaries', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-jf-1', sparseNativePlayCount: 4 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/jobs/{jobId}') {
+				return {
+					data: {
+						jobId: 'job-ss-1',
+						uploadId: 'up-ss-1',
+						dryRun: true,
+						status: 'COMPLETED',
+						progress: { phase: 'DONE', rowsRead: 3, historyImported: 2 },
+						report: {
+							dryRun: true,
+							serverId: 'srv-jf-1',
+							usersDiscovered: 1,
+							usersUpserted: 0,
+							retiredMergedUsersCount: 2,
+							historyRowsRead: 3,
+							historyImported: 2,
+							historyUpgraded: 1,
+							historySkippedDuplicate: 0,
+							inferredPlaysSkipped: 1,
+							malformedRows: 0,
+							userSummaries: [
+								{
+									userId: 'u-1',
+									externalUserId: 'ext-1',
+									username: 'alice',
+									playsRead: 3,
+									playsImported: 2,
+									playsUpgraded: 1,
+									playsSkippedExactDuplicate: 0,
+									playsSkippedSemanticDuplicate: 0
+								}
+							],
+							warnings: []
+						},
+						startedAtMs: 1000,
+						finishedAtMs: 2000
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/streamystats/uploads') {
+				return {
+					data: {
+						uploadId: 'up-ss-1',
+						maxChunkBytes: 8_388_608,
+						maxUncompressedBytes: 1_073_741_824,
+						expiresAtMs: Date.now() + 60_000
+					},
+					response: new Response(null, { status: 201 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/uploads/{uploadId}/finalize') {
+				return {
+					data: { uploadId: 'up-ss-1', ready: true, uncompressedBytes: 128 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/uploads/{uploadId}/inspect') {
+				return {
+					data: {
+						exportInfo: { version: '2.11.0' },
+						server: { id: 'ss-1', name: 'Streamy JF', jellyfinSystemId: 'sys-abc-123' },
+						totalSessionsScanned: 3,
+						inferredPlayCount: 1,
+						activeZeroDurationSkipped: 0,
+						userCount: 1,
+						retiredMergedUsersCount: 2,
+						suggestedMiruServerId: 'srv-jf-1',
+						miruServers: [
+							{ id: 'srv-jf-1', name: 'Home Jellyfin', serverType: 'jellyfin', sparseNativePlayCount: 4 }
+						],
+						warnings: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/uploads/{uploadId}/run') {
+				return {
+					data: {
+						jobId: 'job-ss-1',
+						uploadId: 'up-ss-1',
+						dryRun: true,
+						status: 'RUNNING',
+						progress: { phase: 'OPENING' },
+						startedAtMs: 1000
+					},
+					response: new Response(null, { status: 202 })
+				};
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockResolvedValue({ response: new Response(null, { status: 204 }) } as never);
+		vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+			new Response(JSON.stringify({ uploadId: 'up-ss-1', chunkIndex: 0, receivedBytes: 12 }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+
+		render(StreamystatsImportPanel, {
+			props: { servers: [makeJellyfinServer()] }
+		});
+
+		const inferredSwitch = screen.getByRole('switch', { name: /Include inferred plays/i });
+		expect(inferredSwitch.getAttribute('aria-checked')).toBe('false');
+
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		const gzFile = new File([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], 'streamystats-backup.json.gz');
+		await fireEvent.change(fileInput, { target: { files: [gzFile] } });
+
+		const inspectButton = await screen.findByRole('button', { name: /Inspect Backup/i });
+		await fireEvent.click(inspectButton);
+
+		await waitFor(() => {
+			expect(screen.getByText(/sys-abc-123/)).toBeTruthy();
+			expect(screen.getByText(/retired merged user/i)).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Dry Run Preview/i }));
+
+		await waitFor(() => {
+			expect(screen.getByText('Dry-run preview')).toBeTruthy();
+			expect(screen.getByText('alice')).toBeTruthy();
+		});
+	});
+});

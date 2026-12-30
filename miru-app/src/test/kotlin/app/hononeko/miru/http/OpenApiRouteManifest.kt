@@ -22,10 +22,13 @@ import app.hononeko.miru.importer.port.CreateJellystatUploadRequest
 import app.hononeko.miru.importer.port.CreateJellystatUploadResponse
 import app.hononeko.miru.importer.port.CreatePlaybackReportingUploadRequest
 import app.hononeko.miru.importer.port.CreatePlaybackReportingUploadResponse
+import app.hononeko.miru.importer.port.CreateStreamystatsUploadRequest
+import app.hononeko.miru.importer.port.CreateStreamystatsUploadResponse
 import app.hononeko.miru.importer.port.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.port.FinalizeJellystatUploadResponse
 import app.hononeko.miru.importer.port.FinalizePlaybackReportingUploadResponse
+import app.hononeko.miru.importer.port.FinalizeStreamystatsUploadResponse
 import app.hononeko.miru.importer.port.FinalizeTautulliUploadResponse
 import app.hononeko.miru.importer.port.InspectTracearrRequest
 import app.hononeko.miru.importer.port.InspectTracearrResponse
@@ -40,6 +43,7 @@ import app.hononeko.miru.importer.port.ReconcilePairsPageResponse
 import app.hononeko.miru.importer.port.ReconcilePreviewResponse
 import app.hononeko.miru.importer.port.RunJellystatImportRequest
 import app.hononeko.miru.importer.port.RunPlaybackReportingImportRequest
+import app.hononeko.miru.importer.port.RunStreamystatsImportRequest
 import app.hononeko.miru.importer.port.RunTautulliImportRequest
 import app.hononeko.miru.importer.port.ServerHistoryImportJobResponse
 import app.hononeko.miru.importer.port.ServerHistoryPreflightResponse
@@ -49,6 +53,10 @@ import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
 import app.hononeko.miru.importer.port.StartServerHistoryImportRequest
 import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
 import app.hononeko.miru.importer.port.StartTracearrImportRequest
+import app.hononeko.miru.importer.port.StreamystatsImportJobResponse
+import app.hononeko.miru.importer.port.StreamystatsImportReport
+import app.hononeko.miru.importer.port.StreamystatsInspectResponse
+import app.hononeko.miru.importer.port.StreamystatsUploadChunkResponse
 import app.hononeko.miru.importer.port.TautulliImportJobResponse
 import app.hononeko.miru.importer.port.TautulliImportReport
 import app.hononeko.miru.importer.port.TautulliUploadChunkResponse
@@ -208,6 +216,23 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindImportRoutes() {
     bind("POST", "/api/v1/admin/imports/tracearr/jobs", jsonRoute<StartTracearrImportRequest, TracearrImportJobResponse>())
     bind("GET", "/api/v1/admin/imports/tracearr/jobs/{jobId}", jsonGet<TracearrImportJobResponse>())
     bind("DELETE", "/api/v1/admin/imports/tracearr/jobs/{jobId}", RouteContract.NoBody)
+    bind("POST", "/api/v1/admin/imports/streamystats", jsonGet<StreamystatsImportReport>())
+    bind(
+        "POST",
+        "/api/v1/admin/imports/streamystats/uploads",
+        jsonRoute<CreateStreamystatsUploadRequest, CreateStreamystatsUploadResponse>(),
+    )
+    bind("PUT", "/api/v1/admin/imports/streamystats/uploads/{uploadId}/chunks/{index}", jsonGet<StreamystatsUploadChunkResponse>())
+    bind("POST", "/api/v1/admin/imports/streamystats/uploads/{uploadId}/finalize", jsonGet<FinalizeStreamystatsUploadResponse>())
+    bind("DELETE", "/api/v1/admin/imports/streamystats/uploads/{uploadId}", RouteContract.NoBody)
+    bind("POST", "/api/v1/admin/imports/streamystats/uploads/{uploadId}/inspect", jsonGet<StreamystatsInspectResponse>())
+    bind(
+        "POST",
+        "/api/v1/admin/imports/streamystats/uploads/{uploadId}/run",
+        jsonRoute<RunStreamystatsImportRequest, StreamystatsImportJobResponse>(),
+    )
+    bind("GET", "/api/v1/admin/imports/streamystats/jobs/{jobId}", jsonGet<StreamystatsImportJobResponse>())
+    bind("DELETE", "/api/v1/admin/imports/streamystats/jobs/{jobId}", RouteContract.NoBody)
     bind("GET", "/api/v1/admin/imports/servers/{serverRef}/preflight", jsonGet<ServerHistoryPreflightResponse>())
     bind("GET", "/api/v1/admin/imports/servers/{serverRef}/sparse-count", jsonGet<SparseNativePlayCountResponse>())
     bind(

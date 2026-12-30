@@ -23,6 +23,8 @@ import app.hononeko.miru.importer.port.StartReconcilePreviewRequest
 import app.hononeko.miru.importer.port.StartServerHistoryImportRequest
 import app.hononeko.miru.importer.port.StartTautulliApiImportRequest
 import app.hononeko.miru.importer.port.StartTracearrImportRequest
+import app.hononeko.miru.importer.port.StreamystatsDirectImporter
+import app.hononeko.miru.importer.port.StreamystatsImportJobPort
 import app.hononeko.miru.importer.port.TAUTULLI_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.port.TautulliDirectImporter
 import app.hononeko.miru.importer.port.TautulliImportJobPort
@@ -82,6 +84,8 @@ fun Route.adminImportRoutes(
     jellystatImporterService: JellystatDirectImporter? = null,
     jellystatImportJobManager: JellystatImportJobPort? = null,
     tracearrImportJobManager: TracearrImportJobPort? = null,
+    streamystatsImporterService: StreamystatsDirectImporter? = null,
+    streamystatsImportJobManager: StreamystatsImportJobPort? = null,
     serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobPort? = null,
     playbackReportingImporterService: PlaybackReportingDirectImporter? = null,
@@ -245,6 +249,18 @@ fun Route.adminImportRoutes(
                     jobManager = tracearrImportJobManager,
                     probeRateLimiter = probeRateLimiter,
                     leadershipState = leadershipState,
+                )
+            }
+
+            if (streamystatsImporterService != null || streamystatsImportJobManager != null) {
+                streamystatsImportRoutes(
+                    directImporter = streamystatsImporterService,
+                    jobManager = streamystatsImportJobManager,
+                    watchedThresholdPercent = watchedThresholdPercent,
+                    maxUploadBytes = maxUploadBytes,
+                    importCoordinator = importCoordinator,
+                    leadershipState = leadershipState,
+                    tempDir = tempDir,
                 )
             }
 

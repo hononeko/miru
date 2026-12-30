@@ -6,11 +6,13 @@ import test from 'node:test';
 import {
 	buildBadges,
 	buildReport,
+	compareSemverDesc,
 	computeDeltas,
 	coverageBadgeColor,
 	formatDeltaInt,
 	formatDeltaPercent,
 	formatDuration,
+	mergeReleaseHistory,
 	parseCheckItemsJson,
 	parseCodeqlJson,
 	parseDetektDir,
@@ -19,7 +21,8 @@ import {
 	parsePlaywrightJson,
 	parseTrivyDir,
 	parseVitestJson,
-	resolveBaseline
+	resolveBaseline,
+	resolveReleaseBaseline
 } from './build-test-report.mjs';
 
 test('parseJUnitXml parses Gradle single-testsuite and Helm multi-testsuite XML', () => {
@@ -436,7 +439,74 @@ test('formatDeltaInt and formatDeltaPercent format signed deltas and omit zero',
 	assert.equal(formatDeltaPercent(-1.35), '(-1.4%)');
 });
 
-test('resolveBaseline handles release baselines, carry-forward across commits, reruns, and fallback mode', () => {
+test('compareSemverDesc orders SemVer tags numerically newest-first', () => {
+	const tags = ['2.9.0', '2.12.0', '2.2.1', '2.11.0', '2.12.0-rc.1', '1.11.0'];
+	tags.sort(compareSemverDesc);
+	assert.deepEqual(tags, ['2.12.0', '2.12.0-rc.1', '2.11.0', '2.9.0', '2.2.1', '1.11.0']);
+});
+
+test('mergeReleaseHistory merges, sorts by SemVer, and computes release-over-release deltas', () => {
+	const makeSummary = (commit, passed, linePct, branchPct, findings = 0) => ({
+		schemaVersion: 1,
+		commit,
+		shortCommit: commit.slice(0, 7),
+		generatedAt: '2026-12-20T12:00:00.000Z',
+		totals: { tests: passed, passed, failed: 0, skipped: 0, suites: 10 },
+		suites: [{ id: 'backend-unit', tests: passed, passed, failed: 0, skipped: 0, suitesCount: 10 }],
+		coverage: {
+			line: { covered: linePct, total: 100, percent: linePct },
+			branch: { covered: branchPct, total: 100, percent: branchPct }
+		},
+		scanTotals: { checks: 2, passed: findings === 0 ? 2 : 1, failed: findings === 0 ? 0 : 1, findings },
+		scans: [{ id: 'detekt', findings }]
+	});
+
+	const initial = mergeReleaseHistory(
+		null,
+		[{ tag: '2.9.0', releasedAt: '2026-12-10T00:00:00Z', summary: makeSummary('aaaa1110000', 1000, 88, 76, 1) }],
+		{ updatedAt: '2026-12-10T00:00:00Z' }
+	);
+	assert.equal(initial.releases.length, 1);
+	assert.equal(initial.releases[0].tag, '2.9.0');
+	assert.equal(initial.releases[0].previousTag, null);
+	assert.equal(initial.releases[0].deltas, null);
+
+	const merged = mergeReleaseHistory(
+		initial,
+		[
+			{ tag: '2.12.0', releasedAt: '2026-12-30T00:00:00Z', summary: makeSummary('cccc3330000', 1150, 91.5, 80, 0) },
+			{ tag: '2.10.0', releasedAt: '2026-12-20T00:00:00Z', summary: makeSummary('bbbb2220000', 1050, 89.2, 78, 0) }
+		],
+		{ updatedAt: '2026-12-30T00:00:00Z' }
+	);
+
+	assert.deepEqual(
+		merged.releases.map((r) => r.tag),
+		['2.12.0', '2.10.0', '2.9.0']
+	);
+	assert.equal(merged.releases[0].previousTag, '2.10.0');
+	assert.equal(merged.releases[0].deltas.totals.passed, 100);
+	assert.equal(merged.releases[0].deltas.coverage.line.percent, 2.3);
+	assert.equal(merged.releases[0].deltas.coverage.branch.percent, 2);
+
+	assert.equal(merged.releases[1].previousTag, '2.9.0');
+	assert.equal(merged.releases[1].deltas.totals.passed, 50);
+	assert.equal(merged.releases[1].deltas.coverage.line.percent, 1.2);
+	assert.equal(merged.releases[1].deltas.scanTotals.findings, -1);
+
+	assert.equal(merged.releases[2].previousTag, null);
+	assert.equal(merged.releases[2].deltas, null);
+
+	const resolved = resolveReleaseBaseline(merged, '2.12.0', 'dddd4440000');
+	assert.equal(resolved.releaseTag, '2.12.0');
+	assert.equal(resolved.shortCommit, 'cccc333');
+	assert.equal(resolved.totals.passed, 1150);
+
+	// Guard against comparing a release commit against itself
+	assert.equal(resolveReleaseBaseline(merged, '2.12.0', 'cccc3330000'), null);
+});
+
+test('resolveBaseline handles commit baselines, same-commit reruns, and missing data', () => {
 	const priorSummary = {
 		schemaVersion: 1,
 		commit: '1111111aaaaaaaa',
@@ -453,58 +523,32 @@ test('resolveBaseline handles release baselines, carry-forward across commits, r
 		scans: [{ id: 'detekt', findings: 0 }]
 	};
 
-	// First commit after release 2.11.0 promotes priorSummary as the 2.11.0 baseline
-	const releaseBaseline = resolveBaseline(priorSummary, '2222222bbbbbbbb', { baselineTag: '2.11.0' });
-	assert.equal(releaseBaseline.releaseTag, '2.11.0');
-	assert.equal(releaseBaseline.shortCommit, '1111111');
-	assert.equal(releaseBaseline.totals.passed, 100);
-	assert.equal(releaseBaseline.coverage.line.percent, 90);
-	assert.equal(releaseBaseline.coverage.packages, undefined);
+	const baselineForNewCommit = resolveBaseline(priorSummary, '2222222bbbbbbbb');
+	assert.equal(baselineForNewCommit.releaseTag, undefined);
+	assert.equal(baselineForNewCommit.shortCommit, '1111111');
+	assert.equal(baselineForNewCommit.totals.passed, 100);
+	assert.equal(baselineForNewCommit.coverage.packages, undefined);
 
-	// Subsequent commit C carries forward the 2.11.0 baseline from commit B's summary.json
+	// Same commit without nested previous -> do not compare commit to itself
+	assert.equal(resolveBaseline(priorSummary, '1111111aaaaaaaa'), null);
+
+	// Same commit WITH nested previous -> preserve original baseline
 	const commitBSummary = {
 		...priorSummary,
 		commit: '2222222bbbbbbbb',
 		shortCommit: '2222222',
 		totals: { tests: 103, passed: 103, failed: 0, skipped: 0, suites: 6 },
-		previous: releaseBaseline
+		previous: baselineForNewCommit
 	};
-	const carriedForCommitC = resolveBaseline(commitBSummary, '3333333cccccccc', { baselineTag: '2.11.0' });
-	assert.equal(carriedForCommitC.releaseTag, '2.11.0');
-	assert.equal(carriedForCommitC.shortCommit, '1111111');
-	assert.equal(carriedForCommitC.totals.passed, 100);
-
-	// Same-commit rerun on commit B preserves the 2.11.0 baseline
-	const rerunCommitB = resolveBaseline(commitBSummary, '2222222bbbbbbbb', { baselineTag: '2.11.0' });
-	assert.equal(rerunCommitB.releaseTag, '2.11.0');
-	assert.equal(rerunCommitB.shortCommit, '1111111');
-	assert.equal(rerunCommitB.totals.passed, 100);
-
-	// Once commit B is released as 2.12.0, commit C promotes commit B's top-level totals as 2.12.0
-	const nextReleaseBaseline = resolveBaseline(commitBSummary, '3333333cccccccc', { baselineTag: '2.12.0' });
-	assert.equal(nextReleaseBaseline.releaseTag, '2.12.0');
-	assert.equal(nextReleaseBaseline.shortCommit, '2222222');
-	assert.equal(nextReleaseBaseline.totals.passed, 103);
-
-	// Guard against comparing a release commit against itself
-	assert.equal(resolveBaseline(priorSummary, '1111111aaaaaaaa', { baselineTag: '2.11.0' }), null);
-
-	// Fallback without baselineTag preserves commit-based behavior
-	const baselineForNewCommit = resolveBaseline(priorSummary, '2222222bbbbbbbb');
-	assert.equal(baselineForNewCommit.releaseTag, undefined);
-	assert.equal(baselineForNewCommit.shortCommit, '1111111');
-	assert.equal(resolveBaseline(priorSummary, '1111111aaaaaaaa'), null);
-	const preservedFallback = resolveBaseline(
-		{ ...commitBSummary, previous: baselineForNewCommit },
-		'2222222bbbbbbbb'
-	);
-	assert.equal(preservedFallback.shortCommit, '1111111');
+	const preserved = resolveBaseline(commitBSummary, '2222222bbbbbbbb');
+	assert.equal(preserved.shortCommit, '1111111');
+	assert.equal(preserved.totals.passed, 100);
 
 	assert.equal(resolveBaseline(null, '2222222'), null);
 	assert.equal(resolveBaseline({}, '2222222'), null);
 });
 
-test('buildReport computes and renders release-relative deltas across multiple commits and reruns', () => {
+test('buildReport supports dual commit/release toggleable deltas and durable Release History', () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'miru-report-deltas-'));
 	try {
 		const unitDir = path.join(tmp, 'unit');
@@ -514,7 +558,7 @@ test('buildReport computes and renders release-relative deltas across multiple c
 		fs.mkdirSync(unitDir, { recursive: true });
 		fs.mkdirSync(detektDir, { recursive: true });
 
-		// Release 2.11.0 run (commit A)
+		// 1. Release 2.12.0 build (commit A) — recorded directly via currentReleaseTag
 		fs.writeFileSync(
 			path.join(unitDir, 'TEST-Unit.xml'),
 			'<testsuite name="Unit" tests="1231" skipped="0" failures="0" errors="0" time="4.0"/>'
@@ -536,18 +580,22 @@ test('buildReport computes and renders release-relative deltas across multiple c
 		);
 
 		const outDirA = path.join(tmp, 'site-a');
-		buildReport({
+		const { releaseHistory: historyA } = buildReport({
 			backendUnitDir: unitDir,
 			e2eJson,
 			koverXml,
 			detektDir,
+			currentReleaseTag: '2.12.0',
+			currentReleaseDate: '2026-12-19T12:00:00.000Z',
 			outDir: outDirA,
 			commit: '1111111aaaaaaaa',
 			generatedAt: '2026-12-19T12:00:00.000Z'
 		});
-		const prevSummaryPath = path.join(outDirA, 'summary.json');
+		assert.equal(historyA.releases.length, 1);
+		assert.equal(historyA.releases[0].tag, '2.12.0');
+		assert.ok(fs.existsSync(path.join(outDirA, 'releases.json')));
 
-		// Next run after 2.11.0 (commit B): +3 unit tests, +1 spec file, -1 e2e test, +3.0% line cov, -2.0% branch cov, -1 detekt issue
+		// 2. Commit B after 2.12.0: +3 unit tests, +1 spec file, -1 e2e test, +3.0% line cov, -2.0% branch cov, -1 detekt issue
 		fs.writeFileSync(
 			path.join(unitDir, 'TEST-Unit.xml'),
 			'<testsuite name="Unit" tests="1232" skipped="0" failures="0" errors="0" time="4.1"/>'
@@ -579,8 +627,9 @@ test('buildReport computes and renders release-relative deltas across multiple c
 			e2eJson,
 			koverXml,
 			detektDir,
-			previousSummary: prevSummaryPath,
-			baselineTag: '2.11.0',
+			previousSummary: path.join(outDirA, 'summary.json'),
+			releasesJson: path.join(outDirA, 'releases.json'),
+			baselineTag: '2.12.0',
 			outDir: outDirB,
 			summaryMd: summaryMdB,
 			pagesUrl: 'https://hononeko.github.io/miru/',
@@ -588,67 +637,114 @@ test('buildReport computes and renders release-relative deltas across multiple c
 			generatedAt: '2026-12-20T12:00:00.000Z'
 		});
 
-		assert.equal(summaryB.previous.releaseTag, '2.11.0');
 		assert.equal(summaryB.previous.shortCommit, '1111111');
+		assert.equal(summaryB.previousRelease.releaseTag, '2.12.0');
 		assert.equal(summaryB.deltas.totals.passed, 2);
-		assert.equal(summaryB.deltas.totals.suites, 1);
-		assert.equal(summaryB.deltas.suites['backend-unit'].passed, 3);
-		assert.equal(summaryB.deltas.suites['backend-unit'].suitesCount, 1);
-		assert.equal(summaryB.deltas.suites.e2e.passed, -1);
-		assert.equal(summaryB.deltas.coverage.line.percent, 3);
-		assert.equal(summaryB.deltas.coverage.branch.percent, -2);
-		assert.equal(summaryB.deltas.coverage.packages, undefined);
-		assert.equal(summaryB.deltas.scanTotals.findings, -1);
-		assert.equal(summaryB.deltas.scans.detekt.findings, -1);
+		assert.equal(summaryB.releaseDeltas.totals.passed, 2);
+		assert.equal(summaryB.releaseDeltas.coverage.line.percent, 3);
+		assert.equal(summaryB.releaseDeltas.coverage.branch.percent, -2);
 
-		const htmlB = fs.readFileSync(path.join(outDirB, 'index.html'), 'utf8');
-		assert.match(
-			htmlB,
-			/vs <a href="https:\/\/github\.com\/hononeko\/miru\/releases\/tag\/2\.11\.0" title="Release 2\.11\.0 \(1111111\)">2\.11\.0<\/a>/
-		);
-		assert.match(htmlB, /1,234 <span class="delta delta-pos" title="\+3 vs 2\.11\.0">\(\+3\)<\/span>/);
-		assert.match(htmlB, /29 <span class="delta delta-warn" title="-1 vs 2\.11\.0">\(-1\)<\/span>/);
-		assert.match(htmlB, /93\.0%<\/strong> <span class="delta delta-pos" title="\+3\.0% vs 2\.11\.0">\(\+3\.0%\)<\/span>/);
-		assert.match(htmlB, /78\.0%<\/strong> <span class="delta delta-neg" title="-2\.0% vs 2\.11\.0">\(-2\.0%\)<\/span>/);
-		assert.match(htmlB, /0 <span class="delta delta-pos" title="-1 vs 2\.11\.0">\(-1\)<\/span>/);
-		// Package breakdown stays delta-free
-		assert.match(
-			htmlB,
-			/<tr data-pkg="app\.hononeko\.miru\.core">\s*<td><code>app\.hononeko\.miru\.core<\/code><\/td>\s*<td class="num">93\.0%<\/td>/
-		);
-
-		const mdB = fs.readFileSync(summaryMdB, 'utf8');
-		assert.match(mdB, /\*\*Commit:\*\* `2222222` \(vs `2\.11\.0`\)/);
-		assert.match(mdB, /\| Backend Unit \(Kotest\) \| 2 \(\+1\) \| 1,234 \(\+3\) \| 0 \| 0 \|/);
-		assert.match(mdB, /\| E2E & Accessibility \(Playwright\) \| 1 \| 29 \(-1\) \| 0 \| 0 \|/);
-		assert.match(mdB, /\| \*\*Total\*\* \| \*\*3\*\* \(\+1\) \| \*\*1,263\*\* \(\+2\) \| \*\*0\*\* \| \*\*0\*\* \|/);
-		assert.match(mdB, /Line \*\*93\.0%\*\* \(\+3\.0%\)/);
-		assert.match(mdB, /Branch \*\*78\.0%\*\* \(-2\.0%\)/);
-		assert.match(mdB, /0 issues \(-1\)/);
-
-		// Commit C (still under release 2.11.0) adds 5 more unit tests; deltas accumulate vs 2.11.0 (+8 total, not +5 vs commit B)
+		// 3. Commit C (still under 2.12.0) adds 5 more unit tests and +2.0% line coverage:
+		//    - per-commit deltas (vs B): +5 unit tests, +2.0% line coverage
+		//    - release deltas (vs 2.12.0): +8 unit tests (+7 total), +5.0% line coverage
 		fs.writeFileSync(
 			path.join(unitDir, 'TEST-UnitExtra.xml'),
 			'<testsuite name="UnitExtra" tests="7" skipped="0" failures="0" errors="0" time="0.3"/>'
 		);
+		fs.writeFileSync(
+			koverXml,
+			`<report><package name="app/hononeko/miru/core"><counter type="LINE" missed="5" covered="95"/><counter type="BRANCH" missed="22" covered="78"/><counter type="INSTRUCTION" missed="10" covered="90"/><counter type="METHOD" missed="2" covered="8"/><counter type="CLASS" missed="0" covered="2"/></package><counter type="LINE" missed="5" covered="95"/><counter type="BRANCH" missed="22" covered="78"/><counter type="INSTRUCTION" missed="10" covered="90"/><counter type="METHOD" missed="2" covered="8"/><counter type="CLASS" missed="0" covered="2"/></report>`
+		);
 		const outDirC = path.join(tmp, 'site-c');
+		const summaryMdC = path.join(tmp, 'summary-c.md');
 		const { summary: summaryC } = buildReport({
 			backendUnitDir: unitDir,
 			e2eJson,
 			koverXml,
 			detektDir,
 			previousSummary: path.join(outDirB, 'summary.json'),
-			baselineTag: '2.11.0',
+			releasesJson: path.join(outDirB, 'releases.json'),
+			baselineTag: '2.12.0',
 			outDir: outDirC,
+			summaryMd: summaryMdC,
+			pagesUrl: 'https://hononeko.github.io/miru/',
 			commit: '3333333cccccccc',
 			generatedAt: '2026-12-21T12:00:00.000Z'
 		});
-		assert.equal(summaryC.previous.releaseTag, '2.11.0');
-		assert.equal(summaryC.previous.shortCommit, '1111111');
-		assert.equal(summaryC.deltas.suites['backend-unit'].passed, 8);
-		assert.equal(summaryC.deltas.totals.passed, 7);
 
-		// Re-run on SAME commit C preserves delta vs 2.11.0
+		assert.equal(summaryC.previous.shortCommit, '2222222');
+		assert.equal(summaryC.deltas.suites['backend-unit'].passed, 5);
+		assert.equal(summaryC.deltas.coverage.line.percent, 2);
+
+		assert.equal(summaryC.previousRelease.releaseTag, '2.12.0');
+		assert.equal(summaryC.previousRelease.shortCommit, '1111111');
+		assert.equal(summaryC.releaseDeltas.suites['backend-unit'].passed, 8);
+		assert.equal(summaryC.releaseDeltas.totals.passed, 7);
+		assert.equal(summaryC.releaseDeltas.coverage.line.percent, 5);
+		assert.equal(summaryC.releaseDeltas.scanTotals.findings, -1);
+
+		const htmlC = fs.readFileSync(path.join(outDirC, 'index.html'), 'utf8');
+		// Defaults to commit mode, with toggle to switch to 2.12.0
+		assert.match(htmlC, /<html lang="en" data-baseline="commit">/);
+		assert.match(htmlC, /data-set-baseline="commit"/);
+		assert.match(htmlC, /data-set-baseline="release"[^>]*>vs 2\.12\.0<\/button>/);
+		assert.match(htmlC, /data-delta-mode="commit"[^>]*>\(vs <a href="https:\/\/github\.com\/hononeko\/miru\/commit\/2222222bbbbbbbb">2222222<\/a>\)/);
+		assert.match(htmlC, /data-delta-mode="release"[^>]*>\(vs <a href="https:\/\/github\.com\/hononeko\/miru\/releases\/tag\/2\.12\.0" title="Release 2\.12\.0 \(1111111\)">2\.12\.0<\/a>\)/);
+		assert.match(htmlC, /1,239 <span class="delta delta-pos" data-delta-mode="commit" title="\+5 vs 2222222">\(\+5\)<\/span> <span class="delta delta-pos" data-delta-mode="release" title="\+8 vs 2\.12\.0">\(\+8\)<\/span>/);
+		assert.match(htmlC, /95\.0%<\/strong> <span class="delta delta-pos" data-delta-mode="commit" title="\+2\.0% vs 2222222">\(\+2\.0%\)<\/span> <span class="delta delta-pos" data-delta-mode="release" title="\+5\.0% vs 2\.12\.0">\(\+5\.0%\)<\/span>/);
+		assert.match(htmlC, /id="releases-heading">Release History<\/h2>/);
+		assert.match(htmlC, /href="\.\/releases\.json"/);
+		// Package breakdown stays delta-free
+		assert.match(
+			htmlC,
+			/<tr data-pkg="app\.hononeko\.miru\.core">\s*<td><code>app\.hononeko\.miru\.core<\/code><\/td>\s*<td class="num">95\.0%<\/td>/
+		);
+
+		const mdC = fs.readFileSync(summaryMdC, 'utf8');
+		assert.match(mdC, /\*\*Commit:\*\* `3333333` \(vs `2222222` · vs `2\.12\.0`\)/);
+		assert.match(mdC, /\| Backend Unit \(Kotest\) \| 2 \| 1,239 \(\+5\) \| 0 \| 0 \|/);
+		assert.match(mdC, /Line \*\*95\.0%\*\* \(\+2\.0%\)/);
+		assert.match(mdC, /\*\*Since `2\.12\.0`:\*\* Tests \*\*\+7\*\* · Line \*\*\+5\.0%\*\* · Branch \*\*-2\.0%\*\* · Findings \*\*-1\*\*/);
+
+		// 4. Release 2.13.0 is cut at commit C, then commit D runs and archives 2.13.0 via addReleaseDir
+		const addReleaseDir = path.join(tmp, 'new-releases');
+		fs.mkdirSync(addReleaseDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(addReleaseDir, '2.13.0.json'),
+			JSON.stringify({
+				tag: '2.13.0',
+				releasedAt: '2026-12-22T09:00:00Z',
+				summary: JSON.parse(fs.readFileSync(path.join(outDirC, 'summary.json'), 'utf8'))
+			})
+		);
+		const outDirD = path.join(tmp, 'site-d');
+		const { summary: summaryD, releaseHistory: historyD } = buildReport({
+			backendUnitDir: unitDir,
+			e2eJson,
+			koverXml,
+			detektDir,
+			previousSummary: path.join(outDirC, 'summary.json'),
+			releasesJson: path.join(outDirC, 'releases.json'),
+			addReleaseDir,
+			baselineTag: '2.13.0',
+			outDir: outDirD,
+			commit: '4444444dddddddd',
+			generatedAt: '2026-12-22T12:00:00.000Z'
+		});
+		assert.deepEqual(
+			historyD.releases.map((r) => r.tag),
+			['2.13.0', '2.12.0']
+		);
+		assert.equal(historyD.releases[0].previousTag, '2.12.0');
+		assert.equal(historyD.releases[0].deltas.totals.passed, 7);
+		assert.equal(historyD.releases[0].deltas.coverage.line.percent, 5);
+		assert.equal(summaryD.previousRelease.releaseTag, '2.13.0');
+		const htmlD = fs.readFileSync(path.join(outDirD, 'index.html'), 'utf8');
+		assert.match(htmlD, /class="release-tag" href="https:\/\/github\.com\/hononeko\/miru\/releases\/tag\/2\.13\.0">2\.13\.0<\/a>/);
+		assert.match(htmlD, /title="\+7 vs 2\.12\.0">\(\+7\)<\/span>/);
+		assert.match(htmlD, /title="\+5\.0% vs 2\.12\.0">\(\+5\.0%\)<\/span>/);
+
+		// 5. Same-commit rerun on commit C preserves both commit (vs B) and release (vs 2.12.0) baselines
 		const outDirC2 = path.join(tmp, 'site-c2');
 		const { summary: summaryC2 } = buildReport({
 			backendUnitDir: unitDir,
@@ -656,28 +752,78 @@ test('buildReport computes and renders release-relative deltas across multiple c
 			koverXml,
 			detektDir,
 			previousSummary: path.join(outDirC, 'summary.json'),
-			baselineTag: '2.11.0',
+			releasesJson: path.join(outDirC, 'releases.json'),
+			baselineTag: '2.12.0',
 			outDir: outDirC2,
 			commit: '3333333cccccccc',
 			generatedAt: '2026-12-21T12:30:00.000Z'
 		});
-		assert.equal(summaryC2.previous.releaseTag, '2.11.0');
-		assert.equal(summaryC2.previous.shortCommit, '1111111');
-		assert.equal(summaryC2.deltas.suites['backend-unit'].passed, 8);
+		assert.equal(summaryC2.previous.shortCommit, '2222222');
+		assert.equal(summaryC2.deltas.suites['backend-unit'].passed, 5);
+		assert.equal(summaryC2.previousRelease.releaseTag, '2.12.0');
+		assert.equal(summaryC2.releaseDeltas.suites['backend-unit'].passed, 8);
 
-		// Malformed previousSummary degrades gracefully without throwing
+		// 6. Migrates legacy previous.releaseTag into releases.json when upgrading without releasesJson
+		const legacySummaryPath = path.join(tmp, 'legacy-summary.json');
+		const baseA = JSON.parse(fs.readFileSync(path.join(outDirA, 'summary.json'), 'utf8'));
+		fs.writeFileSync(
+			legacySummaryPath,
+			JSON.stringify({
+				...JSON.parse(fs.readFileSync(path.join(outDirB, 'summary.json'), 'utf8')),
+				previous: {
+					releaseTag: '2.12.0',
+					commit: baseA.commit,
+					shortCommit: baseA.shortCommit,
+					generatedAt: baseA.generatedAt,
+					totals: baseA.totals,
+					suites: baseA.suites,
+					coverage: baseA.coverage,
+					scanTotals: baseA.scanTotals,
+					scans: baseA.scans
+				},
+				previousRelease: undefined,
+				releaseDeltas: undefined
+			})
+		);
+		const outDirMigrated = path.join(tmp, 'site-migrated');
+		const { summary: summaryMigrated, releaseHistory: historyMigrated } = buildReport({
+			backendUnitDir: unitDir,
+			e2eJson,
+			koverXml,
+			detektDir,
+			previousSummary: legacySummaryPath,
+			baselineTag: '2.12.0',
+			outDir: outDirMigrated,
+			commit: '3333333cccccccc',
+			generatedAt: '2026-12-21T12:00:00.000Z'
+		});
+		assert.deepEqual(
+			historyMigrated.releases.map((r) => r.tag),
+			['2.12.0']
+		);
+		assert.equal(summaryMigrated.previous.shortCommit, '2222222');
+		assert.equal(summaryMigrated.previous.releaseTag, undefined);
+		assert.equal(summaryMigrated.previousRelease.releaseTag, '2.12.0');
+		assert.equal(summaryMigrated.previousRelease.shortCommit, '1111111');
+		assert.equal(summaryMigrated.releaseDeltas.suites['backend-unit'].passed, 8);
+
+		// 7. Malformed previousSummary and releasesJson degrade gracefully without throwing
 		const badPrev = path.join(tmp, 'bad.json');
 		fs.writeFileSync(badPrev, '{ not valid json');
 		const outDirBad = path.join(tmp, 'site-bad');
-		const { summary: summaryBad } = buildReport({
+		const { summary: summaryBad, releaseHistory: historyBad } = buildReport({
 			backendUnitDir: unitDir,
 			previousSummary: badPrev,
-			baselineTag: '2.11.0',
+			releasesJson: badPrev,
+			baselineTag: '2.12.0',
 			outDir: outDirBad,
-			commit: '4444444dddddddd'
+			commit: '5555555eeeeeeee'
 		});
 		assert.equal(summaryBad.previous, null);
 		assert.equal(summaryBad.deltas, null);
+		assert.equal(summaryBad.previousRelease, null);
+		assert.equal(summaryBad.releaseDeltas, null);
+		assert.equal(historyBad.releases.length, 0);
 		assert.equal(computeDeltas(summaryBad, null), null);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });

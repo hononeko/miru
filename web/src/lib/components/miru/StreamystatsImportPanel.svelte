@@ -12,6 +12,7 @@
 	import { MiruApiError } from '$api/client';
 	import type {
 		AdminServerStatusDto,
+		SparseNativePlayCountResponse,
 		StreamystatsImportJobResponse,
 		StreamystatsImportProgress,
 		StreamystatsImportReport,
@@ -29,6 +30,7 @@
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { formatBytes } from '$lib/format/numbers';
 	import { modalBanner } from '$lib/motion';
+	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
 		cancelStreamystatsImportJob,
@@ -72,8 +74,20 @@
 	let importJobProgress = $state<StreamystatsImportProgress | null>(null);
 	let importReport = $state.raw<StreamystatsImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
-	let sparseNativePlayCount = $state(0);
-	let sparseCountRefreshNonce = $state(0);
+
+	const sparseCountQuery = createMiruQuery<SparseNativePlayCountResponse>(() => {
+		const targetId = selectedImportServerId;
+		return {
+			key: targetId ? queryKeys.adminImportServerSparseCount(targetId) : null,
+			enabled: Boolean(targetId),
+			keepPreviousData: false,
+			clearOnError: true,
+			cache: false,
+			fetcher: (signal) => fetchServerSparseNativePlayCount(targetId, signal)
+		};
+	});
+
+	const sparseNativePlayCount = $derived(sparseCountQuery.data?.sparseNativePlayCount ?? 0);
 
 	const importSubmitting = $derived(jobController.submitting || inspecting);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
@@ -182,28 +196,6 @@
 					? inspectResult.suggestedMiruServerId
 					: (jellyfinImportServers[0]?.id ?? '');
 		}
-	});
-
-	$effect(() => {
-		const targetId = selectedImportServerId;
-		void sparseCountRefreshNonce;
-		if (!targetId) {
-			sparseNativePlayCount = 0;
-			return;
-		}
-		const controller = new AbortController();
-		void fetchServerSparseNativePlayCount(targetId, controller.signal)
-			.then((res) => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = res.sparseNativePlayCount;
-				}
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = 0;
-				}
-			});
-		return () => controller.abort();
 	});
 
 	function resolveServerLabel(serverId: string): string {
@@ -385,7 +377,7 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
-				sparseCountRefreshNonce += 1;
+				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
 		} catch (err) {
@@ -416,18 +408,18 @@
 		const activeJobId = jobController.activeJobId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
+		jobController.abort();
 		if (activeJobId) {
 			await cancelStreamystatsImportJob(activeJobId);
 		}
 		await clearStagedUpload();
-		jobController.abort();
 		jobController.cancelledNotice = wasDryRun
 			? 'Streamystats preview cancelled.'
 			: importedSoFar > 0
 				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 				: 'Upload and import cancelled.';
 		if (!wasDryRun && importedSoFar > 0) {
-			sparseCountRefreshNonce += 1;
+			void sparseCountQuery.refetch();
 			await onImportCompleted?.();
 		}
 	}

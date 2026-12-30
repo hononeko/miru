@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.domain.PlayRichness
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.SqlDialectOps
@@ -276,8 +277,9 @@ class ExposedImportHistoryQueryRepository(
     }
 
     private fun sparseNativeKeySqlPredicate(dialect: SqlDialectOps): String =
-        "${dialect.caseSensitivePrefixMatch("ph.external_import_key", "plex-native:")} OR " +
-            dialect.caseSensitivePrefixMatch("ph.external_import_key", "jellyfin-native:")
+        PlayRichness.SPARSE_NATIVE_KEY_PREFIXES.joinToString(separator = " OR ") { prefix ->
+            dialect.caseSensitivePrefixMatch("ph.external_import_key", prefix)
+        }
 
     private fun ResultSet.toReconcileCandidateRecord(): ReconcileCandidateRecord {
         val mediaType = getString(6)

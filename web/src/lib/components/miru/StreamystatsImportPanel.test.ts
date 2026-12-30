@@ -184,4 +184,93 @@ describe('StreamystatsImportPanel', () => {
 			expect(screen.getByText('alice')).toBeTruthy();
 		});
 	});
+
+	it('aborts active inspection before awaiting staged upload deletion on cancel', async () => {
+		let inspectSignal: AbortSignal | undefined;
+		let resolveDelete!: () => void;
+		const events: string[] = [];
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+				return {
+					data: { serverId: 'srv-jf-1', sparseNativePlayCount: 2 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string, init?: { signal?: AbortSignal }) => {
+			if (path === '/api/v1/admin/imports/streamystats/uploads') {
+				return {
+					data: {
+						uploadId: 'up-cancel-1',
+						maxChunkBytes: 8_388_608,
+						maxUncompressedBytes: 1_073_741_824,
+						expiresAtMs: Date.now() + 60_000
+					},
+					response: new Response(null, { status: 201 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/uploads/{uploadId}/finalize') {
+				return {
+					data: { uploadId: 'up-cancel-1', ready: true, uncompressedBytes: 128 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/imports/streamystats/uploads/{uploadId}/inspect') {
+				inspectSignal = init?.signal;
+				return new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => {
+						events.push('inspect-aborted');
+						const err = new Error('Aborted');
+						err.name = 'AbortError';
+						reject(err);
+					});
+				});
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+
+		vi.spyOn(api, 'DELETE').mockImplementation((() => {
+			events.push(`delete-called:aborted=${Boolean(inspectSignal?.aborted)}`);
+			return new Promise((resolve) => {
+				resolveDelete = () => resolve({ response: new Response(null, { status: 204 }) } as never);
+			});
+		}) as never);
+
+		vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+			new Response(JSON.stringify({ uploadId: 'up-cancel-1', chunkIndex: 0, receivedBytes: 12 }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' }
+			})
+		);
+
+		render(StreamystatsImportPanel, {
+			props: { servers: [makeJellyfinServer()] }
+		});
+
+		await waitFor(() => {
+			expect(screen.getByText(/basic Jellyfin history rows/i)).toBeTruthy();
+		});
+
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		const gzFile = new File([new Uint8Array([0x1f, 0x8b, 0x08, 0x00])], 'streamystats-backup.json.gz');
+		await fireEvent.change(fileInput, { target: { files: [gzFile] } });
+
+		await fireEvent.click(await screen.findByRole('button', { name: /Inspect Backup/i }));
+		await waitFor(() => {
+			expect(inspectSignal).toBeDefined();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+		await waitFor(() => {
+			expect(events).toEqual(['inspect-aborted', 'delete-called:aborted=true']);
+		});
+
+		resolveDelete();
+		await waitFor(() => {
+			expect(screen.getByText(/preview cancelled/i)).toBeTruthy();
+		});
+	});
 });

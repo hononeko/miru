@@ -15,6 +15,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
+import arrow.core.raise.catch
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
@@ -159,14 +160,22 @@ private suspend fun handleStreamystatsMultipartImport(
                 maxUploadBytes = maxUploadBytes,
             ) {
                 withContext(Dispatchers.IO) {
-                    val created =
-                        if (tempDir != null) {
-                            Files.createDirectories(tempDir)
-                            Files.createTempFile(tempDir, "miru-streamystats-", ".json")
-                        } else {
-                            Files.createTempFile("miru-streamystats-", ".json")
+                    Either
+                        .catch {
+                            val created =
+                                if (tempDir != null) {
+                                    Files.createDirectories(tempDir)
+                                    Files.createTempFile(tempDir, "miru-streamystats-", ".json")
+                                } else {
+                                    Files.createTempFile("miru-streamystats-", ".json")
+                                }
+                            created.also { tempFile = it }
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create temp file for Streamystats upload: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
                         }
-                    created.also { tempFile = it }
                 }
             }
         val result =
@@ -348,7 +357,7 @@ private data class ParsedStreamystatsMultipartUpload(
 private suspend fun readStreamystatsMultipartUpload(
     multipart: MultiPartData,
     maxUploadBytes: Long,
-    tempFileSupplier: suspend () -> Path,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedStreamystatsMultipartUpload> {
     var tempFile: Path? = null
     var bytesWritten = 0L
@@ -380,11 +389,15 @@ private suspend fun readStreamystatsMultipartUpload(
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
                             hasFilePart = true
-                            val target = tempFileSupplier()
-                            tempFile = target
-                            copyStreamystatsPartWithLimit(part, target, maxUploadBytes).fold(
+                            tempFileSupplier().fold(
                                 ifLeft = { uploadError = it },
-                                ifRight = { bytesWritten = it },
+                                ifRight = { target ->
+                                    tempFile = target
+                                    copyStreamystatsPartWithLimit(part, target, maxUploadBytes).fold(
+                                        ifLeft = { uploadError = it },
+                                        ifRight = { bytesWritten = it },
+                                    )
+                                },
                             )
                         }
                     }
@@ -446,12 +459,7 @@ private suspend fun readStreamystatsMultipartUpload(
             }
         }
     } catch (e: IOException) {
-        val isLimit =
-            generateSequence<Throwable>(e) { it.cause }.any { cause ->
-                val msg = cause.message.orEmpty()
-                msg.contains("limit", ignoreCase = true) && msg.contains("exceeded", ignoreCase = true)
-            }
-        uploadError = if (isLimit) streamystatsUploadTooLarge(maxUploadBytes) else throw e
+        uploadError = if (isLimitExceededIo(e)) streamystatsUploadTooLarge(maxUploadBytes) else throw e
     }
 
     return either {
@@ -474,6 +482,12 @@ private suspend fun readStreamystatsMultipartUpload(
     }
 }
 
+private fun isLimitExceededIo(e: IOException): Boolean =
+    generateSequence<Throwable>(e) { it.cause }.any { cause ->
+        val msg = cause.message.orEmpty()
+        msg.contains("limit", ignoreCase = true) && msg.contains("exceeded", ignoreCase = true)
+    }
+
 private suspend fun copyStreamystatsPartWithLimit(
     part: PartData.FileItem,
     target: Path,
@@ -485,15 +499,27 @@ private suspend fun copyStreamystatsPartWithLimit(
             val buffer = ByteArray(STREAMYSTATS_STREAM_BUFFER_SIZE)
             val channel = part.provider()
 
-            Files.newOutputStream(target).use { output ->
-                while (!channel.isClosedForRead) {
-                    val read = channel.readAvailable(buffer, 0, buffer.size)
-                    if (read < 0) break
-                    if (read == 0) continue
-                    totalBytes += read
-                    ensure(totalBytes <= maxUploadBytes) { streamystatsUploadTooLarge(maxUploadBytes) }
-                    output.write(buffer, 0, read)
+            catch({
+                Files.newOutputStream(target).use { output ->
+                    while (!channel.isClosedForRead) {
+                        val read = channel.readAvailable(buffer, 0, buffer.size)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        totalBytes += read
+                        ensure(totalBytes <= maxUploadBytes) { streamystatsUploadTooLarge(maxUploadBytes) }
+                        output.write(buffer, 0, read)
+                    }
                 }
+            }) { ex: IOException ->
+                if (isLimitExceededIo(ex)) {
+                    raise(streamystatsUploadTooLarge(maxUploadBytes))
+                }
+                raise(
+                    MiruError.InternalError(
+                        "Failed to write Streamystats upload file: ${ex.message ?: "I/O error"}",
+                        ex,
+                    ),
+                )
             }
             totalBytes
         }

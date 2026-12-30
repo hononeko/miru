@@ -249,6 +249,28 @@ class StreamystatsBackupReaderTest :
                 merged.parentId shouldBe "LIB-MV-1"
                 merged.providerIds shouldBe mapOf("Tmdb" to "99999", "Imdb" to "tt2222222")
 
+                // rawData.NowPlayingItem: null must parse cleanly without skipping past the separator
+                val nullNowPlayingFile =
+                    dir.resolve("null-now-playing.json").also {
+                        Files.writeString(
+                            it,
+                            """{"sessions":[
+                              {"id":"n1","rawData":{"NowPlayingItem":null,"Type":"Movie","ProductionYear":2022}},
+                              {"id":"n2","rawData":{"NowPlayingItem":null}}
+                            ]}""",
+                        )
+                    }
+                val nullNowPlayingSessions = mutableListOf<StreamystatsRawSession>()
+                StreamystatsBackupReader
+                    .streamBackup(nullNowPlayingFile) { session, _ ->
+                        nullNowPlayingSessions += session
+                        Either.Right(Unit)
+                    }.shouldBeRight()
+                nullNowPlayingSessions.size shouldBe 2
+                nullNowPlayingSessions[0].rawData?.type shouldBe "Movie"
+                nullNowPlayingSessions[0].rawData?.productionYear shouldBe 2022
+                nullNowPlayingSessions[1].rawData?.type shouldBe null
+
                 // Pre-cancelled coroutine job cancels inside skipped huge rawData payload
                 val hugeSkip =
                     dir.resolve("huge.json").also {

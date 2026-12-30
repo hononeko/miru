@@ -596,10 +596,12 @@ private class JsonStreamCursor(
             expectChar(':', "$context.$key")
             when (key) {
                 "NowPlayingItem" ->
-                    if (nestedNowPlaying != null && !tryConsumeNull() && peekNonWhitespace() == '{'.code) {
-                        readRawItemObject(target = nestedNowPlaying, nestedNowPlaying = null, context = "rawData.NowPlayingItem")
-                    } else {
-                        skipValue()
+                    if (!tryConsumeNull()) {
+                        if (nestedNowPlaying != null && peekNonWhitespace() == '{'.code) {
+                            readRawItemObject(target = nestedNowPlaying, nestedNowPlaying = null, context = "rawData.NowPlayingItem")
+                        } else {
+                            skipValue()
+                        }
                     }
                 "Type" -> target.type = readNullableString(MAX_SCALAR_LENGTH) ?: target.type
                 "IndexNumber" -> target.indexNumber = readNullableInt() ?: target.indexNumber

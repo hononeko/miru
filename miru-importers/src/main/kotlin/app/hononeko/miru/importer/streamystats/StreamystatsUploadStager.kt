@@ -15,6 +15,7 @@ import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -135,10 +136,18 @@ class StreamystatsUploadStager(
             val expiresAtMs = clock() + uploadIdleTtlMs
             val tempFile =
                 withContext(Dispatchers.IO) {
-                    Files.createDirectories(stagingDir)
-                    val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".json.gz" else ".json"
-                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
-                }
+                    Either
+                        .catch {
+                            Files.createDirectories(stagingDir)
+                            val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".json.gz" else ".json"
+                            Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create Streamystats upload staging file: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
+                        }
+                }.bind()
 
             val entry =
                 StagedUploadEntry(
@@ -258,7 +267,23 @@ class StreamystatsUploadStager(
                     raise(headerResult.value)
                 }
 
-                val fileSize = withContext(Dispatchers.IO) { Files.size(jsonPath) }
+                val fileSize =
+                    withContext(Dispatchers.IO) {
+                        Either
+                            .catch { Files.size(jsonPath) }
+                            .mapLeft { ex ->
+                                MiruError.InternalError(
+                                    "Failed to read staged Streamystats backup size: ${ex.message ?: "I/O error"}",
+                                    ex,
+                                )
+                            }
+                    }.fold(
+                        ifLeft = { err ->
+                            removeAndDeleteEntry(entry)
+                            raise(err)
+                        },
+                        ifRight = { it },
+                    )
                 if (fileSize > maxUncompressedBytes) {
                     removeAndDeleteEntry(entry)
                     raise(streamystatsUploadTooLarge(maxUncompressedBytes, receivedBytes = fileSize))
@@ -469,17 +494,34 @@ class StreamystatsUploadStager(
             val gzPath = entry.gzFile ?: raise(MiruError.NotFound("StreamystatsUpload", entry.uploadId))
             val decompressedPath =
                 withContext(Dispatchers.IO) {
-                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX${entry.uploadId}-", ".json")
+                    Either
+                        .catch {
+                            Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX${entry.uploadId}-", ".json")
+                        }.mapLeft { ex ->
+                            MiruError.InternalError(
+                                "Failed to create temp file for gzip decompression: ${ex.message ?: "I/O error"}",
+                                ex,
+                            )
+                        }
+                }.bind()
+            var transferred = false
+            try {
+                val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
+                if (decompressResult is Either.Left) {
+                    removeAndDeleteEntry(entry)
+                    raise(decompressResult.value)
                 }
-            val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
-            if (decompressResult is Either.Left) {
-                deleteFileQuietly(decompressedPath)
-                removeAndDeleteEntry(entry)
-                raise(decompressResult.value)
+                entry.jsonFile = decompressedPath
+                transferred = true
+                entry.gzFile = null
+                deleteFileQuietly(gzPath)
+            } finally {
+                if (!transferred) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFileQuietly(decompressedPath)
+                    }
+                }
             }
-            entry.jsonFile = decompressedPath
-            entry.gzFile = null
-            deleteFileQuietly(gzPath)
         }
 
     private sealed interface ChunkWriteOutcome {
@@ -550,12 +592,12 @@ class StreamystatsUploadStager(
                     ChunkWriteOutcome.Success(chunkBytes)
                 }
             } catch (ex: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    truncateFileQuietly(targetPath, previousBytes)
+                }
                 throw ex
             } catch (ex: IOException) {
-                Either
-                    .catch {
-                        FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
-                    }.fold(ifLeft = {}, ifRight = {})
+                truncateFileQuietly(targetPath, previousBytes)
                 ChunkWriteOutcome.Error(
                     error = MiruError.InternalError("Failed to write Streamystats upload chunk: ${ex.message ?: "I/O error"}", ex),
                 )
@@ -633,6 +675,16 @@ class StreamystatsUploadStager(
         entry.gzFile = null
         entry.jsonFile = null
         uploads.remove(entry.uploadId, entry)
+    }
+
+    private fun truncateFileQuietly(
+        path: Path,
+        size: Long,
+    ) {
+        Either
+            .catch {
+                FileChannel.open(path, StandardOpenOption.WRITE).use { it.truncate(size) }
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun deleteFileQuietly(path: Path?) {

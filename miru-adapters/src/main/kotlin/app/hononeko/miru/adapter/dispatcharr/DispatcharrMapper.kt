@@ -680,9 +680,10 @@ private fun mapDispatcharrCatchupSessions(
         val durationMs = resolveCatchupDurationMs(catchupProgram)
         val viewOffsetMs = computeCatchupOffsetMs(session, catchupProgram, durationMs, nowMs)
         val media = mapCatchupStreamMedia(channelKey, channelName, logoId, catchupProgram, durationMs)
-        val terminateId = "$CATCHUP_SESSION_PREFIX$rawSessionId"
         for (conn in session.connections) {
-            val clientId = conn.clientId.trim().ifEmpty { rawSessionId }
+            val connSessionId = conn.sessionId?.trim()?.takeIf { it.isNotEmpty() } ?: rawSessionId
+            val terminateId = "$CATCHUP_SESSION_PREFIX$connSessionId"
+            val clientId = conn.clientId.trim().ifEmpty { connSessionId }
             val (user, player) =
                 buildDispatcharrClientIdentity(
                     rawIp = conn.ipAddress,

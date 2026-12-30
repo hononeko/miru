@@ -357,8 +357,14 @@
 
 		saving = true;
 		try {
-			const submitRequestsEnabled = effectiveRequestsEnabled;
-			const submitIssuesEnabled = effectiveIssuesEnabled;
+			// Submit raw persisted/toggled feature flags so saving while an env flag is off does not
+			// permanently overwrite the hidden preference to false in the database.
+			const submitRequestsEnabled = envMediaRequestsEnabled
+				? requestsEnabled
+				: (config?.configured ? config.requestsEnabled : true);
+			const submitIssuesEnabled = envReportedIssuesEnabled
+				? issuesEnabled
+				: (config?.configured ? config.issuesEnabled : true);
 			const submitAnyFeature = submitRequestsEnabled || submitIssuesEnabled;
 			const saved = await api
 				.PUT('/api/v1/admin/integrations/seerr', {
@@ -369,8 +375,7 @@
 						requestsEnabled: submitRequestsEnabled,
 						issuesEnabled: submitIssuesEnabled,
 						externalUrl: trimmedExternalUrl || null,
-						showExternalUrlToViewers:
-							trimmedExternalUrl && submitAnyFeature ? showExternalUrlToViewers : false,
+						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false,
 						allowTriage: true
 					}
 				})
@@ -890,7 +895,7 @@
 								id="seerr-show-external-url-to-viewers-label"
 								class={cn(
 									'block font-heading text-xs font-semibold',
-									!envManaged && hasExternalUrlInput && anyFeatureOn
+									!envManaged && hasExternalUrlInput && effectiveRequestsEnabled
 										? 'cursor-pointer text-fg-primary'
 										: 'text-fg-secondary'
 								)}
@@ -904,15 +909,15 @@
 								Enable only if all Miru viewers have access to Seerr.
 								{#if !hasExternalUrlInput}
 									<span> Set an External URL above to enable.</span>
-								{:else if !anyFeatureOn}
-									<span> Enable requests or issues above to show Seerr links.</span>
+								{:else if !effectiveRequestsEnabled}
+									<span> Enable requests above to show Seerr links to viewers.</span>
 								{/if}
 							</p>
 						</div>
 						<Switch
 							id="seerr-show-external-url-to-viewers-switch"
-							checked={hasExternalUrlInput && showExternalUrlToViewers}
-							disabled={envManaged || !hasExternalUrlInput || !anyFeatureOn || anyMutating}
+							checked={hasExternalUrlInput && effectiveRequestsEnabled && showExternalUrlToViewers}
+							disabled={envManaged || !hasExternalUrlInput || !effectiveRequestsEnabled || anyMutating}
 							onCheckedChange={(v) => {
 								showExternalUrlToViewers = v;
 								clearFieldFeedback('showExternalUrlToViewers');

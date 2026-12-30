@@ -118,6 +118,7 @@ object MediaGraphStore {
         nowMs: Long = System.currentTimeMillis(),
         hasGuidsTable: Boolean = true,
         hasMediaRequestsTable: Boolean = true,
+        hasReportedIssuesTable: Boolean = true,
     ) {
         if (items.isEmpty()) return
         val dialect = SqlDialectOps.forConnection(conn)
@@ -149,13 +150,11 @@ object MediaGraphStore {
         val grandparentEntityIds =
             if (grandparentSpecByIndex.isNotEmpty()) {
                 resolveOrCreateEntities(
-                    conn = conn,
-                    dialect = dialect,
-                    specs = grandparentSpecByIndex.values.toList(),
-                    nowMs = nowMs,
+                    conn, dialect, grandparentSpecByIndex.values.toList(), nowMs,
                     updateDisplayTitle = true,
                     hasGuidsTable = hasGuidsTable,
                     hasMediaRequestsTable = hasMediaRequestsTable,
+                    hasReportedIssuesTable = hasReportedIssuesTable,
                 )
             } else {
                 emptyMap()
@@ -170,13 +169,11 @@ object MediaGraphStore {
         }
         val itemEntityIds =
             resolveOrCreateEntities(
-                conn = conn,
-                dialect = dialect,
-                specs = itemSpecs.map { it.second },
-                nowMs = nowMs,
+                conn, dialect, itemSpecs.map { it.second }, nowMs,
                 updateDisplayTitle = true,
                 hasGuidsTable = hasGuidsTable,
                 hasMediaRequestsTable = hasMediaRequestsTable,
+                hasReportedIssuesTable = hasReportedIssuesTable,
             )
 
         // Pass 3: upsert live media_entity_keys for both items and episode/track grandparents (shows/artists).
@@ -321,6 +318,7 @@ object MediaGraphStore {
         nowMs: Long = System.currentTimeMillis(),
         hasGuidsTable: Boolean = true,
         hasMediaRequestsTable: Boolean = true,
+        hasReportedIssuesTable: Boolean = true,
     ): Map<String, Long> {
         if (items.isEmpty()) return emptyMap()
         val dialect = SqlDialectOps.forConnection(conn)
@@ -334,12 +332,10 @@ object MediaGraphStore {
 
         val entityIdsBySpec =
             resolveOrCreateEntities(
-                conn = conn,
-                dialect = dialect,
-                specs = specByFingerprint.values.toList(),
-                nowMs = nowMs,
+                conn, dialect, specByFingerprint.values.toList(), nowMs,
                 hasGuidsTable = hasGuidsTable,
                 hasMediaRequestsTable = hasMediaRequestsTable,
+                hasReportedIssuesTable = hasReportedIssuesTable,
             )
         val result = HashMap<String, Long>(specByFingerprint.size)
         val keyUpserts = LinkedHashMap<Pair<String, String>, MediaEntityKeyUpsert>(items.size)
@@ -513,6 +509,7 @@ object MediaGraphStore {
         updateDisplayTitle: Boolean = false,
         hasGuidsTable: Boolean = true,
         hasMediaRequestsTable: Boolean = true,
+        hasReportedIssuesTable: Boolean = true,
     ): Map<MediaEntitySpec, Long> {
         if (specs.isEmpty()) return emptyMap()
         val uniqueSpecs = specs.distinct()
@@ -527,6 +524,7 @@ object MediaGraphStore {
             dialect = dialect,
             hasGuidsTable = hasGuidsTable,
             hasMediaRequestsTable = hasMediaRequestsTable,
+            hasReportedIssuesTable = hasReportedIssuesTable,
             unresolved = unresolved,
             resolved = resolved,
             guidsToPersist = guidsToPersist,
@@ -585,6 +583,7 @@ object MediaGraphStore {
         dialect: SqlDialectOps,
         hasGuidsTable: Boolean,
         hasMediaRequestsTable: Boolean,
+        hasReportedIssuesTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
@@ -619,6 +618,7 @@ object MediaGraphStore {
                 rawMergeMap = mergeMap,
                 nowMs = nowMs,
                 hasMediaRequestsTable = hasMediaRequestsTable,
+                hasReportedIssuesTable = hasReportedIssuesTable,
             )
         }
 

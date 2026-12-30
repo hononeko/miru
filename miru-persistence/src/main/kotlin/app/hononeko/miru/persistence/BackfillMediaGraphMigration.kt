@@ -64,6 +64,7 @@ class BackfillMediaGraphMigration : JavaMigration {
                 nowMs = nowMs,
                 hasGuidsTable = false,
                 hasMediaRequestsTable = false,
+                hasReportedIssuesTable = false,
             )
             total += batch.size
             val last = batch.last()
@@ -94,6 +95,7 @@ class BackfillMediaGraphMigration : JavaMigration {
                     nowMs = nowMs,
                     hasGuidsTable = false,
                     hasMediaRequestsTable = false,
+                    hasReportedIssuesTable = false,
                 )
             conn.prepareStatement("UPDATE history_media_dim SET media_entity_id = ? WHERE id = ?").use { stmt ->
                 var pending = 0

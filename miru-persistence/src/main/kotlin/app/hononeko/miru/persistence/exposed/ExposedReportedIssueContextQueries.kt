@@ -269,6 +269,12 @@ internal class ExposedReportedIssueContextQueries(
             val liveTvdbId = input.liveTvdbId?.takeIf { it > 0L }
             val liveImdbId = input.liveImdbId?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
             val safeLimit = input.limit.coerceIn(1, MAX_OPEN_MEDIA_ISSUES_LIMIT)
+            val fetchLimit =
+                if (input.includeNonOpen) {
+                    (safeLimit * 3).coerceAtMost(MAX_OPEN_MEDIA_ISSUES_LIMIT * 3)
+                } else {
+                    safeLimit
+                }
 
             val graphMediaType = input.mediaType.toGraphMediaType()
             val entity =
@@ -290,7 +296,7 @@ internal class ExposedReportedIssueContextQueries(
             val hasResolvedIdentifier =
                 entity != null || listOfNotNull(resolvedTmdbId, resolvedTvdbId, resolvedImdbId).isNotEmpty()
             val fallbackKeys =
-                if (!hasResolvedIdentifier) {
+                if (!hasResolvedIdentifier || normalizedServerId != null) {
                     listOfNotNull(normalizedRootKey, normalizedItemKey).distinct()
                 } else {
                     emptyList()
@@ -310,7 +316,8 @@ internal class ExposedReportedIssueContextQueries(
                     imdbId = resolvedImdbId,
                     fallbackKeys = fallbackKeys,
                     activeSources = activeSources,
-                    limit = safeLimit,
+                    includeNonOpen = input.includeNonOpen,
+                    limit = fetchLimit,
                 )
             }.query(this, dialect) { rs ->
                 val out = mutableListOf<ReportedIssueCacheRecord>()
@@ -331,6 +338,7 @@ internal class ExposedReportedIssueContextQueries(
         imdbId: String?,
         fallbackKeys: List<String>,
         activeSources: Set<Pair<String, String>>? = null,
+        includeNonOpen: Boolean = false,
         limit: Int,
     ) {
         append(
@@ -374,7 +382,7 @@ internal class ExposedReportedIssueContextQueries(
                 ri.synced_at_ms
             FROM reported_issues_cache ri
             LEFT JOIN media_entities ime ON ime.id = ri.media_entity_id
-            WHERE ri.status = 'open'
+            WHERE ${if (includeNonOpen) "1 = 1" else "ri.status = 'open'"}
             """.trimIndent(),
         )
         when (mediaType) {
@@ -463,18 +471,26 @@ internal class ExposedReportedIssueContextQueries(
         serverId: String?,
         sessionImportKey: String?,
     ) {
-        append("(ph.external_import_key = ")
-        param(rawSessionId)
-        if (sessionImportKey != null && sessionImportKey != rawSessionId) {
-            append(" OR ph.external_import_key = ")
-            param(sessionImportKey)
-        }
+        append("(")
         if (serverId != null) {
-            append(" OR (ph.server_id = ")
+            append("(ph.server_id = ")
             param(serverId)
-            append(" AND ph.live_session_key = ")
+            append(" AND (ph.external_import_key = ")
             param(rawSessionId)
-            append(")")
+            if (sessionImportKey != null && sessionImportKey != rawSessionId) {
+                append(" OR ph.external_import_key = ")
+                param(sessionImportKey)
+            }
+            append(" OR ph.live_session_key = ")
+            param(rawSessionId)
+            append("))")
+        } else {
+            append("ph.external_import_key = ")
+            param(rawSessionId)
+            if (sessionImportKey != null && sessionImportKey != rawSessionId) {
+                append(" OR ph.external_import_key = ")
+                param(sessionImportKey)
+            }
         }
         append(")")
     }

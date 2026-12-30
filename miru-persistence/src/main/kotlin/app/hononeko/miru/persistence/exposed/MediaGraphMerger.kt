@@ -183,6 +183,7 @@ internal fun mergeDuplicateEntities(
     rawMergeMap: Map<Long, Long>,
     nowMs: Long,
     hasMediaRequestsTable: Boolean = false,
+    hasReportedIssuesTable: Boolean = false,
 ): Set<Long> {
     if (rawMergeMap.isEmpty()) return emptySet()
 
@@ -245,6 +246,7 @@ internal fun mergeDuplicateEntities(
         dialect = dialect,
         hasGuidsTable = hasGuidsTable,
         hasMediaRequestsTable = hasMediaRequestsTable,
+        hasReportedIssuesTable = hasReportedIssuesTable,
         mergeMap = mergeMap,
     )
     deleteEntitiesByIds(conn, mergeMap.keys)
@@ -304,6 +306,7 @@ private fun repointEntityReferences(
     dialect: SqlDialectOps,
     hasGuidsTable: Boolean,
     hasMediaRequestsTable: Boolean,
+    hasReportedIssuesTable: Boolean,
     mergeMap: Map<Long, Long>,
 ) {
     val preRollupStatements =
@@ -328,6 +331,9 @@ private fun repointEntityReferences(
 
     if (hasMediaRequestsTable) {
         executeRepointBatch(conn, "UPDATE media_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?", mergeMap)
+    }
+    if (hasReportedIssuesTable) {
+        executeRepointBatch(conn, "UPDATE reported_issues_cache SET media_entity_id = ? WHERE media_entity_id = ?", mergeMap)
     }
     val parentSql = "UPDATE media_entities SET parent_entity_id = ? WHERE parent_entity_id = ? AND id != ?"
     for (chunk in mergeMap.entries.chunked(MERGER_CHUNK_SIZE)) {

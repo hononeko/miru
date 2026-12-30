@@ -46,6 +46,9 @@
 			case 'backup_s3_uploaded':
 				void invalidateMiruQueries(queryKeys.adminBackups());
 				return;
+			case 'backup_failed':
+				void invalidateMiruQueries(queryKeys.adminBackups(), queryKeys.adminJobs());
+				return;
 			case 'scheduled_job_completed':
 			case 'scheduled_job_failed':
 				void invalidateMiruQueries(queryKeys.adminJobs());
@@ -103,7 +106,7 @@
 			}
 		});
 		const stopUserNotifications = streamsStore.onUserNotification((payload) => {
-			if (capabilitiesStore.loaded && capabilitiesStore.notificationsEnabled) {
+			if (!capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled) {
 				toastsStore.ingestServerNotification(payload);
 			}
 		});

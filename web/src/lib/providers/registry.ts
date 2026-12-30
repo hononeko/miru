@@ -151,8 +151,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 		},
 		silo: {
 			description: 'Silo media server with real-time WebSocket updates.',
-			manualDescription:
-				'Connect using your Silo server URL and an unscoped admin API key (full access, inline request triage, and the full issue queue with playback diagnostics, plus an auto-managed realtime WebSocket key) or a scoped admin:monitor:read key (read-only monitoring and issue counts)',
+			manualDescription: 'Connect directly using your Silo server URL and an admin API key',
 			tokenLabel: 'Silo API Key',
 			tokenPlaceholder: 'Paste Silo API key (sa_…)',
 			connectLabel: 'Connect Silo',
@@ -225,7 +224,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			tokenPlaceholder: 'Paste Dispatcharr API key or token',
 			connectLabel: 'Connect Dispatcharr',
 			disconnectNote:
-				'Stored credentials are deleted from Miru; revoke the Personal API Key or rotate the Dispatcharr account password directly in Dispatcharr if needed.',
+				'Personal API Keys are automatically revoked on Dispatcharr when disconnecting; for username/password connections, rotate the Dispatcharr account password directly in Dispatcharr if needed.',
 			placeholders: {
 				name: 'e.g. Home Dispatcharr',
 				url: 'http://192.168.1.50:9191',

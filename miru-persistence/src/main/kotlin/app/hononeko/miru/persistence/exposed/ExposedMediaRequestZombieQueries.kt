@@ -73,14 +73,24 @@ internal class ExposedMediaRequestZombieQueries(
 
             val entityMetaById = rawCandidates.associateBy({ it.record.id }, { it.entityMeta })
             val deduplicated =
-                MediaRequestDeduplicator.deduplicate(rawCandidates.map { it.record }).map { dedup ->
-                    val merged = dedup.merged
-                    val meta = entityMetaById[dedup.primary.id] ?: EntityMetaRow()
-                    DeduplicatedZombieCandidate(
-                        record = merged,
-                        entityMeta = meta,
-                    )
-                }
+                MediaRequestDeduplicator
+                    .deduplicate(rawCandidates.map { it.record })
+                    .mapNotNull { dedup ->
+                        val merged = dedup.merged
+                        val isAvailable =
+                            merged.mediaStatus == CanonicalMediaAvailabilityStatus.AVAILABLE ||
+                                merged.mediaStatus == CanonicalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
+                        if (!isAvailable) return@mapNotNull null
+                        val mergedAvailableAtMs = merged.availableAtMs
+                        if (mergedAvailableAtMs != null && mergedAvailableAtMs > filter.unwatchedCutoffMs) {
+                            return@mapNotNull null
+                        }
+                        val meta = entityMetaById[dedup.primary.id] ?: EntityMetaRow()
+                        DeduplicatedZombieCandidate(
+                            record = merged,
+                            entityMeta = meta,
+                        )
+                    }
 
             val withEntity = deduplicated.filter { it.record.mediaEntityId != null }
             if (withEntity.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
@@ -169,10 +179,10 @@ internal class ExposedMediaRequestZombieQueries(
                 FROM media_requests_cache r
                 JOIN media_entities me ON me.id = r.media_entity_id
                 LEFT JOIN auth_account_media_users req_link ON req_link.media_user_id = r.miru_user_id
-                WHERE r.media_status IN ('available', 'partially_available')
+                WHERE (r.media_status IN ('available', 'partially_available') OR r.mirrored_external_id IS NOT NULL)
                   AND r.request_status NOT IN ('declined', 'failed', 'cancelled')
                   AND r.media_entity_id IS NOT NULL
-                  AND (r.available_at_ms IS NULL OR r.available_at_ms <=
+                  AND (r.mirrored_external_id IS NOT NULL OR r.available_at_ms IS NULL OR r.available_at_ms <=
                 """.trimIndent() + " ",
             )
             param(filter.unwatchedCutoffMs)

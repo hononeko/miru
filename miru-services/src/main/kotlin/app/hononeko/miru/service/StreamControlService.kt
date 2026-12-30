@@ -137,14 +137,23 @@ class StreamControlService(
                     .findAll()
                     .bind()
                     .filter { normalizedServerId == null || it.serverId == normalizedServerId }
+            val matchingBySessionId = sessions.filter { it.sessionId == trimmedSessionId }
             val matchingSessions =
-                sessions
-                    .filter { it.sessionId == trimmedSessionId }
-                    .ifEmpty { sessions.filter { it.sessionKey == trimmedSessionId } }
+                matchingBySessionId.ifEmpty { sessions.filter { it.sessionKey == trimmedSessionId } }
             val session =
-                when (matchingSessions.size) {
-                    0 -> raise(MiruError.NotFound(resource = "Stream session", id = trimmedSessionId))
-                    1 -> matchingSessions.single()
+                when {
+                    matchingSessions.isEmpty() ->
+                        raise(MiruError.NotFound(resource = "Stream session", id = trimmedSessionId))
+
+                    matchingSessions.size == 1 ->
+                        matchingSessions.single()
+
+                    matchingBySessionId.size == matchingSessions.size &&
+                        matchingSessions.all { it.serverId == matchingSessions.first().serverId } ->
+                        // Multiple clients sharing a single upstream session handle on the same server
+                        // (e.g. Dispatcharr multi-client catch-up/timeshift): terminating stops that session.
+                        matchingSessions.first()
+
                     else ->
                         raise(
                             MiruError.Conflict(

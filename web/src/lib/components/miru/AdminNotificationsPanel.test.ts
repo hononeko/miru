@@ -337,4 +337,48 @@ describe('AdminNotificationsPanel', () => {
 		});
 		expect(callOrder).toEqual(['PUT:start', 'PUT:end', 'RESET:start']);
 	});
+
+	it('hides uncustomized media request and reported issue rows when locked off via deployment flags', async () => {
+		const { capabilitiesStore } = await import('$stores/capabilities.svelte');
+		capabilitiesStore.loaded = true;
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			notifications: true,
+			mediaRequests: false,
+			reportedIssues: false
+		};
+
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok(
+				makePolicyResponse({
+					topics: [
+						...makePolicyResponse().topics.map((t) =>
+							t.topic === 'media_requests_pending'
+								? { ...t, policyMode: 'off' as const, customized: true, featureActive: false }
+								: t.capabilityGate === 'media_requests'
+									? { ...t, featureActive: false, customized: false }
+									: t
+						),
+						topicPolicy({
+							topic: 'media_issues_reported',
+							category: 'issues',
+							audience: 'admin',
+							group: 'alerts',
+							capabilityGate: 'reported_issues',
+							featureActive: false,
+							customized: false
+						})
+					]
+				})
+			)
+		);
+
+		render(AdminNotificationsPanel);
+
+		// Customized topic remains visible so admin can reset it; uncustomized locked-off topics are hidden.
+		expect(await screen.findByTestId('admin-policy-row-media_requests_pending')).toBeTruthy();
+		expect(screen.queryByTestId('admin-policy-row-media_requests_available')).toBeNull();
+		expect(screen.queryByTestId('admin-policy-row-media_issues_reported')).toBeNull();
+		expect(screen.getByTestId('admin-policy-row-scheduled_tasks_completed')).toBeTruthy();
+	});
 });

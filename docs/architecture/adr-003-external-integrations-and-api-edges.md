@@ -1,6 +1,6 @@
 # ADR-003: External Integrations Edge & Public API Abstraction (MRU-165 / MRU-167)
 
-> **Status:** Accepted  
+> **Status:** Accepted *(superseded in part by 2.12.0: `seerr_requests_cache` → `media_requests_cache`, `seerr_requests_sync` → `media_requests_sync` with `V88` upgrade migration)*  
 > **Date:** 2026-12-15  
 > **Scope:** `miru-core` (`integration/`, `config/`, `auth/CredentialCrypto`), `miru-persistence` (`external_integrations`, integration caches), `miru-api` (`http/`, `auth/AuthMiddleware`, `auth/RouteAuthPolicyAudit`, `openapi.yaml`), `miru-analytics` (`StatsResultCache`), `miru-app` (`integration/`, `runtime/IntegrationRuntime`, `ArchitectureBoundaryTest`)  
 > **Related Work:** `MRU-261` (API feature gating & capabilities discovery), `MRU-262` (External Integrations edge, persistence & Konsist rules), `MRU-263` (Seerr client, `seerr_requests_sync` & Admin UI), `MRU-165` (Seerr zombie request detection), `MRU-167` (Request-to-Play funnel analytics), `MRU-236` / `MRU-237` (5-module Gradle hexagonal split), [`docs/compatibility.md`](../compatibility.md), [`docs/integrating.md`](../integrating.md)

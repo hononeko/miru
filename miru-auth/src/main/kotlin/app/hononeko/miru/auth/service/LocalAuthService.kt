@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.isLoginAccount
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.WebPushRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -33,6 +34,7 @@ class LocalAuthService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val webPushRepository: WebPushRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger(LocalAuthService::class.java)
     private val setupMutex = Mutex()
@@ -263,6 +265,7 @@ class LocalAuthService(
                                 ?: raise(MiruError.NotFound(resource = "Account", id = account.id))
 
                         sessionRepository.deleteByAccountId(account.id).map {}.bind()
+                        webPushRepository?.deleteSubscriptionsForAccount(account.id)?.map {}?.bind()
 
                         val refreshedSession =
                             if (principal.authSource == AuthSource.SESSION_COOKIE) {

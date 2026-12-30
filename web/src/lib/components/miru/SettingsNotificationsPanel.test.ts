@@ -426,4 +426,76 @@ describe('SettingsNotificationsPanel', () => {
 		});
 		expect(callOrder).toEqual(['PUT:start', 'PUT:end', 'RESET:start']);
 	});
+
+	it('hides Reset to defaults above empty state when customized viewer topics become inactive', async () => {
+		authStore.principal = {
+			accountId: 'acc-viewer',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok({
+				webPushAvailable: true,
+				webPushPolicyEnabled: true,
+				webPushDisabledReason: null,
+				hasCustomizations: true,
+				topics: [
+					{
+						topic: 'media_requests_available',
+						category: 'requests',
+						group: 'alerts',
+						audience: 'all_users',
+						supportedModes: ['off', 'in_app', 'in_app_and_push'],
+						policyMode: 'in_app_and_push',
+						savedMode: 'in_app',
+						effectiveMode: 'in_app',
+						clampedByPolicy: false,
+						disabledByPolicy: false,
+						capabilityGate: 'media_requests',
+						featureActive: false
+					}
+				]
+			})
+		);
+
+		render(SettingsNotificationsPanel);
+
+		expect(await screen.findByText('No notification events are active on this server yet')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Reset to defaults' })).toBeNull();
+	});
+
+	it('surfaces Web Push sync error when toggling browser notifications on hits a 503 standby response', async () => {
+		authStore.principal = baseAdmin;
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok<AccountNotificationPreferencesResponse>({
+				webPushAvailable: true,
+				webPushPolicyEnabled: true,
+				webPushDisabledReason: null,
+				hasCustomizations: false,
+				topics: [topicDto({ topic: 'media_requests_pending' })]
+			})
+		);
+		browserNotificationsStore.permission = 'granted';
+		browserNotificationsStore.enabled = false;
+		vi.spyOn(browserNotificationsStore, 'setEnabled').mockImplementation(async () => {
+			browserNotificationsStore.enabled = true;
+			browserNotificationsStore.lastPushSyncError =
+				'Web Push registration is temporarily unavailable while a standby node hands off. Hidden-tab alerts still work while Miru is open.';
+			return { enabled: true, permission: 'granted' };
+		});
+		vi.spyOn(browserNotificationsStore, 'refreshServerConfig').mockResolvedValue(undefined);
+
+		render(SettingsNotificationsPanel);
+		const toggle = await screen.findByRole('switch', { name: /Browser notifications on this device/i });
+		await fireEvent.click(toggle);
+
+		expect(
+			await screen.findByText(/Web Push registration is temporarily unavailable while a standby node hands off/i)
+		).toBeTruthy();
+	});
 });

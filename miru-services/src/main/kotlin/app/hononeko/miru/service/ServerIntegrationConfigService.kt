@@ -68,6 +68,8 @@ class ServerIntegrationConfigService(
     private val onIssuesEnabled: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val allowTriageByConfig: Boolean = true,
+    private val mediaRequestsEnabledByConfig: Boolean = true,
+    private val reportedIssuesEnabledByConfig: Boolean = true,
 ) {
     suspend fun listServerConfigs(principal: MiruPrincipal): Either<MiruError, ServerIntegrationConfigResult> =
         either {
@@ -162,6 +164,20 @@ class ServerIntegrationConfigService(
                 MiruError.ValidationError(
                     message = "Provide at least one setting to update",
                     fieldErrors = mapOf("requestsEnabled" to "provide requestsEnabled, issuesEnabled, or showExternalUrlToViewers"),
+                )
+            }
+            if ((requestsEnabled != null || showExternalUrlToViewers != null) && !mediaRequestsEnabledByConfig) {
+                raise(
+                    MiruError.Conflict(
+                        "Media requests are disabled by server configuration (ENABLE_MEDIA_REQUESTS=false)",
+                    ),
+                )
+            }
+            if (issuesEnabled != null && !reportedIssuesEnabledByConfig) {
+                raise(
+                    MiruError.Conflict(
+                        "Reported issues are disabled by server configuration (ENABLE_REPORTED_ISSUES=false)",
+                    ),
                 )
             }
 
@@ -343,7 +359,7 @@ class ServerIntegrationConfigService(
         val hasExternalUrl = src.validatedExternalBaseUrl != null
         val externalUrl = reqProvider?.buildDeepLinkUrl() ?: issueProvider?.buildDeepLinkUrl(null)
 
-        val supportsRequests = reqProvider != null
+        val supportsRequests = reqProvider != null && mediaRequestsEnabledByConfig
         val requestsEnabled = supportsRequests && (reqSettings?.syncEnabled ?: true)
         val showToViewers = hasExternalUrl && (reqSettings?.showExternalUrlToViewers == true)
         val baseReqMode =
@@ -370,7 +386,7 @@ class ServerIntegrationConfigService(
                 emptySet()
             }
 
-        val supportsIssues = issueProvider != null
+        val supportsIssues = issueProvider != null && reportedIssuesEnabledByConfig
         val issuesEnabled = supportsIssues && (issueSettings?.enabled ?: true)
         val baseIssueMode = issueStatus?.accessMode ?: CanonicalAccessMode.FULL
         val effectiveIssueMode =

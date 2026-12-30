@@ -242,5 +242,31 @@ class ServerIntegrationConfigServiceTest :
                 .updateServerConfig(admin, "silo", "srv-missing", requestsEnabled = false)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.NotFound>()
+
+            // Deployment-level feature flags disable capabilities and reject API mutations with 409 Conflict
+            val gatedService =
+                ServerIntegrationConfigService(
+                    requestSourceRegistry = reqRegistry,
+                    issueSourceRegistry = issueRegistry,
+                    mediaRequestRepository = reqRepo,
+                    reportedIssueRepository = issueRepo,
+                    mediaRequestsEnabledByConfig = false,
+                    reportedIssuesEnabledByConfig = false,
+                    clock = { 60_000L },
+                )
+            val gatedSrv = gatedService.listServerConfigs(admin).shouldBeRight().servers.single()
+            gatedSrv.supportsRequests shouldBe false
+            gatedSrv.requestsEnabled shouldBe false
+            gatedSrv.supportsIssues shouldBe false
+            gatedSrv.issuesEnabled shouldBe false
+
+            gatedService
+                .updateServerConfig(admin, "silo", "srv-silo-1", requestsEnabled = true)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            gatedService
+                .updateServerConfig(admin, "silo", "srv-silo-1", issuesEnabled = true)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

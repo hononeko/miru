@@ -128,6 +128,13 @@ private class InMemoryMediaRequestRepo : MediaRequestRepository {
     override suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> =
         store.values.count { it.sourceType == sourceType }.toLong().right()
 
+    override suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        store.values
+            .groupingBy { it.sourceType.lowercase() to it.sourceInstanceId }
+            .eachCount()
+            .mapValues { it.value.toLong() }
+            .right()
+
     override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<MediaRequestSourceStatusRecord>> =
         statuses.values.toList().right()
 
@@ -370,13 +377,26 @@ class SeerrIntegrationServiceTest :
                     apiKey = TestCredentials.apiKey(prefix = "seerr"),
                     enabled = true,
                 ).shouldBeRight()
+            val savedInstanceId = requestRepo.settings.keys.single { it.first == "seerr" }.second
             requestRepo.upsertBatch(
                 listOf(
                     MediaRequestCacheRecord(
-                        id = "seerr-int-1-10",
+                        id = "seerr-$savedInstanceId-10",
                         sourceType = "seerr",
-                        sourceInstanceId = "int-1",
+                        sourceInstanceId = savedInstanceId,
                         externalRequestId = "10",
+                        requestStatus = CanonicalRequestStatus.APPROVED,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                        is4k = false,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        requestedAtMs = 1_000L,
+                        syncedAtMs = 2_000L,
+                    ),
+                    MediaRequestCacheRecord(
+                        id = "seerr-env-orphan-11",
+                        sourceType = "seerr",
+                        sourceInstanceId = "env:seerr",
+                        externalRequestId = "11",
                         requestStatus = CanonicalRequestStatus.APPROVED,
                         mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
                         is4k = false,
@@ -405,10 +425,10 @@ class SeerrIntegrationServiceTest :
             val preserveRes = service.deleteConfig(clearCache = false).shouldBeRight()
             preserveRes.deletedConfig shouldBe true
             preserveRes.clearedCachedRequests shouldBe 0
-            requestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 1L
+            requestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 2L
             requestRepo.countBySourceType("silo").shouldBeRight() shouldBe 1L
 
-            // Re-save and delete clearing cache removes only Seerr rows
+            // Re-save and delete clearing cache removes only Seerr rows (active + orphaned env:seerr)
             service
                 .saveConfig(
                     baseUrl = "http://seerr.local:5055",
@@ -417,7 +437,7 @@ class SeerrIntegrationServiceTest :
                 ).shouldBeRight()
             val clearRes = service.deleteConfig(clearCache = true).shouldBeRight()
             clearRes.deletedConfig shouldBe true
-            clearRes.clearedCachedRequests shouldBe 1
+            clearRes.clearedCachedRequests shouldBe 2
             requestRepo.countBySourceType("seerr").shouldBeRight() shouldBe 0L
             requestRepo.countBySourceType("silo").shouldBeRight() shouldBe 1L
             requestRepo.findById("silo-srv-1-99").shouldBeRight().shouldNotBeNull()

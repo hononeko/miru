@@ -293,4 +293,70 @@ class PolicyEnforcingNotificationEmitterTest :
                 scope.cancel()
             }
         }
+
+        test("suppresses in-flight admin-audience notifications when account was demoted to USER") {
+            val policyRepo =
+                object : NotificationPolicyRepository {
+                    override suspend fun getPolicySnapshot() = NotificationPolicySnapshot().right()
+
+                    override suspend fun updatePolicy(
+                        webPushEnabled: Boolean?,
+                        topicUpdates: Map<NotificationTopic, NotificationDeliveryMode>,
+                        updatedAtMs: Long,
+                    ) = error("unused")
+
+                    override suspend fun resetPolicy() = error("unused")
+                }
+            val prefsRepo =
+                object : AccountNotificationPreferencesRepository {
+                    override suspend fun getPreferences(accountId: String) = AccountNotificationPreferencesSnapshot().right()
+
+                    override suspend fun updatePreferences(
+                        accountId: String,
+                        topicUpdates: Map<NotificationTopic, NotificationDeliveryMode?>,
+                        updatedAtMs: Long,
+                    ) = error("unused")
+
+                    override suspend fun deleteAllForAccount(accountId: String) = error("unused")
+                }
+            val demotedUser =
+                app.hononeko.miru.persistence.model.AuthAccountRecord(
+                    id = "acc-demoted",
+                    username = "former-admin",
+                    usernameNormalized = "former-admin",
+                    passwordHash = "hash",
+                    role = "USER",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            val accountRepo =
+                io.mockk.mockk<app.hononeko.miru.persistence.repository.AuthAccountRepository>(relaxed = true).also {
+                    io.mockk.coEvery { it.findById("acc-demoted") } returns demotedUser.right()
+                }
+            val bus = UserNotificationBus(clock = { 1_000L })
+            val outcomes = CopyOnWriteArrayList<NotificationRoutingOutcome>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val emitter =
+                PolicyEnforcingNotificationEmitter(
+                    delegateBus = bus,
+                    policyRepository = policyRepo,
+                    preferencesRepository = prefsRepo,
+                    scope = scope,
+                    metricsListener = NotificationRoutingMetricsListener { _, outcome -> outcomes += outcome },
+                    accountRepository = accountRepo,
+                )
+            try {
+                emitter.processNotification(
+                    notif(
+                        accountId = "acc-demoted",
+                        topic = NotificationTopic.IMPORTS_AND_RECONCILE,
+                        title = "Import completed",
+                    ),
+                )
+                bus.recentForAccount("acc-demoted", "deadbeef-0").shouldBeEmpty()
+                outcomes shouldContainExactly listOf(NotificationRoutingOutcome.SUPPRESSED_POLICY)
+            } finally {
+                scope.cancel()
+            }
+        }
     })

@@ -2844,6 +2844,182 @@ class MediaRequestServicesTest :
             notifications shouldHaveSize 0
             webhooks.events shouldHaveSize 0
         }
+
+        test("requesterId filter resolves linked media users and triage rejects disallowed cancel states") {
+            val repo = InMemoryMediaRequestRepository()
+            var decisionCalls = 0
+            val provider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "int-1", "Main Seerr"),
+                    capabilities =
+                        CanonicalRequestCapabilities(
+                            supportedDecisions =
+                                setOf(
+                                    CanonicalRequestDecisionKind.APPROVE,
+                                    CanonicalRequestDecisionKind.DECLINE,
+                                    CanonicalRequestDecisionKind.CANCEL,
+                                    CanonicalRequestDecisionKind.RETRY,
+                                ),
+                        ),
+                    decisionHandler = {
+                        decisionCalls += 1
+                        MiruError.UpstreamUnavailable("seerr", "should not be called").left()
+                    },
+                )
+            repo
+                .upsertBatch(
+                    listOf(
+                        MediaRequestCacheRecord(
+                            id = "req-completed",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-1",
+                            externalRequestId = "101",
+                            requestStatus = CanonicalRequestStatus.COMPLETED,
+                            mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = CanonicalRequestMediaType.MOVIE,
+                            title = "Already Done",
+                            miruUserId = "u-plex-alice",
+                            miruAccountId = null,
+                            requestedAtMs = 1_000L,
+                            syncedAtMs = 2_000L,
+                        ),
+                        MediaRequestCacheRecord(
+                            id = "req-approved-avail",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-1",
+                            externalRequestId = "102",
+                            requestStatus = CanonicalRequestStatus.APPROVED,
+                            mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = CanonicalRequestMediaType.MOVIE,
+                            title = "Approved And Available",
+                            miruUserId = "u-jf-alice",
+                            miruAccountId = null,
+                            requestedAtMs = 2_000L,
+                            syncedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            coEvery { accountRepo.findAllMediaUserLinks() } returns
+                mapOf("u-plex-alice" to "acc-alice", "u-jf-alice" to "acc-alice").right()
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+            coEvery { serverRepo.findAll() } returns emptyList<MediaServerRecord>().right()
+            val registry = FakeRequestSourceRegistry(listOf(provider))
+            val queryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                )
+
+            // Filtering by accountId finds both requests whose cached rows only have linked mediaUserIds
+            val byAccount = queryService.listRequests(admin, viewRaw = "all", requesterId = "acc-alice").shouldBeRight()
+            byAccount.items.map { it.id }.toSet() shouldBe setOf("req-completed", "req-approved-avail")
+
+            // Filtering by one server's mediaUserId also finds sibling linked server requests
+            val byMediaUser = queryService.listRequests(admin, viewRaw = "all", requesterId = "u-plex-alice").shouldBeRight()
+            byMediaUser.items.map { it.id }.toSet() shouldBe setOf("req-completed", "req-approved-avail")
+
+            // Triage service rejects CANCEL on COMPLETED and APPROVED+AVAILABLE requests before calling upstream
+            val triageService =
+                MediaRequestTriageService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    queryService = queryService,
+                )
+            triageService
+                .applyDecision(admin, "req-completed", CanonicalRequestDecisionKind.CANCEL)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            triageService
+                .applyDecision(admin, "req-approved-avail", CanonicalRequestDecisionKind.CANCEL)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            decisionCalls shouldBe 0
+        }
+
+        test("MediaRequestActorContext excludes noauth admin in LOCAL mode and DISABLED re-enable suppresses burst") {
+            val noAuthAdmin =
+                AuthAccountRecord(
+                    id = "system-noauth-admin",
+                    username = "__miru_noauth_admin__",
+                    usernameNormalized = "__miru_noauth_admin__",
+                    passwordHash = "",
+                    role = "ADMIN",
+                    authProvider = "NONE",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            val localCtx =
+                MediaRequestActorContext.from(
+                    emptyList(),
+                    emptyMap(),
+                    listOf(noAuthAdmin),
+                    authMode = app.hononeko.miru.config.AuthMode.LOCAL,
+                )
+            localCtx.adminAccountIds shouldHaveSize 0
+            val noneCtx =
+                MediaRequestActorContext.from(
+                    emptyList(),
+                    emptyMap(),
+                    listOf(noAuthAdmin),
+                    authMode = app.hononeko.miru.config.AuthMode.NONE,
+                )
+            noneCtx.adminAccountIds shouldBe listOf("system-noauth-admin")
+
+            // Upstream FULL -> DISABLED -> FULL runs a quiet baseline sync with zero notification flood
+            val repo = InMemoryMediaRequestRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            coEvery { accountRepo.findAll() } returns notificationTestAccounts().right()
+            val provider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-1", "Home Silo", serverId = "srv-1"),
+                    statusResult = CanonicalRequestSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right(),
+                    pages = mapOf(null to CanonicalPage(emptyList<CanonicalMediaRequest>()).right()),
+                )
+            val svc =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(listOf(provider)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                )
+            svc.syncAll().shouldBeRight()
+            provider.statusResult =
+                CanonicalRequestSourceStatus(enabled = false, accessMode = CanonicalAccessMode.DISABLED).right()
+            svc.syncAll().shouldBeRight()
+            provider.statusResult =
+                CanonicalRequestSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right()
+            provider.pages =
+                mapOf(
+                    null to
+                        CanonicalPage(
+                            listOf(
+                                CanonicalMediaRequest(
+                                    externalId = "req-during-outage",
+                                    status = CanonicalRequestStatus.PENDING,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
+                                    title = "Quiet After Reenable",
+                                    requestedAtMs = 5_000L,
+                                ),
+                            ),
+                        ).right(),
+                )
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
+        }
     })
 
 private fun notificationTestAccounts(): List<AuthAccountRecord> =
@@ -2864,7 +3040,7 @@ private fun notificationTestAccounts(): List<AuthAccountRecord> =
             usernameNormalized = "admin2",
             passwordHash = "h",
             role = "ADMIN",
-            authProvider = "NONE",
+            authProvider = "OIDC",
             createdAtMs = 1L,
             updatedAtMs = 1L,
         ),

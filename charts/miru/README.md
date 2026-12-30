@@ -58,7 +58,7 @@ Open <http://127.0.0.1:8080>, create the first admin account, and connect your P
 
 ### 1. External Secret (External Secrets, Sealed Secrets, SOPS)
 
-Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`MEDIA_SERVER_<KEY>_TOKEN`, `MEDIA_SERVER_<KEY>_PASSWORD`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`), then reference it via `existingSecret`:
+Create a Secret containing `AUTH_SESSION_SECRET`, `MIRU_ENCRYPTION_KEY`, and any optional credentials (`MEDIA_SERVER_<KEY>_TOKEN`, `MEDIA_SERVER_<KEY>_PASSWORD`, `DATABASE_PASSWORD`, `OIDC_CLIENT_SECRET`, `MIRU_ADMIN_PASSWORD`, `SEERR_API_KEY`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY`, `BACKUP_S3_ENCRYPTION_KEY`), then reference it via `existingSecret`:
 
 ```yaml
 existingSecret: miru-secrets
@@ -191,7 +191,7 @@ httpRoute:
 
 ### 4. `NetworkPolicy`
 
-Enable `networkPolicy.enabled=true` to restrict inbound traffic to the `http` port (and `metrics` port when `metrics.enabled=true`) and outbound traffic to DNS (`53`), Plex (`32400`), Jellyfin (`8096`), Silo (`8080`), HTTPS (`443`), plus PostgreSQL (`5432`) when `database.engine=postgres`. Plex, Jellyfin, and Silo are allowed by default so servers connected from the Admin UI are reachable; turn off any you don't use with `networkPolicy.egress.<provider>.enabled=false`, change `networkPolicy.egress.*.port` if your server listens elsewhere, and optionally restrict destinations with `networkPolicy.egress.<target>.to`:
+Enable `networkPolicy.enabled=true` to restrict inbound traffic to the `http` port (and `metrics` port when `metrics.enabled=true`) and outbound traffic to DNS (`53`), Plex (`32400`), Jellyfin (`8096`), Silo (`8080`), HTTPS (`443`), plus automatic egress to PostgreSQL (`5432`, when `database.engine=postgres`), Navidrome (`4533`, when `mediaServers.features.music.enabled=true`), Dispatcharr (`9191`, when `mediaServers.features.liveTv.enabled=true`), and Seerr (`5055`, when `integrations.seerr.enabled=true`, overridable via `networkPolicy.egress.seerr.enabled=false`). Plex, Jellyfin, and Silo are allowed by default so servers connected from the Admin UI are reachable; turn off any you don't use with `networkPolicy.egress.<provider>.enabled=false`, change `networkPolicy.egress.*.port` if your server listens elsewhere, and optionally restrict destinations with `networkPolicy.egress.<target>.to`:
 
 ```yaml
 networkPolicy:

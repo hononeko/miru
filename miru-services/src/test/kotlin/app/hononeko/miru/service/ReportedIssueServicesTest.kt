@@ -190,13 +190,21 @@ internal class InMemoryReportedIssueRepository(
 
     override suspend fun findOpenIssuesForMedia(
         input: ReportedIssueMediaLookupInput,
-    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
-        records.values
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> {
+        val activeSources = input.activeSources
+        return records.values
             .filter { issue ->
-                issue.status == CanonicalIssueStatus.OPEN &&
-                    ((input.liveTmdbId != null && issue.tmdbId == input.liveTmdbId) ||
-                        (input.rootRatingKey != null && issue.sourceContentId == input.rootRatingKey))
+                (input.includeNonOpen || issue.status == CanonicalIssueStatus.OPEN) &&
+                    (
+                        activeSources == null ||
+                            (issue.sourceType.lowercase(Locale.ROOT) to issue.sourceInstanceId) in activeSources
+                    ) &&
+                    (
+                        (input.liveTmdbId != null && issue.tmdbId == input.liveTmdbId) ||
+                            (input.rootRatingKey != null && issue.sourceContentId == input.rootRatingKey)
+                    )
             }.right()
+    }
 }
 
 private class FakeCanonicalIssueProvider(
@@ -1105,5 +1113,172 @@ class ReportedIssueServicesTest :
             val list = queryService.listIssues(adminPrincipal, statusRaw = "open").shouldBeRight()
             list.items.map { it.id } shouldContainExactly listOf("iss-active")
             list.counts.openCount shouldBe 1
+        }
+
+        test("findOpenIssuesForMedia suppresses open mirror of resolved primary and COUNTS_ONLY hides stale rows") {
+            val repo = InMemoryReportedIssueRepository()
+            val siloProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                )
+            val seerrProvider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("seerr", "int-seerr", "Main Seerr"),
+                )
+            repo
+                .upsertBatch(
+                    listOf(
+                        ReportedIssueCacheRecord(
+                            id = "iss-silo-resolved",
+                            sourceType = "silo",
+                            sourceInstanceId = "srv-silo",
+                            serverId = "srv-silo",
+                            externalIssueId = "silo-1",
+                            status = CanonicalIssueStatus.RESOLVED,
+                            category = CanonicalIssueCategory.VIDEO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Resolved Mirror Film",
+                            tmdbId = 550L,
+                            mirroredProviderHint = "seerr",
+                            mirroredExternalId = "42",
+                            reportedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            firstSeenAtMs = 10_000L,
+                            syncedAtMs = 10_000L,
+                        ),
+                        ReportedIssueCacheRecord(
+                            id = "iss-seerr-open",
+                            sourceType = "seerr",
+                            sourceInstanceId = "int-seerr",
+                            serverId = null,
+                            externalIssueId = "42",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.VIDEO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "Resolved Mirror Film",
+                            tmdbId = 550L,
+                            reportedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            firstSeenAtMs = 10_000L,
+                            syncedAtMs = 10_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            val queryService =
+                ReportedIssueQueryService(
+                    sourceRegistry = StaticIssueSourceRegistry({ listOf(siloProvider, seerrProvider) }),
+                    reportedIssueRepository = repo,
+                    mediaServerRepository = mockServerRepo(),
+                    userRepository = mockUserRepo(),
+                    authAccountRepository = mockAccountRepo(),
+                )
+            // Primary Silo issue is RESOLVED and absorbs the open Seerr mirror -> MediaDetails shows no open issues
+            val ctx =
+                queryService.findOpenIssuesForMedia(
+                    principal = adminPrincipal,
+                    input =
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = "srv-silo",
+                            itemRatingKey = "rk-1",
+                            liveTmdbId = 550L,
+                        ),
+                )
+            ctx.shouldBeNull()
+
+            // Downgrading Silo to COUNTS_ONLY hides stale cached Silo rows and reports live status counts
+            repo
+                .upsertSourceStatus(
+                    ReportedIssueSourceStatusRecord(
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo",
+                        serverId = "srv-silo",
+                        reportingEnabled = true,
+                        accessMode = CanonicalAccessMode.COUNTS_ONLY,
+                        openCount = 4,
+                        resolvedCount = 2,
+                        dismissedCount = 0,
+                        lastSyncedAtMs = 20_000L,
+                    ),
+                ).shouldBeRight()
+            val summary = queryService.getSummary(adminPrincipal).shouldBeRight()
+            summary.counts.openCount shouldBe 5 // 4 from COUNTS_ONLY Silo + 1 from FULL Seerr
+            summary.counts.resolvedCount shouldBe 2
+            val listed = queryService.listIssues(adminPrincipal, statusRaw = "all").shouldBeRight()
+            listed.items.map { it.id } shouldContainExactly listOf("iss-seerr-open")
+        }
+
+        test("ReportedIssueActorContext excludes noauth admin in LOCAL mode and DISABLED re-enable suppresses burst") {
+            val noAuthAdmin =
+                AuthAccountRecord(
+                    id = "system-noauth-admin",
+                    username = "__miru_noauth_admin__",
+                    usernameNormalized = "__miru_noauth_admin__",
+                    passwordHash = "",
+                    role = "ADMIN",
+                    authProvider = "NONE",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            ReportedIssueActorContext
+                .from(emptyList(), emptyMap(), listOf(noAuthAdmin), authMode = app.hononeko.miru.config.AuthMode.LOCAL)
+                .adminAccountIds shouldHaveSize 0
+            ReportedIssueActorContext
+                .from(emptyList(), emptyMap(), listOf(noAuthAdmin), authMode = app.hononeko.miru.config.AuthMode.NONE)
+                .adminAccountIds shouldContainExactly listOf("system-noauth-admin")
+
+            val repo = InMemoryReportedIssueRepository()
+            val notifications = mutableListOf<UserNotification>()
+            val provider =
+                FakeCanonicalIssueProvider(
+                    source = CanonicalSourceRef("silo", "srv-1", "Home Silo", serverId = "srv-1"),
+                    statusResult = CanonicalIssueSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right(),
+                    items = emptyList(),
+                )
+            val graphRepo = mockk<MediaGraphReadRepository>()
+            coEvery { graphRepo.resolveMediaEntityIdsByExternalGuids(any(), any()) } returns emptyMap<String, Long>().right()
+            coEvery { graphRepo.resolveMediaEntityIdsByRatingKeys(any(), any()) } returns emptyMap<String, Long>().right()
+            val svc =
+                ReportedIssueSyncService(
+                    sourceRegistry = StaticIssueSourceRegistry({ listOf(provider) }),
+                    reportedIssueRepository = repo,
+                    mediaGraphReadRepository = graphRepo,
+                    userRepository = mockUserRepo(),
+                    authAccountRepository =
+                        mockAccountRepo(
+                            accounts =
+                                listOf(
+                                    AuthAccountRecord(
+                                        id = "admin-1",
+                                        username = "admin",
+                                        usernameNormalized = "admin",
+                                        passwordHash = "h",
+                                        role = "ADMIN",
+                                        createdAtMs = 1L,
+                                        updatedAtMs = 1L,
+                                    ),
+                                ),
+                        ),
+                    userNotificationEmitter = UserNotificationEmitter { notifications += it },
+                )
+            svc.syncAll().shouldBeRight()
+            provider.statusResult =
+                CanonicalIssueSourceStatus(enabled = false, accessMode = CanonicalAccessMode.DISABLED).right()
+            svc.syncAll().shouldBeRight()
+            provider.items =
+                listOf(
+                    CanonicalMediaIssue(
+                        externalId = "iss-during-outage",
+                        status = CanonicalIssueStatus.OPEN,
+                        category = CanonicalIssueCategory.AUDIO,
+                        target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, title = "Quiet After Reenable"),
+                        createdAtMs = 5_000L,
+                        updatedAtMs = 5_000L,
+                    ),
+                )
+            provider.statusResult =
+                CanonicalIssueSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right()
+            svc.syncAll().shouldBeRight()
+            notifications shouldHaveSize 0
         }
     })

@@ -11,6 +11,14 @@ import java.util.Locale
 
 private const val DEFAULT_HTTP_PORT = 80
 private const val DEFAULT_HTTPS_PORT = 443
+private val INTERNAL_HOST_SUFFIXES =
+    listOf(".local", ".internal", ".lan", ".home", ".home.arpa", ".localdomain", ".svc", ".cluster.local")
+private val TV_FAMILY_MEDIA_TYPES =
+    setOf(
+        CanonicalMediaType.SHOW,
+        CanonicalMediaType.SEASON,
+        CanonicalMediaType.EPISODE,
+    )
 
 /**
  * One deduplicated logical reported issue combining a primary [ReportedIssueCacheRecord] with any
@@ -228,8 +236,11 @@ object ReportedIssueDeduplicator {
     }
 
     /**
-     * Verifies strict media identity and optional mirror-origin compatibility before allowing a
-     * cross-source mirror correlation merge.
+     * Verifies media identity compatibility before allowing a cross-source mirror correlation merge.
+     *
+     * Treats TV hierarchy types (`show`, `season`, `episode`) as one compatible family (with
+     * non-contradictory season/episode numbers) and uses URL origin matching as a positive signal
+     * rather than a hard veto when internal vs. browser-facing base URLs differ.
      */
     fun isMediaIdentityCompatible(
         a: ReportedIssueCacheRecord,
@@ -237,11 +248,12 @@ object ReportedIssueDeduplicator {
         mirroredExternalUrl: String? = null,
         candidateExternalBaseUrl: String? = null,
     ): Boolean {
-        if (a.mediaType != b.mediaType) return false
+        if (!areMediaTypesCompatible(a, b)) return false
 
         val originMatch = evaluateUrlOriginMatch(mirroredExternalUrl, candidateExternalBaseUrl)
-        if (originMatch == false) return false
-
+        if (originMatch == false && isExplicitPublicOriginConflict(mirroredExternalUrl, candidateExternalBaseUrl)) {
+            return false
+        }
         var hasPositiveMatch = false
 
         if (a.mediaEntityId != null && b.mediaEntityId != null) {
@@ -264,6 +276,57 @@ object ReportedIssueDeduplicator {
         }
 
         return hasPositiveMatch || originMatch == true
+    }
+
+    private fun areMediaTypesCompatible(
+        a: ReportedIssueCacheRecord,
+        b: ReportedIssueCacheRecord,
+    ): Boolean {
+        if (a.mediaType == b.mediaType) {
+            return areSeasonEpisodeCompatible(a, b)
+        }
+        if (a.mediaType in TV_FAMILY_MEDIA_TYPES && b.mediaType in TV_FAMILY_MEDIA_TYPES) {
+            return areSeasonEpisodeCompatible(a, b)
+        }
+        return false
+    }
+
+    private fun areSeasonEpisodeCompatible(
+        a: ReportedIssueCacheRecord,
+        b: ReportedIssueCacheRecord,
+    ): Boolean {
+        if (a.seasonNumber != null && b.seasonNumber != null && a.seasonNumber != b.seasonNumber) {
+            return false
+        }
+        if (a.episodeNumber != null && b.episodeNumber != null && a.episodeNumber != b.episodeNumber) {
+            return false
+        }
+        return true
+    }
+
+    private fun isExplicitPublicOriginConflict(
+        mirroredExternalUrl: String?,
+        candidateExternalBaseUrl: String?,
+    ): Boolean {
+        val mirrorHost = extractNormalizedHost(mirroredExternalUrl) ?: return false
+        val candidateHost = extractNormalizedHost(candidateExternalBaseUrl) ?: return false
+        if (isInternalOrPrivateHost(mirrorHost) || isInternalOrPrivateHost(candidateHost)) {
+            return false
+        }
+        return true
+    }
+
+    private fun extractNormalizedHost(rawUrl: String?): String? {
+        val validated = CanonicalExternalUrl.normalizeDeepLinkUrl(rawUrl) ?: return null
+        val uri = Either.catch { URI(validated) }.getOrNull() ?: return null
+        return uri.host?.trim()?.lowercase(Locale.ROOT)?.removePrefix("[")?.removeSuffix("]")?.takeIf(String::isNotEmpty)
+    }
+
+    private fun isInternalOrPrivateHost(host: String): Boolean {
+        if ('.' !in host) return true // single-label Docker/K8s service name or localhost
+        if (':' in host) return true // IPv6 literal
+        if (host.all { it.isDigit() || it == '.' }) return true // IPv4 literal (LAN/cluster/loopback)
+        return INTERNAL_HOST_SUFFIXES.any { suffix -> host.endsWith(suffix) }
     }
 
     private fun evaluateUrlOriginMatch(

@@ -190,4 +190,23 @@ class MediaServerProviderDescriptorTest :
             err.provider shouldBe "unknown"
             err.message shouldBe "Media server (unknown) is not configured"
         }
+
+        test("fallbackCapabilitiesFor preserves descriptor identity/access semantics and buildThumbUrl maps Dispatcharr VOD logos") {
+            val dispFallback = MediaServerProviderCatalog.fallbackCapabilitiesFor("dispatcharr")
+            dispFallback.supportsUserIdentity shouldBe true
+            dispFallback.supportsLibraryAccess shouldBe false
+            dispFallback.supportsRealtime shouldBe false
+            dispFallback.supportsTermination shouldBe false
+            dispFallback.supportedMediaTypes shouldBe MediaServerProviderCatalog.DISPATCHARR_DESCRIPTOR.capabilities.supportedMediaTypes
+
+            val unknownFallback = MediaServerProviderCatalog.fallbackCapabilitiesFor("unknown-provider")
+            unknownFallback.supportsUserIdentity shouldBe false
+            unknownFallback.supportsLibraryAccess shouldBe true
+
+            app.hononeko.miru.domain.buildThumbUrl(
+                ratingKey = "vod:movie:abc",
+                thumbPath = "/api/vod/vodlogos/42/cache",
+                serverId = "srv-disp",
+            ) shouldBe "/api/v1/media/vodlogo:42/thumb?serverId=srv-disp"
+        }
     })

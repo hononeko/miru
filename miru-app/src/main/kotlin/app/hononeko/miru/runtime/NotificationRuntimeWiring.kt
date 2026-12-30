@@ -3,6 +3,7 @@ package app.hononeko.miru.runtime
 import app.hononeko.miru.StartupCleanupStack
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.notification.NotificationRoutingMetricsListener
@@ -16,6 +17,7 @@ import app.hononeko.miru.notification.delivery.OkHttpWebPushHttpPoster
 import app.hononeko.miru.notification.engine.PolicyEnforcingNotificationEmitter
 import app.hononeko.miru.notification.engine.WebPushDispatcher
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
+import app.hononeko.miru.persistence.model.isNoAuth
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
@@ -71,6 +73,7 @@ internal fun createCoreNotificationComponents(
             preferencesRepository = persistenceRuntime.accountNotificationPreferencesRepository,
             scope = routerScope,
             metricsListener = metricsTelemetry?.notificationRoutingMetricsListener() ?: NotificationRoutingMetricsListener.Noop,
+            accountRepository = persistenceRuntime.accountRepository,
         )
     val webPushService =
         WebPushService(
@@ -155,6 +158,7 @@ internal fun createNotificationAdminAndPreferenceServices(
 internal fun createAutomatedJobFailureNotifier(
     authAccountRepository: AuthAccountRepository,
     userNotificationEmitter: UserNotificationEmitter,
+    authMode: AuthMode = AuthMode.LOCAL,
 ): suspend (ScheduledJobDefinition, ScheduledJobRunRecord) -> Unit =
     { definition, run ->
         val adminIds =
@@ -170,7 +174,12 @@ internal fun createAutomatedJobFailureNotifier(
                 ifRight = { accounts ->
                     accounts
                         .asSequence()
-                        .filter { !it.disabled && !it.isUnclaimed() && it.role.equals(MiruRole.ADMIN.name, ignoreCase = true) }
+                        .filter {
+                            !it.disabled &&
+                                !it.isUnclaimed() &&
+                                (authMode == AuthMode.NONE || !it.isNoAuth()) &&
+                                it.role.equals(MiruRole.ADMIN.name, ignoreCase = true)
+                        }
                         .map { it.id }
                         .distinct()
                         .toList()

@@ -1,7 +1,9 @@
 package app.hononeko.miru.notification.engine
 
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.logging.kv
+import app.hononeko.miru.notification.NotificationAudience
 import app.hononeko.miru.notification.NotificationCatalog
 import app.hononeko.miru.notification.NotificationDeliveryPolicyEvaluator
 import app.hononeko.miru.notification.NotificationRoutingMetricsListener
@@ -10,7 +12,9 @@ import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationBus
 import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.notification.sanitized
+import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AccountNotificationPreferencesRepository
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.NotificationPolicyRepository
 import arrow.core.Either
 import kotlinx.coroutines.CoroutineName
@@ -45,6 +49,7 @@ class PolicyEnforcingNotificationEmitter(
     private val metricsListener: NotificationRoutingMetricsListener = NotificationRoutingMetricsListener.Noop,
     private val queueCapacity: Int = DEFAULT_ROUTER_QUEUE_CAPACITY,
     private val stopTimeout: Duration = DEFAULT_ROUTER_STOP_TIMEOUT,
+    private val accountRepository: AuthAccountRepository? = null,
 ) : UserNotificationEmitter,
     RealtimeLifecycle {
     private val lifecycleLock = Any()
@@ -162,6 +167,38 @@ class PolicyEnforcingNotificationEmitter(
                 )
 
         val descriptor = NotificationCatalog.descriptorFor(notification.topic)
+        if (accountRepository != null && descriptor.audience == NotificationAudience.ADMIN) {
+            val account =
+                Either
+                    .catch { accountRepository.findById(notification.targetAccountId) }
+                    .fold(
+                        ifLeft = { err ->
+                            logFailClosedError(notification, "account role check threw", err.message)
+                            return
+                        },
+                        ifRight = { result ->
+                            result.fold(
+                                ifLeft = { err ->
+                                    logFailClosedError(notification, "account role check failed", err.message)
+                                    return
+                                },
+                                ifRight = { it },
+                            )
+                        },
+                    )
+            val resolvedRole =
+                account
+                    ?.takeIf { !it.disabled && !it.isUnclaimed() }
+                    ?.let { MiruRole.entries.firstOrNull { role -> role.name.equals(it.role, ignoreCase = true) } }
+            if (resolvedRole == null || !descriptor.isVisibleTo(resolvedRole)) {
+                metricsListener.onRouted(notification.topic, NotificationRoutingOutcome.SUPPRESSED_POLICY)
+                logger.debug(
+                    "Suppressed admin-audience notification for ineligible account {}",
+                    kv("topic", notification.topic.wireValue),
+                )
+                return
+            }
+        }
         val savedUserMode = prefs.topicModes[notification.topic]
         val evaluation =
             NotificationDeliveryPolicyEvaluator.evaluate(

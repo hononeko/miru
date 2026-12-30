@@ -2,6 +2,8 @@ package app.hononeko.miru.persistence.model
 
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.normalizeTmdbPosterPath
+import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
+import app.hononeko.miru.requests.CanonicalRequestStatus
 import java.util.Locale
 
 /**
@@ -31,8 +33,15 @@ data class DeduplicatedMediaRequest(
                     } else {
                         acc.detail
                     }
+                val mergedMediaStatus =
+                    if (acc.requestStatus !in TERMINAL_NEGATIVE_REQUEST_STATUSES) {
+                        strongerMediaAvailability(acc.mediaStatus, partner.mediaStatus)
+                    } else {
+                        acc.mediaStatus
+                    }
                 acc =
                     acc.copy(
+                        mediaStatus = mergedMediaStatus,
                         title = acc.title ?: partner.title,
                         year = acc.year ?: partner.year,
                         seasons = if (acc.seasons.isNotEmpty()) acc.seasons else partner.seasons,
@@ -179,3 +188,26 @@ object MediaRequestDeduplicator {
         return hasPositiveMatch
     }
 }
+
+private val TERMINAL_NEGATIVE_REQUEST_STATUSES =
+    setOf(
+        CanonicalRequestStatus.DECLINED,
+        CanonicalRequestStatus.CANCELLED,
+        CanonicalRequestStatus.FAILED,
+    )
+
+private fun mediaAvailabilityRank(status: CanonicalMediaAvailabilityStatus): Int =
+    when (status) {
+        CanonicalMediaAvailabilityStatus.UNKNOWN,
+        CanonicalMediaAvailabilityStatus.DELETED,
+        -> 0
+        CanonicalMediaAvailabilityStatus.PENDING -> 1
+        CanonicalMediaAvailabilityStatus.PROCESSING -> 2
+        CanonicalMediaAvailabilityStatus.PARTIALLY_AVAILABLE -> 3
+        CanonicalMediaAvailabilityStatus.AVAILABLE -> 4
+    }
+
+private fun strongerMediaAvailability(
+    a: CanonicalMediaAvailabilityStatus,
+    b: CanonicalMediaAvailabilityStatus,
+): CanonicalMediaAvailabilityStatus = if (mediaAvailabilityRank(b) > mediaAvailabilityRank(a)) b else a

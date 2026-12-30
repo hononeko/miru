@@ -277,9 +277,11 @@ persistence:
   dataSource: {}
 
 # -- Name of a pre-existing Secret (External Secrets, Sealed Secrets, SOPS, etc.) containing Miru secret env vars:
-# AUTH_SESSION_SECRET, MIRU_ENCRYPTION_KEY, MEDIA_SERVER_<KEY>_TOKEN, DATABASE_PASSWORD, OIDC_CLIENT_SECRET and
-# MIRU_ADMIN_PASSWORD. When set, the chart creates no Secret and refuses to render if any of those values is also
-# set here. Settings that are not secret (database.postgres.url/user, auth.adminUsername, mediaServers.servers[].url) still come from these values.
+# AUTH_SESSION_SECRET, MIRU_ENCRYPTION_KEY, MEDIA_SERVER_<KEY>_TOKEN, MEDIA_SERVER_<KEY>_PASSWORD, DATABASE_PASSWORD,
+# OIDC_CLIENT_SECRET, MIRU_ADMIN_PASSWORD, SEERR_API_KEY, BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY, and
+# BACKUP_S3_ENCRYPTION_KEY. When set, the chart creates no Secret and refuses to render if any of those values is also
+# set here. Settings that are not secret (database.postgres.url/user, auth.adminUsername, mediaServers.servers[].url,
+# integrations.seerr.url) still come from these values.
 existingSecret: ""
 
 # -- Server configuration (MIRU_*).

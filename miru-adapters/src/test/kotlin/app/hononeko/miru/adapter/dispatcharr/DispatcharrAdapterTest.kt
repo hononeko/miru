@@ -344,7 +344,7 @@ class DispatcharrAdapterTest :
             provider.capabilities.supportsRealtime shouldBe true
             provider.capabilities.supportsUserIdentity shouldBe true
             provider.capabilities.supportsMediaDetails shouldBe false
-            provider.capabilities.supportsPlaybackProgress shouldBe false
+            provider.capabilities.supportsPlaybackProgress shouldBe true
             provider.capabilities.supportsLibraries shouldBe false
             provider.capabilities.supportedMediaTypes shouldBe setOf(MediaType.LIVE_TV, MediaType.MOVIE, MediaType.EPISODE)
 
@@ -1356,5 +1356,48 @@ class DispatcharrAdapterTest :
             adapter.fetchActiveSessions().shouldBeRight() shouldHaveSize 2
             catchupCalls.get() shouldBe 1
             vodLogoCalls.get() shouldBe 1
+        }
+
+        test("resolves vodlogo and channellogo artwork keys statelessly on a cold adapter and prefers per-connection catch-up sessionId") {
+            val apiKey = TestCredentials.apiKey(seed = "disp-stateless-vod")
+            val channelUuid = "44444444-4444-4444-4444-444444444444"
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/proxy/stats/" ->
+                            respond(
+                                """{"live":{"count":0,"channels":[]},"vod":{"vod_connections":[]},""" +
+                                    """"catchup":{"timeshift_sessions":[{"session_id":"ts-parent","channel_id":10,""" +
+                                    """"channel_uuid":"$channelUuid","channel_name":"BBC One",""" +
+                                    """"connections":[""" +
+                                    """{"client_id":"c-1","session_id":"ts-conn-1","ip_address":"10.0.0.1"},""" +
+                                    """{"client_id":"c-2","ip_address":"10.0.0.2"}""" +
+                                    """]}]}}""",
+                                HttpStatusCode.OK,
+                                jsonHeaders(),
+                            )
+
+                        "/api/channels/channels/" -> respond("[]", HttpStatusCode.OK, jsonHeaders())
+                        "/proxy/catchup/programs/" -> respond("[]", HttpStatusCode.OK, jsonHeaders())
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                DispatcharrMediaServerAdapter(
+                    baseUrl = DISPATCHARR_URL,
+                    credentials = ServerCredentials.Token(apiKey),
+                    httpClient = createDispatcharrHttpClient(engine = engine),
+                )
+
+            // Cold adapter (zero prior polls) resolves deterministic vodlogo/channellogo keys directly
+            adapter.mediaArtworkPath("vodlogo:42", isBackdrop = false) shouldBe "/api/vod/vodlogos/42/cache"
+            adapter.mediaArtworkPath("channellogo:7", isBackdrop = false) shouldBe "/api/channels/logos/7/cache"
+            adapter.mediaArtworkPath("vodlogo:0", isBackdrop = false).shouldBeNull()
+            adapter.mediaArtworkPath("vodlogo:42", isBackdrop = true).shouldBeNull()
+
+            // Multi-client catch-up uses per-connection session_id when provided and falls back to parent session_id
+            val sessions = adapter.fetchActiveSessions().shouldBeRight()
+            sessions shouldHaveSize 2
+            sessions.map { it.sessionId }.toSet() shouldBe setOf("catchup:ts-conn-1", "catchup:ts-parent")
         }
     })

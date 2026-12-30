@@ -186,11 +186,48 @@ class ReportedIssueDeduplicatorTest :
                 listOf(base, issueRecord("silo-same", "silo", "srv-1", "42", tmdbId = 550L)),
             ) shouldHaveSize 2
 
-            // Mismatched mirror URL origin even with same tmdbId and numeric ID
+            // Mismatched public mirror URL origin even with same tmdbId and numeric ID
             ReportedIssueDeduplicator.deduplicate(
                 records = listOf(base, issueRecord("seerr-b", "seerr", "int-2", "42", tmdbId = 550L)),
                 sourceExternalBaseUrls = mapOf(("seerr" to "int-2") to "https://seerr-b.example.com"),
             ) shouldHaveSize 2
+
+            // Split-horizon internal mirror URL (Docker/K8s) vs public externalUrl coalesces when media identity matches
+            val splitHorizonSilo =
+                base.copy(
+                    id = "silo-split",
+                    mirroredExternalUrl = "http://seerr:5055/issues/42",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(splitHorizonSilo, issueRecord("seerr-pub", "seerr", "int-2", "42", tmdbId = 550L)),
+                sourceExternalBaseUrls = mapOf(("seerr" to "int-2") to "https://requests.example.com"),
+            ) shouldHaveSize 1
+
+            // TV hierarchy family coalescing (Season 0 Special vs Show, Episode vs Show; conflicting seasons rejected)
+            val siloSeasonZero =
+                issueRecord(
+                    id = "silo-s0",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-1",
+                    externalIssueId = "ext-s0",
+                    mediaType = CanonicalMediaType.SEASON,
+                    tmdbId = 1396L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "90",
+                ).copy(seasonNumber = 0)
+            val seerrShow =
+                issueRecord(
+                    id = "seerr-90",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-1",
+                    externalIssueId = "90",
+                    mediaType = CanonicalMediaType.SHOW,
+                    tmdbId = 1396L,
+                )
+            ReportedIssueDeduplicator.deduplicate(listOf(siloSeasonZero, seerrShow)) shouldHaveSize 1
+
+            val seerrSeasonTwo = seerrShow.copy(id = "seerr-90-s2", mediaType = CanonicalMediaType.SEASON, seasonNumber = 2)
+            ReportedIssueDeduplicator.deduplicate(listOf(siloSeasonZero, seerrSeasonTwo)) shouldHaveSize 2
 
             // No shared identity IDs and no candidate base URL
             val bareSilo =

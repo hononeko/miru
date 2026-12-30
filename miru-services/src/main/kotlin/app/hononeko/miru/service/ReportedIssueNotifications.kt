@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationEmitter
@@ -11,6 +12,7 @@ import app.hononeko.miru.persistence.model.DeduplicatedReportedIssue
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueDeduplicator
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.isNoAuth
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -91,10 +93,13 @@ internal class ReportedIssueActorContext(
             users: List<UserRecord>,
             mediaUserToAccount: Map<String, String>,
             accounts: List<AuthAccountRecord>,
+            authMode: AuthMode = AuthMode.LOCAL,
         ): ReportedIssueActorContext {
             val activeAccounts =
                 accounts.filter { account ->
-                    !account.disabled && !account.isUnclaimed()
+                    !account.disabled &&
+                        !account.isUnclaimed() &&
+                        (authMode == AuthMode.NONE || !account.isNoAuth())
                 }
             val adminAccountIds =
                 activeAccounts

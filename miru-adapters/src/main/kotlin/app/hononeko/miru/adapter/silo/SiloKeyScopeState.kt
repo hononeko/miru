@@ -2,7 +2,6 @@ package app.hononeko.miru.adapter.silo
 
 import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.readBoundedBodyPrefixText
-import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
 import arrow.core.Either
@@ -10,6 +9,7 @@ import arrow.core.raise.either
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import java.util.concurrent.atomic.AtomicReference
 
 internal const val DEFAULT_SCOPE_PROBE_TTL_MS = 10L * 60L * 1_000L
 private const val HTTP_SUCCESS_MIN = 200
@@ -27,50 +27,72 @@ internal enum class SiloScopeCapability {
 }
 
 /**
- * Shared, bounded-TTL cache of Silo API key scope probe outcomes owned by [SiloMediaServerAdapter]
+ * Lock-free, bounded-TTL cache of Silo API key scope probe outcomes owned by [SiloMediaServerAdapter]
  * and shared with [SiloMediaRequestsAdapter] and [SiloMediaIssuesAdapter].
  *
- * Uses generation-guarded writes so in-flight probes cannot repopulate cleared state after
- * [clear], and expires entries after [ttlMs] so in-place key upgrades take effect without restart.
+ * Uses immutable [ScopeState] snapshots in an [AtomicReference] with generation-guarded CAS writes
+ * so in-flight probes cannot overwrite live `403` denials ([markDenied]) or repopulate cleared state
+ * after [clear]. Entries expire after [ttlMs] so in-place key upgrades take effect without restart.
  */
 internal class SiloKeyScopeState(
-    ttlMs: Long = DEFAULT_SCOPE_PROBE_TTL_MS,
-    clockMs: () -> Long = System::currentTimeMillis,
+    private val ttlMs: Long = DEFAULT_SCOPE_PROBE_TTL_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val lock = Any()
-    private val cache =
-        BoundedTtlCache<SiloScopeCapability, Boolean>(
-            maxEntries = SiloScopeCapability.entries.size,
-            defaultTtlMs = ttlMs,
-            clock = clockMs,
-        )
+    private data class ScopeEntry(
+        val allowed: Boolean,
+        val expiresAtMs: Long,
+    ) {
+        fun isExpired(nowMs: Long): Boolean = nowMs >= expiresAtMs
+    }
 
-    fun currentGeneration(): Long = synchronized(lock) { cache.currentGeneration() }
+    private data class ScopeState(
+        val entries: Map<SiloScopeCapability, ScopeEntry> = emptyMap(),
+        val generation: Long = 0L,
+    )
 
-    fun get(capability: SiloScopeCapability): Boolean? = cache.get(capability)
+    private val stateRef = AtomicReference(ScopeState())
 
-    fun isDenied(capability: SiloScopeCapability): Boolean = cache.get(capability) == false
+    fun currentGeneration(): Long = stateRef.get().generation
+
+    fun get(capability: SiloScopeCapability): Boolean? {
+        val entry = stateRef.get().entries[capability] ?: return null
+        return if (entry.isExpired(clockMs())) null else entry.allowed
+    }
+
+    fun isDenied(capability: SiloScopeCapability): Boolean = get(capability) == false
 
     fun recordIfGeneration(
         expectedGeneration: Long,
         capability: SiloScopeCapability,
         allowed: Boolean,
-    ): Boolean =
-        synchronized(lock) {
-            cache.putIfGeneration(expectedGeneration, capability, allowed)
+    ): Boolean {
+        val expiresAtMs = clockMs() + ttlMs
+        while (true) {
+            val current = stateRef.get()
+            if (current.generation != expectedGeneration) return false
+            val next =
+                current.copy(
+                    entries = current.entries + (capability to ScopeEntry(allowed = allowed, expiresAtMs = expiresAtMs)),
+                )
+            if (stateRef.compareAndSet(current, next)) return true
         }
+    }
 
     fun markDenied(capability: SiloScopeCapability) {
-        synchronized(lock) {
-            // Bump generation so in-flight probes started before this live 403 cannot overwrite it back to true.
-            cache.invalidateKey(capability)
-            cache.put(capability, false)
+        val expiresAtMs = clockMs() + ttlMs
+        // Atomically record denial and bump generation so in-flight probes started before this live
+        // 403 cannot overwrite it back to true.
+        stateRef.updateAndGet { current ->
+            ScopeState(
+                entries = current.entries + (capability to ScopeEntry(allowed = false, expiresAtMs = expiresAtMs)),
+                generation = current.generation + 1L,
+            )
         }
     }
 
     fun clear() {
-        synchronized(lock) {
-            cache.clear()
+        stateRef.updateAndGet { current ->
+            ScopeState(entries = emptyMap(), generation = current.generation + 1L)
         }
     }
 }

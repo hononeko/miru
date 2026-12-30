@@ -2292,12 +2292,84 @@ class SiloMediaServerAdapterTest :
         }
 
         test("SiloKeyScopeState.markDenied bumps generation so stale in-flight probes cannot overwrite 403") {
-            val state = SiloKeyScopeState(ttlMs = 60_000L)
+            var nowMs = 1_000L
+            val state = SiloKeyScopeState(ttlMs = 60_000L, clockMs = { nowMs })
+            val initialGen = state.currentGeneration()
+            state.recordIfGeneration(initialGen, SiloScopeCapability.LIBRARIES_READ, allowed = true) shouldBe true
+            state.get(SiloScopeCapability.LIBRARIES_READ) shouldBe true
+
             val staleProbeGen = state.currentGeneration()
             state.markDenied(SiloScopeCapability.REQUESTS_WRITE)
             state.recordIfGeneration(staleProbeGen, SiloScopeCapability.REQUESTS_WRITE, allowed = true) shouldBe false
             state.get(SiloScopeCapability.REQUESTS_WRITE) shouldBe false
             state.isDenied(SiloScopeCapability.REQUESTS_WRITE) shouldBe true
+
+            // Existing unrelated capability remains valid until TTL expiry or clear().
+            nowMs += 59_999L
+            state.get(SiloScopeCapability.LIBRARIES_READ) shouldBe true
+            nowMs += 1L
+            state.get(SiloScopeCapability.LIBRARIES_READ).shouldBeNull()
+            state.get(SiloScopeCapability.REQUESTS_WRITE).shouldBeNull()
+
+            val preClearGen = state.currentGeneration()
+            state.clear()
+            state.recordIfGeneration(preClearGen, SiloScopeCapability.ISSUES_QUEUE_READ, allowed = true) shouldBe false
+            state.get(SiloScopeCapability.ISSUES_QUEUE_READ).shouldBeNull()
+        }
+
+        test("SiloUserRosterCache falls back to direct fetch after repeated clear() retries without throwing cancellation") {
+            kotlinx.coroutines.withTimeout(5_000L) {
+                val cache = SiloUserRosterCache(ttlMs = 30_000L)
+                val snapshot = SiloUserRosterSnapshot(users = emptyList(), libraryAccess = emptyList(), complete = true)
+                val fallbackRan = CompletableDeferred<Unit>()
+                val leaderJobs = mutableListOf<kotlinx.coroutines.Deferred<arrow.core.Either<MiruError, SiloUserRosterSnapshot>>>()
+                val leaderHolds = mutableListOf<CompletableDeferred<Unit>>()
+
+                coroutineScope {
+                    val firstHold = CompletableDeferred<Unit>()
+                    leaderHolds += firstHold
+                    leaderJobs +=
+                        async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            cache.getOrFetch {
+                                firstHold.await()
+                                arrow.core.Either.Right(snapshot)
+                            }
+                        }
+
+                    // Start follower undispatched so it immediately joins the active flight.
+                    val follower =
+                        async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            cache.getOrFetch {
+                                fallbackRan.complete(Unit)
+                                arrow.core.Either.Right(snapshot)
+                            }
+                        }
+
+                    // Replace the active leader synchronously after each clear() (before yielding)
+                    // so the queued follower observes FlightOutcome.Retry every time until fallback.
+                    repeat(3) {
+                        cache.clear()
+                        val hold = CompletableDeferred<Unit>()
+                        leaderHolds += hold
+                        leaderJobs +=
+                            async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                                cache.getOrFetch {
+                                    hold.await()
+                                    arrow.core.Either.Right(snapshot)
+                                }
+                            }
+                        kotlinx.coroutines.yield()
+                    }
+
+                    // Fourth Retry after retries == MAX_SINGLEFLIGHT_RETRIES triggers direct fetch().
+                    cache.clear()
+                    follower.await().shouldBeRight() shouldBe snapshot
+                    fallbackRan.isCompleted shouldBe true
+
+                    leaderHolds.forEach { it.complete(Unit) }
+                    leaderJobs.awaitAll().forEach { it.shouldBeRight() shouldBe snapshot }
+                }
+            }
         }
 
         test("fetchMediaDetails captures poster cache generation before network I/O") {

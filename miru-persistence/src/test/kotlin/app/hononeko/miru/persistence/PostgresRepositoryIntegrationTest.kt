@@ -18,7 +18,9 @@ import app.hononeko.miru.persistence.exposed.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.exposed.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import io.kotest.matchers.nulls.shouldNotBeNull
 import app.hononeko.miru.persistence.exposed.mergeDuplicateEntities
 import app.hononeko.miru.persistence.rollup.StatsRollupDeltaBatch
 import app.hononeko.miru.persistence.rollup.isStatsRollupStateInSync
@@ -904,6 +906,55 @@ class PostgresRepositoryIntegrationTest :
                 } shouldBe false
             } finally {
                 stressHandle.close()
+            }
+        }
+
+        test("V88 migration succeeds on PostgreSQL even when scheduled_jobs lacks a PK constraint on job_id") {
+            val v88Config = SharedPostgresContainer.createDatabaseConfig(prefix = "miru_pg_v88")
+            Flyway
+                .configure()
+                .dataSource(v88Config.url, v88Config.user, v88Config.password)
+                .locations("classpath:db/migration/postgres")
+                .javaMigrations(
+                    BackfillHistoryDimensionsMigration(),
+                    BackfillMediaGraphMigration(),
+                    ReconcileMediaGraphMigration(),
+                ).also { cfg ->
+                    cfg
+                        .getConfigurationExtension(
+                            PostgreSQLConfigurationExtension::class.java,
+                        )?.isTransactionalLock = false
+                }.target("87")
+                .load()
+                .migrate()
+
+            java.sql.DriverManager.getConnection(v88Config.url, v88Config.user, v88Config.password).use { conn ->
+                conn.createStatement().use { st ->
+                    // Simulate a migrated/restored PostgreSQL table lacking its PK/unique constraint on job_id
+                    // (which previously caused V88 ON CONFLICT (job_id) DO NOTHING to fail with SQLState 42P10).
+                    st.executeUpdate("ALTER TABLE scheduled_jobs DROP CONSTRAINT scheduled_jobs_pkey CASCADE")
+                    st.executeUpdate(
+                        """
+                        INSERT INTO scheduled_jobs (
+                            job_id, enabled, cron_expression, run_on_startup,
+                            last_run_at_ms, last_status, last_duration_ms, last_summary,
+                            last_error, next_run_at_ms, updated_at_ms
+                        ) VALUES
+                        ('seerr_requests_sync', false, '*/30 * * * *', true, 1000, 'SUCCESS', 250, 'Older', NULL, 2000, 3000),
+                        ('seerr_requests_sync', false, '*/45 * * * *', true, 1500, 'SUCCESS', 300, 'Latest', NULL, 2500, 4000)
+                        """.trimIndent(),
+                    )
+                }
+            }
+
+            DatabaseFactory.createAndMigrate(v88Config).shouldBeRight().use { upgraded ->
+                val jobRepo = ExposedScheduledJobRepository(upgraded)
+                val migrated = jobRepo.findJobById("media_requests_sync").shouldBeRight().shouldNotBeNull()
+                migrated.enabled shouldBe false
+                migrated.cronExpression shouldBe "*/45 * * * *"
+                migrated.runOnStartup shouldBe true
+                migrated.lastSummary shouldBe "Latest"
+                jobRepo.findAllJobs().shouldBeRight().count { it.jobId == "media_requests_sync" } shouldBe 1
             }
         }
 

@@ -77,7 +77,7 @@ Before calling feature-gated endpoints (such as Seerr request analytics), probe 
 
 ```sh
 curl -sS -H "X-Api-Key: $MIRU_API_KEY" "$MIRU_URL/api/v1/system/capabilities"
-# { "features": { "seerrIntegration": true, "tautulliCompatApi": false, "music": false, "liveTv": false } }
+# { "features": { "seerrIntegration": true, "tautulliCompatApi": false, "music": false, "liveTv": false, "notifications": true, "mediaRequests": true, "reportedIssues": true, "mediaRequestTriage": true } }
 ```
 
 When a feature flag is disabled (`false`), gated endpoints (including probing or connecting feature-gated music/Live TV providers) fail closed with RFC 7807 `409 Conflict` (`https://miru.hononeko.app/errors/conflict`) after auth/RBAC checks.
@@ -102,14 +102,14 @@ Every server entry exposes:
   - `supportsDeepLinks` — external item deep links
   - `supportsMediaChildren` — live upstream `GET /api/v1/media/{ratingKey}/children` (servers with `supportsMediaChildren = false` and `supportsLibraries = true`, such as Silo, still serve complete synced episodes/tracks for shows/artists via `?allLeaves=true` once a deep library sync has completed)
   - `supportsMediaDetails` — server supports live item metadata lookups (`GET /api/v1/media/{ratingKey}`)
-  - `supportsPlaybackProgress` — streams report bounded duration and scrubbable playback offset (Live TV proxy servers such as Dispatcharr set this `false`)
-  - `supportsUserIdentity` — streams map to real user accounts rather than synthetic client labels (`false` for Dispatcharr; streams/history are visible to `ADMIN` accounts only, omitted from `/api/v1/users` and `activeUsers`, and exempt from concurrent-stream guardrails and `user.new_device` webhooks)
+  - `supportsPlaybackProgress` — streams report bounded duration and scrubbable playback offset (true for VOD/DVR/EPG-backed streams including Dispatcharr VOD & catch-up EPG; live channels without EPG omit duration)
+  - `supportsUserIdentity` — streams map to real user accounts rather than synthetic client labels (Dispatcharr supports hybrid identity: authenticated `user_id` streams map to synced Dispatcharr users, while anonymous IPTV client streams without a `user_id` fall back to `client:*` labels visible to `ADMIN` accounts only and exempt from concurrent-stream guardrails and `user.new_device` webhooks)
   - `supportedMediaTypes` — subset of `movie`, `episode`, `season`, `show`, `artist`, `album`, `track`, `clip`, `live_tv` (`live_tv` is advertised only when `ENABLE_LIVE_TV=true`)
 
 > [!NOTE]
 > **Live TV & Dispatcharr (`ENABLE_LIVE_TV=true`):**
 > - Enabling `ENABLE_LIVE_TV=true` activates Live TV session tracking across Plex/Jellyfin DVR tuners and dedicated Live TV providers (**Dispatcharr**), surfaces channel rankings in `GET /api/v1/stats/overview` (`topChannels`) and `GET /api/v1/stats/top?entity=channels`, and records `live_tv` plays with `completionPercent = 0.0` (excluded from `averageCompletionPercent` denominators so Live TV never skews VOD completion metrics).
-> - **Dispatcharr notes:** Connects via API Key (`X-API-Key` header, recommended) or Username/Password (JWT with automatic refresh). Upstream Dispatcharr `/proxy/ts/status` reports up to **10 connected clients per active channel**; Miru keys synthetic viewers by normalized client app (`client:tivimate`, `client:vlc`, etc.) while keeping the exact client IP on each stream/play record. Because Dispatcharr exposes no user identity (`supportsUserIdentity = false`), its streams and plays are visible to **ADMIN** users only.
+> - **Dispatcharr notes:** Connects via Personal API Key (`X-API-Key`, auto-revoked on disconnect) or Username/Password (JWT with automatic refresh and real-time `/ws/` WebSocket updates). Uses combined live, VOD, and catch-up stats (`/proxy/stats/`, falling back automatically to `/proxy/ts/status` on older Dispatcharr builds) with user roster sync, live/VOD/catch-up stream termination, catch-up EPG & VOD poster caching, and hybrid identity (`user_id` attribution for authenticated streams; `client:*` admin-only fallback for anonymous IPTV clients).
 
 ### 3. Resolve Media Across Servers by Canonical External GUID
 
@@ -146,6 +146,7 @@ Prefer SSE over polling for live dashboards and home automation. Connect with `A
 | `session_updated` | `ActiveStreamDto` | Progress, state (`playing`/`paused`/`buffering`), or transcode telemetry changed. |
 | `session_stopped` | `{ "sessionKey": "...", "serverId": "..." }` | A playback session ended. |
 | `server_status` | `MediaServersResponse` | Server health, reachability, or WebSocket state changed. |
+| `user_notification` | `UserNotificationEventDto` | Per-account in-app/push notification event (supports `Last-Event-ID` / `afterNotificationId` replay when `ENABLE_NOTIFICATIONS=true`). |
 | `heartbeat` | `HeartbeatEventDto` | Emitted every 15 seconds so clients detect stalled connections. |
 
 **Reverse proxy note:** Disable response buffering on `/api/v1/streams/events` (`proxy_buffering off;` in Nginx, `flush_interval -1` in Caddy) and reconnect with exponential backoff if no `heartbeat` arrives within ~35 seconds.
@@ -251,9 +252,9 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
   "$MIRU_URL/api/v1/history?serverId=plex-main&externalUserId=1001&pageSize=20"
 ```
 
-### Seerr Request Hygiene & Funnel Automation (`ENABLE_SEERR_INTEGRATION=true`)
+### Media Request Hygiene & Funnel Automation (`ENABLE_MEDIA_REQUESTS=true`)
 
-When Miru's opt-in Seerr integration is enabled (confirm `features.seerrIntegration === true` on `GET /api/v1/system/capabilities`), automation scripts and dashboards can query unwatched requested media ("zombie requests"), overall conversion funnels, requester watch rates, and per-user follow-through:
+When Media Requests are enabled (confirm `features.mediaRequests === true` on `GET /api/v1/system/capabilities`) and at least one request source (**Silo** and/or opt-in **Seerr** via `ENABLE_SEERR_INTEGRATION=true`) is configured, automation scripts and dashboards can query unwatched requested media ("zombie requests"), overall conversion funnels, requester watch rates, and per-user follow-through:
 
 ```sh
 # 1. List unwatched Seerr-requested items older than 60 days, largest first (ADMIN key)

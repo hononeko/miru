@@ -1,5 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UserNotificationEventDto } from '$api/types';
 import { goto } from '$app/navigation';
 import { consumePendingAuthRedirect, savePendingAuthRedirect } from '$lib/authRedirect';
 import { queryKeys } from '$lib/query/queryKeys';
@@ -546,5 +547,91 @@ describe('Root layout auth redirect preservation', () => {
 		await waitFor(() => {
 			expect(bindSpy).toHaveBeenCalledWith('acc-1', computePrincipalScopeKey(downgraded));
 		});
+	});
+
+	it('ingests early replayed SSE user_notification frames before capabilitiesStore finishes loading and drops only when disabled', async () => {
+		let capturedListener: ((payload: UserNotificationEventDto) => void) | null = null;
+		vi.spyOn(streamsStore, 'onUserNotification').mockImplementation((fn) => {
+			capturedListener = fn;
+			return () => {};
+		});
+		const ingestSpy = vi.spyOn(toastsStore, 'ingestServerNotification').mockImplementation(() => null);
+
+		capabilitiesStore.loaded = false;
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			notifications: false
+		};
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		expect(capturedListener).not.toBeNull();
+		const earlyPayload: UserNotificationEventDto = {
+			id: 'n-early-replay',
+			kind: 'media_request_received',
+			severity: 'info',
+			title: 'New request: Dune',
+			channels: ['in_app'],
+			createdAtMs: Date.now()
+		};
+		capturedListener!(earlyPayload);
+		expect(ingestSpy).toHaveBeenCalledWith(earlyPayload);
+
+		// Once capabilities confirm ENABLE_NOTIFICATIONS=false, drop frames.
+		ingestSpy.mockClear();
+		capabilitiesStore.loaded = true;
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			notifications: false
+		};
+		capturedListener!(earlyPayload);
+		expect(ingestSpy).not.toHaveBeenCalled();
+	});
+
+	it('invalidates admin backups and jobs queries on backup_failed server notification', async () => {
+		let capturedInvalidator: ((dto: UserNotificationEventDto) => void) | null = null;
+		vi.spyOn(toastsStore, 'setServerNotificationInvalidator').mockImplementation((fn) => {
+			capturedInvalidator = fn;
+		});
+
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		const backupsKey = queryKeys.adminBackups();
+		const jobsKey = queryKeys.adminJobs();
+		writeRouteCache(backupsKey, { backups: [] });
+		writeRouteCache(jobsKey, { jobs: [] });
+
+		capturedInvalidator!({
+			id: 'n-backup-failed',
+			kind: 'backup_failed',
+			severity: 'error',
+			title: 'Scheduled backup failed',
+			channels: ['in_app'],
+			createdAtMs: Date.now()
+		});
+
+		expect(readRouteCache(backupsKey)).toBeNull();
+		expect(readRouteCache(jobsKey)).toBeNull();
 	});
 });

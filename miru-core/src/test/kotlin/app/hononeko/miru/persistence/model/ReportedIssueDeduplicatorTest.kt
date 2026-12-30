@@ -186,11 +186,48 @@ class ReportedIssueDeduplicatorTest :
                 listOf(base, issueRecord("silo-same", "silo", "srv-1", "42", tmdbId = 550L)),
             ) shouldHaveSize 2
 
-            // Mismatched mirror URL origin even with same tmdbId and numeric ID
+            // Mismatched public mirror URL origin even with same tmdbId and numeric ID
             ReportedIssueDeduplicator.deduplicate(
                 records = listOf(base, issueRecord("seerr-b", "seerr", "int-2", "42", tmdbId = 550L)),
                 sourceExternalBaseUrls = mapOf(("seerr" to "int-2") to "https://seerr-b.example.com"),
             ) shouldHaveSize 2
+
+            // Split-horizon internal mirror URL (Docker/K8s) vs public externalUrl coalesces when media identity matches
+            val splitHorizonSilo =
+                base.copy(
+                    id = "silo-split",
+                    mirroredExternalUrl = "http://seerr:5055/issues/42",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(splitHorizonSilo, issueRecord("seerr-pub", "seerr", "int-2", "42", tmdbId = 550L)),
+                sourceExternalBaseUrls = mapOf(("seerr" to "int-2") to "https://requests.example.com"),
+            ) shouldHaveSize 1
+
+            // TV hierarchy family coalescing (Season 0 Special vs Show, Episode vs Show; conflicting seasons rejected)
+            val siloSeasonZero =
+                issueRecord(
+                    id = "silo-s0",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-1",
+                    externalIssueId = "ext-s0",
+                    mediaType = CanonicalMediaType.SEASON,
+                    tmdbId = 1396L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "90",
+                ).copy(seasonNumber = 0)
+            val seerrShow =
+                issueRecord(
+                    id = "seerr-90",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-1",
+                    externalIssueId = "90",
+                    mediaType = CanonicalMediaType.SHOW,
+                    tmdbId = 1396L,
+                )
+            ReportedIssueDeduplicator.deduplicate(listOf(siloSeasonZero, seerrShow)) shouldHaveSize 1
+
+            val seerrSeasonTwo = seerrShow.copy(id = "seerr-90-s2", mediaType = CanonicalMediaType.SEASON, seasonNumber = 2)
+            ReportedIssueDeduplicator.deduplicate(listOf(siloSeasonZero, seerrSeasonTwo)) shouldHaveSize 2
 
             // No shared identity IDs and no candidate base URL
             val bareSilo =
@@ -290,5 +327,61 @@ class ReportedIssueDeduplicatorTest :
             decoded shouldBe payload
             ReportedIssueJsonCodec.decodeDetail("{broken") shouldBe ReportedIssueDetailPayload.EMPTY
             ReportedIssueJsonCodec.decodeDetail("") shouldBe ReportedIssueDetailPayload.EMPTY
+        }
+
+        test("does not merge distinct public IPv4 or IPv6 origins, but still merges private IP split-horizon") {
+            val publicIpv4Silo =
+                issueRecord(
+                    id = "silo-pub-v4",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-1",
+                    externalIssueId = "s-v4",
+                    tmdbId = 101L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "77",
+                    mirroredExternalUrl = "http://203.0.113.10:5055/issues/77",
+                )
+            val publicIpv4Seerr =
+                issueRecord(
+                    id = "seerr-pub-v4",
+                    sourceType = "seerr",
+                    sourceInstanceId = "seerr-1",
+                    externalIssueId = "77",
+                    tmdbId = 101L,
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(publicIpv4Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "http://198.51.100.20:5055"),
+            ) shouldHaveSize 2
+
+            val publicIpv6Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-pub-v6",
+                    mirroredExternalUrl = "http://[2001:db8::1]:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(publicIpv6Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "http://[2606:4700::1]:5055"),
+            ) shouldHaveSize 2
+
+            val privateIpv4Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-priv-v4",
+                    mirroredExternalUrl = "http://192.168.1.50:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(privateIpv4Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+            ) shouldHaveSize 1
+
+            val privateIpv6Silo =
+                publicIpv4Silo.copy(
+                    id = "silo-priv-v6",
+                    mirroredExternalUrl = "http://[fd00::5]:5055/issues/77",
+                )
+            ReportedIssueDeduplicator.deduplicate(
+                records = listOf(privateIpv6Silo, publicIpv4Seerr),
+                sourceExternalBaseUrls = mapOf(("seerr" to "seerr-1") to "https://seerr.example.com"),
+            ) shouldHaveSize 1
         }
     })

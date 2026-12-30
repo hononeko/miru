@@ -104,6 +104,16 @@ class MediaRequestTriageService(
                     "Media requests are disabled for '${provider.source.displayName}' in Admin -> Integrations",
                 )
             }
+            val allowedForState =
+                computeAllowedDecisionsForRequest(
+                    record = existing,
+                    effectiveDecisions = provider.capabilities.supportedDecisions,
+                )
+            ensure(kind in allowedForState) {
+                MiruError.Conflict(
+                    "Action '${kind.wireValue}' is not allowed for a '${existing.requestStatus.wireValue}' request",
+                )
+            }
 
             val decision = buildCanonicalDecision(kind, existing.externalRequestId, validatedReason)
 

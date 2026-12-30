@@ -72,8 +72,8 @@ class SeerrIntegrationService(
                 } else {
                     SeerrConfigSettings()
                 }
-            val cachedCount = countSeerrRequests().bind()
-            val cachedIssueCount = countSeerrIssues().bind()
+            val cachedCount = countSeerrRequests(summary?.id).bind()
+            val cachedIssueCount = countSeerrIssues(summary?.id).bind()
             val requestsEnabled = if (summary != null) settings.requestsEnabled else false
             val issuesEnabled = if (summary != null) settings.issuesEnabled else false
             SeerrConfigStatus(
@@ -226,8 +226,8 @@ class SeerrIntegrationService(
                         }
                         upserted to parsedSettings
                     }.bind()
-            val cachedCount = countSeerrRequests().bind()
-            val cachedIssueCount = countSeerrIssues().bind()
+            val cachedCount = countSeerrRequests(saved.id).bind()
+            val cachedIssueCount = countSeerrIssues(saved.id).bind()
             onConfigChanged()
             if (savedSettings.requestsEnabled) {
                 onConfigEnabled()
@@ -327,9 +327,22 @@ class SeerrIntegrationService(
             mediaRequestClient.testConnection(baseUrl = effectiveBaseUrl, apiKey = effectiveApiKey).bind()
         }
 
-    private suspend fun countSeerrRequests(): Either<MiruError.PersistenceError, Long> =
-        mediaRequestRepository.countBySourceType(IntegrationType.SEERR.wireValue)
+    private suspend fun countSeerrRequests(sourceInstanceId: String?): Either<MiruError.PersistenceError, Long> =
+        if (sourceInstanceId == null) {
+            mediaRequestRepository.countBySourceType(IntegrationType.SEERR.wireValue)
+        } else {
+            mediaRequestRepository.countBySource().map { counts ->
+                counts[IntegrationType.SEERR.wireValue to sourceInstanceId] ?: 0L
+            }
+        }
 
-    private suspend fun countSeerrIssues(): Either<MiruError.PersistenceError, Long> =
-        reportedIssueRepository?.countBySourceType(IntegrationType.SEERR.wireValue) ?: Either.Right(0L)
+    private suspend fun countSeerrIssues(sourceInstanceId: String?): Either<MiruError.PersistenceError, Long> =
+        when {
+            reportedIssueRepository == null -> Either.Right(0L)
+            sourceInstanceId == null -> reportedIssueRepository.countBySourceType(IntegrationType.SEERR.wireValue)
+            else ->
+                reportedIssueRepository.countBySource().map { counts ->
+                    counts[IntegrationType.SEERR.wireValue to sourceInstanceId] ?: 0L
+                }
+        }
 }

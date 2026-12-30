@@ -302,4 +302,58 @@ class AuthDomainServicesTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("LocalAuthService.changeOwnPassword revokes all Web Push subscriptions for the account") {
+            val dir = Files.createTempDirectory("miru-auth-pw-push-test-")
+            try {
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("auth.db").toString())).shouldBeRight().use { handle ->
+                    val accountRepo = ExposedAuthAccountRepository(handle)
+                    val sessionRepo = ExposedAuthSessionRepository(handle)
+                    val apiKeyRepo = ExposedApiKeyRepository(handle)
+                    val userRepo = ExposedUserRepository(handle)
+                    val webPushRepo = app.hononeko.miru.persistence.exposed.ExposedWebPushRepository(handle)
+                    val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret(seed = "pw-push"))
+                    val composed =
+                        AuthService.compose(
+                            accountRepository = accountRepo,
+                            sessionRepository = sessionRepo,
+                            apiKeyRepository = apiKeyRepo,
+                            userRepository = userRepo,
+                            passwordHasher = FAST_TEST_HASHER,
+                            authConfig = authConfig,
+                            transactionRunner = ExposedTransactionRunner(handle),
+                            webPushRepository = webPushRepo,
+                            emailLinkerFactory = { _, _ -> null },
+                        )
+                    val oldPass = TestCredentials.password(seed = "pw-push-old")
+                    val newPass = TestCredentials.password(seed = "pw-push-new")
+                    val setup = composed.authService.setupInitialAdmin("admin", oldPass).shouldBeRight()
+                    webPushRepo
+                        .upsertSubscription(
+                            app.hononeko.miru.persistence.model.WebPushSubscriptionRecord(
+                                id = "sub-1",
+                                accountId = setup.principal.accountId,
+                                endpoint = "https://push.example.test/device-1",
+                                endpointHash = "hash-device-1",
+                                encryptedKeys = "v2:enc",
+                                userAgent = "Safari",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    webPushRepo.listSubscriptionsForAccount(setup.principal.accountId).shouldBeRight() shouldHaveSize 1
+
+                    composed.authService
+                        .changeOwnPassword(
+                            principal = setup.principal,
+                            currentPassword = oldPass,
+                            newPassword = newPass,
+                        ).shouldBeRight()
+
+                    webPushRepo.listSubscriptionsForAccount(setup.principal.accountId).shouldBeRight() shouldHaveSize 0
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

@@ -224,7 +224,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			tokenPlaceholder: 'Paste Dispatcharr API key or token',
 			connectLabel: 'Connect Dispatcharr',
 			disconnectNote:
-				'Stored credentials are deleted from Miru; revoke the Personal API Key or rotate the Dispatcharr account password directly in Dispatcharr if needed.',
+				'Personal API Keys are automatically revoked on Dispatcharr when disconnecting; for username/password connections, rotate the Dispatcharr account password directly in Dispatcharr if needed.',
 			placeholders: {
 				name: 'e.g. Home Dispatcharr',
 				url: 'http://192.168.1.50:9191',

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.canonical.CanonicalMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
@@ -107,6 +108,7 @@ class ReportedIssueSyncService(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val authMode: AuthMode = AuthMode.LOCAL,
 ) {
     private val syncMutex = Mutex()
 
@@ -366,6 +368,7 @@ class ReportedIssueSyncService(
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
                     existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY ||
+                    existingStatus.accessMode == CanonicalAccessMode.DISABLED ||
                     sourceSettings?.baselineRequired == true
             tracker.recordSyncedSource(
                 sourceType = source.providerType,
@@ -718,6 +721,7 @@ class ReportedIssueSyncService(
                 users = users,
                 mediaUserToAccount = mediaUserToAccount,
                 accounts = accounts,
+                authMode = authMode,
             )
         }
 }

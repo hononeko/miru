@@ -225,6 +225,39 @@ class MediaRequestRoutesTest :
                                     requester = CanonicalActorRef(displayName = "Alice"),
                                     requestedAtMs = 10_000L,
                                 ),
+                                CanonicalMediaRequest(
+                                    externalId = "req-102",
+                                    status = CanonicalRequestStatus.PENDING,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
+                                    title = "Dune",
+                                    year = 2021,
+                                    externalIds = CanonicalExternalIds(tmdbId = 438631L),
+                                    requester = CanonicalActorRef(displayName = "Alice"),
+                                    requestedAtMs = 9_000L,
+                                ),
+                                CanonicalMediaRequest(
+                                    externalId = "req-103",
+                                    status = CanonicalRequestStatus.FAILED,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
+                                    title = "Solaris",
+                                    year = 1972,
+                                    externalIds = CanonicalExternalIds(tmdbId = 593L),
+                                    requester = CanonicalActorRef(displayName = "Alice"),
+                                    requestedAtMs = 8_000L,
+                                ),
+                                CanonicalMediaRequest(
+                                    externalId = "req-104",
+                                    status = CanonicalRequestStatus.FAILED,
+                                    mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
+                                    mediaType = CanonicalRequestMediaType.MOVIE,
+                                    title = "Stalker",
+                                    year = 1979,
+                                    externalIds = CanonicalExternalIds(tmdbId = 1398L),
+                                    requester = CanonicalActorRef(displayName = "Alice"),
+                                    requestedAtMs = 7_000L,
+                                ),
                             ),
                     )
                 val registry =
@@ -338,47 +371,42 @@ class MediaRequestRoutesTest :
                     val syncRes = client.post("/api/v1/admin/requests/sync") { header("X-Api-Key", adminKey) }
                     syncRes.status shouldBe HttpStatusCode.OK
                     val syncBody = MiruJson.decodeFromString(MediaRequestSyncResponse.serializer(), syncRes.bodyAsText())
-                    syncBody.syncedCount shouldBe 1
+                    syncBody.syncedCount shouldBe 4
 
-                    // Summary shows 1 pending
+                    // Summary shows 2 pending and 2 failed
                     val summaryRes = client.get("/api/v1/admin/requests/summary") { header("X-Api-Key", adminKey) }
                     summaryRes.status shouldBe HttpStatusCode.OK
                     val summary = MiruJson.decodeFromString(MediaRequestSummaryResponse.serializer(), summaryRes.bodyAsText())
                     summary.hasSources shouldBe true
-                    summary.needsApproval shouldBe 1
+                    summary.needsApproval shouldBe 2
+                    summary.failed shouldBe 2
 
                     // List & Detail
                     val listRes = client.get("/api/v1/admin/requests?view=needs_approval") { header("X-Api-Key", adminKey) }
                     listRes.status shouldBe HttpStatusCode.OK
                     val list = MiruJson.decodeFromString(MediaRequestListResponse.serializer(), listRes.bodyAsText())
-                    list.items shouldHaveSize 1
-                    val requestId = list.items.single().id
-                    list.items.single().externalUrl shouldBe "https://silo.example.com/admin/requests/req-101"
+                    list.items shouldHaveSize 2
+                    val requestId = list.items.first { it.externalRequestId == "req-101" }.id
+                    val declineRequestId = list.items.first { it.externalRequestId == "req-102" }.id
+                    list.items.first { it.externalRequestId == "req-101" }.externalUrl shouldBe
+                        "https://silo.example.com/admin/requests/req-101"
+
+                    val failedListRes = client.get("/api/v1/admin/requests?view=failed") { header("X-Api-Key", adminKey) }
+                    failedListRes.status shouldBe HttpStatusCode.OK
+                    val failedList = MiruJson.decodeFromString(MediaRequestListResponse.serializer(), failedListRes.bodyAsText())
+                    val retryRequestId = failedList.items.first { it.externalRequestId == "req-103" }.id
+                    val scopeErrorRequestId = failedList.items.first { it.externalRequestId == "req-104" }.id
 
                     val detailRes = client.get("/api/v1/admin/requests/$requestId") { header("X-Api-Key", adminKey) }
                     detailRes.status shouldBe HttpStatusCode.OK
                     val detail = MiruJson.decodeFromString(MediaRequestDetailResponse.serializer(), detailRes.bodyAsText())
                     detail.events shouldHaveSize 1
 
-                    // Approve, Retry, Decline (with reason), Cancel (with reason)
+                    // Approve (PENDING -> APPROVED), Cancel (APPROVED -> CANCELLED),
+                    // Decline (PENDING -> DECLINED), Retry (FAILED -> QUEUED)
                     val approveRes = client.post("/api/v1/admin/requests/$requestId/approve") { header("X-Api-Key", adminKey) }
                     approveRes.status shouldBe HttpStatusCode.OK
                     MiruJson.decodeFromString(MediaRequestItemDto.serializer(), approveRes.bodyAsText()).requestStatus shouldBe "approved"
-
-                    val retryRes = client.post("/api/v1/admin/requests/$requestId/retry") { header("X-Api-Key", adminKey) }
-                    retryRes.status shouldBe HttpStatusCode.OK
-                    MiruJson.decodeFromString(MediaRequestItemDto.serializer(), retryRes.bodyAsText()).requestStatus shouldBe "queued"
-
-                    val declineRes =
-                        client.post("/api/v1/admin/requests/$requestId/decline") {
-                            header("X-Api-Key", adminKey)
-                            contentType(ContentType.Application.Json)
-                            setBody("""{"reason":"Duplicate release"}""")
-                        }
-                    declineRes.status shouldBe HttpStatusCode.OK
-                    val declined = MiruJson.decodeFromString(MediaRequestItemDto.serializer(), declineRes.bodyAsText())
-                    declined.requestStatus shouldBe "declined"
-                    declined.outcomeReason shouldBe "Duplicate release"
 
                     val cancelRes =
                         client.post("/api/v1/admin/requests/$requestId/cancel") {
@@ -388,6 +416,25 @@ class MediaRequestRoutesTest :
                         }
                     cancelRes.status shouldBe HttpStatusCode.OK
                     MiruJson.decodeFromString(MediaRequestItemDto.serializer(), cancelRes.bodyAsText()).requestStatus shouldBe "cancelled"
+
+                    // Disallowed state transition (cancelling an already-cancelled request) returns 409 Conflict
+                    client.post("/api/v1/admin/requests/$requestId/cancel") { header("X-Api-Key", adminKey) }.status shouldBe
+                        HttpStatusCode.Conflict
+
+                    val declineRes =
+                        client.post("/api/v1/admin/requests/$declineRequestId/decline") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"reason":"Duplicate release"}""")
+                        }
+                    declineRes.status shouldBe HttpStatusCode.OK
+                    val declined = MiruJson.decodeFromString(MediaRequestItemDto.serializer(), declineRes.bodyAsText())
+                    declined.requestStatus shouldBe "declined"
+                    declined.outcomeReason shouldBe "Duplicate release"
+
+                    val retryRes = client.post("/api/v1/admin/requests/$retryRequestId/retry") { header("X-Api-Key", adminKey) }
+                    retryRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString(MediaRequestItemDto.serializer(), retryRes.bodyAsText()).requestStatus shouldBe "queued"
 
                     // Upstream INSUFFICIENT_SCOPE maps to 502 and flips source to READ_ONLY
                     provider.onDecision = {
@@ -400,7 +447,7 @@ class MediaRequestRoutesTest :
                                 httpStatusCode = 403,
                             ).left()
                     }
-                    val roRes = client.post("/api/v1/admin/requests/$requestId/retry") { header("X-Api-Key", adminKey) }
+                    val roRes = client.post("/api/v1/admin/requests/$scopeErrorRequestId/retry") { header("X-Api-Key", adminKey) }
                     roRes.status shouldBe HttpStatusCode.BadGateway
                     val afterRo = client.get("/api/v1/admin/requests?view=all") { header("X-Api-Key", adminKey) }
                     val afterRoList = MiruJson.decodeFromString(MediaRequestListResponse.serializer(), afterRo.bodyAsText())

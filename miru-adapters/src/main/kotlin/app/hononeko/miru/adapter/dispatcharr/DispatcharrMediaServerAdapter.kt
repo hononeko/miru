@@ -438,13 +438,22 @@ class DispatcharrMediaServerAdapter(
         isBackdrop: Boolean,
     ): String? {
         if (isBackdrop) return null
-        val channelId = DispatcharrMapper.parseChannelIdFromRatingKey(ratingKey)
+        val trimmedKey = ratingKey.trim()
+        if (trimmedKey.startsWith("vodlogo:")) {
+            val logoId = trimmedKey.removePrefix("vodlogo:").toIntOrNull()?.takeIf { it > 0 } ?: return null
+            return DispatcharrMapper.vodLogoArtworkPath(logoId)
+        }
+        if (trimmedKey.startsWith("channellogo:")) {
+            val logoId = trimmedKey.removePrefix("channellogo:").toIntOrNull()?.takeIf { it > 0 } ?: return null
+            return DispatcharrMapper.logoArtworkPath(logoId)
+        }
+        val channelId = DispatcharrMapper.parseChannelIdFromRatingKey(trimmedKey)
         if (channelId != null) {
             resolveCachedLogoId(channelId)?.let { return DispatcharrMapper.logoArtworkPath(it) }
             if (!isValidChannelId(channelId)) return null
             return "$CHANNEL_LOGO_MARKER_PREFIX$channelId"
         }
-        val vodLogoId = observedVodLogoIds.get(ratingKey.trim())?.takeIf { it > 0 } ?: return null
+        val vodLogoId = observedVodLogoIds.get(trimmedKey)?.takeIf { it > 0 } ?: return null
         return DispatcharrMapper.vodLogoArtworkPath(vodLogoId)
     }
 

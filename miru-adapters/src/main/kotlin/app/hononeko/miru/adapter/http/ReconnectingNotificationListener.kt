@@ -259,7 +259,7 @@ abstract class ReconnectingNotificationListener(
 
     companion object {
         private val AUTH_STATUS_REGEX =
-            Regex("""(?:status(?:\s+code)?|HTTP(?:/\d(?:\.\d)?)?|was)\s+(401|403)\b""", RegexOption.IGNORE_CASE)
+            Regex("""(?:status(?:\s+code)?|HTTP(?:/\d(?:\.\d)?)?|was)\s+['"]?(401|403)\b""", RegexOption.IGNORE_CASE)
 
         /** Default upstream auth-rejection detection across Ktor HTTP responses and JDK WebSocket handshakes. */
         fun isDefaultAuthFailure(error: Throwable): Boolean =

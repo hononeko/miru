@@ -93,8 +93,11 @@ export function formatRequestStatus(
 	if (req === 'completed' || media === 'available') {
 		return { label: 'Available', tone: 'success', pulse: false };
 	}
-	if (media === 'downloading') {
+	if (req === 'downloading' || media === 'downloading') {
 		return { label: 'Downloading', tone: 'accent', pulse: false };
+	}
+	if (req === 'queued') {
+		return { label: 'Queued', tone: 'accent', pulse: false };
 	}
 	if (media === 'processing') {
 		return { label: 'Processing', tone: 'accent', pulse: false };

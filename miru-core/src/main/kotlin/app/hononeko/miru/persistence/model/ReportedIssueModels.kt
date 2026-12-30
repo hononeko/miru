@@ -214,6 +214,7 @@ data class ReportedIssueMediaLookupInput(
     val showTitleFallback: String? = null,
     val limit: Int = DEFAULT_LIMIT,
     val activeSources: Set<Pair<String, String>>? = null,
+    val includeNonOpen: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_LIMIT = 20

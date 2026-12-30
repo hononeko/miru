@@ -138,18 +138,45 @@ class KtorDispatcharrNotificationConnector(
                 ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
-        val firstClose = openOnceWithAuthInvalidation(initialLease, onConnected, onFrame)
-        if (firstClose.receivedAnyFrame) {
+        val firstAttempt =
+            Either.catch { openOnceWithAuthInvalidation(initialLease, onConnected, onFrame) }
+        val firstClose =
+            firstAttempt.fold(
+                ifLeft = { err ->
+                    if (err is CancellationException) throw err
+                    if (!ReconnectingNotificationListener.isDefaultAuthFailure(err)) {
+                        throw err
+                    }
+                    null
+                },
+                ifRight = { close -> close },
+            )
+        if (firstClose != null && firstClose.receivedAnyFrame) {
             return firstClose
         }
 
-        // Dispatcharr closes rejected/expired JWT sockets before emitting connection_established.
+        // Dispatcharr rejects/closes expired JWT sockets with HTTP 401/403 or before connection_established.
         val refreshedLease =
             authSession.refreshJwtAfterUnauthorized(initialLease).fold(
                 ifLeft = { err -> throw mapJwtError(err) },
                 ifRight = { it },
             )
-        val retryClose = openOnceWithAuthInvalidation(refreshedLease, onConnected, onFrame)
+        val retryClose =
+            Either
+                .catch { openOnceWithAuthInvalidation(refreshedLease, onConnected, onFrame) }
+                .fold(
+                    ifLeft = { err ->
+                        if (err is CancellationException) throw err
+                        if (ReconnectingNotificationListener.isDefaultAuthFailure(err)) {
+                            throw DispatcharrWsAuthRejectedException(
+                                err.message?.takeIf { it.isNotBlank() }
+                                    ?: "Dispatcharr rejected WebSocket authentication after JWT refresh",
+                            )
+                        }
+                        throw err
+                    },
+                    ifRight = { it },
+                )
         if (!retryClose.receivedAnyFrame) {
             authSession.invalidateJwtToken(refreshedLease.accessToken)
             throw DispatcharrWsAuthRejectedException(
@@ -170,7 +197,9 @@ class KtorDispatcharrNotificationConnector(
                 ifLeft = { err ->
                     if (err is CancellationException) throw err
                     if (ReconnectingNotificationListener.isDefaultAuthFailure(err)) {
+                        val sanitized = authSession.sanitize(err.message.orEmpty())
                         authSession.invalidateJwtToken(lease.accessToken)
+                        throw DispatcharrWsAuthRejectedException(sanitized)
                     }
                     throw err
                 },

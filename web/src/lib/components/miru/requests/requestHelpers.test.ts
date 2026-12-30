@@ -39,6 +39,16 @@ describe('requestHelpers', () => {
 			tone: 'accent',
 			pulse: false
 		});
+		expect(formatRequestStatus('downloading', 'processing')).toEqual({
+			label: 'Downloading',
+			tone: 'accent',
+			pulse: false
+		});
+		expect(formatRequestStatus('queued', 'pending')).toEqual({
+			label: 'Queued',
+			tone: 'accent',
+			pulse: false
+		});
 		expect(formatRequestStatus('approved', 'processing')).toEqual({
 			label: 'Processing',
 			tone: 'accent',

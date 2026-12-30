@@ -161,18 +161,19 @@ internal class CoreRuntime(
 
     override val leaderLifecycles: List<LeaderManagedLifecycle> =
         buildList {
-            // Register notification-policy-router FIRST so it consumes before any producer starts.
+            // Register notification-policy-router and web-push-dispatcher BEFORE producers so startup
+            // jobs and guardrails cannot race Web Push subscription delivery.
             notificationRouterLifecycle?.let { router ->
                 add(leaderManagedLifecycle("notification-policy-router", start = router::start, stop = router::stop))
+            }
+            webPushDispatcher?.let { dispatcher ->
+                add(leaderManagedLifecycle("web-push-dispatcher", start = dispatcher::start, stop = dispatcher::stop))
             }
             syncServices.streamGuardrailRunner?.let { runner ->
                 add(leaderManagedLifecycle("stream-guardrail-runner", start = runner::start, stop = runner::stop))
             }
             syncServices.scheduledJobService?.let { scheduler ->
                 add(leaderManagedLifecycle("scheduled-jobs", start = scheduler::start, stop = scheduler::stop))
-            }
-            webPushDispatcher?.let { dispatcher ->
-                add(leaderManagedLifecycle("web-push-dispatcher", start = dispatcher::start, stop = dispatcher::stop))
             }
         }
 
@@ -411,6 +412,7 @@ private fun buildCoreRuntime(
                 onSyncCompleted = { analyticsRuntime.invalidateCaches() },
                 userNotificationEmitter = notifications.emitter,
                 webhookEmitter = webhookBundle.rail,
+                authMode = appConfig.auth.mode,
             )
         val mediaRequestQueryService =
             MediaRequestQueryService(
@@ -486,6 +488,7 @@ private fun buildCoreRuntime(
                 transactionRunner = persistenceRuntime.transactionRunner,
                 userNotificationEmitter = notifications.emitter,
                 webhookEmitter = webhookBundle.rail,
+                authMode = appConfig.auth.mode,
             )
         val reportedIssueQueryService =
             ReportedIssueQueryService(
@@ -520,6 +523,8 @@ private fun buildCoreRuntime(
                     }
                 },
                 allowTriageByConfig = appConfig.requests.allowTriage,
+                mediaRequestsEnabledByConfig = appConfig.requests.enabled,
+                reportedIssuesEnabledByConfig = appConfig.issues.enabled,
             )
 
         val onboarding =
@@ -533,6 +538,11 @@ private fun buildCoreRuntime(
                 onMediaRequestSourceActivated = {
                     if (appConfig.requests.enabled) {
                         launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+                    }
+                },
+                onReportedIssueSourceActivated = {
+                    if (appConfig.issues.enabled) {
+                        launchReportedIssueSyncAsync(mediaRequestSyncTriggerScope, reportedIssueSyncService)
                     }
                 },
                 cleanup = cleanup,
@@ -592,6 +602,7 @@ private fun buildCoreRuntime(
                     createAutomatedJobFailureNotifier(
                         authAccountRepository = persistenceRuntime.accountRepository,
                         userNotificationEmitter = notifications.emitter,
+                        authMode = appConfig.auth.mode,
                     ),
                 cleanup = cleanup,
             )
@@ -771,6 +782,7 @@ private fun createCoreOnboardingBundle(
     mediaInfrastructure: MediaServerInfrastructure,
     jellyfinQuickConnectServiceOverride: JellyfinQuickConnectService?,
     onMediaRequestSourceActivated: () -> Unit,
+    onReportedIssueSourceActivated: () -> Unit,
     cleanup: StartupCleanupStack,
 ): CoreOnboardingBundle {
     val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
@@ -792,8 +804,12 @@ private fun createCoreOnboardingBundle(
             libraryExclusionRepository = persistenceRuntime.libraryExclusionRepository,
             onExclusionsChanged = { mediaInfrastructure.sectionAccessChecker.invalidateCache() },
             onServerActivated = { record ->
-                if (mediaServerRegistry.runtimeForServerId(record.id)?.adapter?.mediaRequests != null) {
+                val adapter = mediaServerRegistry.runtimeForServerId(record.id)?.adapter
+                if (adapter?.mediaRequests != null) {
                     onMediaRequestSourceActivated()
+                }
+                if (adapter?.mediaIssues != null) {
+                    onReportedIssueSourceActivated()
                 }
             },
             probeRateLimiter = adminProbeRateLimiter,

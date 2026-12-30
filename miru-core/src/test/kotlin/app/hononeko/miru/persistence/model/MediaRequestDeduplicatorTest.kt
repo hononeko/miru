@@ -303,4 +303,43 @@ class MediaRequestDeduplicatorTest :
             val merged = DeduplicatedMediaRequest(primary = primary, mirroredPartners = listOf(partner)).merged
             merged.detail.posterPath shouldBe "/odyssey.jpg"
         }
+
+        test("merged promotes stronger partner mediaStatus for non-terminal primary but not terminal negative primary") {
+            val processingPrimary =
+                sampleRecord(
+                    id = "silo-proc",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo",
+                    externalRequestId = "silo-proc",
+                    tmdbId = 550L,
+                ).copy(
+                    requestStatus = CanonicalRequestStatus.APPROVED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.PROCESSING,
+                )
+            val availablePartner =
+                sampleRecord(
+                    id = "seerr-avail",
+                    sourceType = "seerr",
+                    sourceInstanceId = "ext-seerr",
+                    externalRequestId = "99",
+                    tmdbId = 550L,
+                ).copy(
+                    requestStatus = CanonicalRequestStatus.COMPLETED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.AVAILABLE,
+                    availableAtMs = 9_000L,
+                )
+            val promoted =
+                DeduplicatedMediaRequest(primary = processingPrimary, mirroredPartners = listOf(availablePartner)).merged
+            promoted.mediaStatus shouldBe CanonicalMediaAvailabilityStatus.AVAILABLE
+            promoted.availableAtMs shouldBe 9_000L
+
+            val declinedPrimary =
+                processingPrimary.copy(
+                    requestStatus = CanonicalRequestStatus.DECLINED,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.UNKNOWN,
+                )
+            val keptDeclined =
+                DeduplicatedMediaRequest(primary = declinedPrimary, mirroredPartners = listOf(availablePartner)).merged
+            keptDeclined.mediaStatus shouldBe CanonicalMediaAvailabilityStatus.UNKNOWN
+        }
     })

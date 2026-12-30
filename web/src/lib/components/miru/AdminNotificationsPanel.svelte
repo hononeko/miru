@@ -27,6 +27,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	const POLICY_TOAST_KEY = 'admin:notifications:policy';
@@ -63,10 +64,25 @@
 
 	const visibleTopics = $derived.by<AdminNotificationTopicPolicyDto[]>(() => {
 		const list = policy?.topics ?? [];
-		return list.filter(
-			(topic) =>
-				!(topic.capabilityGate === 'sqlite_backups' && !topic.featureActive && !topic.customized)
-		);
+		return list.filter((topic) => {
+			if (topic.customized) return true;
+			if (topic.capabilityGate === 'sqlite_backups' && !topic.featureActive) return false;
+			if (
+				topic.capabilityGate === 'media_requests' &&
+				capabilitiesStore.loaded &&
+				!capabilitiesStore.mediaRequestsEnabled
+			) {
+				return false;
+			}
+			if (
+				topic.capabilityGate === 'reported_issues' &&
+				capabilitiesStore.loaded &&
+				!capabilitiesStore.reportedIssuesEnabled
+			) {
+				return false;
+			}
+			return true;
+		});
 	});
 
 	const viewerTopics = $derived(visibleTopics.filter((t) => t.audience === 'all_users'));
@@ -86,7 +102,7 @@
 	}
 
 	function handleWebPushToggle(next: boolean) {
-		if (!webPushCanToggle) return;
+		if (!webPushCanToggle || resetting) return;
 		const epoch = resetEpoch;
 		const seq = ++webPushWriteSeq;
 		webPushError = null;
@@ -105,6 +121,7 @@
 					}
 					void invalidateMiruQueries(queryKeys.accountNotificationPreferences());
 					void browserNotificationsStore.refreshServerConfig();
+					browserNotificationsStore.notifyPushConfigChanged();
 					toastsStore.push({
 						variant: 'compact',
 						tone: 'success',
@@ -134,6 +151,7 @@
 		topic: AdminNotificationTopicPolicyDto,
 		nextMode: NotificationDeliveryMode
 	) {
+		if (resetting) return;
 		const currentDisplayed = optimisticModes[topic.topic] ?? topic.policyMode;
 		if (nextMode === currentDisplayed) return;
 
@@ -214,6 +232,7 @@
 				optimisticModes = {};
 				void invalidateMiruQueries(queryKeys.accountNotificationPreferences());
 				void browserNotificationsStore.refreshServerConfig();
+				browserNotificationsStore.notifyPushConfigChanged();
 				toastsStore.push({
 					variant: 'compact',
 					tone: 'success',
@@ -281,7 +300,9 @@
 
 		<div class="flex shrink-0 items-center sm:justify-end">
 			<SegmentedControl
-				options={buildDeliveryModeOptions(topic.supportedModes)}
+				options={buildDeliveryModeOptions(topic.supportedModes).map((opt) =>
+					resetting ? { ...opt, disabled: true } : opt
+				)}
 				value={displayedMode}
 				onchange={(mode) => handleTopicPolicyChange(topic, mode)}
 				label={meta.title}
@@ -395,7 +416,7 @@
 					id="admin-web-push-enabled"
 					size="md"
 					checked={displayedWebPushEnabled}
-					disabled={!webPushCanToggle}
+					disabled={!webPushCanToggle || resetting}
 					onCheckedChange={handleWebPushToggle}
 					aria-labelledby="admin-web-push-enabled-label"
 					aria-describedby="admin-web-push-enabled-desc"

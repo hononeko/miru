@@ -51,6 +51,9 @@ describe('issueHelpers', () => {
 			formatIssueEpisodeLabel({ seasonNumber: 1, episodeNumber: 2, episodeTitle: 'Half Measure' })
 		).toBe('S01E02 · Half Measure');
 		expect(
+			formatIssueEpisodeLabel({ seasonNumber: 0, episodeNumber: 1, episodeTitle: 'Pilot Special' })
+		).toBe('S00E01 · Pilot Special');
+		expect(
 			formatIssueEpisodeLabel({ seasonNumber: 2, episodeNumber: null, episodeTitle: null })
 		).toBe('Season 2');
 		expect(

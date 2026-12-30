@@ -234,7 +234,7 @@ export const PROVIDER_CORE: Readonly<Record<KnownProviderType, ProviderCoreMetad
 				supportsDeepLinks: false,
 				supportsMediaChildren: false,
 				supportsMediaDetails: false,
-				supportsPlaybackProgress: false,
+				supportsPlaybackProgress: true,
 				supportsUserIdentity: true,
 				supportedMediaTypes: [...LIVE_TV_AND_VOD_MEDIA_TYPES],
 				historyExportMode: 'NONE',

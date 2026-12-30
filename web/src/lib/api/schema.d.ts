@@ -8637,6 +8637,15 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            /** @description Instance is currently standing by as a follower */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     resetAdminNotificationPolicy: {
@@ -8677,6 +8686,15 @@ export interface operations {
             };
             /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is currently standing by as a follower */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8783,6 +8801,15 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            /** @description Instance is currently standing by as a follower */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     unsubscribeWebPush: {
@@ -8834,6 +8861,15 @@ export interface operations {
             };
             /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is currently standing by as a follower */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8968,6 +9004,15 @@ export interface operations {
             };
             /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is currently standing by as a follower */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

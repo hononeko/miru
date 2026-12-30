@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.notification.NotificationTopic
 import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationEmitter
@@ -11,6 +12,7 @@ import app.hononeko.miru.persistence.model.DeduplicatedMediaRequest
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.isNoAuth
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestStatus
@@ -122,10 +124,13 @@ internal class MediaRequestActorContext(
             users: List<UserRecord>,
             mediaUserToAccount: Map<String, String>,
             accounts: List<AuthAccountRecord>,
+            authMode: AuthMode = AuthMode.LOCAL,
         ): MediaRequestActorContext {
             val activeAccounts =
                 accounts.filter { account ->
-                    !account.disabled && !account.isUnclaimed()
+                    !account.disabled &&
+                        !account.isUnclaimed() &&
+                        (authMode == AuthMode.NONE || !account.isNoAuth())
                 }
             val activeAccountIds = activeAccounts.mapTo(LinkedHashSet()) { it.id }
             val adminAccountIds =

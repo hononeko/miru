@@ -279,6 +279,14 @@ class MediaRequestQueryService(
                 }
             val deduplicated = MediaRequestDeduplicator.deduplicate(activeRecords)
 
+            val requesterEquivalenceIds =
+                if (normalizedRequesterId != null) {
+                    val links = authAccountRepository.findAllMediaUserLinks().bind()
+                    buildRequesterEquivalenceSet(normalizedRequesterId, links)
+                } else {
+                    null
+                }
+
             // Resolve requester identities only when search or requester filter needs them, or for visible page
             val preFiltered =
                 deduplicated.filter { entry ->
@@ -293,10 +301,9 @@ class MediaRequestQueryService(
                             entry.mirroredPartners.any { it.serverId == normalizedServerId }
                     val matchesMediaType = params.mediaType == null || merged.mediaType == params.mediaType
                     val matchesRequester =
-                        normalizedRequesterId == null ||
-                            merged.miruAccountId == normalizedRequesterId ||
-                            merged.miruUserId == normalizedRequesterId ||
-                            merged.externalRequesterId == normalizedRequesterId
+                        requesterEquivalenceIds == null ||
+                            matchesRequesterIdentity(merged, requesterEquivalenceIds) ||
+                            entry.mirroredPartners.any { matchesRequesterIdentity(it, requesterEquivalenceIds) }
                     matchesSource && matchesServer && matchesMediaType && matchesRequester
                 }
 
@@ -857,7 +864,7 @@ private fun computeQueueCounts(entries: List<DeduplicatedMediaRequest>): MediaRe
 private val NON_ACTIVE_TARGET_STATUSES =
     setOf("failed", "error", "pending", "cancelled", "canceled", "declined")
 
-private fun computeAllowedDecisionsForRequest(
+internal fun computeAllowedDecisionsForRequest(
     record: MediaRequestCacheRecord,
     effectiveDecisions: Set<CanonicalRequestDecisionKind>,
 ): Set<CanonicalRequestDecisionKind> {
@@ -912,6 +919,32 @@ private fun matchesSearchQuery(
     if (record.tmdbId?.toString()?.contains(normalizedQuery) == true) return true
     return false
 }
+
+private fun buildRequesterEquivalenceSet(
+    requesterId: String,
+    mediaUserToAccount: Map<String, String>,
+): Set<String> {
+    val ids = linkedSetOf(requesterId)
+    val matchedAccountIds = linkedSetOf(requesterId)
+    mediaUserToAccount[requesterId]?.let { linkedAccountId ->
+        matchedAccountIds += linkedAccountId
+        ids += linkedAccountId
+    }
+    for ((mediaUserId, accountId) in mediaUserToAccount) {
+        if (accountId in matchedAccountIds) {
+            ids += mediaUserId
+        }
+    }
+    return ids
+}
+
+private fun matchesRequesterIdentity(
+    record: MediaRequestCacheRecord,
+    equivalenceIds: Set<String>,
+): Boolean =
+    record.miruAccountId in equivalenceIds ||
+        record.miruUserId in equivalenceIds ||
+        record.externalRequesterId in equivalenceIds
 
 private fun sortEntries(
     entries: List<DeduplicatedMediaRequest>,

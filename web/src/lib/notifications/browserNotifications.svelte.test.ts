@@ -704,4 +704,106 @@ describe('BrowserNotificationsController', () => {
 			}
 		}
 	});
+
+	it('rolls back locally created PushSubscription and records lastPushSyncError on 503 subscribe, and preserves subscriptions on 503 unsubscribe', async () => {
+		const originalPushManager = (window as unknown as Record<string, unknown>).PushManager;
+		const originalSw = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+		try {
+			(window as unknown as Record<string, unknown>).PushManager = function PushManager() {};
+			const createdUnsub = vi.fn(async () => true);
+			const keyBytes = new Uint8Array(65);
+			keyBytes[0] = 4;
+			const authBytes = new Uint8Array(16);
+			const p256dhBytes = new Uint8Array(65);
+			const fakeSub = {
+				endpoint: 'https://push.example.test/sub-503',
+				options: { applicationServerKey: keyBytes.buffer },
+				getKey: (name: string) => (name === 'auth' ? authBytes.buffer : p256dhBytes.buffer),
+				unsubscribe: createdUnsub
+			};
+			let currentSub: typeof fakeSub | null = null;
+			const swReg = {
+				active: {},
+				pushManager: {
+					getSubscription: vi.fn(async () => currentSub),
+					subscribe: vi.fn(async () => {
+						currentSub = fakeSub;
+						return fakeSub;
+					})
+				}
+			};
+			Object.defineProperty(navigator, 'serviceWorker', {
+				configurable: true,
+				value: {
+					getRegistration: vi.fn(async () => swReg),
+					ready: Promise.resolve(swReg)
+				}
+			});
+			MockNotification.permission = 'granted';
+
+			const vapidKey = btoa(String.fromCharCode(...keyBytes))
+				.replace(/\+/g, '-')
+				.replace(/\//g, '_')
+				.replace(/=+$/, '');
+			const transport = createFakeWebPushTransport({
+				getConfig: vi.fn(async () => ({
+					enabled: true,
+					vapidPublicKey: vapidKey,
+					disabledReason: null,
+					subscriptions: []
+				})),
+				subscribe: vi.fn(async () => ({ ok: false, status: 503, errorDetail: 'Standby follower' })),
+				unsubscribe: vi.fn(async () => ({ ok: false, status: 503, errorDetail: 'Standby follower' }))
+			});
+
+			const ctrl = new BrowserNotificationsController({ webPushApi: transport });
+			ctrl.bindAccount('acc-503');
+			await vi.waitFor(() => expect(ctrl.serverPushEnabled).toBe(true));
+
+			await ctrl.setEnabled(true);
+			expect(ctrl.pushSubscribed).toBe(false);
+			expect(ctrl.lastPushSyncError).toContain('standby node hands off');
+			expect(createdUnsub).toHaveBeenCalledTimes(1);
+
+			// Now simulate existing subscription when toggling OFF with 503 server error:
+			currentSub = fakeSub;
+			const digest = await crypto.subtle.digest(
+				'SHA-256',
+				new TextEncoder().encode(fakeSub.endpoint)
+			);
+			const subHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+			ctrl.subscriptions = [
+				{
+					id: 'sub-row-1',
+					endpointHash: subHash,
+					userAgent: null,
+					createdAtMs: 1_000,
+					updatedAtMs: 1_000,
+					lastSuccessAtMs: null
+				}
+			];
+			ctrl.currentEndpointHash = subHash;
+
+			await ctrl.setEnabled(false);
+			expect(ctrl.lastPushSyncError).toContain('standby node hands off');
+			// Server delete failed, so local list stays truthful instead of silently dropping the row.
+			expect(ctrl.subscriptions.map((s) => s.id)).toEqual(['sub-row-1']);
+			ctrl.reset();
+		} finally {
+			if (originalPushManager === undefined) {
+				delete (window as unknown as Record<string, unknown>).PushManager;
+			} else {
+				Object.defineProperty(window, 'PushManager', {
+					configurable: true,
+					writable: true,
+					value: originalPushManager
+				});
+			}
+			if (originalSw) {
+				Object.defineProperty(navigator, 'serviceWorker', originalSw);
+			} else {
+				delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+			}
+		}
+	});
 });

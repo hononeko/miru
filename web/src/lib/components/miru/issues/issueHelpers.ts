@@ -151,7 +151,7 @@ export function formatIssueMediaTypeLabel(mediaType: string): string {
 export function formatIssueEpisodeLabel(
 	item: Pick<ReportedIssueItemDto, 'seasonNumber' | 'episodeNumber' | 'episodeTitle'>
 ): string | null {
-	const s = item.seasonNumber != null && item.seasonNumber > 0
+	const s = item.seasonNumber != null && item.seasonNumber >= 0
 		? `S${String(item.seasonNumber).padStart(2, '0')}`
 		: null;
 	const e = item.episodeNumber != null && item.episodeNumber > 0

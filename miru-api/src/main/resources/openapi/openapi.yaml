@@ -732,6 +732,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Instance is currently standing by as a follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/notifications/policy/reset:
     post:
@@ -763,6 +769,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
           description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is currently standing by as a follower
           content:
             application/problem+json:
               schema:
@@ -841,6 +853,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: Instance is currently standing by as a follower
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/auth/me/push-subscriptions/unsubscribe:
     post:
@@ -878,6 +896,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
           description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is currently standing by as a follower
           content:
             application/problem+json:
               schema:
@@ -976,6 +1000,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
           description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is currently standing by as a follower
           content:
             application/problem+json:
               schema:

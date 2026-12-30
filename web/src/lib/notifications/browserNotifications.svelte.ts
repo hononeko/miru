@@ -33,10 +33,31 @@ export interface WebPushMutationResult {
 
 export interface WebPushApiTransport {
 	getConfig: () => Promise<WebPushConfigResponse | null>;
-	subscribe: (body: SubscribeWebPushRequest) => Promise<boolean>;
-	unsubscribe: (endpoint: string) => Promise<boolean>;
+	subscribe: (body: SubscribeWebPushRequest) => Promise<boolean | WebPushMutationResult>;
+	unsubscribe: (endpoint: string) => Promise<boolean | WebPushMutationResult>;
 	deleteSubscription?: (id: string) => Promise<WebPushMutationResult>;
 	sendTestPush?: (endpoint?: string) => Promise<TestWebPushResponse | WebPushTestApiResult | null>;
+}
+
+function normalizeMutationResult(raw: boolean | WebPushMutationResult): WebPushMutationResult {
+	if (typeof raw === 'boolean') {
+		return { ok: raw, status: raw ? 200 : 0, errorDetail: null };
+	}
+	return raw;
+}
+
+function formatPushSyncError(action: 'register' | 'unregister', result: WebPushMutationResult): string {
+	if (result.status === 503) {
+		return action === 'register'
+			? 'Web Push registration is temporarily unavailable while a standby node hands off. Hidden-tab alerts still work while Miru is open.'
+			: 'Could not remove this device from the server while a standby node hands off. Try again in a moment.';
+	}
+	if (result.errorDetail) {
+		return result.errorDetail;
+	}
+	return action === 'register'
+		? 'Could not register Web Push for closed-app alerts. Hidden-tab alerts still work while Miru is open.'
+		: 'Could not remove this device’s Web Push subscription from the server.';
 }
 
 function extractProblemDetail(error: unknown): string | null {
@@ -57,13 +78,21 @@ const DEFAULT_WEB_PUSH_TRANSPORT: WebPushApiTransport = {
 	},
 	async subscribe(body) {
 		const res = await api.POST('/api/v1/auth/me/push-subscriptions', { body });
-		return Boolean(res.data && res.response.ok);
+		return {
+			ok: Boolean(res.data && res.response.ok),
+			status: res.response.status,
+			errorDetail: extractProblemDetail(res.error)
+		};
 	},
 	async unsubscribe(endpoint) {
 		const res = await api.POST('/api/v1/auth/me/push-subscriptions/unsubscribe', {
 			body: { endpoint }
 		});
-		return res.response.ok;
+		return {
+			ok: res.response.ok,
+			status: res.response.status,
+			errorDetail: extractProblemDetail(res.error)
+		};
 	},
 	async deleteSubscription(id) {
 		const res = await api.DELETE('/api/v1/auth/me/push-subscriptions/{id}', {
@@ -94,11 +123,13 @@ const CLAIM_EXPIRY_MS = 30_000;
 const DISPATCH_SETTLE_DELAY_MS = 35;
 const SW_READY_TIMEOUT_MS = 2_500;
 const SIGN_OUT_UNSUBSCRIBE_TIMEOUT_MS = 1_500;
+const VISIBILITY_REFRESH_MIN_INTERVAL_MS = 60_000;
 
 type ChannelMessage =
 	| { type: 'visibility'; tabId: string; visible: boolean; atMs: number }
 	| { type: 'ping-visible'; tabId: string }
-	| { type: 'os-claim'; tabId: string; notificationId: string; atMs: number };
+	| { type: 'os-claim'; tabId: string; notificationId: string; atMs: number }
+	| { type: 'push-config-changed'; tabId: string; atMs: number };
 
 function getLocalStorage(): Storage | null {
 	if (typeof window === 'undefined') return null;
@@ -260,6 +291,7 @@ export class BrowserNotificationsController {
 	sendingTest = $state(false);
 	lastTestVia = $state<'web_push' | 'local' | null>(null);
 	lastTestError = $state<string | null>(null);
+	lastPushSyncError = $state<string | null>(null);
 
 	readonly supported = $derived(this.permission !== 'unsupported');
 	readonly active = $derived(this.enabled && this.permission === 'granted');
@@ -273,6 +305,7 @@ export class BrowserNotificationsController {
 	private inFlightSyncAccountId: string | null = null;
 	private inFlightSyncPromise: Promise<void> | null = null;
 	private serverPushSyncedAccountId: string | null = null;
+	private lastServerPushSyncedAtMs = 0;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -409,12 +442,18 @@ export class BrowserNotificationsController {
 		return result;
 	}
 
+	/** Broadcasts to sibling same-origin tabs that server Web Push policy or device state changed. */
+	notifyPushConfigChanged(): void {
+		this.postMessage({ type: 'push-config-changed', tabId: this.tabId, atMs: Date.now() });
+	}
+
 	/**
 	 * Enables or disables background OS notifications (and Web Push when supported by both the
 	 * browser and server). Must be called inside a direct user gesture when permission is `'default'`.
 	 */
 	async setEnabled(next: boolean): Promise<{ enabled: boolean; permission: BrowserNotificationPermissionState }> {
 		const currentPermission = this.refreshPermission();
+		this.lastPushSyncError = null;
 		if (!next) {
 			this.syncSeq++;
 			this.opSeq++;
@@ -423,6 +462,7 @@ export class BrowserNotificationsController {
 			this.enabled = false;
 			writeOptInForAccount(this.accountId, false);
 			await this.unsubscribeWebPush();
+			this.notifyPushConfigChanged();
 			return { enabled: false, permission: currentPermission };
 		}
 		if (currentPermission === 'unsupported' || currentPermission === 'denied') {
@@ -435,6 +475,7 @@ export class BrowserNotificationsController {
 			writeOptInForAccount(this.accountId, true);
 			this.attachLifecycle();
 			await this.ensureWebPushSubscription();
+			this.notifyPushConfigChanged();
 			return { enabled: true, permission: 'granted' };
 		}
 		if (this.requesting) {
@@ -450,6 +491,7 @@ export class BrowserNotificationsController {
 			if (ok) {
 				this.attachLifecycle();
 				await this.ensureWebPushSubscription();
+				this.notifyPushConfigChanged();
 			}
 			return { enabled: ok, permission: granted };
 		} catch {
@@ -633,6 +675,8 @@ export class BrowserNotificationsController {
 		this.sendingTest = false;
 		this.lastTestVia = null;
 		this.lastTestError = null;
+		this.lastPushSyncError = null;
+		this.lastServerPushSyncedAtMs = 0;
 		this.permission = readPermissionState();
 		this.peerVisibleTabs.clear();
 		this.claimedNotificationWinners.clear();
@@ -656,6 +700,7 @@ export class BrowserNotificationsController {
 			try {
 				const config = await this.webPushApi.getConfig();
 				if (seq !== this.syncSeq || this.accountId !== expectedAccountId) return;
+				this.lastServerPushSyncedAtMs = Date.now();
 				this.disabledReason = config?.disabledReason ?? null;
 				this.subscriptions = Array.isArray(config?.subscriptions) ? [...config.subscriptions] : [];
 				this.serverPushEnabled = Boolean(config?.enabled && config?.vapidPublicKey);
@@ -762,6 +807,7 @@ export class BrowserNotificationsController {
 		}
 		try {
 			let subscription = await reg.pushManager.getSubscription();
+			let createdLocally = false;
 			if (isCancelled()) return false;
 			if (subscription && !sameApplicationServerKey(subscription, this.vapidPublicKey)) {
 				await subscription.unsubscribe().catch(() => {});
@@ -773,6 +819,7 @@ export class BrowserNotificationsController {
 					userVisibleOnly: true,
 					applicationServerKey: urlBase64ToUint8Array(this.vapidPublicKey)
 				});
+				createdLocally = true;
 			}
 			if (isCancelled()) {
 				if (shouldRollBack()) {
@@ -785,10 +832,13 @@ export class BrowserNotificationsController {
 				this.pushSubscribed = false;
 				return false;
 			}
-			const ok = await this.webPushApi.subscribe({
-				endpoint: subscription.endpoint,
-				keys
-			});
+			const subResult = normalizeMutationResult(
+				await this.webPushApi.subscribe({
+					endpoint: subscription.endpoint,
+					keys
+				})
+			);
+			const ok = subResult.ok;
 			if (isCancelled()) {
 				if (shouldRollBack()) {
 					if (ok) {
@@ -800,14 +850,22 @@ export class BrowserNotificationsController {
 			}
 			this.pushSubscribed = ok;
 			if (ok) {
+				this.lastPushSyncError = null;
 				const hash = await sha256Hex(subscription.endpoint);
 				if (!isCancelled()) {
 					this.currentEndpointHash = hash;
+				}
+			} else {
+				this.lastPushSyncError = formatPushSyncError('register', subResult);
+				if (createdLocally) {
+					await subscription.unsubscribe().catch(() => false);
 				}
 			}
 			return ok;
 		} catch {
 			this.pushSubscribed = false;
+			this.lastPushSyncError =
+				'Could not register Web Push for closed-app alerts. Hidden-tab alerts still work while Miru is open.';
 			return false;
 		}
 	}
@@ -821,11 +879,28 @@ export class BrowserNotificationsController {
 			const existing = await reg.pushManager.getSubscription();
 			if (!existing) return;
 			const hash = await sha256Hex(existing.endpoint);
+			let serverRemoved = !notifyServer;
 			if (notifyServer) {
-				await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+				try {
+					const unsubResult = normalizeMutationResult(
+						await this.webPushApi.unsubscribe(existing.endpoint)
+					);
+					serverRemoved = unsubResult.ok;
+					if (!unsubResult.ok) {
+						this.lastPushSyncError = formatPushSyncError('unregister', unsubResult);
+					}
+				} catch {
+					serverRemoved = false;
+					this.lastPushSyncError =
+						'Could not remove this device’s Web Push subscription from the server.';
+				}
 			}
 			await existing.unsubscribe().catch(() => false);
-			this.pruneLocalSubscriptionByHash(hash);
+			if (serverRemoved) {
+				this.pruneLocalSubscriptionByHash(hash);
+			} else if (this.currentEndpointHash === hash) {
+				this.currentEndpointHash = null;
+			}
 		} catch {
 			// Best-effort cleanup
 		}
@@ -878,6 +953,14 @@ export class BrowserNotificationsController {
 			this.broadcastVisibility();
 			if (document.visibilityState === 'visible') {
 				this.clearOpenNotifications();
+				if (
+					this.accountId &&
+					this.active &&
+					(!capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled) &&
+					Date.now() - this.lastServerPushSyncedAtMs >= VISIBILITY_REFRESH_MIN_INTERVAL_MS
+				) {
+					void this.syncServerPushConfig(this.accountId, { autoSubscribe: false });
+				}
 			}
 		};
 		const onFocus = () => {
@@ -962,6 +1045,15 @@ export class BrowserNotificationsController {
 			const existing = this.claimedNotificationWinners.get(msg.notificationId);
 			if (!existing || msg.tabId < existing.tabId) {
 				this.claimedNotificationWinners.set(msg.notificationId, { tabId: msg.tabId, atMs: nowMs });
+			}
+			return;
+		}
+		if (msg.type === 'push-config-changed') {
+			if (
+				this.accountId &&
+				(!capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled)
+			) {
+				void this.syncServerPushConfig(this.accountId, { autoSubscribe: false });
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.canonical.CanonicalActorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
@@ -107,6 +108,7 @@ data class MediaRequestSyncSummary(
  * upstream calls, resolves requesters against Miru users/accounts, prunes deleted upstream requests
  * per source, updates `media_request_source_status`, and invalidates analytics caches (MRU-324).
  */
+@Suppress("LongParameterList")
 class MediaRequestSyncService(
     private val sourceRegistry: CanonicalRequestSourceRegistry,
     private val mediaRequestRepository: MediaRequestRepository,
@@ -123,6 +125,7 @@ class MediaRequestSyncService(
     private val metadataCooldownMs: Long = METADATA_LOOKUP_COOLDOWN_MS,
     private val userNotificationEmitter: UserNotificationEmitter = UserNotificationEmitter.Noop,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    private val authMode: AuthMode = AuthMode.LOCAL,
 ) {
     private val syncMutex = Mutex()
     private val metadataCooldowns = LinkedHashMap<MetadataLookupKey, Long>()
@@ -331,6 +334,7 @@ class MediaRequestSyncService(
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
                     existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY ||
+                    existingStatus.accessMode == CanonicalAccessMode.DISABLED ||
                     sourceSettings?.baselineRequired == true
             requestChangeTracker.recordSyncedSource(
                 source.providerType, source.instanceId, source.displayName, isBaseline, records, existingByExternalId,
@@ -843,6 +847,7 @@ class MediaRequestSyncService(
                 users = users,
                 mediaUserToAccount = mediaUserToAccount,
                 accounts = accounts,
+                authMode = authMode,
             )
         }
 }

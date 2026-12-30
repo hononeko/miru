@@ -445,9 +445,12 @@
 	const requestsSummaryQuery = createMiruQuery<MediaRequestSummaryResponse | null>(() => ({
 		key: canQueryRequestSources ? queryKeys.adminRequestsSummary() : null,
 		enabled: canQueryRequestSources,
-		ttlMs: ROUTE_CACHE_TTL_MS,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fetcher: (signal) =>
-			api.GET('/api/v1/admin/requests/summary', { signal }).then((res) => res.data ?? null)
+			api
+				.GET('/api/v1/admin/requests/summary', { signal })
+				.then((res) => res.data ?? null)
+				.catch(() => null)
 	}));
 
 	const requestsEnabled = $derived(

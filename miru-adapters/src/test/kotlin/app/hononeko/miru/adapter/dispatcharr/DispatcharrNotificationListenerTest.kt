@@ -349,24 +349,43 @@ class DispatcharrNotificationListenerTest :
             guarded.close()
         }
 
-        test("KtorDispatcharrNotificationConnector invalidates cached JWT when WebSocket handshake rejects with HTTP 401") {
+        test("KtorDispatcharrNotificationConnector refreshes JWT once on quoted OkHttp HTTP 401") {
             val pw = TestCredentials.password(seed = "disp-ws-401-pw")
             val tok1 = TestCredentials.jwt(seed = "disp-ws-401-1")
             val tok2 = TestCredentials.jwt(seed = "disp-ws-401-2")
+            val tok3 = TestCredentials.jwt(seed = "disp-ws-401-3")
             val ref = TestCredentials.token(prefix = "ref", seed = "disp-ws-401-ref")
-            val authSession = jwtAuthSession(accessTokens = listOf(tok1, tok2), refreshToken = ref, password = pw)
+            val authSession = jwtAuthSession(accessTokens = listOf(tok1, tok2, tok3), refreshToken = ref, password = pw)
 
+            val seenTokens = mutableListOf<String>()
             val failingWsClient =
                 createDispatcharrWebSocketClient(
-                    engine = MockEngine { throw IllegalStateException("Handshake failed expected 101 but was 401") },
+                    engine =
+                        MockEngine { req ->
+                            seenTokens += req.url.parameters["token"].orEmpty()
+                            throw java.net.ProtocolException("Expected HTTP 101 response but was '401 Unauthorized'")
+                        },
                     allowedOrigins = webSocketAllowedOrigins("http://localhost"),
                 )
-            shouldThrow<IllegalStateException> {
+            shouldThrow<DispatcharrWsAuthRejectedException> {
                 KtorDispatcharrNotificationConnector(failingWsClient, authSession).connect(onConnected = {}, onFrame = {})
             }
-            // Cached tok1 was invalidated, so the next lease fetches tok2
-            authSession.currentJwtLease().shouldBeRight().accessToken shouldBe tok2
+            // Initial tok1 failed 401 -> refreshed once to tok2 -> also failed 401 -> invalidated tok2
+            seenTokens shouldBe listOf(tok1, tok2)
+            authSession.currentJwtLease().shouldBeRight().accessToken shouldBe tok3
             failingWsClient.close()
+        }
+
+        test("ReconnectingNotificationListener.isDefaultAuthFailure matches OkHttp quoted 401 and 403 messages") {
+            app.hononeko.miru.adapter.http.ReconnectingNotificationListener.isDefaultAuthFailure(
+                java.net.ProtocolException("Expected HTTP 101 response but was '401 Unauthorized'"),
+            ) shouldBe true
+            app.hononeko.miru.adapter.http.ReconnectingNotificationListener.isDefaultAuthFailure(
+                java.net.ProtocolException("Expected HTTP 101 response but was '403 Forbidden'"),
+            ) shouldBe true
+            app.hononeko.miru.adapter.http.ReconnectingNotificationListener.isDefaultAuthFailure(
+                java.net.ProtocolException("Expected HTTP 101 response but was '502 Bad Gateway'"),
+            ) shouldBe false
         }
 
         test("DispatcharrAuthSession exposes JWT lease lifecycle only in UsernamePassword mode") {

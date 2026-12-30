@@ -225,12 +225,17 @@ class ReportedIssueQueryService(
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
             val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
             val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+            val countsOnlyKeys =
+                statuses
+                    .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
+                    .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val records =
                 if (activeKeys.isEmpty()) {
                     emptyList()
                 } else {
                     reportedIssueRepository.findAll().bind().filter { rec ->
-                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                        val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
+                        key in activeKeys && key !in countsOnlyKeys
                     }
                 }
             val activeStatuses =
@@ -272,12 +277,17 @@ class ReportedIssueQueryService(
             val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
             val locallyEnabledKeys = locallyEnabledIssueSourceKeys(providers, sourceSettings)
             val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+            val countsOnlyKeys =
+                statuses
+                    .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
+                    .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val allRecords =
                 if (activeKeys.isEmpty()) {
                     emptyList()
                 } else {
                     reportedIssueRepository.findAll().bind().filter { rec ->
-                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                        val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
+                        key in activeKeys && key !in countsOnlyKeys
                     }
                 }
 
@@ -578,9 +588,16 @@ class ReportedIssueQueryService(
         val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
         if (activeKeys.isEmpty()) return null
 
+        val countsOnlyKeys =
+            statuses
+                .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
+                .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+        val fullActiveKeys = activeKeys - countsOnlyKeys
+        if (fullActiveKeys.isEmpty()) return null
+
         val rawIssues =
             reportedIssueRepository
-                .findOpenIssuesForMedia(input.copy(activeSources = activeKeys))
+                .findOpenIssuesForMedia(input.copy(activeSources = fullActiveKeys, includeNonOpen = true))
                 .getOrNull()
                 .orEmpty()
         if (rawIssues.isEmpty()) return null
@@ -588,7 +605,11 @@ class ReportedIssueQueryService(
         val providerByKey =
             providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
         val baseUrls = buildSourceExternalBaseUrls(providers)
-        val deduplicated = ReportedIssueDeduplicator.deduplicate(rawIssues, baseUrls)
+        val deduplicated =
+            ReportedIssueDeduplicator
+                .deduplicate(rawIssues, baseUrls)
+                .filter { it.primary.status == CanonicalIssueStatus.OPEN }
+        if (deduplicated.isEmpty()) return null
         val identities = loadReporterIdentities(deduplicated.map { it.merged }).getOrNull() ?: ReporterIdentityBundle()
 
         val summaries =

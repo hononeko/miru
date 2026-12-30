@@ -443,7 +443,7 @@ describe('IntegrationsPanel', () => {
 		});
 	});
 
-	it('intersects Seerr feature flags with deployment capabilities when pausing the only visible feature', async () => {
+	it('preserves hidden env-disabled Seerr feature flag while pausing the only visible feature', async () => {
 		capabilitiesStore.features = {
 			...capabilitiesStore.features,
 			seerrIntegration: true,
@@ -468,10 +468,10 @@ describe('IntegrationsPanel', () => {
 				configured: true,
 				baseUrl: 'http://seerr.local:5055',
 				externalUrl: 'https://requests.example.com',
-				showExternalUrlToViewers: false,
-				enabled: false,
+				showExternalUrlToViewers: true,
+				enabled: true,
 				requestsEnabled: false,
-				issuesEnabled: false,
+				issuesEnabled: true,
 				hasApiKey: true
 			}),
 			response: new Response(null, { status: 200 })
@@ -488,6 +488,7 @@ describe('IntegrationsPanel', () => {
 			name: /Show.*Open in Seerr.*links to non-admin viewers/i
 		}) as HTMLButtonElement;
 		expect(viewerSwitch.disabled).toBe(true);
+		expect(viewerSwitch.getAttribute('aria-checked')).toBe('false');
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		await waitFor(() => {
@@ -495,11 +496,11 @@ describe('IntegrationsPanel', () => {
 				body: {
 					baseUrl: 'http://seerr.local:5055',
 					apiKey: null,
-					enabled: false,
+					enabled: true,
 					requestsEnabled: false,
-					issuesEnabled: false,
+					issuesEnabled: true,
 					externalUrl: 'https://requests.example.com',
-					showExternalUrlToViewers: false,
+					showExternalUrlToViewers: true,
 					allowTriage: true
 				}
 			});

@@ -532,4 +532,173 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             serverRepo.delete(serverId).shouldBeRight()
             repo.findSourceSettings("silo", serverId).shouldBeRight().shouldBeNull()
         }
+
+        test("MediaGraphMerger repoints reported_issues_cache.media_entity_id and includeNonOpen returns all statuses") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val libraryRepo = ExposedLibraryRepository(handle)
+            val repo = ExposedReportedIssueRepository(handle)
+            val serverA = "ri-merge-a"
+            val serverB = "ri-merge-b"
+            for ((sid, mach) in listOf(serverA to "ri-merge-m-a", serverB to "ri-merge-m-b")) {
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = sid,
+                            name = "Merge $sid",
+                            serverType = "PLEX",
+                            machineId = mach,
+                            baseUrl = "http://$sid.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            // Create two distinct entities (one with TMDB only, one with IMDB only) and link a reported issue to the second.
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = serverA,
+                            ratingKey = "rk-a",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Merge Film A",
+                            year = 2024,
+                            providerGuid = "tmdb://901234",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = serverB,
+                            ratingKey = "rk-b",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Merge Film B",
+                            year = 2024,
+                            providerGuid = "imdb://tt9012340",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val entityA =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", setOf("tmdb://901234"))
+                    .shouldBeRight()["tmdb://901234"]
+                    .shouldNotBeNull()
+            val entityB =
+                libraryRepo
+                    .resolveMediaEntityIdsByExternalGuids("movie", setOf("imdb://tt9012340"))
+                    .shouldBeRight()["imdb://tt9012340"]
+                    .shouldNotBeNull()
+            (entityA != entityB) shouldBe true
+
+            repo
+                .upsertOne(
+                    ReportedIssueCacheRecord(
+                        id = "ri-merge-repoint",
+                        sourceType = "silo",
+                        sourceInstanceId = serverB,
+                        serverId = serverB,
+                        externalIssueId = "ext-merge-1",
+                        status = CanonicalIssueStatus.OPEN,
+                        category = CanonicalIssueCategory.AUDIO,
+                        mediaType = CanonicalMediaType.MOVIE,
+                        title = "Merge Film B",
+                        mediaEntityId = entityB,
+                        sourceContentId = "rk-b",
+                        reportedAtMs = 2_000L,
+                        updatedAtMs = 2_000L,
+                        firstSeenAtMs = 2_000L,
+                        syncedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+
+            // Now sync an item bearing BOTH GUIDs to trigger MediaGraphMerger combining entityB -> entityA.
+            libraryRepo
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = serverB,
+                            ratingKey = "rk-b",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Merge Film B",
+                            year = 2024,
+                            providerGuid = "tmdb://901234",
+                            externalGuids = listOf("tmdb://901234", "imdb://tt9012340"),
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 3_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val survivorId = minOf(entityA, entityB)
+            val repointed = repo.findById("ri-merge-repoint").shouldBeRight().shouldNotBeNull()
+            repointed.mediaEntityId shouldBe survivorId
+
+            // Verify includeNonOpen=true returns closed mirror partners alongside open issues
+            // without letting unrelated newer closed issues consume the open-issue limit.
+            for (idx in 1..4) {
+                repo
+                    .upsertOne(
+                        repointed.copy(
+                            id = "ri-merge-closed-unrelated-$idx",
+                            externalIssueId = "ext-closed-unrelated-$idx",
+                            status = CanonicalIssueStatus.RESOLVED,
+                            reportedAtMs = 10_000L + idx,
+                            updatedAtMs = 10_000L + idx,
+                        ),
+                    ).shouldBeRight()
+            }
+            repo
+                .upsertOne(
+                    repointed.copy(
+                        id = "ri-merge-resolved-mirror",
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-1",
+                        serverId = null,
+                        externalIssueId = "seerr-ext-1",
+                        mirroredProviderHint = "silo",
+                        mirroredExternalId = "ext-merge-1",
+                        status = CanonicalIssueStatus.RESOLVED,
+                        reportedAtMs = 9_000L,
+                        updatedAtMs = 9_000L,
+                    ),
+                ).shouldBeRight()
+            val openOnly =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverB,
+                            rootRatingKey = "rk-b",
+                            itemRatingKey = "rk-b",
+                            liveTmdbId = 901234L,
+                            limit = 1,
+                        ),
+                    ).shouldBeRight()
+            openOnly.map { it.id } shouldContainExactly listOf("ri-merge-repoint")
+
+            val openWithClosedMirror =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverB,
+                            rootRatingKey = "rk-b",
+                            itemRatingKey = "rk-b",
+                            liveTmdbId = 901234L,
+                            includeNonOpen = true,
+                            limit = 1,
+                        ),
+                    ).shouldBeRight()
+            openWithClosedMirror.map { it.id }.toSet() shouldBe setOf("ri-merge-repoint", "ri-merge-resolved-mirror")
+
+            serverRepo.delete(serverA).shouldBeRight()
+            serverRepo.delete(serverB).shouldBeRight()
+        }
     }

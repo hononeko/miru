@@ -453,6 +453,7 @@ class AuthService private constructor(
                     transactionRunner = transactionRunner,
                     clock = clock,
                     idGenerator = idGenerator,
+                    webPushRepository = webPushRepository,
                 )
             val accountManagement =
                 AccountManagementService(

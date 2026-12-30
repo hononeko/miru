@@ -25,6 +25,8 @@ private val SILO_ARTWORK_PATH =
     Regex("^/api/v2/item-posters/([A-Za-z0-9_-]+)/?(?:\\?(.*))?$")
 private val SILO_CACHED_ARTWORK_PATH =
     Regex("^/api/v2/artwork/([^?#]+)(?:\\?(.*))?$")
+private val DISPATCHARR_VOD_LOGO_PATH =
+    Regex("^/api/vod/vodlogos/([0-9]+)/cache(?:\\?.*)?$")
 private val SILO_ANCHORED_EPISODE_ID =
     Regex("^episode-((?:(?:tvdb|tmdb)-[0-9]+)|(?:imdb-tt[0-9]+))-[0-9]+-[0-9]+$")
 private val SILO_ANCHORED_SEASON_ID =
@@ -105,7 +107,7 @@ fun buildMediaArtworkUrl(
                     versionTag = siloTarget.second
                     siloTarget.first
                 } else {
-                    ratingKey
+                    resolveDispatcharrArtworkTarget(path = path, kind = kind) ?: ratingKey
                 }
             }
         }
@@ -203,6 +205,16 @@ private fun resolveSiloArtworkTarget(
 private fun isSiloEpisodeStillPath(artworkKey: String): Boolean {
     val segments = artworkKey.split('/')
     return segments.size >= 2 && segments[segments.lastIndex - 1].equals("still", ignoreCase = true)
+}
+
+private fun resolveDispatcharrArtworkTarget(
+    path: String,
+    kind: String,
+): String? {
+    if (kind != "thumb") return null
+    val vodLogoMatch = DISPATCHARR_VOD_LOGO_PATH.matchEntire(path) ?: return null
+    val logoId = vodLogoMatch.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+    return "vodlogo:$logoId"
 }
 
 private fun extractQueryParam(

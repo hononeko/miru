@@ -92,9 +92,21 @@ class MediaServerManagementService(
             mediaServerRegistry.notifyServerStatusChanged()
             onServerDisconnected(record.id)
 
+            val provider = mediaServerRegistry.providerForType(record.serverType)
             val revocation =
-                mediaServerRegistry.providerForType(record.serverType)?.revokeStoredCredentials(record, decryptedCredentials)
-                    ?: CredentialRevocationResult(revoked = false, notice = null)
+                if (provider != null) {
+                    provider.revokeStoredCredentials(record, decryptedCredentials)
+                } else if (decryptedCredentials != null) {
+                    CredentialRevocationResult(
+                        revoked = false,
+                        notice =
+                            "Credentials were removed from Miru, but automatic upstream revocation could not run " +
+                                "because '${record.serverType.lowercase()}' is currently disabled by server configuration. " +
+                                "Revoke the API key or credentials manually on '${record.name}' if needed.",
+                    )
+                } else {
+                    CredentialRevocationResult(revoked = false, notice = null)
+                }
 
             logger.info(
                 "Admin action=disconnect admin={} serverId={} serverName={} serverType={} closedSessions={} credentialRevoked={}",

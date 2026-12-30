@@ -515,7 +515,7 @@ object MediaServerProviderCatalog {
                     supportsDeepLinks = false,
                     supportsMediaChildren = false,
                     supportsMediaDetails = false,
-                    supportsPlaybackProgress = false,
+                    supportsPlaybackProgress = true,
                     supportsUserIdentity = true,
                     serverSideImageScaling = false,
                     historyExportMode = HistoryExportMode.NONE,
@@ -611,17 +611,20 @@ object MediaServerProviderCatalog {
      * [MediaServerCapabilities.FULL].
      */
     fun fallbackCapabilitiesFor(serverType: String): MediaServerCapabilities {
+        val descriptor = descriptorFor(serverType)
         val mediaTypes =
-            when (categoryFor(serverType)) {
-                MediaServerCategory.MUSIC -> MediaServerCapabilities.MUSIC_MEDIA_TYPES
-                MediaServerCategory.LIVE_TV -> MediaServerCapabilities.LIVE_TV_MEDIA_TYPES
-                MediaServerCategory.VIDEO -> MediaServerCapabilities.FULL_MEDIA_TYPES
-            }
+            descriptor?.capabilities?.supportedMediaTypes
+                ?: when (categoryFor(serverType)) {
+                    MediaServerCategory.MUSIC -> MediaServerCapabilities.MUSIC_MEDIA_TYPES
+                    MediaServerCategory.LIVE_TV -> MediaServerCapabilities.LIVE_TV_MEDIA_TYPES
+                    MediaServerCategory.VIDEO -> MediaServerCapabilities.FULL_MEDIA_TYPES
+                }
         return MediaServerCapabilities(
             supportsLibraries = false,
-            // Fail closed on library-section RBAC when a server's provider is disabled/unregistered so
-            // persisted user_library_access rows remain enforced for archived/historical lookups.
-            supportsLibraryAccess = true,
+            // Preserve each known provider's library-access & user-identity semantics for archived/historical
+            // lookups, while failing closed (supportsLibraryAccess = true, supportsUserIdentity = false) for
+            // unknown server types.
+            supportsLibraryAccess = descriptor?.capabilities?.supportsLibraryAccess ?: true,
             supportsUserRoster = false,
             supportsTermination = false,
             supportsRealtime = false,
@@ -629,7 +632,7 @@ object MediaServerProviderCatalog {
             supportsMediaChildren = false,
             supportsMediaDetails = false,
             supportsPlaybackProgress = false,
-            supportsUserIdentity = false,
+            supportsUserIdentity = descriptor?.capabilities?.supportsUserIdentity ?: false,
             serverSideImageScaling = false,
             historyExportMode = HistoryExportMode.NONE,
             supportedMediaTypes = mediaTypes,

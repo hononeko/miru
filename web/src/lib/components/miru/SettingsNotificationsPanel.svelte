@@ -158,6 +158,14 @@
 				tone: 'warning',
 				message: 'Permission request was dismissed.'
 			};
+		} else if (browserNotificationsStore.lastPushSyncError) {
+			browserNotifFeedback = {
+				tone: 'warning',
+				message: browserNotificationsStore.lastPushSyncError
+			};
+			if (next && result.enabled) {
+				void browserNotificationsStore.refreshServerConfig();
+			}
 		} else if (next && result.enabled) {
 			void browserNotificationsStore.refreshServerConfig();
 		}
@@ -229,7 +237,7 @@
 		topic: AccountNotificationTopicPreferenceDto,
 		nextMode: NotificationDeliveryMode
 	) {
-		if (topic.disabledByPolicy) return;
+		if (resetting || topic.disabledByPolicy) return;
 		if (NOTIFICATION_MODE_RANK[nextMode] > NOTIFICATION_MODE_RANK[topic.policyMode]) return;
 		const currentDisplayed = optimisticModes[topic.topic] ?? topic.effectiveMode;
 		if (nextMode === currentDisplayed) return;
@@ -403,7 +411,9 @@
 				</Tag>
 			{:else}
 				<SegmentedControl
-					options={buildDeliveryModeOptions(topic.supportedModes, topic.policyMode)}
+					options={buildDeliveryModeOptions(topic.supportedModes, topic.policyMode).map((opt) =>
+						resetting ? { ...opt, disabled: true } : opt
+					)}
 					value={displayedMode}
 					onchange={(mode) => handleTopicModeChange(topic, mode)}
 					label={meta.title}
@@ -630,7 +640,7 @@
 				</p>
 			</div>
 
-			{#if prefs?.hasCustomizations}
+			{#if prefs?.hasCustomizations && visibleTopics.length > 0}
 				<Button
 					variant="outline"
 					size="sm"

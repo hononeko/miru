@@ -99,6 +99,7 @@ data class AdminImportRuntime(
  * Import runtime bundle owning the canonical ACL import port, Tautulli & Tracearr importers/job
  * managers, [AdminImportRuntime] route bundle, and leader-managed job lifecycles.
  */
+@Suppress("LongParameterList")
 internal class ImportRuntime(
     val importPort: CanonicalHistoryImportPort,
     val importOperationCoordinator: ImportOperationCoordinator,
@@ -405,6 +406,7 @@ internal fun createImportRuntime(
     }
 }
 
+@Suppress("LongParameterList")
 internal fun Application.resolveEffectiveImportRuntime(
     config: AppConfig,
     importRuntime: AdminImportRuntime?,

@@ -375,7 +375,7 @@ private data class ParsedStreamystatsMultipartUpload(
     val formDeduplicateExistingPlays: Boolean?,
 )
 
-private class MultipartUploadAccumulator {
+private class StreamystatsMultipartUploadAccumulator {
     var tempFile: Path? = null
     var bytesWritten: Long = 0L
     var hasFilePart: Boolean = false
@@ -413,7 +413,7 @@ private suspend fun readStreamystatsMultipartUpload(
     maxUploadBytes: Long,
     tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedStreamystatsMultipartUpload> {
-    val acc = MultipartUploadAccumulator()
+    val acc = StreamystatsMultipartUploadAccumulator()
     try {
         while (acc.uploadError !is MiruError.PayloadTooLarge) {
             val part = multipart.readPart() ?: break
@@ -431,7 +431,7 @@ private suspend fun readStreamystatsMultipartUpload(
 
 private suspend fun handleMultipartPart(
     part: PartData,
-    acc: MultipartUploadAccumulator,
+    acc: StreamystatsMultipartUploadAccumulator,
     maxUploadBytes: Long,
     tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ) {
@@ -454,7 +454,7 @@ private suspend fun handleMultipartPart(
 
 private suspend fun handleMultipartFilePart(
     part: PartData.FileItem,
-    acc: MultipartUploadAccumulator,
+    acc: StreamystatsMultipartUploadAccumulator,
     maxUploadBytes: Long,
     tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ) {
@@ -474,7 +474,7 @@ private suspend fun handleMultipartFilePart(
 
 private fun handleMultipartFormField(
     part: PartData.FormItem,
-    acc: MultipartUploadAccumulator,
+    acc: StreamystatsMultipartUploadAccumulator,
 ) {
     val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
     val fieldValue = part.value
@@ -501,7 +501,7 @@ private fun handleMultipartFormField(
 private inline fun parseFormBoolean(
     name: String,
     value: String,
-    acc: MultipartUploadAccumulator,
+    acc: StreamystatsMultipartUploadAccumulator,
     assign: (Boolean) -> Unit,
 ) {
     parseBooleanValue(name, value, message = "Invalid parameter '$name'").fold(

@@ -224,6 +224,19 @@ export type JellystatImportUserReport = Schemas['JellystatImportUserReport'];
 export type JellystatImportReport = Schemas['JellystatImportReport'];
 export type JellystatImportJobResponse = Schemas['JellystatImportJobResponse'];
 
+export type PlaybackReportingFormat = Schemas['PlaybackReportingFormat'];
+export type PlaybackReportingImportPhase = Schemas['PlaybackReportingImportPhase'];
+export type PlaybackReportingImportJobStatus = Schemas['PlaybackReportingImportJobStatus'];
+export type CreatePlaybackReportingUploadRequest = Schemas['CreatePlaybackReportingUploadRequest'];
+export type CreatePlaybackReportingUploadResponse = Schemas['CreatePlaybackReportingUploadResponse'];
+export type PlaybackReportingUploadChunkResponse = Schemas['PlaybackReportingUploadChunkResponse'];
+export type FinalizePlaybackReportingUploadResponse = Schemas['FinalizePlaybackReportingUploadResponse'];
+export type RunPlaybackReportingImportRequest = Schemas['RunPlaybackReportingImportRequest'];
+export type PlaybackReportingImportProgress = Schemas['PlaybackReportingImportProgress'];
+export type PlaybackReportingUserSummaryDto = Schemas['PlaybackReportingUserSummaryDto'];
+export type PlaybackReportingImportReport = Schemas['PlaybackReportingImportReport'];
+export type PlaybackReportingImportJobResponse = Schemas['PlaybackReportingImportJobResponse'];
+
 export type TracearrImportPhase = Schemas['TracearrImportPhase'];
 export type TracearrImportJobStatus = Schemas['TracearrImportJobStatus'];
 export type TracearrServerTargetMode = Schemas['TracearrServerTargetMode'];

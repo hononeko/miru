@@ -215,6 +215,21 @@ data class CanonicalExistingUserHint(
     val isAdmin: Boolean,
 )
 
+/** Persistence-free cached media metadata hint used to enrich imported plays from `media_items_cache`. */
+data class CanonicalMediaCacheHint(
+    val ratingKey: String,
+    val sectionKey: String,
+    val durationMs: Long? = null,
+    val year: Int? = null,
+    val thumbPath: String? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
+    val grandparentExternalGuids: List<String> = emptyList(),
+    val parentIndex: Int? = null,
+    val mediaIndex: Int? = null,
+)
+
 /** Per-user breakdown returned by [CanonicalImportResult] for dry-run and final import verification. */
 data class CanonicalImportUserSummary(
     val userId: String,

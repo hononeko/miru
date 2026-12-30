@@ -20,19 +20,26 @@ import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.http.auth.MountedApiRoute
 import app.hononeko.miru.importer.port.CreateJellystatUploadRequest
 import app.hononeko.miru.importer.port.CreateJellystatUploadResponse
+import app.hononeko.miru.importer.port.CreatePlaybackReportingUploadRequest
+import app.hononeko.miru.importer.port.CreatePlaybackReportingUploadResponse
 import app.hononeko.miru.importer.port.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.port.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.port.FinalizeJellystatUploadResponse
+import app.hononeko.miru.importer.port.FinalizePlaybackReportingUploadResponse
 import app.hononeko.miru.importer.port.FinalizeTautulliUploadResponse
 import app.hononeko.miru.importer.port.InspectTracearrRequest
 import app.hononeko.miru.importer.port.InspectTracearrResponse
 import app.hononeko.miru.importer.port.JellystatImportJobResponse
 import app.hononeko.miru.importer.port.JellystatImportReport
 import app.hononeko.miru.importer.port.JellystatUploadChunkResponse
+import app.hononeko.miru.importer.port.PlaybackReportingImportJobResponse
+import app.hononeko.miru.importer.port.PlaybackReportingImportReport
+import app.hononeko.miru.importer.port.PlaybackReportingUploadChunkResponse
 import app.hononeko.miru.importer.port.ReconcileApplyJobResponse
 import app.hononeko.miru.importer.port.ReconcilePairsPageResponse
 import app.hononeko.miru.importer.port.ReconcilePreviewResponse
 import app.hononeko.miru.importer.port.RunJellystatImportRequest
+import app.hononeko.miru.importer.port.RunPlaybackReportingImportRequest
 import app.hononeko.miru.importer.port.RunTautulliImportRequest
 import app.hononeko.miru.importer.port.ServerHistoryImportJobResponse
 import app.hononeko.miru.importer.port.ServerHistoryPreflightResponse
@@ -173,6 +180,30 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindImportRoutes() {
     )
     bind("GET", "/api/v1/admin/imports/jellystat/jobs/{jobId}", jsonGet<JellystatImportJobResponse>())
     bind("DELETE", "/api/v1/admin/imports/jellystat/jobs/{jobId}", RouteContract.NoBody)
+    bind("POST", "/api/v1/admin/imports/playback-reporting", jsonGet<PlaybackReportingImportReport>())
+    bind(
+        "POST",
+        "/api/v1/admin/imports/playback-reporting/uploads",
+        jsonRoute<CreatePlaybackReportingUploadRequest, CreatePlaybackReportingUploadResponse>(),
+    )
+    bind(
+        "PUT",
+        "/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/chunks/{index}",
+        jsonGet<PlaybackReportingUploadChunkResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize",
+        jsonGet<FinalizePlaybackReportingUploadResponse>(),
+    )
+    bind("DELETE", "/api/v1/admin/imports/playback-reporting/uploads/{uploadId}", RouteContract.NoBody)
+    bind(
+        "POST",
+        "/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/run",
+        jsonRoute<RunPlaybackReportingImportRequest, PlaybackReportingImportJobResponse>(),
+    )
+    bind("GET", "/api/v1/admin/imports/playback-reporting/jobs/{jobId}", jsonGet<PlaybackReportingImportJobResponse>())
+    bind("DELETE", "/api/v1/admin/imports/playback-reporting/jobs/{jobId}", RouteContract.NoBody)
     bind("POST", "/api/v1/admin/imports/tracearr/inspect", jsonRoute<InspectTracearrRequest, InspectTracearrResponse>())
     bind("POST", "/api/v1/admin/imports/tracearr/jobs", jsonRoute<StartTracearrImportRequest, TracearrImportJobResponse>())
     bind("GET", "/api/v1/admin/imports/tracearr/jobs/{jobId}", jsonGet<TracearrImportJobResponse>())

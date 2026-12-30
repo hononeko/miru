@@ -430,7 +430,8 @@ class ArchitectureBoundaryTest :
             val sourceImporterFiles =
                 filesInExactPackage("$ROOT_PKG.importer") +
                     filesInPackageOrSubpackages("$ROOT_PKG.importer.jellystat") +
-                    filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr")
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.playbackreporting")
             val forbiddenForSourceImporters =
                 listOf(
                     "$ROOT_PKG.persistence.model",
@@ -440,8 +441,16 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.analytics",
                     "$ROOT_PKG.session",
                 )
-            assertNoForbiddenImports("Tautulli, Jellystat & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
-            assertNoForbiddenFqns("Tautulli, Jellystat & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
+            assertNoForbiddenImports(
+                "Tautulli, Jellystat, Tracearr & PlaybackReporting importers (ACL)",
+                sourceImporterFiles,
+                forbiddenForSourceImporters,
+            )
+            assertNoForbiddenFqns(
+                "Tautulli, Jellystat, Tracearr & PlaybackReporting importers (ACL)",
+                sourceImporterFiles,
+                forbiddenForSourceImporters,
+            )
         }
 
         test("persistence.model.. has zero Exposed, Ktor, HTTP, webhook, service, or analytics imports") {

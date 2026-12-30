@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ImportHistoryQueryRepository
+import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -48,6 +49,7 @@ class MiruCanonicalHistoryImportPort(
     private val onHistoryImported: suspend () -> Unit = {},
     private val historyReadRepository: ImportHistoryQueryRepository? = null,
     private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
+    private val mediaGraphReadRepository: MediaGraphReadRepository? = null,
 ) : CanonicalHistoryImportPort {
     private val userWriter =
         ImportedUserWriter(
@@ -95,6 +97,30 @@ class MiruCanonicalHistoryImportPort(
                 )
             }
         }
+
+    override suspend fun findCachedMediaHints(
+        serverId: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError, Map<String, CanonicalMediaCacheHint>> {
+        val repo = mediaGraphReadRepository ?: return Either.Right(emptyMap())
+        return repo.findHistoryHydrationByRatingKeys(serverId, ratingKeys).map { records ->
+            records.mapValues { (_, record) ->
+                CanonicalMediaCacheHint(
+                    ratingKey = record.ratingKey,
+                    sectionKey = record.sectionKey,
+                    durationMs = record.durationMs,
+                    year = record.year,
+                    thumbPath = record.thumbPath,
+                    providerGuid = record.providerGuid,
+                    externalGuids = record.externalGuids,
+                    grandparentProviderGuid = record.grandparentProviderGuid,
+                    grandparentExternalGuids = record.grandparentExternalGuids,
+                    parentIndex = record.parentIndex,
+                    mediaIndex = record.mediaIndex,
+                )
+            }
+        }
+    }
 
     override suspend fun countSparseNativePlays(serverId: String): Either<MiruError, Long> =
         historyReadRepository?.countSparseNativePlaysByServer(serverId) ?: Either.Right(0L)

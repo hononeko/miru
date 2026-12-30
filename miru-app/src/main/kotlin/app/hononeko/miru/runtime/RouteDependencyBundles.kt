@@ -19,6 +19,8 @@ import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.jellystat.JellystatImportJobManager
 import app.hononeko.miru.importer.jellystat.JellystatImporterService
+import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImportJobManager
+import app.hononeko.miru.importer.playbackreporting.PlaybackReportingImporterService
 import app.hononeko.miru.importer.reconcile.DuplicateReconciliationJobManager
 import app.hononeko.miru.importer.server.MediaServerHistoryImportJobManager
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
@@ -156,6 +158,8 @@ data class OperationsRouteDeps(
     val tracearrImportJobManager: TracearrImportJobManager? = null,
     val serverHistoryImportJobManager: MediaServerHistoryImportJobManager? = null,
     val duplicateReconciliationJobManager: DuplicateReconciliationJobManager? = null,
+    val playbackReportingImporterService: PlaybackReportingImporterService? = null,
+    val playbackReportingImportJobManager: PlaybackReportingImportJobManager? = null,
     val tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     val tautulliTempDir: Path? = null,
     val webhookService: WebhookService? = null,

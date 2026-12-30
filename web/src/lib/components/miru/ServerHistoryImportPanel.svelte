@@ -166,6 +166,7 @@
 	}
 
 	const jobController = new AsyncImportController();
+	let cancelling = $state(false);
 	let jobProgress = $state.raw<ServerHistoryImportProgress | null>(null);
 	let importReport = $state.raw<ServerHistoryImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
@@ -178,18 +179,18 @@
 		deepSyncAbortController?.abort();
 	});
 
-	const submitting = $derived(jobController.submitting);
+	const submitting = $derived(jobController.submitting || cancelling);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
 
 	const defaultMinPlayDurationSeconds = $derived(preflight?.defaultMinPlayDurationSeconds ?? 120);
 	const supportsMinDurationFilter = $derived(
-		preflight?.serverType.toLowerCase() === 'silo' && defaultMinPlayDurationSeconds > 0
+		preflight?.serverType?.toLowerCase() === 'silo' && defaultMinPlayDurationSeconds > 0
 	);
 
 	const selectedUserIdList = $derived.by((): string[] | null => {
 		if (!filterByUsers || !preflight) return null;
-		const ids = preflight.users
+		const ids = (preflight.users ?? [])
 			.filter((u) => Boolean(selectedUserIds[u.userId]))
 			.map((u) => u.userId);
 		return ids;
@@ -230,7 +231,7 @@
 		}
 		if (filterByUsers && preflight && selectedUserIdList && selectedUserIdList.length > 0) {
 			const selectedSet = new Set(selectedUserIdList);
-			for (const u of preflight.users) {
+			for (const u of preflight.users ?? []) {
 				if (selectedSet.has(u.userId)) {
 					parts.push(`--user ${u.externalUserId}`);
 				}
@@ -345,7 +346,7 @@
 		filterByUsers = next;
 		if (next && preflight && Object.keys(selectedUserIds).length === 0) {
 			const allSelected: Record<string, boolean> = {};
-			for (const u of preflight.users) {
+			for (const u of preflight.users ?? []) {
 				allSelected[u.userId] = true;
 			}
 			selectedUserIds = allSelected;
@@ -436,12 +437,18 @@
 	}
 
 	async function handleCancelImport() {
+		if (cancelling) return;
 		const jobId = jobController.activeJobId;
 		const ref = selectedServerRef;
-		if (jobId && ref) {
-			await cancelServerHistoryImportJob(ref, jobId);
+		cancelling = true;
+		try {
+			jobController.abort();
+			if (jobId && ref) {
+				await cancelServerHistoryImportJob(ref, jobId);
+			}
+		} finally {
+			cancelling = false;
 		}
-		jobController.abort();
 	}
 
 	function userSkippedTotal(user: ServerHistoryImportReport['users'][number]): number {
@@ -462,7 +469,7 @@
 				Import from Media Server
 			</h2>
 		</div>
-		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 			Backfill watch history directly from a connected Plex, Silo, or Jellyfin server. Duplicate plays already in Miru are skipped automatically.
 		</p>
 	</div>
@@ -495,7 +502,7 @@
 								size="sm"
 								disabled={preflightQuery.fetching || submitting || deepSyncing}
 								onclick={() => void preflightQuery.refetch()}
-								class="sm:hidden"
+								class="min-h-11 sm:hidden"
 							>
 								<RefreshCw class={preflightQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
 								Refresh Check
@@ -510,6 +517,7 @@
 									onchange={handleServerChange}
 									disabled={submitting || deepSyncing}
 									size="md"
+									mobileTouchTarget
 									placeholder="Select a media server…"
 								/>
 							</div>
@@ -601,7 +609,7 @@
 							variant="outline"
 							size="sm"
 							onclick={() => void preflightQuery.refetch()}
-							class="shrink-0 self-start sm:self-auto"
+							class="min-h-11 shrink-0 self-start sm:min-h-8 sm:self-auto"
 						>
 							Retry
 						</Button>
@@ -629,9 +637,9 @@
 							</div>
 							<span class="min-w-0 text-fg-secondary text-pretty">
 								<span class="font-mono font-semibold text-fg-primary tabular-nums">
-									{preflight.cachedItemCount.toLocaleString()}
+									{(preflight.cachedItemCount ?? 0).toLocaleString()}
 								</span>
-								cached item{preflight.cachedItemCount === 1 ? '' : 's'} ready for cross-server title matching and missing durations.
+								cached item{(preflight.cachedItemCount ?? 0) === 1 ? '' : 's'} ready for cross-server title matching and missing durations.
 							</span>
 						</div>
 					{:else}
@@ -647,7 +655,7 @@
 								size="sm"
 								disabled={deepSyncing || submitting || preflightQuery.fetching}
 								onclick={handleRunDeepSync}
-								class="shrink-0 self-start sm:self-auto"
+								class="min-h-11 shrink-0 self-start sm:min-h-8 sm:self-auto"
 							>
 								<RefreshCw class={deepSyncing ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
 								{deepSyncing ? 'Syncing…' : 'Run Deep Sync'}
@@ -669,21 +677,29 @@
 									<StatusBadge tone="warning">
 										{unlinkedCount} user{unlinkedCount === 1 ? '' : 's'} not linked across servers
 									</StatusBadge>
-									<span class="font-medium text-fg-primary">
+									<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">
 										{visibleUnlinkedUsers.map((u) => u.username).join(', ')}
 									</span>
 									{#if hiddenUnlinkedCount > 0}
 										<button
 											type="button"
 											onclick={() => (showAllUnlinked = true)}
-											class="cursor-pointer rounded-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											class="inline-flex min-h-11 cursor-pointer items-center rounded-xs px-1 font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:px-0"
 										>
-											+<span class="font-mono tabular-nums">{hiddenUnlinkedCount}</span> more
+											+<span class="font-mono tabular-nums">{hiddenUnlinkedCount}</span>&nbsp;more
+										</button>
+									{:else if showAllUnlinked && unlinkedCount > MAX_VISIBLE_UNLINKED_USERS}
+										<button
+											type="button"
+											onclick={() => (showAllUnlinked = false)}
+											class="inline-flex min-h-11 cursor-pointer items-center rounded-xs px-1 font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:px-0"
+										>
+											Show less
 										</button>
 									{/if}
 								</div>
-								<p class="text-fg-secondary text-pretty">
-									{#if preflight.serverType.toLowerCase() === 'silo'}
+								<p class="max-w-2xl text-fg-secondary text-pretty">
+									{#if preflight.serverType?.toLowerCase() === 'silo'}
 										Silo sub-profiles don’t carry an email address for automatic linking — link matching profiles before importing to avoid duplicates.
 									{:else}
 										Link matching server users in Users before importing so cross-server deduplication matches across servers.
@@ -692,7 +708,11 @@
 							</div>
 							<a
 								href="/users"
-								class={buttonVariants({ variant: 'outline', size: 'sm', class: 'shrink-0 self-start sm:self-auto' })}
+								class={buttonVariants({
+									variant: 'outline',
+									size: 'sm',
+									class: 'min-h-11 shrink-0 self-start sm:min-h-8 sm:self-auto'
+								})}
 							>
 								Open Users
 								<ArrowRight class="h-3.5 w-3.5" />
@@ -727,7 +747,13 @@
 										disabled={submitting}
 									/>
 									{#if sinceDate}
-										<Button variant="outline" size="sm" disabled={submitting} onclick={() => (sinceDate = '')}>
+										<Button
+											variant="outline"
+											size="sm"
+											disabled={submitting}
+											onclick={() => (sinceDate = '')}
+											class="min-h-11 sm:min-h-8"
+										>
 											Clear
 										</Button>
 									{/if}
@@ -800,6 +826,7 @@
 												size="sm"
 												disabled={submitting}
 												onclick={() => setAllUsersSelected(true)}
+												class="min-h-11 sm:min-h-8"
 											>
 												Select all
 											</Button>
@@ -808,14 +835,15 @@
 												size="sm"
 												disabled={submitting}
 												onclick={() => setAllUsersSelected(false)}
+												class="min-h-11 sm:min-h-8"
 											>
 												Clear
 											</Button>
 										</div>
-										<div class="grid grid-cols-1 gap-1.5 rounded-lg bg-elevated/45 p-2.5 sm:grid-cols-2">
+										<div class="grid max-h-60 grid-cols-1 gap-1.5 overflow-y-auto overscroll-contain rounded-lg bg-elevated/45 p-2.5 sm:grid-cols-2">
 											{#each preflight.users as user (user.userId)}
 												{@const checked = Boolean(selectedUserIds[user.userId])}
-												<label class="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-elevated/70">
+												<label class="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-elevated/70 sm:min-h-8">
 													<Checkbox
 														aria-label={`Include user ${user.username}`}
 														{checked}
@@ -827,7 +855,7 @@
 															};
 														}}
 													/>
-													<span class="truncate font-medium text-fg-primary">{user.username}</span>
+													<span title={user.username} class="min-w-0 truncate font-medium text-fg-primary">{user.username}</span>
 													{#if preflight.multiServerContext && !user.linkedAccountId}
 														<Tag tone="neutral" class="shrink-0">Unlinked</Tag>
 													{/if}
@@ -845,7 +873,7 @@
 
 			<!-- Action bar -->
 			<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-				<p class="text-xs text-fg-muted text-pretty">
+				<p class="max-w-2xl text-xs text-fg-muted text-pretty">
 					{#if preflight && preflight.excludedSectionCount > 0}
 						Active streams and
 						<span class="font-mono tabular-nums">{preflight.excludedSectionCount}</span>
@@ -856,9 +884,15 @@
 				</p>
 				<div class="flex flex-wrap items-center gap-2">
 					{#if submitting}
-						<Button variant="outline" size="md" onclick={handleCancelImport}>
+						<Button
+							variant="outline"
+							size="md"
+							disabled={cancelling}
+							onclick={handleCancelImport}
+							class="min-h-11 sm:min-h-9"
+						>
 							<X class="h-3.5 w-3.5" />
-							Cancel Import
+							{cancelling ? 'Cancelling…' : 'Cancel Import'}
 						</Button>
 					{:else}
 						<Button
@@ -866,6 +900,7 @@
 							size="md"
 							disabled={!canRunDryRun}
 							onclick={() => void runImport(true)}
+							class="min-h-11 sm:min-h-9"
 						>
 							<FileSpreadsheet class="h-3.5 w-3.5" />
 							Dry Run Preview
@@ -875,6 +910,7 @@
 							size="md"
 							disabled={!canRunCommit}
 							onclick={() => void runImport(false)}
+							class="min-h-11 sm:min-h-9"
 						>
 							<Download class="h-3.5 w-3.5" />
 							Run Import
@@ -962,7 +998,7 @@
 						<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 							{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 						</StatusBadge>
-						<span class="font-heading text-xs font-semibold text-fg-primary">
+						<span class="min-w-0 break-words font-heading text-xs font-semibold text-fg-primary">
 							{importReport.serverName}
 						</span>
 						<span class="text-xs text-fg-muted">
@@ -972,7 +1008,7 @@
 					{#if !importReport.dryRun && importReport.playsImported > 0}
 						<a
 							href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
-							class={buttonVariants({ variant: 'outline', size: 'sm' })}
+							class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}
 						>
 							View History
 							<ArrowRight class="h-3.5 w-3.5" />
@@ -1086,25 +1122,26 @@
 							Per-user breakdown
 						</p>
 						<!-- Desktop/tablet table -->
-						<div class="hidden overflow-x-auto sm:block">
+						<div class="hidden max-h-80 overflow-auto overscroll-contain sm:block">
 							<table class="w-full text-left text-xs">
+								<caption class="sr-only">Per-user media server import breakdown</caption>
 								<thead>
 									<tr class="border-b border-border text-fg-muted">
-										<th class="pb-2 pr-3 font-medium">User</th>
-										<th class="pb-2 pr-3 text-right font-medium">
+										<th scope="col" class="pb-2 pr-3 font-medium">User</th>
+										<th scope="col" class="pb-2 pr-3 text-right font-medium">
 											{importReport.dryRun ? 'Would Import' : 'Imported'}
 										</th>
-										<th class="pb-2 pr-3 text-right font-medium">Already Imported</th>
-										<th class="pb-2 pr-3 text-right font-medium">Matched Existing</th>
-										<th class="pb-2 text-right font-medium">Skipped</th>
+										<th scope="col" class="pb-2 pr-3 text-right font-medium">Already Imported</th>
+										<th scope="col" class="pb-2 pr-3 text-right font-medium">Matched Existing</th>
+										<th scope="col" class="pb-2 text-right font-medium">Skipped</th>
 									</tr>
 								</thead>
 								<tbody class="divide-y divide-border/60">
 									{#each importReport.users as user (user.userId)}
 										<tr>
 											<td class="py-2 pr-3">
-												<div class="flex flex-wrap items-center gap-1.5">
-													<span class="font-medium text-fg-primary">{user.username}</span>
+												<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+													<span class="break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</span>
 													{#if preflight?.multiServerContext && !user.linkedAccountId}
 														<Tag tone="neutral">Unlinked</Tag>
 													{/if}
@@ -1129,11 +1166,11 @@
 						</div>
 
 						<!-- Mobile stacked rows (375px safe, zero horizontal overflow) -->
-						<div class="flex flex-col gap-2 sm:hidden">
+						<div class="flex max-h-96 flex-col gap-2 overflow-y-auto overscroll-contain sm:hidden">
 							{#each importReport.users as user (user.userId)}
 								<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
 									<div class="flex flex-wrap items-center justify-between gap-2">
-										<span class="font-medium text-fg-primary">{user.username}</span>
+										<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</span>
 										{#if preflight?.multiServerContext && !user.linkedAccountId}
 											<Tag tone="neutral">Unlinked</Tag>
 										{/if}

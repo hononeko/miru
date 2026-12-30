@@ -21,7 +21,7 @@
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { pushState, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import Layers from '@lucide/svelte/icons/layers';
@@ -30,6 +30,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { buildAdminImportUrl, type AdminImportSource } from '$lib/admin/importSource';
 	import { createLazyComponent } from '$lib/lazyComponent.svelte';
+	import { prefersReducedMotion } from '$lib/motion';
 
 	const IMPORT_SOURCE_TABS: ReadonlyArray<{ value: AdminImportSource; label: string }> = [
 		{ value: 'server', label: 'Media Server' },
@@ -85,6 +86,7 @@
 	const streamystatsImportPanel = createLazyComponent(loadStreamystatsImportPanel);
 	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
 
+	let importTablistEl = $state<HTMLDivElement | null>(null);
 	let importTabButtons = $state<(HTMLButtonElement | null)[]>([]);
 	let visitedImportSources = $state<Record<AdminImportSource, boolean>>(
 		untrack(() => ({
@@ -105,6 +107,36 @@
 		'playback-reporting': false,
 		streamystats: false,
 		reconcile: false
+	});
+
+	function revealTabInTablist(btn: HTMLButtonElement | null | undefined) {
+		const list = importTablistEl;
+		if (!list || !btn || typeof list.scrollTo !== 'function') return;
+		const fadePad = 24;
+		const listRect = list.getBoundingClientRect();
+		const btnRect = btn.getBoundingClientRect();
+		if (listRect.width <= 0 || btnRect.width <= 0) return;
+		let nextScrollLeft: number | null = null;
+		if (btnRect.left < listRect.left + fadePad) {
+			nextScrollLeft = Math.max(0, list.scrollLeft - (listRect.left + fadePad - btnRect.left));
+		} else if (btnRect.right > listRect.right - fadePad) {
+			nextScrollLeft = list.scrollLeft + (btnRect.right - (listRect.right - fadePad));
+		}
+		if (nextScrollLeft !== null) {
+			list.scrollTo({
+				left: nextScrollLeft,
+				behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+			});
+		}
+	}
+
+	$effect(() => {
+		if (!active) return;
+		const idx = ALL_IMPORT_TABS.indexOf(importSource);
+		if (idx < 0) return;
+		void tick().then(() => {
+			revealTabInTablist(importTabButtons[idx]);
+		});
 	});
 
 	$effect(() => {
@@ -249,9 +281,10 @@
 >
 	<div class="flex flex-col gap-2">
 		<div
+			bind:this={importTablistEl}
 			role="tablist"
 			aria-label="History import and cleanup"
-			class="miru-no-scrollbar miru-scroll-fade-x flex items-center gap-1 overflow-x-auto border-b border-border"
+			class="miru-no-scrollbar miru-scroll-fade-x flex scroll-px-6 items-center gap-1 overflow-x-auto border-b border-border"
 		>
 			{#each IMPORT_SOURCE_TABS as tab, idx (tab.value)}
 				{@const isTabActive = importSource === tab.value}
@@ -303,8 +336,8 @@
 			</button>
 		</div>
 
-		<p class="text-xs text-fg-muted text-pretty">
-			Recommended order: import Tautulli, Jellystat, Tracearr, or Streamystats first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
+		<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			Recommended order: import third-party history (Tautulli, Jellystat, Tracearr, Playback Reporting, or Streamystats) first for full telemetry, backfill missing plays from Media Server, then run Deduplicate.
 		</p>
 	</div>
 
@@ -317,14 +350,14 @@
 		</div>
 	{/if}
 
-	{#if visitedImportSources.server}
-		<div
-			role="tabpanel"
-			id="import-panel-server"
-			aria-labelledby="import-tab-server"
-			hidden={importSource !== 'server'}
-			class={importSource === 'server' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-server"
+		aria-labelledby="import-tab-server"
+		hidden={!visitedImportSources.server || importSource !== 'server'}
+		class={visitedImportSources.server && importSource === 'server' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.server}
 			{#if serverHistoryImportPanel.Component}
 				{@const ServerHistoryImportPanel = serverHistoryImportPanel.Component}
 				<ServerHistoryImportPanel
@@ -350,17 +383,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources.tautulli}
-		<div
-			role="tabpanel"
-			id="import-panel-tautulli"
-			aria-labelledby="import-tab-tautulli"
-			hidden={importSource !== 'tautulli'}
-			class={importSource === 'tautulli' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-tautulli"
+		aria-labelledby="import-tab-tautulli"
+		hidden={!visitedImportSources.tautulli || importSource !== 'tautulli'}
+		class={visitedImportSources.tautulli && importSource === 'tautulli' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.tautulli}
 			{#if tautulliImportPanel.Component}
 				{@const TautulliImportPanel = tautulliImportPanel.Component}
 				<TautulliImportPanel
@@ -383,17 +416,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources.jellystat}
-		<div
-			role="tabpanel"
-			id="import-panel-jellystat"
-			aria-labelledby="import-tab-jellystat"
-			hidden={importSource !== 'jellystat'}
-			class={importSource === 'jellystat' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-jellystat"
+		aria-labelledby="import-tab-jellystat"
+		hidden={!visitedImportSources.jellystat || importSource !== 'jellystat'}
+		class={visitedImportSources.jellystat && importSource === 'jellystat' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.jellystat}
 			{#if jellystatImportPanel.Component}
 				{@const JellystatImportPanel = jellystatImportPanel.Component}
 				<JellystatImportPanel
@@ -416,17 +449,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources.tracearr}
-		<div
-			role="tabpanel"
-			id="import-panel-tracearr"
-			aria-labelledby="import-tab-tracearr"
-			hidden={importSource !== 'tracearr'}
-			class={importSource === 'tracearr' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-tracearr"
+		aria-labelledby="import-tab-tracearr"
+		hidden={!visitedImportSources.tracearr || importSource !== 'tracearr'}
+		class={visitedImportSources.tracearr && importSource === 'tracearr' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.tracearr}
 			{#if tracearrImportPanel.Component}
 				{@const TracearrImportPanel = tracearrImportPanel.Component}
 				<TracearrImportPanel
@@ -457,17 +490,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources['playback-reporting']}
-		<div
-			role="tabpanel"
-			id="import-panel-playback-reporting"
-			aria-labelledby="import-tab-playback-reporting"
-			hidden={importSource !== 'playback-reporting'}
-			class={importSource === 'playback-reporting' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-playback-reporting"
+		aria-labelledby="import-tab-playback-reporting"
+		hidden={!visitedImportSources['playback-reporting'] || importSource !== 'playback-reporting'}
+		class={visitedImportSources['playback-reporting'] && importSource === 'playback-reporting' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources['playback-reporting']}
 			{#if playbackReportingImportPanel.Component}
 				{@const PlaybackReportingImportPanel = playbackReportingImportPanel.Component}
 				<PlaybackReportingImportPanel
@@ -491,17 +524,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources.streamystats}
-		<div
-			role="tabpanel"
-			id="import-panel-streamystats"
-			aria-labelledby="import-tab-streamystats"
-			hidden={importSource !== 'streamystats'}
-			class={importSource === 'streamystats' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-streamystats"
+		aria-labelledby="import-tab-streamystats"
+		hidden={!visitedImportSources.streamystats || importSource !== 'streamystats'}
+		class={visitedImportSources.streamystats && importSource === 'streamystats' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.streamystats}
 			{#if streamystatsImportPanel.Component}
 				{@const StreamystatsImportPanel = streamystatsImportPanel.Component}
 				<StreamystatsImportPanel
@@ -524,17 +557,17 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 
-	{#if visitedImportSources.reconcile}
-		<div
-			role="tabpanel"
-			id="import-panel-reconcile"
-			aria-labelledby="import-tab-reconcile"
-			hidden={importSource !== 'reconcile'}
-			class={importSource === 'reconcile' ? '' : 'hidden'}
-		>
+	<div
+		role="tabpanel"
+		id="import-panel-reconcile"
+		aria-labelledby="import-tab-reconcile"
+		hidden={!visitedImportSources.reconcile || importSource !== 'reconcile'}
+		class={visitedImportSources.reconcile && importSource === 'reconcile' ? '' : 'hidden'}
+	>
+		{#if visitedImportSources.reconcile}
 			{#if duplicateReconciliationPanel.Component}
 				{@const DuplicateReconciliationPanel = duplicateReconciliationPanel.Component}
 				<DuplicateReconciliationPanel
@@ -558,6 +591,6 @@
 					<Skeleton tone="muted" class="h-9 w-64" />
 				</div>
 			{/if}
-		</div>
-	{/if}
+		{/if}
+	</div>
 </div>

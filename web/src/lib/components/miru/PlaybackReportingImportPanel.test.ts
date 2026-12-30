@@ -177,10 +177,10 @@ describe('PlaybackReportingImportPanel', () => {
 			await waitFor(() => {
 				expect(screen.getByText('Dry-run preview')).toBeTruthy();
 				expect(screen.getByText('TSV')).toBeTruthy();
-				expect(screen.getByText('alice')).toBeTruthy();
-				expect(screen.getByText('Matched')).toBeTruthy();
-				expect(screen.getByText('jellyfin-user-99998888')).toBeTruthy();
-				expect(screen.getByText('Legacy ID')).toBeTruthy();
+				expect(screen.getAllByText('alice').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('Matched').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('jellyfin-user-99998888').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('Legacy ID').length).toBeGreaterThanOrEqual(2);
 				expect(screen.getByText('Skipped Short')).toBeTruthy();
 				expect(screen.getByText('Unsupported Media')).toBeTruthy();
 				expect(screen.getAllByText('Would Upgrade').length).toBeGreaterThanOrEqual(2);
@@ -253,5 +253,116 @@ describe('PlaybackReportingImportPanel', () => {
 			expect(screen.queryByText(/basic server history rows/i)).toBeNull();
 		});
 		expect(resolveSecond).toBeTruthy();
+	});
+
+	it('validates IANA timezones inline before uploading and cancels active backend jobs cleanly', async () => {
+		const originalCompressionStream = globalThis.CompressionStream;
+		Object.defineProperty(globalThis, 'CompressionStream', { value: undefined, configurable: true });
+		try {
+			const deleteCalls: string[] = [];
+			vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { signal?: AbortSignal }) => {
+				if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+					return {
+						data: { serverId: 'srv-jf-1', sparseNativePlayCount: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/jobs/{jobId}') {
+					return new Promise((_resolve, reject) => {
+						opts?.signal?.addEventListener('abort', () => {
+							const err = new Error('Aborted');
+							err.name = 'AbortError';
+							reject(err);
+						});
+					});
+				}
+				throw new Error(`Unexpected GET ${path}`);
+			}) as never);
+
+			const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads') {
+					return {
+						data: {
+							uploadId: 'up-pr-cancel',
+							maxChunkBytes: 8 * 1024 * 1024,
+							maxUncompressedBytes: 1024 * 1024 * 1024,
+							expiresAtMs: Date.now() + 60_000
+						},
+						response: new Response(null, { status: 201 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize') {
+					return {
+						data: { uploadId: 'up-pr-cancel', ready: true, uncompressedBytes: 64, format: 'TSV' },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/run') {
+					return {
+						data: {
+							jobId: 'job-pr-cancel',
+							uploadId: 'up-pr-cancel',
+							dryRun: false,
+							status: 'RUNNING',
+							progress: { phase: 'IMPORTING_HISTORY', rowsRead: 1, historyImported: 0 },
+							startedAtMs: 1_000
+						},
+						response: new Response(null, { status: 202 })
+					};
+				}
+				throw new Error(`Unexpected POST ${path}`);
+			}) as never);
+
+			vi.spyOn(api, 'DELETE').mockImplementation((async (path: string, opts?: { params?: { path?: Record<string, string> } }) => {
+				deleteCalls.push(`${path}:${opts?.params?.path?.jobId ?? opts?.params?.path?.uploadId}`);
+				return { response: new Response(null, { status: 204 }) };
+			}) as never);
+
+			vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+				new Response(JSON.stringify({ uploadId: 'up-pr-cancel', chunkIndex: 0, receivedBytes: 10 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+
+			const { container } = render(PlaybackReportingImportPanel, {
+				props: { servers: [makeJellyfinServer()] }
+			});
+
+			const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+			const file = new File(['2025-01-01\tu1\ti1\tMovie\tDune\tDirectPlay\tWeb\tPC\t3600\n'], 'backup.tsv');
+			await fireEvent.change(fileInput, { target: { files: [file] } });
+
+			// Invalid IANA timezone displays inline alert and disables upload/import buttons
+			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i);
+			await fireEvent.input(tzInput, { target: { value: 'Mars/Phobos' } });
+			await waitFor(() => {
+				expect(tzInput.getAttribute('aria-invalid')).toBe('true');
+				expect(screen.getByRole('alert').textContent).toContain('not a valid IANA timezone');
+			});
+			expect((screen.getByRole('button', { name: /Dry Run Preview/i }) as HTMLButtonElement).disabled).toBe(true);
+			expect((screen.getByRole('button', { name: /Run Import/i }) as HTMLButtonElement).disabled).toBe(true);
+			expect(postSpy).not.toHaveBeenCalled();
+
+			// Restore valid timezone, start import, wait until job polling begins, then cancel -> DELETEs both job AND staged upload
+			await fireEvent.input(tzInput, { target: { value: 'UTC' } });
+			await fireEvent.click(screen.getByRole('button', { name: /Run Import/i }));
+			await waitFor(() => {
+				expect(api.GET).toHaveBeenCalledWith(
+					'/api/v1/admin/imports/playback-reporting/jobs/{jobId}',
+					expect.anything()
+				);
+			});
+			await fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+			await waitFor(() => {
+				expect(deleteCalls).toContain('/api/v1/admin/imports/playback-reporting/jobs/{jobId}:job-pr-cancel');
+				expect(deleteCalls).toContain('/api/v1/admin/imports/playback-reporting/uploads/{uploadId}:up-pr-cancel');
+			});
+		} finally {
+			Object.defineProperty(globalThis, 'CompressionStream', {
+				value: originalCompressionStream,
+				configurable: true
+			});
+		}
 	});
 });

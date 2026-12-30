@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { AdminServerStatusDto } from '$api/types';
+import { testApiKey } from '$testing/testCredentials';
 import TautulliImportPanel from './TautulliImportPanel.svelte';
 
 function makePlexServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {
@@ -487,16 +488,118 @@ describe('TautulliImportPanel bug-hunt regressions (B-18, B-27)', () => {
 		expect(screen.getByText(/No Plex server is connected yet/i)).toBeTruthy();
 	});
 
-	it('wipes API key when switching from Live Tautulli API back to SQLite File mode', async () => {
+	it('wipes API key and resets reveal toggle when switching from Live Tautulli API back to SQLite File mode', async () => {
+		const sampleKey = testApiKey('tautulli');
 		render(TautulliImportPanel, { props: { servers: [makePlexServer()] } });
 		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
 		const keyInput = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
-		await fireEvent.input(keyInput, { target: { value: 'super-secret-key' } });
-		expect(keyInput.value).toBe('super-secret-key');
+		await fireEvent.input(keyInput, { target: { value: sampleKey } });
+		expect(keyInput.value).toBe(sampleKey);
+		expect(keyInput.type).toBe('password');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Show Tautulli API key' }));
+		expect(keyInput.type).toBe('text');
 
 		await fireEvent.click(screen.getByRole('radio', { name: 'SQLite File' }));
 		await fireEvent.click(screen.getByRole('radio', { name: 'Live Tautulli API' }));
 		const keyInputAfter = screen.getByLabelText('Tautulli API Key') as HTMLInputElement;
 		expect(keyInputAfter.value).toBe('');
+		expect(keyInputAfter.type).toBe('password');
+	});
+
+	it('cancels active SQLite backend import job and deletes staged upload on Cancel', async () => {
+		const originalCompressionStream = globalThis.CompressionStream;
+		Object.defineProperty(globalThis, 'CompressionStream', { value: undefined, configurable: true });
+		try {
+			const deleteCalls: string[] = [];
+			vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { signal?: AbortSignal }) => {
+				if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+					return {
+						data: { serverId: 'srv-plex-1', sparseNativePlayCount: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/tautulli/jobs/{jobId}') {
+					return new Promise((_resolve, reject) => {
+						opts?.signal?.addEventListener('abort', () => {
+							const err = new Error('Aborted');
+							err.name = 'AbortError';
+							reject(err);
+						});
+					});
+				}
+				throw new Error(`Unexpected GET ${path}`);
+			}) as never);
+
+			vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+				if (path === '/api/v1/admin/imports/tautulli/uploads') {
+					return {
+						data: {
+							uploadId: 'up-tt-cancel',
+							maxChunkBytes: 8 * 1024 * 1024,
+							maxUncompressedBytes: 1024 * 1024 * 1024,
+							expiresAtMs: Date.now() + 60_000
+						},
+						response: new Response(null, { status: 201 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/finalize') {
+					return {
+						data: { uploadId: 'up-tt-cancel', ready: true, uncompressedBytes: 128 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/tautulli/uploads/{uploadId}/run') {
+					return {
+						data: {
+							jobId: 'job-tt-sqlite-cancel',
+							uploadId: 'up-tt-cancel',
+							dryRun: false,
+							status: 'RUNNING',
+							progress: { phase: 'IMPORTING_HISTORY', rowsRead: 2, historyImported: 0, historySkippedDuplicate: 0, malformedRows: 0 },
+							startedAtMs: 1_000
+						},
+						response: new Response(null, { status: 202 })
+					};
+				}
+				throw new Error(`Unexpected POST ${path}`);
+			}) as never);
+
+			vi.spyOn(api, 'DELETE').mockImplementation((async (path: string, opts?: { params?: { path?: Record<string, string> } }) => {
+				deleteCalls.push(`${path}:${opts?.params?.path?.jobId ?? opts?.params?.path?.uploadId}`);
+				return { response: new Response(null, { status: 204 }) };
+			}) as never);
+
+			vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+				new Response(JSON.stringify({ uploadId: 'up-tt-cancel', chunkIndex: 0, receivedBytes: 16 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+
+			render(TautulliImportPanel, { props: { servers: [makePlexServer()] } });
+			const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+			const dbFile = new File(['SQLite format 3\0'], 'tautulli.db');
+			await fireEvent.change(fileInput, { target: { files: [dbFile] } });
+			await fireEvent.click(screen.getByRole('button', { name: 'Run Import' }));
+
+			await waitFor(() => {
+				expect(api.GET).toHaveBeenCalledWith(
+					'/api/v1/admin/imports/tautulli/jobs/{jobId}',
+					expect.anything()
+				);
+			});
+			await fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+
+			await waitFor(() => {
+				expect(deleteCalls).toContain('/api/v1/admin/imports/tautulli/jobs/{jobId}:job-tt-sqlite-cancel');
+				expect(deleteCalls).toContain('/api/v1/admin/imports/tautulli/uploads/{uploadId}:up-tt-cancel');
+			});
+		} finally {
+			Object.defineProperty(globalThis, 'CompressionStream', {
+				value: originalCompressionStream,
+				configurable: true
+			});
+		}
 	});
 });

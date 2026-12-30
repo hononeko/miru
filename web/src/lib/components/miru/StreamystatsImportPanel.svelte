@@ -20,10 +20,10 @@
 	} from '$api/types';
 	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
 	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportFileDropzone from '$components/miru/imports/ImportFileDropzone.svelte';
 	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
 	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
@@ -56,7 +56,6 @@
 	const jobController = new AsyncImportController();
 
 	let selectedImportFile = $state<File | null>(null);
-	let dropZoneActive = $state(false);
 	let selectedImportServerId = $state<string>('');
 	let includeInferred = $state(false);
 	let upgradeSparsePlays = $state(true);
@@ -232,32 +231,6 @@
 		const validationError = nextFile ? validateStreamystatsImportFile(nextFile) : null;
 		importFileInvalid = validationError !== null;
 		jobController.error = validationError;
-	}
-
-	function handleFileChange(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		applySelectedFile(input.files?.[0] ?? null);
-	}
-
-	function handleDropzoneDragOver(e: DragEvent) {
-		if (importSubmitting) return;
-		e.preventDefault();
-		dropZoneActive = true;
-	}
-
-	function handleDropzoneDragLeave(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-	}
-
-	function handleDropzoneDrop(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-		if (importSubmitting) return;
-		const dropped = e.dataTransfer?.files?.[0] ?? null;
-		if (dropped) {
-			applySelectedFile(dropped);
-		}
 	}
 
 	async function ensureStagedUpload(file: File, signal: AbortSignal): Promise<string> {
@@ -496,7 +469,7 @@
 					Import from Streamystats
 				</h2>
 			</div>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+			<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 				Upload a Streamystats <span class="font-mono">streamystats-backup-*.json</span> (or <span class="font-mono">.json.gz</span>) export from <span class="font-mono">/api/export/[serverId]</span>. Streamed in bounded memory — safe for 500+ MiB exports and safe to re-run.
 			</p>
 		</div>
@@ -504,64 +477,38 @@
 
 	<div class="flex flex-col divide-y divide-border">
 		<!-- File dropzone -->
-		<div class="px-4 py-4">
-			<div
-				role="region"
-				aria-label="Streamystats backup file dropzone"
-				ondragover={handleDropzoneDragOver}
-				ondragleave={handleDropzoneDragLeave}
-				ondrop={handleDropzoneDrop}
-				class={dropZoneActive
-					? 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-accent bg-accent-soft/45 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'
-					: 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-input-border bg-canvas/60 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'}
-			>
-				<div class="flex min-w-0 flex-1 items-center gap-3">
-					<label
-						class={importSubmitting
-							? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-							: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-					>
-						<Upload class="h-3.5 w-3.5 text-accent-hi" />
-						<span>Choose .json / .gz</span>
-						<input
-							type="file"
-							accept=".json,.gz"
-							disabled={importSubmitting}
-							onchange={handleFileChange}
-							class="sr-only"
-						/>
-					</label>
-					{#if selectedImportFile}
-						<div class="min-w-0 flex-1">
-							<p class="font-mono text-xs font-semibold text-fg-primary">
-								<MiddleTruncate text={selectedImportFile.name} />
-							</p>
-							<p class="text-xs text-fg-muted">
-								<span class="font-mono tabular-nums">{formatBytes(selectedImportFile.size)}</span>
-								{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
-									· Staged on server
-								{/if}
-							</p>
-						</div>
-					{:else}
-						<span class="text-xs text-fg-muted">
-							No backup selected — choose or drop <span class="font-mono">streamystats-backup.json</span> here
-						</span>
-					{/if}
-				</div>
+		<ImportFileDropzone
+			ariaLabel="Streamystats backup file dropzone"
+			accept=".json,.gz"
+			buttonLabel="Choose .json / .gz"
+			file={selectedImportFile}
+			invalid={importFileInvalid}
+			disabled={importSubmitting}
+			onFileChange={applySelectedFile}
+		>
+			{#snippet emptyPrompt()}
+				No backup selected — choose or drop <span class="font-mono">streamystats-backup.json</span> here
+			{/snippet}
+			{#snippet fileMeta()}
+				{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+					· Staged on server
+				{/if}
+			{/snippet}
+			{#snippet actions()}
 				{#if selectedImportFile && !importFileInvalid}
 					<Button
 						variant="outline"
 						size="sm"
 						disabled={importSubmitting}
 						onclick={() => void runInspect()}
+						class="min-h-11 sm:min-h-8"
 					>
 						<Search class="h-3.5 w-3.5" />
 						{inspecting ? 'Inspecting…' : 'Inspect Backup'}
 					</Button>
 				{/if}
-			</div>
-		</div>
+			{/snippet}
+		</ImportFileDropzone>
 
 		<!-- Inspection summary -->
 		{#if inspectResult}
@@ -569,15 +516,15 @@
 				<div class="flex flex-wrap items-center gap-2">
 					<StatusBadge tone="accent">Backup inspected</StatusBadge>
 					{#if inspectResult.server.name}
-						<span class="font-medium text-fg-primary">{inspectResult.server.name}</span>
+						<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{inspectResult.server.name}</span>
 					{/if}
 					{#if inspectResult.server.jellyfinSystemId}
-						<span class="font-mono text-fg-muted">
+						<span class="min-w-0 break-all font-mono text-fg-muted">
 							System ID: {inspectResult.server.jellyfinSystemId}
 						</span>
 					{/if}
 					{#if matchedSuggestedServer}
-						<span class="text-fg-secondary">
+						<span class="min-w-0 break-words text-fg-secondary">
 							→ Matched <span class="font-semibold text-fg-primary">{formatDisambiguatedServerName(matchedSuggestedServer, jellyfinImportServers)}</span>
 						</span>
 					{/if}
@@ -637,6 +584,7 @@
 						id="streamystats-target-server"
 						options={importTargetServerOptions}
 						bind:value={selectedImportServerId}
+						mobileTouchTarget
 						disabled={importSubmitting}
 					/>
 				</div>
@@ -720,12 +668,18 @@
 
 		<!-- Action bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="text-xs text-fg-muted text-pretty">
+			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
 				Run a dry-run preview first to verify server matching, inferred skips, and per-user counts.
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button variant="outline" size="md" disabled={cancelling} onclick={() => void cancelImport()}>
+					<Button
+						variant="outline"
+						size="md"
+						disabled={cancelling}
+						onclick={() => void cancelImport()}
+						class="min-h-11 sm:min-h-9"
+					>
 						<X class="h-3.5 w-3.5" />
 						{cancelling ? 'Cancelling…' : 'Cancel'}
 					</Button>
@@ -735,6 +689,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runImport(true)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === true && !inspecting ? 'Previewing…' : 'Dry Run Preview'}
@@ -744,6 +699,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runImport(false)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<Upload class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
@@ -804,7 +760,7 @@
 					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
-					<span class="text-xs text-fg-secondary">
+					<span class="min-w-0 break-words text-xs text-fg-secondary">
 						Server: {resolveServerLabel(importReport.serverId)}
 					</span>
 					<span class="text-xs text-fg-muted">
@@ -814,7 +770,7 @@
 				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
 					<a
 						href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
-						class={buttonVariants({ variant: 'outline', size: 'sm' })}
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}
 					>
 						View History
 						<ArrowRight class="h-3.5 w-3.5" />
@@ -903,40 +859,81 @@
 			</div>
 
 			{#if (importReport.userSummaries?.length ?? 0) > 0}
-				<div class="overflow-x-auto rounded-lg border border-border">
-					<table class="w-full text-left text-xs">
-						<caption class="sr-only">Per-user Streamystats import summary</caption>
-						<thead class="border-b border-border bg-elevated/45 text-fg-muted">
-							<tr>
-								<th scope="col" class="px-3 py-2 font-medium">User</th>
-								<th scope="col" class="px-3 py-2 text-right font-medium">Read</th>
-								<th scope="col" class="px-3 py-2 text-right font-medium">
-									{importReport.dryRun ? 'Would Import' : 'Imported'}
-								</th>
-								<th scope="col" class="px-3 py-2 text-right font-medium">Upgraded</th>
-								<th scope="col" class="px-3 py-2 text-right font-medium">Duplicates</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-border">
-							{#each importReport.userSummaries ?? [] as user (user.userId)}
-								<tr>
-									<td class="px-3 py-2 font-medium text-fg-primary">{user.username}</td>
-									<td class="px-3 py-2 text-right font-mono tabular-nums text-fg-secondary">
-										{(user.playsRead ?? 0).toLocaleString()}
-									</td>
-									<td class="px-3 py-2 text-right font-mono tabular-nums text-fg-primary">
-										{(user.playsImported ?? 0).toLocaleString()}
-									</td>
-									<td class="px-3 py-2 text-right font-mono tabular-nums text-accent-hi">
-										{(user.playsUpgraded ?? 0).toLocaleString()}
-									</td>
-									<td class="px-3 py-2 text-right font-mono tabular-nums text-fg-secondary">
-										{((user.playsSkippedExactDuplicate ?? 0) + (user.playsSkippedSemanticDuplicate ?? 0)).toLocaleString()}
-									</td>
+				<div class="border-t border-border pt-3">
+					<p class="mb-2 font-heading text-xs font-semibold text-fg-primary">
+						Per-user breakdown
+					</p>
+					<div class="hidden max-h-80 overflow-auto overscroll-contain sm:block">
+						<table class="w-full text-left text-xs">
+							<caption class="sr-only">Per-user Streamystats import breakdown</caption>
+							<thead>
+								<tr class="border-b border-border text-fg-muted">
+									<th scope="col" class="pb-2 pr-3 font-medium">User</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">Read</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">
+										{importReport.dryRun ? 'Would Import' : 'Imported'}
+									</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">
+										{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
+									</th>
+									<th scope="col" class="pb-2 text-right font-medium">Duplicates</th>
 								</tr>
-							{/each}
-						</tbody>
-					</table>
+							</thead>
+							<tbody class="divide-y divide-border/60">
+								{#each importReport.userSummaries ?? [] as user (user.userId)}
+									<tr>
+										<td class="py-2 pr-3 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-secondary">
+											{(user.playsRead ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
+											{(user.playsImported ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-accent-hi">
+											{(user.playsUpgraded ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 text-right font-mono tabular-nums text-fg-secondary">
+											{((user.playsSkippedExactDuplicate ?? 0) + (user.playsSkippedSemanticDuplicate ?? 0)).toLocaleString()}
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+
+					<div class="flex max-h-96 flex-col gap-2 overflow-y-auto overscroll-contain sm:hidden">
+						{#each importReport.userSummaries ?? [] as user (user.userId)}
+							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
+								<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</span>
+								<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-fg-muted">
+									<span>
+										Read:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{(user.playsRead ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										{importReport.dryRun ? 'Would import' : 'Imported'}:
+										<span class="font-mono font-semibold text-fg-primary tabular-nums">
+											{(user.playsImported ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										{importReport.dryRun ? 'Would upgrade' : 'Upgraded'}:
+										<span class="font-mono text-accent-hi tabular-nums">
+											{(user.playsUpgraded ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										Duplicates:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{((user.playsSkippedExactDuplicate ?? 0) + (user.playsSkippedSemanticDuplicate ?? 0)).toLocaleString()}
+										</span>
+									</span>
+								</div>
+							</div>
+						{/each}
+					</div>
 				</div>
 			{/if}
 

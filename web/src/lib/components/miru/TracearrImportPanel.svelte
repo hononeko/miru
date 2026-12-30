@@ -2,6 +2,8 @@
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -30,6 +32,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { modalBanner } from '$lib/motion';
+	import { cn } from '$lib/utils';
 	import { providerSupportsTautulliCompat } from '$lib/providers/core';
 	import {
 		cancelTracearrImportJob,
@@ -51,7 +54,9 @@
 
 	let baseUrl = $state('');
 	let apiToken = $state('');
+	let showApiToken = $state(false);
 	let inspecting = $state(false);
+	let cancelling = $state(false);
 	let inspectError = $state<string | null>(null);
 	let inspectResult = $state.raw<InspectTracearrResponse | null>(null);
 
@@ -71,7 +76,7 @@
 
 	let inspectAbortController: AbortController | null = null;
 
-	const submitting = $derived(jobController.submitting);
+	const submitting = $derived(jobController.submitting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
@@ -82,6 +87,7 @@
 
 	onDestroy(() => {
 		apiToken = '';
+		showApiToken = false;
 		inspectAbortController?.abort();
 	});
 
@@ -303,6 +309,7 @@
 		inspectAbortController?.abort();
 		inspectResult = null;
 		apiToken = '';
+		showApiToken = false;
 		sinceDate = '';
 		inspectError = null;
 		jobController.error = null;
@@ -402,20 +409,26 @@
 	}
 
 	async function cancelImport() {
+		if (cancelling) return;
 		const jobId = jobController.activeJobId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = jobProgress?.historyImported ?? 0;
-		if (jobId) {
-			await cancelTracearrImportJob(jobId);
-		}
-		jobController.abort();
-		jobController.cancelledNotice = wasDryRun
-			? 'Dry-run preview cancelled.'
-			: importedSoFar > 0
-				? `Tracearr import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-				: 'Tracearr import cancelled. Re-running skips any plays already saved.';
-		if (!wasDryRun && importedSoFar > 0) {
-			await onImportCompleted?.();
+		cancelling = true;
+		try {
+			jobController.abort();
+			if (jobId) {
+				await cancelTracearrImportJob(jobId);
+			}
+			jobController.cancelledNotice = wasDryRun
+				? 'Dry-run preview cancelled.'
+				: importedSoFar > 0
+					? `Tracearr import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+					: 'Tracearr import cancelled. Re-running skips any plays already saved.';
+			if (!wasDryRun && importedSoFar > 0) {
+				await onImportCompleted?.();
+			}
+		} finally {
+			cancelling = false;
 		}
 	}
 </script>
@@ -428,13 +441,13 @@
 				Import from Tracearr
 			</h2>
 		</div>
-		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
 			Connect to a Tracearr instance to import Plex and Jellyfin playback history for movies, episodes, and music. Safe to re-run — duplicate plays are skipped automatically.
 		</p>
 	</div>
 
 	{#if !inspectResult}
-		<form onsubmit={handleInspect} class="flex flex-col gap-4 px-4 py-4">
+		<form novalidate onsubmit={handleInspect} class="flex flex-col gap-4 px-4 py-4">
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
 				<div class="flex min-w-0 flex-col gap-1.5">
 					<label for="tracearr-base-url" class="font-heading text-xs font-semibold text-fg-primary">
@@ -446,8 +459,11 @@
 						required
 						placeholder="http://tracearr:3000"
 						bind:value={baseUrl}
+						oninput={() => {
+							if (inspectError) inspectError = null;
+						}}
 						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
+						class="min-h-11 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm"
 					/>
 					<p class="text-xs text-fg-muted">
 						Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tracearr</span>).
@@ -458,16 +474,40 @@
 					<label for="tracearr-api-token" class="font-heading text-xs font-semibold text-fg-primary">
 						Public API Token
 					</label>
-					<input
-						id="tracearr-api-token"
-						type="password"
-						required
-						autocomplete="off"
-						placeholder="trr_pub_..."
-						bind:value={apiToken}
-						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
-					/>
+					<div class="relative">
+						<input
+							id="tracearr-api-token"
+							type={showApiToken ? 'text' : 'password'}
+							required
+							autocomplete="off"
+							placeholder="trr_pub_..."
+							bind:value={apiToken}
+							oninput={() => {
+								if (!apiToken) showApiToken = false;
+								if (inspectError) inspectError = null;
+							}}
+							disabled={inspecting}
+							class={cn(
+								'min-h-11 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm',
+								apiToken.length > 0 && 'pr-12 sm:pr-9'
+							)}
+						/>
+						{#if apiToken.length > 0}
+							<button
+								type="button"
+								aria-label={showApiToken ? 'Hide Public API token' : 'Show Public API token'}
+								disabled={inspecting}
+								onclick={() => (showApiToken = !showApiToken)}
+								class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none sm:right-1 sm:h-7 sm:w-7"
+							>
+								{#if showApiToken}
+									<EyeOff class="h-3.5 w-3.5" aria-hidden="true" />
+								{:else}
+									<Eye class="h-3.5 w-3.5" aria-hidden="true" />
+								{/if}
+							</button>
+						{/if}
+					</div>
 					<p class="text-xs text-fg-muted">
 						Created in Tracearr under <span class="font-medium text-fg-secondary">Settings → API Keys</span>. Never saved by Miru.
 					</p>
@@ -480,6 +520,7 @@
 					variant="primary"
 					size="md"
 					disabled={inspecting || !baseUrl.trim() || !apiToken.trim()}
+					class="min-h-11 sm:min-h-9"
 				>
 					<RefreshCw class={inspecting ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
 					{inspecting ? 'Connecting…' : 'Connect & Inspect'}
@@ -498,14 +539,20 @@
 		{/if}
 	{:else}
 		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-elevated/35 px-4 py-2.5">
-			<div class="flex flex-wrap items-center gap-2 text-xs">
+			<div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
 				<StatusBadge tone="success">Connected</StatusBadge>
-				<span class="font-mono text-fg-primary">{baseUrl.trim()}</span>
+				<span class="min-w-0 break-all font-mono text-fg-primary">{baseUrl.trim()}</span>
 				{#if inspectResult.tracearrVersion}
 					<Tag tone="neutral" mono>v{inspectResult.tracearrVersion}</Tag>
 				{/if}
 			</div>
-			<Button variant="outline" size="sm" disabled={submitting} onclick={resetConnection}>
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={submitting}
+				onclick={resetConnection}
+				class="min-h-11 shrink-0 sm:min-h-8"
+			>
 				Change Connection
 			</Button>
 		</div>
@@ -530,7 +577,7 @@
 						{#each supportedServers as server (server.tracearrServerId)}
 							{@const checked = Boolean(selectedByServerId[server.tracearrServerId])}
 							<div class="flex flex-col gap-2 rounded-lg bg-elevated/55 p-3 sm:flex-row sm:items-center sm:justify-between">
-								<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+								<label class="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5 sm:min-h-0">
 									<Checkbox
 										aria-label={`Include ${server.name}`}
 										{checked}
@@ -543,7 +590,7 @@
 										}}
 									/>
 									<div class="flex min-w-0 flex-wrap items-center gap-2">
-										<span class="truncate font-heading text-xs font-semibold text-fg-primary">
+										<span title={server.name} class="min-w-0 break-words font-heading text-xs font-semibold text-fg-primary [overflow-wrap:anywhere]">
 											{server.name}
 										</span>
 										<ServerBadge serverType={server.serverType} compact />
@@ -559,6 +606,7 @@
 										options={targetOptionsFor(server)}
 										bind:value={targetByServerId[server.tracearrServerId]}
 										placeholder="Select Miru target server…"
+										mobileTouchTarget
 										disabled={!checked || submitting}
 									/>
 								</div>
@@ -661,6 +709,7 @@
 												size="sm"
 												disabled={submitting}
 												onclick={() => (sinceDate = '')}
+												class="min-h-11 sm:min-h-8"
 											>
 												Clear
 											</Button>
@@ -686,9 +735,15 @@
 					{/if}
 					<div class="flex flex-wrap items-center gap-2">
 						{#if submitting}
-							<Button variant="outline" size="md" onclick={cancelImport}>
+							<Button
+								variant="outline"
+								size="md"
+								disabled={cancelling}
+								onclick={() => void cancelImport()}
+								class="min-h-11 sm:min-h-9"
+							>
 								<X class="h-3.5 w-3.5" />
-								Cancel
+								{cancelling ? 'Cancelling…' : 'Cancel'}
 							</Button>
 						{/if}
 						<Button
@@ -696,6 +751,7 @@
 							size="md"
 							disabled={!canRunImport}
 							onclick={() => runImport(true)}
+							class="min-h-11 sm:min-h-9"
 						>
 							<FileSpreadsheet class="h-3.5 w-3.5" />
 							{submitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
@@ -705,6 +761,7 @@
 							size="md"
 							disabled={!canRunImport}
 							onclick={() => runImport(false)}
+							class="min-h-11 sm:min-h-9"
 						>
 							<Upload class="h-3.5 w-3.5" />
 							{submitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
@@ -765,7 +822,7 @@
 					</span>
 				</div>
 				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
-					<a href="/history" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+					<a href="/history" class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}>
 						View History
 						<ArrowRight class="h-3.5 w-3.5" />
 					</a>
@@ -844,26 +901,27 @@
 			{#if importReport.servers.length > 0}
 				<div class="border-t border-border pt-3">
 					<!-- Desktop/tablet table -->
-					<div class="hidden overflow-x-auto sm:block">
+					<div class="hidden max-h-80 overflow-auto overscroll-contain sm:block">
 						<table class="w-full text-left text-xs">
+							<caption class="sr-only">Per-server Tracearr import breakdown</caption>
 							<thead>
 								<tr class="border-b border-border text-fg-muted">
-									<th class="pb-2 pr-3 font-medium">Tracearr Server</th>
-									<th class="pb-2 pr-3 font-medium">Miru Target</th>
-									<th class="pb-2 pr-3 text-right font-medium">
+									<th scope="col" class="pb-2 pr-3 font-medium">Tracearr Server</th>
+									<th scope="col" class="pb-2 pr-3 font-medium">Miru Target</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">
 										{importReport.dryRun ? 'Would Import' : 'Imported'}
 									</th>
-									<th class="pb-2 pr-3 text-right font-medium">Duplicates</th>
-									<th class="pb-2 text-right font-medium">Unsupported</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">Duplicates</th>
+									<th scope="col" class="pb-2 text-right font-medium">Unsupported</th>
 								</tr>
 							</thead>
 							<tbody class="divide-y divide-border/60">
 								{#each importReport.servers as srv (srv.tracearrServerId)}
 									<tr>
-										<td class="py-2 pr-3 font-medium text-fg-primary">
+										<td class="py-2 pr-3 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">
 											{srv.tracearrServerName}
 										</td>
-										<td class="py-2 pr-3 text-fg-secondary">
+										<td class="py-2 pr-3 break-words text-fg-secondary [overflow-wrap:anywhere]">
 											{resolveTargetServerLabel(srv)}
 										</td>
 										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
@@ -886,8 +944,8 @@
 						{#each importReport.servers as srv (srv.tracearrServerId)}
 							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
 								<div class="flex flex-wrap items-center justify-between gap-2">
-									<span class="font-medium text-fg-primary">{srv.tracearrServerName}</span>
-									<span class="text-fg-secondary">{resolveTargetServerLabel(srv)}</span>
+									<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{srv.tracearrServerName}</span>
+									<span class="min-w-0 break-words text-fg-secondary [overflow-wrap:anywhere]">{resolveTargetServerLabel(srv)}</span>
 								</div>
 								<div class="grid grid-cols-3 gap-2 text-fg-muted">
 									<span>

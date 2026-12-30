@@ -97,49 +97,11 @@ class PlaybackReportingUploadStager(
         totalSizeBytes: Long? = null,
     ): Either<MiruError, CreatePlaybackReportingUploadResponse> =
         either {
-            ensure(!isStopped()) { MiruError.Conflict("Playback Reporting import manager is shutting down") }
-            ensure(fileName.trim().isNotEmpty()) {
-                MiruError.ValidationError(
-                    message = "fileName must not be blank",
-                    fieldErrors = mapOf("fileName" to "must not be blank"),
-                )
-            }
-            val parsedEncoding =
-                UploadEncoding.parse(contentEncoding)
-                    ?: raise(
-                        MiruError.ValidationError(
-                            message = "Unsupported contentEncoding '$contentEncoding'; expected 'identity' or 'gzip'",
-                            fieldErrors = mapOf("contentEncoding" to "must be 'identity' or 'gzip'"),
-                        ),
-                    )
-            if (totalSizeBytes != null) {
-                ensure(totalSizeBytes > 0L) {
-                    MiruError.ValidationError(
-                        message = "totalSizeBytes must be greater than 0",
-                        fieldErrors = mapOf("totalSizeBytes" to "must be > 0"),
-                    )
-                }
-                ensure(totalSizeBytes <= maxUncompressedBytes) {
-                    playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = totalSizeBytes)
-                }
-            }
-
+            val parsedEncoding = validateCreateUploadRequest(fileName, contentEncoding, totalSizeBytes).bind()
             purgeExpiredUploads()
             val uploadId = idGenerator()
             val expiresAtMs = clock() + uploadIdleTtlMs
-            val tempFile =
-                withContext(Dispatchers.IO) {
-                    Either.catch {
-                        Files.createDirectories(stagingDir)
-                        val suffix = if (parsedEncoding == UploadEncoding.GZIP) ".upload.gz" else ".upload"
-                        Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
-                    }
-                }.mapLeft { ex ->
-                    MiruError.InternalError(
-                        message = "Failed to create staged upload file: ${ex.message ?: "I/O error"}",
-                        cause = ex,
-                    )
-                }.bind()
+            val tempFile = createStagedTempFile(uploadId, parsedEncoding).bind()
 
             val entry =
                 StagedUploadEntry(
@@ -178,6 +140,59 @@ class PlaybackReportingUploadStager(
                 maxUncompressedBytes = maxUncompressedBytes,
                 expiresAtMs = expiresAtMs,
             )
+        }
+
+    private fun validateCreateUploadRequest(
+        fileName: String,
+        contentEncoding: String,
+        totalSizeBytes: Long?,
+    ): Either<MiruError, UploadEncoding> =
+        either {
+            ensure(!isStopped()) { MiruError.Conflict("Playback Reporting import manager is shutting down") }
+            ensure(fileName.trim().isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "fileName must not be blank",
+                    fieldErrors = mapOf("fileName" to "must not be blank"),
+                )
+            }
+            val parsedEncoding =
+                UploadEncoding.parse(contentEncoding)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Unsupported contentEncoding '$contentEncoding'; expected 'identity' or 'gzip'",
+                            fieldErrors = mapOf("contentEncoding" to "must be 'identity' or 'gzip'"),
+                        ),
+                    )
+            if (totalSizeBytes != null) {
+                ensure(totalSizeBytes > 0L) {
+                    MiruError.ValidationError(
+                        message = "totalSizeBytes must be greater than 0",
+                        fieldErrors = mapOf("totalSizeBytes" to "must be > 0"),
+                    )
+                }
+                ensure(totalSizeBytes <= maxUncompressedBytes) {
+                    playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = totalSizeBytes)
+                }
+            }
+            parsedEncoding
+        }
+
+    private suspend fun createStagedTempFile(
+        uploadId: String,
+        encoding: UploadEncoding,
+    ): Either<MiruError, Path> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    Files.createDirectories(stagingDir)
+                    val suffix = if (encoding == UploadEncoding.GZIP) ".upload.gz" else ".upload"
+                    Files.createTempFile(stagingDir, "$STAGED_FILE_PREFIX$uploadId-", suffix)
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        message = "Failed to create staged upload file: ${ex.message ?: "I/O error"}",
+                        cause = ex,
+                    )
+                }
         }
 
     suspend fun appendChunk(

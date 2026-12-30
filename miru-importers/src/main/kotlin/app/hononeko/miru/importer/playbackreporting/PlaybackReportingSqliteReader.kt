@@ -62,17 +62,7 @@ internal class PlaybackReportingSqliteSession(
     ): Either<MiruError, PlaybackReportingStreamSummary> =
         either {
             val job = currentCoroutineContext()[Job]
-            val selectList =
-                EXPECTED_COLUMNS.joinToString(", ") { (lower, canonical) ->
-                    when {
-                        lower !in columns -> "NULL AS $lower"
-                        lower == "playduration" -> "$canonical AS $lower"
-                        else -> "SUBSTR(CAST($canonical AS TEXT), 1, $MAX_PLAYBACK_REPORTING_FIELD_LENGTH) AS $lower"
-                    }
-                }
-            val orderClause = if (withoutRowid) "" else " ORDER BY rowid ASC"
-            val sql = "SELECT $selectList FROM $TABLE_NAME_SQL$orderClause"
-
+            val sql = buildSelectSql(columns, withoutRowid)
             var rowsRead = 0
             var malformedRows = 0
             try {
@@ -80,48 +70,14 @@ internal class PlaybackReportingSqliteSession(
                     conn.createStatement().use { stmt ->
                         stmt.queryTimeout = queryTimeoutSeconds
                         stmt.executeQuery(sql).use { rs ->
-                            val dateIdx = rs.findColumn("datecreated")
-                            val userIdx = rs.findColumn("userid")
-                            val itemIdx = rs.findColumn("itemid")
-                            val typeIdx = rs.findColumn("itemtype")
-                            val nameIdx = rs.findColumn("itemname")
-                            val methodIdx = rs.findColumn("playbackmethod")
-                            val clientIdx = rs.findColumn("clientname")
-                            val deviceIdx = rs.findColumn("devicename")
-                            val durationIdx = rs.findColumn("playduration")
-
+                            val cols = resolveColumnIndexes(rs)
                             while (rs.next()) {
                                 job?.ensureActive()
                                 rowsRead++
-                                val row =
-                                    Either
-                                        .catch {
-                                            PlaybackReportingRow(
-                                                rowNumber = rowsRead.toLong(),
-                                                dateCreated = rs.readOptionalString(dateIdx),
-                                                userId = rs.readOptionalString(userIdx),
-                                                itemId = rs.readOptionalString(itemIdx),
-                                                itemType = rs.readOptionalString(typeIdx),
-                                                itemName = rs.readOptionalString(nameIdx),
-                                                playbackMethod = rs.readOptionalString(methodIdx),
-                                                clientName = rs.readOptionalString(clientIdx),
-                                                deviceName = rs.readOptionalString(deviceIdx),
-                                                playDurationSec = rs.readOptionalLong(durationIdx),
-                                            )
-                                        }.fold(
-                                            ifLeft = { ex ->
-                                                malformedRows++
-                                                warnings.addBoundedPlaybackWarning(
-                                                    "Malformed PlaybackActivity row #$rowsRead: ${ex.message ?: "parse error"}",
-                                                )
-                                                null
-                                            },
-                                            ifRight = { it },
-                                        )
+                                val row = readSqliteRow(rs, cols, rowsRead.toLong(), warnings)
+                                if (row == null) malformedRows++
                                 onRowProgress(rowsRead, malformedRows)
-                                if (row != null) {
-                                    onRow(row).bind()
-                                }
+                                if (row != null) onRow(row).bind()
                             }
                         }
                     }
@@ -135,6 +91,77 @@ internal class PlaybackReportingSqliteSession(
             }
             PlaybackReportingStreamSummary(rowsRead = rowsRead, malformedRows = malformedRows)
         }
+
+    private fun buildSelectSql(
+        columns: Set<String>,
+        withoutRowid: Boolean,
+    ): String {
+        val selectList =
+            EXPECTED_COLUMNS.joinToString(", ") { (lower, canonical) ->
+                when {
+                    lower !in columns -> "NULL AS $lower"
+                    lower == "playduration" -> "$canonical AS $lower"
+                    else -> "SUBSTR(CAST($canonical AS TEXT), 1, $MAX_PLAYBACK_REPORTING_FIELD_LENGTH) AS $lower"
+                }
+            }
+        val orderClause = if (withoutRowid) "" else " ORDER BY rowid ASC"
+        return "SELECT $selectList FROM $TABLE_NAME_SQL$orderClause"
+    }
+
+    private fun resolveColumnIndexes(rs: ResultSet): PlaybackActivityColumnIndexes =
+        PlaybackActivityColumnIndexes(
+            dateIdx = rs.findColumn("datecreated"),
+            userIdx = rs.findColumn("userid"),
+            itemIdx = rs.findColumn("itemid"),
+            typeIdx = rs.findColumn("itemtype"),
+            nameIdx = rs.findColumn("itemname"),
+            methodIdx = rs.findColumn("playbackmethod"),
+            clientIdx = rs.findColumn("clientname"),
+            deviceIdx = rs.findColumn("devicename"),
+            durationIdx = rs.findColumn("playduration"),
+        )
+
+    private fun readSqliteRow(
+        rs: ResultSet,
+        cols: PlaybackActivityColumnIndexes,
+        rowNumber: Long,
+        warnings: MutableList<String>,
+    ): PlaybackReportingRow? =
+        Either
+            .catch {
+                PlaybackReportingRow(
+                    rowNumber = rowNumber,
+                    dateCreated = rs.readOptionalString(cols.dateIdx),
+                    userId = rs.readOptionalString(cols.userIdx),
+                    itemId = rs.readOptionalString(cols.itemIdx),
+                    itemType = rs.readOptionalString(cols.typeIdx),
+                    itemName = rs.readOptionalString(cols.nameIdx),
+                    playbackMethod = rs.readOptionalString(cols.methodIdx),
+                    clientName = rs.readOptionalString(cols.clientIdx),
+                    deviceName = rs.readOptionalString(cols.deviceIdx),
+                    playDurationSec = rs.readOptionalLong(cols.durationIdx),
+                )
+            }.fold(
+                ifLeft = { ex ->
+                    warnings.addBoundedPlaybackWarning(
+                        "Malformed PlaybackActivity row #$rowNumber: ${ex.message ?: "parse error"}",
+                    )
+                    null
+                },
+                ifRight = { it },
+            )
+
+    private data class PlaybackActivityColumnIndexes(
+        val dateIdx: Int,
+        val userIdx: Int,
+        val itemIdx: Int,
+        val typeIdx: Int,
+        val nameIdx: Int,
+        val methodIdx: Int,
+        val clientIdx: Int,
+        val deviceIdx: Int,
+        val durationIdx: Int,
+    )
 
     override fun close() {
         Either.catch { conn.close() }.fold(ifLeft = {}, ifRight = {})

@@ -9,6 +9,7 @@ import app.hononeko.miru.importer.port.PLAYBACK_REPORTING_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.port.PlaybackReportingDirectImporter
 import app.hononeko.miru.importer.port.PlaybackReportingImportJobPort
 import app.hononeko.miru.importer.port.PlaybackReportingImportOptions
+import app.hononeko.miru.importer.port.PlaybackReportingImportReport
 import app.hononeko.miru.importer.port.RunPlaybackReportingImportRequest
 import app.hononeko.miru.importer.port.playbackReportingUploadTooLarge
 import app.hononeko.miru.leadership.LeadershipState
@@ -19,8 +20,10 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.http.content.MultiPartData
 import io.ktor.http.content.PartData
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
@@ -46,7 +49,55 @@ private const val PLAYBACK_REPORTING_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val PLAYBACK_REPORTING_STREAM_BUFFER_SIZE = 16 * 1024
 private const val MAX_PLAYBACK_REPORTING_MULTIPART_PARTS = 16
 
-@Suppress("LongMethod")
+private data class DirectUploadConfig(
+    val importerService: PlaybackReportingDirectImporter,
+    val watchedThresholdPercent: Int,
+    val maxUploadBytes: Long,
+    val importCoordinator: ImportOperationCoordinator,
+    val tempDir: Path?,
+)
+
+private data class DirectImportQueryParams(
+    val dryRun: Boolean?,
+    val upgradeSparsePlays: Boolean?,
+    val deduplicateExistingPlays: Boolean?,
+    val serverId: String?,
+    val sourceTimezone: String?,
+)
+
+private data class ParsedPlaybackReportingMultipart(
+    val file: Path,
+    val formDryRun: Boolean?,
+    val formServerId: String?,
+    val formTimezone: String?,
+    val formUpgradeSparsePlays: Boolean?,
+    val formDeduplicateExistingPlays: Boolean?,
+)
+
+private class MultipartUploadAccumulator {
+    var tempFile: Path? = null
+    var bytesWritten: Long = 0L
+    var hasFilePart: Boolean = false
+    var formDryRun: Boolean? = null
+    var formServerId: String? = null
+    var formTimezone: String? = null
+    var formUpgradeSparsePlays: Boolean? = null
+    var formDeduplicateExistingPlays: Boolean? = null
+    var uploadError: MiruError? = null
+    var partCount: Int = 0
+
+    fun assignBoolean(
+        name: String,
+        raw: String,
+        setter: (Boolean) -> Unit,
+    ) {
+        parseBooleanValue(name, raw, message = "Invalid parameter '$name'").fold(
+            ifLeft = { uploadError = it },
+            ifRight = setter,
+        )
+    }
+}
+
 internal fun Route.playbackReportingDirectUploadRoute(
     importerService: PlaybackReportingDirectImporter,
     watchedThresholdPercent: Int,
@@ -55,6 +106,14 @@ internal fun Route.playbackReportingDirectUploadRoute(
     leadershipState: LeadershipState,
     tempDir: Path?,
 ) {
+    val config =
+        DirectUploadConfig(
+            importerService = importerService,
+            watchedThresholdPercent = watchedThresholdPercent,
+            maxUploadBytes = maxUploadBytes,
+            importCoordinator = importCoordinator,
+            tempDir = tempDir,
+        )
     leaderOnly(
         leadershipState = leadershipState,
         detail =
@@ -68,122 +127,152 @@ internal fun Route.playbackReportingDirectUploadRoute(
             },
         ) {
             post("/playback-reporting") {
-                val query = call.request.queryParameters
-                val queryDryRun =
-                    parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryUpgradeSparse =
-                    parseOptionalBooleanParam(query, "upgradeSparsePlays", message = "Invalid parameter 'upgradeSparsePlays'").fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryDedupExisting =
-                    parseOptionalBooleanParam(
-                        query,
-                        "deduplicateExistingPlays",
-                        message = "Invalid parameter 'deduplicateExistingPlays'",
-                    ).fold(
-                        ifLeft = {
-                            call.respondError(it)
-                            return@post
-                        },
-                        ifRight = { it },
-                    )
-                val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                val queryTimezone = query["sourceTimezone"]?.trim()?.takeIf { it.isNotEmpty() }
-
-                if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
-                    call.respondError(
-                        MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"),
-                    )
-                    return@post
-                }
-
-                val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
-                val declaredLength = call.request.contentLength()
-                if (declaredLength != null && declaredLength > requestLimit) {
-                    call.respondError(playbackReportingUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
-                    return@post
-                }
-
-                var tempFile: Path? = null
-                var lease: ImportOperationCoordinator.Lease? = null
-                try {
-                    val upload =
-                        readPlaybackReportingMultipart(
-                            multipart = call.receiveMultipart(formFieldLimit = requestLimit),
-                            maxUploadBytes = maxUploadBytes,
-                        ) {
-                            withContext(Dispatchers.IO) {
-                                Either.catch {
-                                    val created =
-                                        if (tempDir != null) {
-                                            Files.createDirectories(tempDir)
-                                            Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
-                                        } else {
-                                            Files.createTempFile("miru-playback-reporting-", ".upload")
-                                        }
-                                    created.also { tempFile = it }
-                                }
-                            }.mapLeft { ex ->
-                                MiruError.InternalError(
-                                    message = "Failed to create temporary upload file: ${ex.message ?: "I/O error"}",
-                                    cause = ex,
-                                )
-                            }
-                        }
-                    val result =
-                        either {
-                            val parsed = upload.bind()
-                            val effectiveDryRun = queryDryRun ?: parsed.formDryRun ?: false
-                            val effectiveServerId = queryServerId ?: parsed.formServerId
-                            val effectiveTimezone = queryTimezone ?: parsed.formTimezone ?: DEFAULT_PLAYBACK_REPORTING_TIMEZONE
-                            val effectiveUpgradeSparse = queryUpgradeSparse ?: parsed.formUpgradeSparsePlays ?: true
-                            val effectiveDedupExisting = queryDedupExisting ?: parsed.formDeduplicateExistingPlays ?: true
-                            if (!effectiveDryRun) {
-                                lease =
-                                    importCoordinator
-                                        .tryAcquire("Playback Reporting import", "playback-reporting-direct:${UUID.randomUUID()}")
-                                        .bind()
-                            }
-                            withBackgroundWritePriority {
-                                importerService.import(
-                                    file = parsed.file,
-                                    options =
-                                        PlaybackReportingImportOptions(
-                                            dryRun = effectiveDryRun,
-                                            serverId = effectiveServerId,
-                                            sourceTimezone = effectiveTimezone,
-                                            watchedThresholdPercent = watchedThresholdPercent,
-                                            upgradeSparsePlays = effectiveUpgradeSparse,
-                                            deduplicateExistingPlays = effectiveDedupExisting,
-                                        ),
-                                )
-                            }.bind()
-                        }
-                    call.respondEither(result)
-                } finally {
-                    lease?.release()
-                    tempFile?.let { path ->
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
-                        }
-                    }
-                }
+                handleDirectPlaybackReportingUpload(call, config)
             }
         }
     }
 }
 
-@Suppress("LongMethod")
+private suspend fun handleDirectPlaybackReportingUpload(
+    call: ApplicationCall,
+    config: DirectUploadConfig,
+) {
+    val queryParams =
+        either {
+            val params = parseDirectImportQueryParams(call.request.queryParameters).bind()
+            validateDirectUploadRequest(call, config.maxUploadBytes).bind()
+            params
+        }.fold(
+            ifLeft = {
+                call.respondError(it)
+                return
+            },
+            ifRight = { it },
+        )
+
+    val requestLimit = config.maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+    var tempFile: Path? = null
+    var lease: ImportOperationCoordinator.Lease? = null
+    try {
+        val upload =
+            readPlaybackReportingMultipart(
+                multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                maxUploadBytes = config.maxUploadBytes,
+            ) {
+                createUploadTempFile(config.tempDir).onRight { tempFile = it }
+            }
+        val result =
+            either {
+                val parsed = upload.bind()
+                executeDirectImport(
+                    config = config,
+                    parsed = parsed,
+                    queryParams = queryParams,
+                    onLeaseAcquired = { lease = it },
+                ).bind()
+            }
+        call.respondEither(result)
+    } finally {
+        lease?.release()
+        tempFile?.let { deleteTempFileQuietly(it) }
+    }
+}
+
+private fun parseDirectImportQueryParams(query: Parameters): Either<MiruError, DirectImportQueryParams> =
+    either {
+        DirectImportQueryParams(
+            dryRun = parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").bind(),
+            upgradeSparsePlays =
+                parseOptionalBooleanParam(
+                    query,
+                    "upgradeSparsePlays",
+                    message = "Invalid parameter 'upgradeSparsePlays'",
+                ).bind(),
+            deduplicateExistingPlays =
+                parseOptionalBooleanParam(
+                    query,
+                    "deduplicateExistingPlays",
+                    message = "Invalid parameter 'deduplicateExistingPlays'",
+                ).bind(),
+            serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() },
+            sourceTimezone = query["sourceTimezone"]?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+private fun validateDirectUploadRequest(
+    call: ApplicationCall,
+    maxUploadBytes: Long,
+): Either<MiruError, Unit> =
+    either {
+        ensure(call.request.contentType().match(ContentType.MultiPart.FormData)) {
+            MiruError.ValidationError("Request must be multipart/form-data with a 'file' part")
+        }
+        val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+        val declaredLength = call.request.contentLength()
+        ensure(declaredLength == null || declaredLength <= requestLimit) {
+            playbackReportingUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength)
+        }
+    }
+
+private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+    withContext(Dispatchers.IO) {
+        Either
+            .catch {
+                if (tempDir != null) {
+                    Files.createDirectories(tempDir)
+                    Files.createTempFile(tempDir, "miru-playback-reporting-", ".upload")
+                } else {
+                    Files.createTempFile("miru-playback-reporting-", ".upload")
+                }
+            }.mapLeft { ex ->
+                MiruError.InternalError(
+                    message = "Failed to create temporary upload file: ${ex.message ?: "I/O error"}",
+                    cause = ex,
+                )
+            }
+    }
+
+private suspend fun deleteTempFileQuietly(path: Path) {
+    withContext(NonCancellable + Dispatchers.IO) {
+        Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+    }
+}
+
+private suspend fun executeDirectImport(
+    config: DirectUploadConfig,
+    parsed: ParsedPlaybackReportingMultipart,
+    queryParams: DirectImportQueryParams,
+    onLeaseAcquired: (ImportOperationCoordinator.Lease) -> Unit,
+): Either<MiruError, PlaybackReportingImportReport> =
+    either {
+        val effectiveDryRun = queryParams.dryRun ?: parsed.formDryRun ?: false
+        val effectiveServerId = queryParams.serverId ?: parsed.formServerId
+        val effectiveTimezone = queryParams.sourceTimezone ?: parsed.formTimezone ?: DEFAULT_PLAYBACK_REPORTING_TIMEZONE
+        val effectiveUpgradeSparse = queryParams.upgradeSparsePlays ?: parsed.formUpgradeSparsePlays ?: true
+        val effectiveDedupExisting = queryParams.deduplicateExistingPlays ?: parsed.formDeduplicateExistingPlays ?: true
+        if (!effectiveDryRun) {
+            val acquired =
+                config.importCoordinator
+                    .tryAcquire("Playback Reporting import", "playback-reporting-direct:${UUID.randomUUID()}")
+                    .bind()
+            onLeaseAcquired(acquired)
+        }
+        withBackgroundWritePriority {
+            config.importerService.import(
+                file = parsed.file,
+                options =
+                    PlaybackReportingImportOptions(
+                        dryRun = effectiveDryRun,
+                        serverId = effectiveServerId,
+                        sourceTimezone = effectiveTimezone,
+                        watchedThresholdPercent = config.watchedThresholdPercent,
+                        upgradeSparsePlays = effectiveUpgradeSparse,
+                        deduplicateExistingPlays = effectiveDedupExisting,
+                    ),
+            )
+        }.bind()
+    }
+
 internal fun Route.playbackReportingChunkedImportRoutes(
     jobManager: PlaybackReportingImportJobPort,
     leadershipState: LeadershipState,
@@ -195,250 +284,222 @@ internal fun Route.playbackReportingChunkedImportRoutes(
                 "during a rolling update; please retry shortly.",
     ) {
         route("/playback-reporting") {
-            post("/uploads") {
-                val request = call.receive<CreatePlaybackReportingUploadRequest>()
-                val result =
-                    jobManager.createUpload(
-                        fileName = request.fileName,
-                        contentEncoding = request.contentEncoding,
-                        totalSizeBytes = request.totalSizeBytes,
-                    )
-                call.respondEither(result, HttpStatusCode.Created)
-            }
-
-            routeBodyLimit(maxBytes = PLAYBACK_REPORTING_MAX_CHUNK_BYTES + PLAYBACK_REPORTING_CHUNK_OVERHEAD_BYTES) {
-                put("/uploads/{uploadId}/chunks/{index}") {
-                    val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    if (uploadId == null) {
-                        call.respondError(
-                            MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                        )
-                        return@put
-                    }
-                    val chunkIndex = call.parameters["index"]?.toIntOrNull()
-                    if (chunkIndex == null || chunkIndex < 0) {
-                        call.respondError(
-                            MiruError.ValidationError(
-                                "Chunk index must be a non-negative integer",
-                                fieldErrors = mapOf("index" to "must be a non-negative integer"),
-                            ),
-                        )
-                        return@put
-                    }
-                    val result =
-                        jobManager.appendChunk(
-                            uploadId = uploadId,
-                            chunkIndex = chunkIndex,
-                            reader = call.receiveChannel().asImportChunkReader(),
-                            declaredLength = call.request.contentLength(),
-                        )
-                    call.respondEither(result)
-                }
-            }
-
-            post("/uploads/{uploadId}/finalize") {
-                val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                if (uploadId == null) {
-                    call.respondError(
-                        MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                    )
-                    return@post
-                }
-                call.respondEither(jobManager.finalizeUpload(uploadId))
-            }
-
-            delete("/uploads/{uploadId}") {
-                val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                if (uploadId == null) {
-                    call.respondError(
-                        MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                    )
-                    return@delete
-                }
-                jobManager.deleteUpload(uploadId).fold(
-                    ifLeft = { call.respondError(it) },
-                    ifRight = { call.respond(HttpStatusCode.NoContent) },
-                )
-            }
-
-            post("/uploads/{uploadId}/run") {
-                val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                if (uploadId == null) {
-                    call.respondError(
-                        MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                    )
-                    return@post
-                }
-                val request = call.receive<RunPlaybackReportingImportRequest>()
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        jobManager
-                            .startJob(
-                                uploadId = uploadId,
-                                dryRun = request.dryRun,
-                                serverId = request.serverId,
-                                sourceTimezone = request.sourceTimezone,
-                                upgradeSparsePlays = request.upgradeSparsePlays,
-                                deduplicateExistingPlays = request.deduplicateExistingPlays,
-                                actorAccountId = principal.interactiveAccountIdOrNull(),
-                            ).bind()
-                    }
-                call.respondEither(result, HttpStatusCode.Accepted)
-            }
-
-            get("/jobs/{jobId}") {
-                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-                if (jobId == null) {
-                    call.respondError(
-                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-                    )
-                    return@get
-                }
-                call.respondEither(jobManager.getJob(jobId))
-            }
-
-            delete("/jobs/{jobId}") {
-                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-                if (jobId == null) {
-                    call.respondError(
-                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-                    )
-                    return@delete
-                }
-                jobManager.cancelOrDeleteJob(jobId).fold(
-                    ifLeft = { call.respondError(it) },
-                    ifRight = { call.respond(HttpStatusCode.NoContent) },
-                )
-            }
+            registerPlaybackReportingUploadRoutes(jobManager)
+            registerPlaybackReportingJobRoutes(jobManager)
         }
     }
 }
 
-private data class ParsedPlaybackReportingMultipart(
-    val file: Path,
-    val formDryRun: Boolean?,
-    val formServerId: String?,
-    val formTimezone: String?,
-    val formUpgradeSparsePlays: Boolean?,
-    val formDeduplicateExistingPlays: Boolean?,
-)
+private fun Route.registerPlaybackReportingUploadRoutes(jobManager: PlaybackReportingImportJobPort) {
+    post("/uploads") {
+        val request = call.receive<CreatePlaybackReportingUploadRequest>()
+        val result =
+            jobManager.createUpload(
+                fileName = request.fileName,
+                contentEncoding = request.contentEncoding,
+                totalSizeBytes = request.totalSizeBytes,
+            )
+        call.respondEither(result, HttpStatusCode.Created)
+    }
 
-@Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
+    routeBodyLimit(maxBytes = PLAYBACK_REPORTING_MAX_CHUNK_BYTES + PLAYBACK_REPORTING_CHUNK_OVERHEAD_BYTES) {
+        put("/uploads/{uploadId}/chunks/{index}") {
+            val result =
+                either {
+                    val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                    val chunkIndex = call.parseNonNegativeChunkIndex().bind()
+                    jobManager
+                        .appendChunk(
+                            uploadId = uploadId,
+                            chunkIndex = chunkIndex,
+                            reader = call.receiveChannel().asImportChunkReader(),
+                            declaredLength = call.request.contentLength(),
+                        ).bind()
+                }
+            call.respondEither(result)
+        }
+    }
+
+    post("/uploads/{uploadId}/finalize") {
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                jobManager.finalizeUpload(uploadId).bind()
+            }
+        call.respondEither(result)
+    }
+
+    delete("/uploads/{uploadId}") {
+        either {
+            val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+            jobManager.deleteUpload(uploadId).bind()
+        }.fold(
+            ifLeft = { call.respondError(it) },
+            ifRight = { call.respond(HttpStatusCode.NoContent) },
+        )
+    }
+
+    post("/uploads/{uploadId}/run") {
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                val request = call.receive<RunPlaybackReportingImportRequest>()
+                val principal = call.requireMiruPrincipal().bind()
+                jobManager
+                    .startJob(
+                        uploadId = uploadId,
+                        dryRun = request.dryRun,
+                        serverId = request.serverId,
+                        sourceTimezone = request.sourceTimezone,
+                        upgradeSparsePlays = request.upgradeSparsePlays,
+                        deduplicateExistingPlays = request.deduplicateExistingPlays,
+                        actorAccountId = principal.interactiveAccountIdOrNull(),
+                    ).bind()
+            }
+        call.respondEither(result, HttpStatusCode.Accepted)
+    }
+}
+
+private fun Route.registerPlaybackReportingJobRoutes(jobManager: PlaybackReportingImportJobPort) {
+    get("/jobs/{jobId}") {
+        val result =
+            either {
+                val jobId = call.requireNonBlankPathParam("jobId").bind()
+                jobManager.getJob(jobId).bind()
+            }
+        call.respondEither(result)
+    }
+
+    delete("/jobs/{jobId}") {
+        either {
+            val jobId = call.requireNonBlankPathParam("jobId").bind()
+            jobManager.cancelOrDeleteJob(jobId).bind()
+        }.fold(
+            ifLeft = { call.respondError(it) },
+            ifRight = { call.respond(HttpStatusCode.NoContent) },
+        )
+    }
+}
+
+private fun ApplicationCall.requireNonBlankPathParam(name: String): Either<MiruError, String> =
+    either {
+        parameters[name]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: raise(MiruError.ValidationError("$name is required", fieldErrors = mapOf(name to "is required")))
+    }
+
+private fun ApplicationCall.parseNonNegativeChunkIndex(): Either<MiruError, Int> =
+    either {
+        val chunkIndex = parameters["index"]?.toIntOrNull()
+        ensure(chunkIndex != null && chunkIndex >= 0) {
+            MiruError.ValidationError(
+                "Chunk index must be a non-negative integer",
+                fieldErrors = mapOf("index" to "must be a non-negative integer"),
+            )
+        }
+        chunkIndex
+    }
+
 private suspend fun readPlaybackReportingMultipart(
     multipart: MultiPartData,
     maxUploadBytes: Long,
     tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedPlaybackReportingMultipart> {
-    var tempFile: Path? = null
-    var bytesWritten = 0L
-    var hasFilePart = false
-    var formDryRun: Boolean? = null
-    var formServerId: String? = null
-    var formTimezone: String? = null
-    var formUpgradeSparsePlays: Boolean? = null
-    var formDeduplicateExistingPlays: Boolean? = null
-    var uploadError: MiruError? = null
-    var partCount = 0
-
+    val acc = MultipartUploadAccumulator()
     try {
-        while (uploadError !is MiruError.PayloadTooLarge) {
+        while (acc.uploadError !is MiruError.PayloadTooLarge) {
             val part = multipart.readPart() ?: break
             try {
-                if (uploadError != null) continue
-                partCount++
-                if (partCount > MAX_PLAYBACK_REPORTING_MULTIPART_PARTS) {
-                    uploadError =
-                        MiruError.ValidationError(
-                            message =
-                                "Multipart upload exceeds maximum supported part count ($MAX_PLAYBACK_REPORTING_MULTIPART_PARTS)",
-                            fieldErrors = mapOf("multipart" to "must contain at most $MAX_PLAYBACK_REPORTING_MULTIPART_PARTS parts"),
-                        )
-                    continue
-                }
-                when (part) {
-                    is PartData.FileItem -> {
-                        if (part.name == "file" && !hasFilePart) {
-                            hasFilePart = true
-                            tempFileSupplier().fold(
-                                ifLeft = { uploadError = it },
-                                ifRight = { target ->
-                                    tempFile = target
-                                    copyPlaybackReportingPart(part, target, maxUploadBytes).fold(
-                                        ifLeft = { uploadError = it },
-                                        ifRight = { bytesWritten = it },
-                                    )
-                                },
-                            )
-                        }
-                    }
-
-                    is PartData.FormItem -> {
-                        val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
-                        val fieldValue = part.value
-                        if (fieldValue.length > MAX_MULTIPART_FORM_FIELD_LENGTH) {
-                            uploadError =
-                                MiruError.ValidationError(
-                                    message =
-                                        "Multipart form field '$fieldName' exceeds maximum length " +
-                                            "($MAX_MULTIPART_FORM_FIELD_LENGTH characters)",
-                                    fieldErrors = mapOf(fieldName to "must be <= $MAX_MULTIPART_FORM_FIELD_LENGTH characters"),
-                                )
-                            continue
-                        }
-                        when (part.name) {
-                            "dryRun" -> {
-                                parseBooleanValue("dryRun", fieldValue, message = "Invalid parameter 'dryRun'").fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formDryRun = it },
-                                )
-                            }
-
-                            "serverId" -> formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
-                            "sourceTimezone" -> formTimezone = fieldValue.trim().takeIf { it.isNotEmpty() }
-                            "upgradeSparsePlays" -> {
-                                parseBooleanValue(
-                                    name = "upgradeSparsePlays",
-                                    raw = fieldValue,
-                                    message = "Invalid parameter 'upgradeSparsePlays'",
-                                ).fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formUpgradeSparsePlays = it },
-                                )
-                            }
-
-                            "deduplicateExistingPlays" -> {
-                                parseBooleanValue(
-                                    name = "deduplicateExistingPlays",
-                                    raw = fieldValue,
-                                    message = "Invalid parameter 'deduplicateExistingPlays'",
-                                ).fold(
-                                    ifLeft = { uploadError = it },
-                                    ifRight = { formDeduplicateExistingPlays = it },
-                                )
-                            }
-                        }
-                    }
-
-                    else -> Unit
-                }
+                processMultipartPart(part, acc, maxUploadBytes, tempFileSupplier)
             } finally {
                 part.release()
             }
         }
     } catch (e: IOException) {
-        val limitExceeded =
-            generateSequence<Throwable>(e) { it.cause }.any { cause ->
-                val message = cause.message.orEmpty()
-                message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
-            }
-        uploadError = if (limitExceeded) playbackReportingUploadTooLarge(maxUploadBytes) else throw e
+        acc.uploadError = if (isMultipartLimitExceeded(e)) playbackReportingUploadTooLarge(maxUploadBytes) else throw e
+    }
+    return finalizeMultipartUpload(acc)
+}
+
+private suspend fun processMultipartPart(
+    part: PartData,
+    acc: MultipartUploadAccumulator,
+    maxUploadBytes: Long,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
+) {
+    if (acc.uploadError != null) return
+    acc.partCount++
+    if (acc.partCount > MAX_PLAYBACK_REPORTING_MULTIPART_PARTS) {
+        acc.uploadError =
+            MiruError.ValidationError(
+                message = "Multipart upload exceeds maximum supported part count ($MAX_PLAYBACK_REPORTING_MULTIPART_PARTS)",
+                fieldErrors = mapOf("multipart" to "must contain at most $MAX_PLAYBACK_REPORTING_MULTIPART_PARTS parts"),
+            )
+        return
+    }
+    when (part) {
+        is PartData.FileItem -> handleMultipartFilePart(part, acc, maxUploadBytes, tempFileSupplier)
+        is PartData.FormItem -> handleMultipartFormField(part, acc)
+        else -> Unit
+    }
+}
+
+private suspend fun handleMultipartFilePart(
+    part: PartData.FileItem,
+    acc: MultipartUploadAccumulator,
+    maxUploadBytes: Long,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
+) {
+    if (part.name != "file" || acc.hasFilePart) return
+    acc.hasFilePart = true
+    tempFileSupplier().fold(
+        ifLeft = { acc.uploadError = it },
+        ifRight = { target ->
+            acc.tempFile = target
+            copyPlaybackReportingPart(part, target, maxUploadBytes).fold(
+                ifLeft = { acc.uploadError = it },
+                ifRight = { acc.bytesWritten = it },
+            )
+        },
+    )
+}
+
+private fun handleMultipartFormField(
+    part: PartData.FormItem,
+    acc: MultipartUploadAccumulator,
+) {
+    val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
+    val fieldValue = part.value
+    if (fieldValue.length > MAX_MULTIPART_FORM_FIELD_LENGTH) {
+        acc.uploadError =
+            MiruError.ValidationError(
+                message =
+                    "Multipart form field '$fieldName' exceeds maximum length " +
+                        "($MAX_MULTIPART_FORM_FIELD_LENGTH characters)",
+                fieldErrors = mapOf(fieldName to "must be <= $MAX_MULTIPART_FORM_FIELD_LENGTH characters"),
+            )
+        return
+    }
+    when (part.name) {
+        "dryRun" -> acc.assignBoolean("dryRun", fieldValue) { acc.formDryRun = it }
+        "serverId" -> acc.formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
+        "sourceTimezone" -> acc.formTimezone = fieldValue.trim().takeIf { it.isNotEmpty() }
+        "upgradeSparsePlays" -> acc.assignBoolean("upgradeSparsePlays", fieldValue) { acc.formUpgradeSparsePlays = it }
+        "deduplicateExistingPlays" ->
+            acc.assignBoolean("deduplicateExistingPlays", fieldValue) { acc.formDeduplicateExistingPlays = it }
+    }
+}
+
+private fun isMultipartLimitExceeded(ex: IOException): Boolean =
+    generateSequence<Throwable>(ex) { it.cause }.any { cause ->
+        val message = cause.message.orEmpty()
+        message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
     }
 
-    return either {
-        uploadError?.let { raise(it) }
-        val file = tempFile
-        ensure(hasFilePart && file != null && bytesWritten > 0L) {
+private fun finalizeMultipartUpload(acc: MultipartUploadAccumulator): Either<MiruError, ParsedPlaybackReportingMultipart> =
+    either {
+        acc.uploadError?.let { raise(it) }
+        val file = acc.tempFile
+        ensure(acc.hasFilePart && file != null && acc.bytesWritten > 0L) {
             MiruError.ValidationError(
                 message = "Missing or empty 'file' part in multipart upload",
                 fieldErrors = mapOf("file" to "is required and must not be empty"),
@@ -446,14 +507,13 @@ private suspend fun readPlaybackReportingMultipart(
         }
         ParsedPlaybackReportingMultipart(
             file = file,
-            formDryRun = formDryRun,
-            formServerId = formServerId,
-            formTimezone = formTimezone,
-            formUpgradeSparsePlays = formUpgradeSparsePlays,
-            formDeduplicateExistingPlays = formDeduplicateExistingPlays,
+            formDryRun = acc.formDryRun,
+            formServerId = acc.formServerId,
+            formTimezone = acc.formTimezone,
+            formUpgradeSparsePlays = acc.formUpgradeSparsePlays,
+            formDeduplicateExistingPlays = acc.formDeduplicateExistingPlays,
         )
     }
-}
 
 private suspend fun copyPlaybackReportingPart(
     part: PartData.FileItem,

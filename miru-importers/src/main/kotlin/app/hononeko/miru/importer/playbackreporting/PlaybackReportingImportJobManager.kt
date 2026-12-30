@@ -103,6 +103,19 @@ class PlaybackReportingImportJobManager(
         val requestedServerId: String?,
     )
 
+    private data class PlaybackReportingJobRequest(
+        val jobId: String,
+        val uploadId: String,
+        val stagedPath: Path,
+        val dryRun: Boolean,
+        val serverId: String?,
+        val sourceTimezone: String,
+        val upgradeSparsePlays: Boolean,
+        val deduplicateExistingPlays: Boolean,
+        val actorAccountId: String?,
+        val meta: PlaybackReportingJobMetadata,
+    )
+
     override suspend fun createUpload(
         fileName: String,
         contentEncoding: String,
@@ -160,40 +173,32 @@ class PlaybackReportingImportJobManager(
                         )
                     val spec =
                         buildJobSpec(
-                            jobId = jobId,
-                            uploadId = uploadId,
-                            stagedPath = stagedPath,
-                            dryRun = dryRun,
-                            serverId = normalizedServerId,
-                            sourceTimezone = sourceTimezone,
-                            upgradeSparsePlays = upgradeSparsePlays,
-                            deduplicateExistingPlays = deduplicateExistingPlays,
-                            actorAccountId = actorAccountId,
-                            meta = meta,
+                            PlaybackReportingJobRequest(
+                                jobId = jobId,
+                                uploadId = uploadId,
+                                stagedPath = stagedPath,
+                                dryRun = dryRun,
+                                serverId = normalizedServerId,
+                                sourceTimezone = sourceTimezone,
+                                upgradeSparsePlays = upgradeSparsePlays,
+                                deduplicateExistingPlays = deduplicateExistingPlays,
+                                actorAccountId = actorAccountId,
+                                meta = meta,
+                            ),
                         )
                     registry.submit(spec).map { it.toResponse(meta) }
                 }.bind()
         }
 
-    @Suppress("LongParameterList")
     private fun buildJobSpec(
-        jobId: String,
-        uploadId: String,
-        stagedPath: Path,
-        dryRun: Boolean,
-        serverId: String?,
-        sourceTimezone: String,
-        upgradeSparsePlays: Boolean,
-        deduplicateExistingPlays: Boolean,
-        actorAccountId: String?,
-        meta: PlaybackReportingJobMetadata,
+        req: PlaybackReportingJobRequest,
     ): BackgroundJobSpec<PlaybackReportingImportProgress, PlaybackReportingImportReport> =
         BackgroundJobSpec(
-            jobId = jobId,
+            jobId = req.jobId,
             initialProgress = PlaybackReportingImportProgress(phase = PlaybackReportingImportPhase.OPENING),
             leaseSpec =
-                if (!dryRun) {
-                    BackgroundJobLeaseSpec("Playback Reporting import", "playback-reporting:$jobId")
+                if (!req.dryRun) {
+                    BackgroundJobLeaseSpec("Playback Reporting import", "playback-reporting:${req.jobId}")
                 } else {
                     null
                 },
@@ -212,11 +217,11 @@ class PlaybackReportingImportJobManager(
                 )
             },
             onRegistered = { id, _ ->
-                jobMeta[id] = meta
-                uploadStager.bindActiveJob(uploadId, id)
+                jobMeta[id] = req.meta
+                uploadStager.bindActiveJob(req.uploadId, id)
             },
             onBeforeCompleted = { id, _ ->
-                uploadStager.completeUploadJob(uploadId, id, deleteAfterCommit = !dryRun)
+                uploadStager.completeUploadJob(req.uploadId, id, deleteAfterCommit = !req.dryRun)
             },
             onCompletedWebhook = { completion ->
                 WebhookEvent.ImportCompleted(
@@ -233,16 +238,16 @@ class PlaybackReportingImportJobManager(
                 )
             },
             onCompletedNotification = { completion ->
-                buildCompletedNotification(actorAccountId, completion)
+                buildCompletedNotification(req.actorAccountId, completion)
             },
             onFailed = { id, finishedAtMs, _ ->
-                uploadStager.releaseActiveJob(uploadId, id, finishedAtMs)
+                uploadStager.releaseActiveJob(req.uploadId, id, finishedAtMs)
             },
             onFailedWebhook = { failure ->
                 WebhookEvent.ImportFailed(
-                    serverId = serverId,
+                    serverId = req.serverId,
                     jobId = failure.jobId,
-                    dryRun = dryRun,
+                    dryRun = req.dryRun,
                     reason = failure.problem.detail,
                     durationMs = failure.durationMs,
                     timestampMs = failure.finishedAtMs,
@@ -251,7 +256,7 @@ class PlaybackReportingImportJobManager(
             },
             onFailedNotification = { failure, cancelled ->
                 buildImportFailureNotification(
-                    actorAccountId = actorAccountId,
+                    actorAccountId = req.actorAccountId,
                     sourceLabel = "Playback Reporting import",
                     sourceParam = "playback-reporting",
                     jobId = failure.jobId,
@@ -259,18 +264,18 @@ class PlaybackReportingImportJobManager(
                     cancelled = cancelled,
                 )
             },
-            onRemoved = { id -> uploadStager.releaseActiveJob(uploadId, id) },
+            onRemoved = { id -> uploadStager.releaseActiveJob(req.uploadId, id) },
             execute = { ctx ->
                 importerService.import(
-                    file = stagedPath,
+                    file = req.stagedPath,
                     options =
                         PlaybackReportingImportOptions(
-                            dryRun = dryRun,
-                            serverId = serverId,
-                            sourceTimezone = sourceTimezone,
+                            dryRun = req.dryRun,
+                            serverId = req.serverId,
+                            sourceTimezone = req.sourceTimezone,
                             watchedThresholdPercent = watchedThresholdPercent,
-                            upgradeSparsePlays = upgradeSparsePlays,
-                            deduplicateExistingPlays = deduplicateExistingPlays,
+                            upgradeSparsePlays = req.upgradeSparsePlays,
+                            deduplicateExistingPlays = req.deduplicateExistingPlays,
                         ),
                     onProgress = ctx::updateProgress,
                 )

@@ -1,11 +1,14 @@
 package app.hononeko.miru.importer.playbackreporting
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.BatchFlushDelta
 import app.hononeko.miru.importer.core.CanonicalExistingUserHint
 import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.CanonicalImportMedia
 import app.hononeko.miru.importer.core.CanonicalImportOptions
 import app.hononeko.miru.importer.core.CanonicalImportRecord
+import app.hononeko.miru.importer.core.CanonicalImportResult
+import app.hononeko.miru.importer.core.CanonicalImportWriter
 import app.hononeko.miru.importer.core.CanonicalMediaCacheHint
 import app.hononeko.miru.importer.core.CanonicalPlaceholderServerRequest
 import app.hononeko.miru.importer.core.MAX_CANONICAL_IMPORT_WARNINGS
@@ -53,7 +56,6 @@ class PlaybackReportingImporterService(
 ) : PlaybackReportingDirectImporter {
     private val logger = LoggerFactory.getLogger(PlaybackReportingImporterService::class.java)
 
-    @Suppress("LongMethod")
     override suspend fun import(
         file: Path,
         options: PlaybackReportingImportOptions,
@@ -61,325 +63,324 @@ class PlaybackReportingImporterService(
     ): Either<MiruError, PlaybackReportingImportReport> =
         either {
             currentCoroutineContext().ensureActive()
-            val zoneId =
-                PlaybackReportingParsers.parseTimeZone(options.sourceTimezone).fold(
-                    ifLeft = { message ->
-                        raise(
-                            MiruError.ValidationError(
-                                message = message,
-                                fieldErrors = mapOf("sourceTimezone" to message),
-                            ),
-                        )
-                    },
-                    ifRight = { it },
-                )
-            val normalizedTimezone = zoneId.id
+            val zoneId = parseValidatedTimezone(options.sourceTimezone).bind()
             onProgress(PlaybackReportingImportProgress(phase = PlaybackReportingImportPhase.OPENING))
 
-            var tempDecompressed: Path? = null
-            try {
-                val inputPath =
-                    if (PlaybackReportingFormatDetector.isGzipFile(file)) {
-                        val target =
-                            withContext(Dispatchers.IO) {
-                                Either.catch {
-                                    Files.createTempFile("miru-playback-reporting-gz-", ".tmp")
-                                }
-                            }.mapLeft { ex ->
-                                MiruError.InternalError(
-                                    message = "Failed to create temporary decompression file: ${ex.message ?: "I/O error"}",
-                                    cause = ex,
-                                )
-                            }.bind()
-                                .also { tempDecompressed = it }
-                        PlaybackReportingFormatDetector
-                            .decompressGzipFile(
-                                source = file,
-                                destination = target,
-                                maxUncompressedBytes = maxUncompressedBytes,
-                            ).map {}.bind()
-                        target
-                    } else {
-                        file
-                    }
-
-                val detectedFormat =
-                    withContext(Dispatchers.IO) {
-                        PlaybackReportingFormatDetector.detect(inputPath)
-                    }.bind()
-                val dataSource =
-                    when (detectedFormat) {
-                        PlaybackReportingFormat.SQLITE -> sqliteDataSource
-                        PlaybackReportingFormat.TSV -> tsvDataSource
-                    }
-
-                val session = withContext(Dispatchers.IO) { dataSource.open(inputPath) }.bind()
+            withPreparedInputFile(file) { inputPath ->
+                val (detectedFormat, session) = openSessionForFile(inputPath).bind()
                 try {
                     executeSessionImport(
                         session = session,
                         detectedFormat = detectedFormat,
                         zoneId = zoneId,
-                        normalizedTimezone = normalizedTimezone,
                         options = options,
                         onProgress = onProgress,
-                    ).bind()
+                    )
                 } finally {
                     withContext(NonCancellable + Dispatchers.IO) {
                         session.close()
                     }
                 }
+            }.bind()
+        }
+
+    private fun parseValidatedTimezone(raw: String): Either<MiruError, ZoneId> =
+        PlaybackReportingParsers.parseTimeZone(raw).mapLeft { message ->
+            MiruError.ValidationError(
+                message = message,
+                fieldErrors = mapOf("sourceTimezone" to message),
+            )
+        }
+
+    private suspend fun <T> withPreparedInputFile(
+        file: Path,
+        block: suspend (Path) -> Either<MiruError, T>,
+    ): Either<MiruError, T> =
+        either {
+            if (!PlaybackReportingFormatDetector.isGzipFile(file)) {
+                return@either block(file).bind()
+            }
+            val tempDecompressed =
+                withContext(Dispatchers.IO) {
+                    Either.catch { Files.createTempFile("miru-playback-reporting-gz-", ".tmp") }
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        message = "Failed to create temporary decompression file: ${ex.message ?: "I/O error"}",
+                        cause = ex,
+                    )
+                }.bind()
+            try {
+                PlaybackReportingFormatDetector
+                    .decompressGzipFile(
+                        source = file,
+                        destination = tempDecompressed,
+                        maxUncompressedBytes = maxUncompressedBytes,
+                    ).map {}
+                    .bind()
+                block(tempDecompressed).bind()
             } finally {
-                tempDecompressed?.let { path ->
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
-                    }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    Either.catch { Files.deleteIfExists(tempDecompressed) }.fold(ifLeft = {}, ifRight = {})
                 }
             }
         }
 
-    @Suppress("LongMethod")
+    private suspend fun openSessionForFile(
+        inputPath: Path,
+    ): Either<MiruError, Pair<PlaybackReportingFormat, PlaybackReportingDataSession>> =
+        either {
+            val detectedFormat = withContext(Dispatchers.IO) { PlaybackReportingFormatDetector.detect(inputPath) }.bind()
+            val dataSource =
+                when (detectedFormat) {
+                    PlaybackReportingFormat.SQLITE -> sqliteDataSource
+                    PlaybackReportingFormat.TSV -> tsvDataSource
+                }
+            val session = withContext(Dispatchers.IO) { dataSource.open(inputPath) }.bind()
+            detectedFormat to session
+        }
+
     private suspend fun executeSessionImport(
         session: PlaybackReportingDataSession,
         detectedFormat: PlaybackReportingFormat,
         zoneId: ZoneId,
-        normalizedTimezone: String,
         options: PlaybackReportingImportOptions,
         onProgress: (PlaybackReportingImportProgress) -> Unit,
     ): Either<MiruError, PlaybackReportingImportReport> =
         either {
-            val warnings = mutableListOf<String>()
-            val nowMs = clock()
-            val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
-            val batchSize = options.batchSize.coerceAtLeast(1)
-
             val serverId = resolveServerId(options).bind()
             onProgress(PlaybackReportingImportProgress(phase = PlaybackReportingImportPhase.READING_USERS))
 
-            val existingUsersByNormalizedId =
-                if (serverId == DRY_RUN_SERVER_ID) {
-                    emptyMap()
-                } else {
-                    importPort
-                        .listExistingUsers(serverId)
-                        .bind()
-                        .mapNotNull { hint ->
-                            PlaybackReportingParsers.normalizeJellyfinId(hint.externalUserId)?.let { it to hint }
-                        }.toMap()
-                }
-            val resolvedServerExternalIds = existingUsersByNormalizedId.values.map { it.externalUserId }.toSet()
-
-            var rowsReadSoFar = 0
-            var parseMalformedSoFar = 0
-            var rowValidationMalformed = 0
-            var importedSoFar = 0
-            var upgradedSoFar = 0
-            var skippedDuplicateSoFar = 0
-            var skippedSemanticDuplicateSoFar = 0
-            var lastProgressRowsRead = 0
-
-            fun emitProgress() {
-                onProgress(
-                    PlaybackReportingImportProgress(
-                        phase = PlaybackReportingImportPhase.IMPORTING_HISTORY,
-                        rowsRead = rowsReadSoFar,
-                        historyImported = importedSoFar,
-                        historyUpgraded = upgradedSoFar,
-                        historySkippedDuplicate = skippedDuplicateSoFar,
-                        historySkippedSemanticDuplicate = skippedSemanticDuplicateSoFar,
-                        malformedRows = rowValidationMalformed + parseMalformedSoFar,
-                    ),
+            val existingUsersByNormalizedId = loadExistingUsersByNormalizedId(serverId).bind()
+            val ctx =
+                SessionImportContext(
+                    serverId = serverId,
+                    detectedFormat = detectedFormat,
+                    zoneId = zoneId,
+                    options = options,
+                    existingUsersByNormalizedId = existingUsersByNormalizedId,
+                    resolvedServerExternalIds = existingUsersByNormalizedId.values.map { it.externalUserId }.toSet(),
+                    warnings = mutableListOf(),
                 )
-            }
-
-            emitProgress()
+            val tracker = PlaybackImportProgressTracker(onProgress)
+            tracker.emit()
 
             val manifest =
                 CanonicalImportRecord.Manifest(
                     source = PLAYBACK_REPORTING_SOURCE_NAME,
-                    exportedAtMs = nowMs,
+                    exportedAtMs = clock(),
                     sourceServerType = "jellyfin",
                 )
-
-            val occurrenceByBaseHash = HashMap<String, Int>()
-            val emittedUsers = linkedSetOf<String>()
             var historyRowsRead = 0
-
             val portResult =
                 importPort
                     .importStream(
                         manifest = manifest,
-                        options =
-                            CanonicalImportOptions(
-                                serverId = serverId,
-                                dryRun = options.dryRun,
-                                watchedThresholdPercent = thresholdPercent,
-                                minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
-                                batchSize = batchSize,
-                                upgradeSparsePlays = options.upgradeSparsePlays,
-                                deduplicateCrossServer = options.deduplicateExistingPlays,
-                                deduplicateWithinImport = false,
-                                invalidateAfterImport = true,
-                                onBatchFlushed = { delta ->
-                                    importedSoFar += delta.imported
-                                    upgradedSoFar += delta.upgraded
-                                    skippedDuplicateSoFar += delta.skippedDuplicate
-                                    skippedSemanticDuplicateSoFar += delta.skippedSemanticDuplicate
-                                    lastProgressRowsRead = rowsReadSoFar
-                                    emitProgress()
-                                },
-                            ),
+                        options = buildCanonicalImportOptions(ctx, tracker),
                     ) { writer ->
-                        either {
-                            val pendingBatch = ArrayList<ValidatedPlaybackRow>(ENRICHMENT_BATCH_SIZE)
-
-                            suspend fun flushPendingBatch(): Either<MiruError, Unit> =
-                                either {
-                                    if (pendingBatch.isEmpty()) return@either
-                                    val hintsByRatingKey =
-                                        if (serverId == DRY_RUN_SERVER_ID) {
-                                            emptyMap()
-                                        } else {
-                                            val ratingKeys = pendingBatch.mapTo(LinkedHashSet()) { it.normalizedItemId }
-                                            importPort.findCachedMediaHints(serverId, ratingKeys).bind()
-                                        }
-                                    for (item in pendingBatch) {
-                                        if (emittedUsers.add(item.targetExternalUserId)) {
-                                            ensure(emittedUsers.size <= MAX_PLAYBACK_REPORTING_USERS) {
-                                                MiruError.ValidationError(
-                                                    message =
-                                                        "Playback Reporting import exceeds maximum supported user count " +
-                                                            "($MAX_PLAYBACK_REPORTING_USERS)",
-                                                )
-                                            }
-                                            writer
-                                                .emitUser(
-                                                    CanonicalImportRecord.User(
-                                                        externalUserId = item.targetExternalUserId,
-                                                        username = item.targetUsername,
-                                                        isAdmin = item.existingUser?.isAdmin ?: false,
-                                                        lastSeenAtMs = item.stoppedAtMs,
-                                                    ),
-                                                ).bind()
-                                        }
-                                        writer.emitPlay(buildCanonicalPlay(item, hintsByRatingKey[item.normalizedItemId])).bind()
-                                    }
-                                    pendingBatch.clear()
-                                }
-
-                            val summary =
-                                session
-                                    .streamRows(
-                                        warnings = warnings,
-                                        onRowProgress = { totalRead, parseMalformed ->
-                                            rowsReadSoFar = totalRead
-                                            parseMalformedSoFar = parseMalformed
-                                            if (totalRead - lastProgressRowsRead >= PROGRESS_EMIT_INTERVAL) {
-                                                lastProgressRowsRead = totalRead
-                                                emitProgress()
-                                            }
-                                        },
-                                    ) { rawRow ->
-                                        either {
-                                            val validated =
-                                                validateAndParseRow(
-                                                    row = rawRow,
-                                                    zoneId = zoneId,
-                                                    existingUsersByNormalizedId = existingUsersByNormalizedId,
-                                                    occurrenceByBaseHash = occurrenceByBaseHash,
-                                                    warnings = warnings,
-                                                )
-                                            if (validated == null) {
-                                                rowValidationMalformed++
-                                            } else {
-                                                pendingBatch += validated
-                                                if (pendingBatch.size >= ENRICHMENT_BATCH_SIZE) {
-                                                    flushPendingBatch().bind()
-                                                }
-                                            }
-                                        }
-                                    }.bind()
-
-                            flushPendingBatch().bind()
-                            historyRowsRead = summary.rowsRead
-                            rowsReadSoFar = summary.rowsRead
-                            rowValidationMalformed += summary.malformedRows
-                            parseMalformedSoFar = 0
+                        streamAndEnrichSession(session, ctx, writer, tracker).map { rowsRead ->
+                            historyRowsRead = rowsRead
                         }
                     }.bind()
 
-            for (portWarning in portResult.warnings) {
-                warnings.addBoundedPlaybackWarning(portWarning)
-            }
-            val totalMalformed = rowValidationMalformed + portResult.malformedPlays
-            val userSummaries =
-                portResult.userSummaries.map { summary ->
-                    PlaybackReportingUserSummaryDto(
-                        userId = summary.userId,
-                        externalUserId = summary.externalUserId,
-                        username = summary.username,
-                        resolvedFromServer = summary.externalUserId in resolvedServerExternalIds,
-                        playsRead = summary.playsRead,
-                        playsImported = summary.playsImported,
-                        playsUpgraded = summary.playsUpgraded,
-                        playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
-                        playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
-                        playsSkippedShort = summary.playsSkippedShort,
-                        playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
-                        malformedPlays = summary.malformedPlays,
-                    )
-                }
-
-            logger.info(
-                "Playback Reporting import completed (dryRun={}, serverId={}, format={}, tz={}, users={}, " +
-                    "rowsRead={}, imported={}, upgraded={}, skipped={}, skippedSemantic={}, skippedShort={}, " +
-                    "skippedUnsupported={}, malformed={})",
-                options.dryRun,
-                serverId,
-                detectedFormat,
-                normalizedTimezone,
-                userSummaries.size,
-                historyRowsRead,
-                portResult.playsImported,
-                portResult.playsUpgraded,
-                portResult.playsSkippedDuplicate,
-                portResult.playsSkippedSemanticDuplicate,
-                portResult.playsSkippedShort,
-                portResult.playsSkippedUnsupportedMedia,
-                totalMalformed,
+            finalizeImportReport(
+                ctx = ctx,
+                portResult = portResult,
+                historyRowsRead = historyRowsRead,
+                tracker = tracker,
             )
-
-            val report =
-                PlaybackReportingImportReport(
-                    dryRun = options.dryRun,
-                    serverId = serverId,
-                    format = detectedFormat,
-                    sourceTimezone = normalizedTimezone,
-                    usersDiscovered = portResult.usersDiscovered,
-                    usersUpserted = portResult.usersUpserted,
-                    historyRowsRead = historyRowsRead,
-                    historyImported = portResult.playsImported,
-                    historySkippedDuplicate = portResult.playsSkippedDuplicate,
-                    malformedRows = totalMalformed,
-                    warnings = warnings.take(MAX_CANONICAL_IMPORT_WARNINGS),
-                    historyUpgraded = portResult.playsUpgraded,
-                    historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
-                    historySkippedShort = portResult.playsSkippedShort,
-                    historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
-                    userSummaries = userSummaries,
-                )
-            onProgress(
-                PlaybackReportingImportProgress(
-                    phase = PlaybackReportingImportPhase.DONE,
-                    rowsRead = report.historyRowsRead,
-                    historyImported = report.historyImported,
-                    historyUpgraded = report.historyUpgraded,
-                    historySkippedDuplicate = report.historySkippedDuplicate,
-                    historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
-                    malformedRows = report.malformedRows,
-                ),
-            )
-            report
         }
+
+    private suspend fun loadExistingUsersByNormalizedId(
+        serverId: String,
+    ): Either<MiruError, Map<String, CanonicalExistingUserHint>> =
+        if (serverId == DRY_RUN_SERVER_ID) {
+            Either.Right(emptyMap())
+        } else {
+            importPort.listExistingUsers(serverId).map { hints ->
+                hints
+                    .mapNotNull { hint ->
+                        PlaybackReportingParsers.normalizeJellyfinId(hint.externalUserId)?.let { it to hint }
+                    }.toMap()
+            }
+        }
+
+    private fun buildCanonicalImportOptions(
+        ctx: SessionImportContext,
+        tracker: PlaybackImportProgressTracker,
+    ): CanonicalImportOptions =
+        CanonicalImportOptions(
+            serverId = ctx.serverId,
+            dryRun = ctx.options.dryRun,
+            watchedThresholdPercent = ctx.options.watchedThresholdPercent.coerceIn(1, 100),
+            minPlayDurationSeconds = defaultMinPlayDurationSeconds.coerceAtLeast(0),
+            batchSize = ctx.options.batchSize.coerceAtLeast(1),
+            upgradeSparsePlays = ctx.options.upgradeSparsePlays,
+            deduplicateCrossServer = ctx.options.deduplicateExistingPlays,
+            deduplicateWithinImport = false,
+            invalidateAfterImport = true,
+            onBatchFlushed = tracker::onBatchFlushed,
+        )
+
+    private suspend fun streamAndEnrichSession(
+        session: PlaybackReportingDataSession,
+        ctx: SessionImportContext,
+        writer: CanonicalImportWriter,
+        tracker: PlaybackImportProgressTracker,
+    ): Either<MiruError, Int> =
+        either {
+            val pendingBatch = ArrayList<ValidatedPlaybackRow>(ENRICHMENT_BATCH_SIZE)
+            val emittedUsers = linkedSetOf<String>()
+            val occurrenceByBaseHash = HashMap<String, Int>()
+
+            val summary =
+                session
+                    .streamRows(
+                        warnings = ctx.warnings,
+                        onRowProgress = tracker::onRowProgress,
+                    ) { rawRow ->
+                        either {
+                            val validated =
+                                validateAndParseRow(
+                                    row = rawRow,
+                                    zoneId = ctx.zoneId,
+                                    existingUsersByNormalizedId = ctx.existingUsersByNormalizedId,
+                                    occurrenceByBaseHash = occurrenceByBaseHash,
+                                    warnings = ctx.warnings,
+                                )
+                            if (validated == null) {
+                                tracker.recordValidationMalformed()
+                            } else {
+                                pendingBatch += validated
+                                if (pendingBatch.size >= ENRICHMENT_BATCH_SIZE) {
+                                    flushPendingBatch(writer, ctx.serverId, pendingBatch, emittedUsers).bind()
+                                }
+                            }
+                        }
+                    }.bind()
+
+            flushPendingBatch(writer, ctx.serverId, pendingBatch, emittedUsers).bind()
+            tracker.markStreamFinished(summary)
+            summary.rowsRead
+        }
+
+    private suspend fun flushPendingBatch(
+        writer: CanonicalImportWriter,
+        serverId: String,
+        pendingBatch: MutableList<ValidatedPlaybackRow>,
+        emittedUsers: MutableSet<String>,
+    ): Either<MiruError, Unit> =
+        either {
+            if (pendingBatch.isEmpty()) return@either
+            val hintsByRatingKey =
+                if (serverId == DRY_RUN_SERVER_ID) {
+                    emptyMap()
+                } else {
+                    val ratingKeys = pendingBatch.mapTo(LinkedHashSet()) { it.normalizedItemId }
+                    importPort.findCachedMediaHints(serverId, ratingKeys).bind()
+                }
+            for (item in pendingBatch) {
+                if (emittedUsers.add(item.targetExternalUserId)) {
+                    ensure(emittedUsers.size <= MAX_PLAYBACK_REPORTING_USERS) {
+                        MiruError.ValidationError(
+                            message =
+                                "Playback Reporting import exceeds maximum supported user count " +
+                                    "($MAX_PLAYBACK_REPORTING_USERS)",
+                        )
+                    }
+                    writer
+                        .emitUser(
+                            CanonicalImportRecord.User(
+                                externalUserId = item.targetExternalUserId,
+                                username = item.targetUsername,
+                                isAdmin = item.existingUser?.isAdmin ?: false,
+                                lastSeenAtMs = item.stoppedAtMs,
+                            ),
+                        ).bind()
+                }
+                writer.emitPlay(buildCanonicalPlay(item, hintsByRatingKey[item.normalizedItemId])).bind()
+            }
+            pendingBatch.clear()
+        }
+
+    private fun finalizeImportReport(
+        ctx: SessionImportContext,
+        portResult: CanonicalImportResult,
+        historyRowsRead: Int,
+        tracker: PlaybackImportProgressTracker,
+    ): PlaybackReportingImportReport {
+        for (portWarning in portResult.warnings) {
+            ctx.warnings.addBoundedPlaybackWarning(portWarning)
+        }
+        val totalMalformed = tracker.totalMalformed(portResult.malformedPlays)
+        val userSummaries = mapUserSummaries(portResult, ctx.resolvedServerExternalIds)
+        val report =
+            PlaybackReportingImportReport(
+                dryRun = ctx.options.dryRun,
+                serverId = ctx.serverId,
+                format = ctx.detectedFormat,
+                sourceTimezone = ctx.zoneId.id,
+                usersDiscovered = portResult.usersDiscovered,
+                usersUpserted = portResult.usersUpserted,
+                historyRowsRead = historyRowsRead,
+                historyImported = portResult.playsImported,
+                historySkippedDuplicate = portResult.playsSkippedDuplicate,
+                malformedRows = totalMalformed,
+                warnings = ctx.warnings.take(MAX_CANONICAL_IMPORT_WARNINGS),
+                historyUpgraded = portResult.playsUpgraded,
+                historySkippedSemanticDuplicate = portResult.playsSkippedSemanticDuplicate,
+                historySkippedShort = portResult.playsSkippedShort,
+                historySkippedUnsupportedMedia = portResult.playsSkippedUnsupportedMedia,
+                userSummaries = userSummaries,
+            )
+        logImportCompleted(report, userSummaries.size)
+        tracker.emitDone(report)
+        return report
+    }
+
+    private fun mapUserSummaries(
+        portResult: CanonicalImportResult,
+        resolvedServerExternalIds: Set<String>,
+    ): List<PlaybackReportingUserSummaryDto> =
+        portResult.userSummaries.map { summary ->
+            PlaybackReportingUserSummaryDto(
+                userId = summary.userId,
+                externalUserId = summary.externalUserId,
+                username = summary.username,
+                resolvedFromServer = summary.externalUserId in resolvedServerExternalIds,
+                playsRead = summary.playsRead,
+                playsImported = summary.playsImported,
+                playsUpgraded = summary.playsUpgraded,
+                playsSkippedExactDuplicate = summary.playsSkippedExactDuplicate,
+                playsSkippedSemanticDuplicate = summary.playsSkippedSemanticDuplicate,
+                playsSkippedShort = summary.playsSkippedShort,
+                playsSkippedUnsupportedMedia = summary.playsSkippedUnsupportedMedia,
+                malformedPlays = summary.malformedPlays,
+            )
+        }
+
+    private fun logImportCompleted(
+        report: PlaybackReportingImportReport,
+        userCount: Int,
+    ) {
+        logger.info(
+            "Playback Reporting import completed (dryRun={}, serverId={}, format={}, tz={}, users={}, " +
+                "rowsRead={}, imported={}, upgraded={}, skipped={}, skippedSemantic={}, skippedShort={}, " +
+                "skippedUnsupported={}, malformed={})",
+            report.dryRun,
+            report.serverId,
+            report.format,
+            report.sourceTimezone,
+            userCount,
+            report.historyRowsRead,
+            report.historyImported,
+            report.historyUpgraded,
+            report.historySkippedDuplicate,
+            report.historySkippedSemanticDuplicate,
+            report.historySkippedShort,
+            report.historySkippedUnsupportedMedia,
+            report.malformedRows,
+        )
+    }
 
     private suspend fun resolveServerId(options: PlaybackReportingImportOptions): Either<MiruError, String> =
         either {
@@ -426,6 +427,90 @@ class PlaybackReportingImporterService(
                 ).bind()
                 .id
         }
+}
+
+private data class SessionImportContext(
+    val serverId: String,
+    val detectedFormat: PlaybackReportingFormat,
+    val zoneId: ZoneId,
+    val options: PlaybackReportingImportOptions,
+    val existingUsersByNormalizedId: Map<String, CanonicalExistingUserHint>,
+    val resolvedServerExternalIds: Set<String>,
+    val warnings: MutableList<String>,
+)
+
+private class PlaybackImportProgressTracker(
+    private val onProgress: (PlaybackReportingImportProgress) -> Unit,
+) {
+    private var rowsReadSoFar = 0
+    private var parseMalformedSoFar = 0
+    private var rowValidationMalformed = 0
+    private var importedSoFar = 0
+    private var upgradedSoFar = 0
+    private var skippedDuplicateSoFar = 0
+    private var skippedSemanticDuplicateSoFar = 0
+    private var lastProgressRowsRead = 0
+
+    fun recordValidationMalformed() {
+        rowValidationMalformed++
+    }
+
+    fun onRowProgress(
+        totalRead: Int,
+        parseMalformed: Int,
+    ) {
+        rowsReadSoFar = totalRead
+        parseMalformedSoFar = parseMalformed
+        if (totalRead - lastProgressRowsRead >= PROGRESS_EMIT_INTERVAL) {
+            lastProgressRowsRead = totalRead
+            emit()
+        }
+    }
+
+    fun onBatchFlushed(delta: BatchFlushDelta) {
+        importedSoFar += delta.imported
+        upgradedSoFar += delta.upgraded
+        skippedDuplicateSoFar += delta.skippedDuplicate
+        skippedSemanticDuplicateSoFar += delta.skippedSemanticDuplicate
+        lastProgressRowsRead = rowsReadSoFar
+        emit()
+    }
+
+    fun markStreamFinished(summary: PlaybackReportingStreamSummary) {
+        rowsReadSoFar = summary.rowsRead
+        rowValidationMalformed += summary.malformedRows
+        parseMalformedSoFar = 0
+    }
+
+    fun totalMalformed(portMalformedPlays: Int): Int = rowValidationMalformed + portMalformedPlays
+
+    fun emit() {
+        onProgress(
+            PlaybackReportingImportProgress(
+                phase = PlaybackReportingImportPhase.IMPORTING_HISTORY,
+                rowsRead = rowsReadSoFar,
+                historyImported = importedSoFar,
+                historyUpgraded = upgradedSoFar,
+                historySkippedDuplicate = skippedDuplicateSoFar,
+                historySkippedSemanticDuplicate = skippedSemanticDuplicateSoFar,
+                malformedRows = rowValidationMalformed + parseMalformedSoFar,
+            ),
+        )
+    }
+
+    fun emitDone(report: PlaybackReportingImportReport) {
+        onProgress(
+            PlaybackReportingImportProgress(
+                phase = PlaybackReportingImportPhase.DONE,
+                rowsRead = report.historyRowsRead,
+                historyImported = report.historyImported,
+                historyUpgraded = report.historyUpgraded,
+                historySkippedDuplicate = report.historySkippedDuplicate,
+                historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
+                malformedRows = report.malformedRows,
+            ),
+        )
+    }
 }
 
 private data class ValidatedPlaybackRow(

@@ -79,4 +79,22 @@ class SqliteCoreContractTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("populated 2.11.0 (V76) database upgrades cleanly to HEAD on SQLite") {
+            val dir = Files.createTempDirectory("miru-sqlite-upg-211-")
+            try {
+                assertPopulatedUpgradeFrom211(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("V88 does not overwrite an existing media_requests_sync row on SQLite") {
+            val dir = Files.createTempDirectory("miru-sqlite-v88-existing-")
+            try {
+                assertV88DoesNotOverwriteExistingMediaRequestsSync(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

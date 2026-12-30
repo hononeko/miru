@@ -27,4 +27,8 @@ SELECT
     updated_at_ms
 FROM scheduled_jobs
 WHERE job_id = 'seerr_requests_sync'
-ON CONFLICT (job_id) DO NOTHING;
+  AND NOT EXISTS (
+      SELECT 1 FROM scheduled_jobs WHERE job_id = 'media_requests_sync'
+  )
+ORDER BY updated_at_ms DESC
+LIMIT 1;

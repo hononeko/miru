@@ -57,14 +57,20 @@ internal class ExposedMediaRequestContextQueries(
                     emptyList()
                 }
 
+            val activeSources = input.activeSources
             val rawRows =
-                loadMatchingRequests(
-                    mediaType = input.mediaType,
-                    mediaEntityId = entity?.id,
-                    tmdbId = resolvedTmdbId,
-                    fallbackKeys = fallbackKeys,
-                    limit = safeLimit * 2,
-                )
+                if (activeSources != null && activeSources.isEmpty()) {
+                    emptyList()
+                } else {
+                    loadMatchingRequests(
+                        mediaType = input.mediaType,
+                        mediaEntityId = entity?.id,
+                        tmdbId = resolvedTmdbId,
+                        fallbackKeys = fallbackKeys,
+                        limit = safeLimit * 2,
+                        activeSources = activeSources,
+                    )
+                }
             val deduplicated =
                 MediaRequestDeduplicator
                     .deduplicate(rawRows)
@@ -363,8 +369,10 @@ internal class ExposedMediaRequestContextQueries(
         tmdbId: Long?,
         fallbackKeys: List<String>,
         limit: Int,
+        activeSources: Set<Pair<String, String>>? = null,
     ): List<MediaRequestCacheRecord> {
         if (mediaEntityId == null && tmdbId == null && fallbackKeys.isEmpty()) return emptyList()
+        if (activeSources != null && activeSources.isEmpty()) return emptyList()
         val dialect = SqlDialectOps.forDatabase(readDatabase)
         return buildSql(dialect) {
             append(
@@ -437,6 +445,18 @@ internal class ExposedMediaRequestContextQueries(
                     inStrings("r.jellyfin_media_id_4k", fallbackKeys)
                     append(")")
                 }
+            }
+            if (activeSources != null) {
+                append(" AND (")
+                activeSources.forEachIndexed { idx, (srcType, srcInstanceId) ->
+                    if (idx > 0) append(" OR ")
+                    append("(LOWER(r.source_type) = ")
+                    param(srcType.lowercase(java.util.Locale.ROOT))
+                    append(" AND r.source_instance_id = ")
+                    param(srcInstanceId)
+                    append(")")
+                }
+                append(")")
             }
             append(" ORDER BY r.requested_at_ms DESC, r.id DESC LIMIT ")
             param(limit)

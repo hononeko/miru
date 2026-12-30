@@ -354,6 +354,14 @@
                 "to": { "type": "array" }
               }
             },
+            "seerr": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "to": { "type": "array" }
+              }
+            },
             "https": {
               "type": "object",
               "properties": {
@@ -571,9 +579,34 @@
         "seerr": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" }
+            "enabled": { "type": "boolean" },
+            "url": { "type": "string" },
+            "apiKey": { "type": ["string", "null"] },
+            "externalUrl": { "type": "string" },
+            "showExternalUrlToViewers": { "type": ["boolean", "null"] },
+            "requestsEnabled": { "type": ["boolean", "null"] },
+            "issuesEnabled": { "type": ["boolean", "null"] }
           }
         }
+      }
+    },
+    "notifications": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "requests": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowTriage": { "type": "boolean" }
+      }
+    },
+    "issues": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
       }
     },
     "updateCheck": {

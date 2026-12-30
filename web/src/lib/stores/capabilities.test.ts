@@ -25,13 +25,21 @@ describe('CapabilitiesStore', () => {
 		expect(store.features).toEqual(DEFAULT_SYSTEM_FEATURES);
 		expect(store.seerrIntegrationEnabled).toBe(false);
 		expect(store.tautulliCompatApiEnabled).toBe(false);
+		expect(store.notificationsEnabled).toBe(false);
+		expect(store.mediaRequestsEnabled).toBe(false);
+		expect(store.reportedIssuesEnabled).toBe(false);
+		expect(store.mediaRequestTriageEnabled).toBe(false);
 
 		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(
 			capabilitiesResponse({
 				seerrIntegration: true,
 				tautulliCompatApi: true,
 				music: true,
-				liveTv: false
+				liveTv: false,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: false
 			})
 		);
 
@@ -43,24 +51,36 @@ describe('CapabilitiesStore', () => {
 		expect(store.loading).toBe(false);
 		expect(store.seerrIntegrationEnabled).toBe(true);
 		expect(store.tautulliCompatApiEnabled).toBe(true);
+		expect(store.notificationsEnabled).toBe(true);
+		expect(store.mediaRequestsEnabled).toBe(true);
+		expect(store.reportedIssuesEnabled).toBe(true);
+		expect(store.mediaRequestTriageEnabled).toBe(false);
 
 		// Subsequent refresh without force does not re-fetch
 		await store.refresh();
 		expect(getSpy).toHaveBeenCalledTimes(1);
 
-		// Force refresh fetches updated flags
+		// Force refresh fetches updated flags (mediaRequests: false also forces mediaRequestTriage: false)
 		getSpy.mockResolvedValueOnce(
 			capabilitiesResponse({
 				seerrIntegration: false,
 				tautulliCompatApi: true,
 				music: false,
-				liveTv: true
+				liveTv: true,
+				notifications: false,
+				mediaRequests: false,
+				reportedIssues: true,
+				mediaRequestTriage: true
 			})
 		);
 		await store.refresh(true);
 		expect(getSpy).toHaveBeenCalledTimes(2);
 		expect(store.seerrIntegrationEnabled).toBe(false);
 		expect(store.tautulliCompatApiEnabled).toBe(true);
+		expect(store.notificationsEnabled).toBe(false);
+		expect(store.mediaRequestsEnabled).toBe(false);
+		expect(store.reportedIssuesEnabled).toBe(true);
+		expect(store.mediaRequestTriageEnabled).toBe(false);
 
 		// Reset restores fail-closed defaults
 		store.reset();
@@ -69,6 +89,10 @@ describe('CapabilitiesStore', () => {
 		expect(store.features).toEqual(DEFAULT_SYSTEM_FEATURES);
 		expect(store.seerrIntegrationEnabled).toBe(false);
 		expect(store.tautulliCompatApiEnabled).toBe(false);
+		expect(store.notificationsEnabled).toBe(false);
+		expect(store.mediaRequestsEnabled).toBe(false);
+		expect(store.reportedIssuesEnabled).toBe(false);
+		expect(store.mediaRequestTriageEnabled).toBe(false);
 	});
 
 	it('deduplicates concurrent in-flight refresh calls', async () => {
@@ -89,7 +113,11 @@ describe('CapabilitiesStore', () => {
 				seerrIntegration: true,
 				tautulliCompatApi: false,
 				music: false,
-				liveTv: false
+				liveTv: false,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: true
 			})
 		);
 		await Promise.all([p1, p2]);
@@ -114,7 +142,11 @@ describe('CapabilitiesStore', () => {
 				seerrIntegration: true,
 				tautulliCompatApi: true,
 				music: true,
-				liveTv: true
+				liveTv: true,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: true
 			})
 		);
 		await request;

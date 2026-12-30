@@ -5,6 +5,7 @@ import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
+import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import arrow.core.Either
 
@@ -12,6 +13,7 @@ import arrow.core.Either
  * Provider-agnostic persistence port for unified `reported_issues_cache` and
  * `reported_issue_source_status` tables (MRU-296).
  */
+@Suppress("TooManyFunctions")
 interface ReportedIssueRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>>
 
@@ -47,6 +49,11 @@ interface ReportedIssueRepository {
 
     suspend fun count(): Either<MiruError.PersistenceError, Long>
 
+    suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> = Either.Right(0L)
+
+    suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        Either.Right(emptyMap())
+
     suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<ReportedIssueSourceStatusRecord>>
 
     suspend fun findSourceStatus(
@@ -64,6 +71,28 @@ interface ReportedIssueRepository {
     ): Either<MiruError.PersistenceError, Boolean>
 
     suspend fun deleteSourceStatusesByType(sourceType: String): Either<MiruError.PersistenceError, Int>
+
+    suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<ReportedIssueSourceSettingsRecord>> =
+        Either.Right(emptyList())
+
+    suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueSourceSettingsRecord?> = Either.Right(null)
+
+    suspend fun upsertSourceSettings(
+        settings: ReportedIssueSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueSourceSettingsRecord> = Either.Right(settings)
+
+    suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    suspend fun clearBaselineRequired(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
     /**
      * Batch-loads lightweight title, year, live server/ratingKey, and thumbPath from `media_entities`

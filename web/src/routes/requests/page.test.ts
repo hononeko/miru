@@ -9,6 +9,7 @@ import type {
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { toastsStore } from '$stores/toasts.svelte';
 import RequestsPage from './+page.svelte';
@@ -147,6 +148,17 @@ describe('/requests route', () => {
 		window.localStorage.removeItem('miru:requests:dismissed-unconfigured');
 		window.history.replaceState({}, '', '/requests');
 		authStore.loading = false;
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'acc-admin',
 			username: 'admin',
@@ -161,6 +173,7 @@ describe('/requests route', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		capabilitiesStore.reset();
 		authStore.principal = null;
 	});
 
@@ -182,6 +195,21 @@ describe('/requests route', () => {
 		expect(getSpy).not.toHaveBeenCalled();
 	});
 
+	it('renders deployment-disabled empty state without calling API when ENABLE_MEDIA_REQUESTS is false', () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			mediaRequests: false,
+			mediaRequestTriage: false
+		};
+		capabilitiesStore.loaded = true;
+		const getSpy = vi.spyOn(api, 'GET');
+
+		render(RequestsPage);
+
+		expect(screen.getByText('Media requests are disabled')).toBeTruthy();
+		expect(getSpy).not.toHaveBeenCalled();
+	});
+
 	it('renders zero-source empty state when no request sources are configured', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeListResponse({
@@ -198,7 +226,7 @@ describe('/requests route', () => {
 		render(RequestsPage);
 
 		await waitFor(() => {
-			expect(screen.getByText('No request sources connected')).toBeTruthy();
+			expect(screen.getByText('No active request sources')).toBeTruthy();
 		});
 	});
 
@@ -700,10 +728,9 @@ describe('/requests route', () => {
 		await fireEvent.click(screen.getByText('Arrival'));
 		await waitFor(() => {
 			const notice = screen.getByTestId('request-readonly-notice');
-			expect(notice.textContent).toContain('Admin → Integrations');
+			expect(notice.textContent).toContain('MEDIA_REQUESTS_ALLOW_TRIAGE=false');
 			expect(notice.textContent).not.toContain('Update key in Admin');
-			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
-			expect(link.getAttribute('href')).toBe('/admin#integrations');
+			expect(within(notice).queryByRole('link', { name: 'Manage in Admin' })).toBeNull();
 		});
 	});
 

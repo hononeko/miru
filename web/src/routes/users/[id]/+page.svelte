@@ -437,6 +437,7 @@
 
 	const requestsEnabled = $derived(
 		authStore.isAdmin &&
+			capabilitiesStore.mediaRequestsEnabled &&
 			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 

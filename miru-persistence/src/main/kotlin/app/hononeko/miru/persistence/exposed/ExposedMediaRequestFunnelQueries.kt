@@ -43,9 +43,21 @@ internal class ExposedMediaRequestFunnelQueries(
         filter: RequestFunnelFilter,
     ): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
         readDatabase.exposedReadQuery("media_requests_analyze_funnel") {
+            val activeSources = filter.activeSources
+            if (activeSources != null && activeSources.isEmpty()) {
+                return@exposedReadQuery RequestFunnelReportRecord.EMPTY
+            }
             val dialect = SqlDialectOps.forTransaction(this)
             val normalizedServerId = filter.serverId?.trim()?.takeIf(String::isNotEmpty)
-            val rawRows = loadFunnelRows(filter, dialect)
+            val loadedRows = loadFunnelRows(filter, dialect)
+            val rawRows =
+                if (activeSources == null) {
+                    loadedRows
+                } else {
+                    loadedRows.filter { row ->
+                        (row.record.sourceType.lowercase(java.util.Locale.ROOT) to row.record.sourceInstanceId) in activeSources
+                    }
+                }
             if (rawRows.isEmpty()) return@exposedReadQuery RequestFunnelReportRecord.EMPTY
 
             val liveServerById = rawRows.associateBy({ it.record.id }, { it.entityLiveServerId })
@@ -103,8 +115,21 @@ internal class ExposedMediaRequestFunnelQueries(
                 return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
             }
 
+            val activeSources = filter.activeSources
+            if (activeSources != null && activeSources.isEmpty()) {
+                return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
+            }
+
             val dialect = SqlDialectOps.forTransaction(this)
-            val rawRows = loadPersonalFunnelRows(accountId, linkedUserIds, dialect)
+            val loadedRows = loadPersonalFunnelRows(accountId, linkedUserIds, dialect)
+            val rawRows =
+                if (activeSources == null) {
+                    loadedRows
+                } else {
+                    loadedRows.filter { row ->
+                        (row.record.sourceType.lowercase(java.util.Locale.ROOT) to row.record.sourceInstanceId) in activeSources
+                    }
+                }
             if (rawRows.isEmpty()) return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
 
             val metaById = rawRows.associateBy({ it.record.id }, { it.entityMeta })

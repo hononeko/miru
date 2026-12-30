@@ -443,4 +443,93 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             serverRepo.delete(serverId).shouldBeRight()
             serverRepo.delete(otherServerId).shouldBeRight()
         }
+
+        test("V87 reported_issue_source_settings CRUD, baseline_required clearing, countBySource, and activeSources SQL filtering") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val repo = ExposedReportedIssueRepository(handle)
+            val serverId = "ri-v87-silo"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = serverId,
+                        name = "V87 Silo Issues",
+                        serverType = "SILO",
+                        machineId = "ri-v87-mach",
+                        baseUrl = "http://silo-ri-v87.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            val settings =
+                app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord(
+                    sourceType = "silo",
+                    sourceInstanceId = serverId,
+                    serverId = serverId,
+                    enabled = true,
+                    baselineRequired = true,
+                    updatedAtMs = 8_000L,
+                )
+            repo.upsertSourceSettings(settings).shouldBeRight()
+            repo.findSourceSettings("silo", serverId).shouldBeRight() shouldBe settings
+            repo.findAllSourceSettings().shouldBeRight().any { it.sourceInstanceId == serverId } shouldBe true
+
+            repo.clearBaselineRequired("silo", serverId).shouldBeRight() shouldBe true
+            repo.findSourceSettings("silo", serverId).shouldBeRight()?.baselineRequired shouldBe false
+            repo.clearBaselineRequired("silo", serverId).shouldBeRight() shouldBe false
+
+            repo
+                .upsertOne(
+                    ReportedIssueCacheRecord(
+                        id = "ri-v87-issue",
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        serverId = serverId,
+                        externalIssueId = "ext-ri-v87",
+                        status = CanonicalIssueStatus.OPEN,
+                        category = CanonicalIssueCategory.VIDEO,
+                        mediaType = CanonicalMediaType.MOVIE,
+                        title = "V87 Issue Film",
+                        tmdbId = 445566L,
+                        reportedAtMs = 5_000L,
+                        updatedAtMs = 5_000L,
+                        firstSeenAtMs = 5_000L,
+                        syncedAtMs = 5_000L,
+                    ),
+                ).shouldBeRight()
+            repo.countBySource().shouldBeRight()["silo" to serverId] shouldBe 1L
+
+            // activeSources filtering in findOpenIssuesForMedia excludes disabled sources in SQL
+            val matching =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverId,
+                            rootRatingKey = "rk-none",
+                            itemRatingKey = "rk-none",
+                            liveTmdbId = 445566L,
+                            activeSources = setOf("silo" to serverId),
+                        ),
+                    ).shouldBeRight()
+            matching.map { it.id } shouldContainExactly listOf("ri-v87-issue")
+
+            val filteredOut =
+                repo
+                    .findOpenIssuesForMedia(
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            serverId = serverId,
+                            rootRatingKey = "rk-none",
+                            itemRatingKey = "rk-none",
+                            liveTmdbId = 445566L,
+                            activeSources = setOf("seerr" to "other"),
+                        ),
+                    ).shouldBeRight()
+            filteredOut shouldHaveSize 0
+
+            serverRepo.delete(serverId).shouldBeRight()
+            repo.findSourceSettings("silo", serverId).shouldBeRight().shouldBeNull()
+        }
     }

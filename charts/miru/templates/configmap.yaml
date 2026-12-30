@@ -117,6 +117,39 @@ data:
   {{- if not (kindIs "invalid" .enabled) }}
   ENABLE_SEERR_INTEGRATION: {{ .enabled | quote }}
   {{- end }}
+  {{- if .url }}
+  SEERR_URL: {{ trim .url | quote }}
+  {{- if .externalUrl }}
+  SEERR_EXTERNAL_URL: {{ trim .externalUrl | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .showExternalUrlToViewers) }}
+  SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS: {{ .showExternalUrlToViewers | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .requestsEnabled) }}
+  SEERR_REQUESTS_ENABLED: {{ .requestsEnabled | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .issuesEnabled) }}
+  SEERR_ISSUES_ENABLED: {{ .issuesEnabled | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.notifications }}
+  {{- if not (kindIs "invalid" .enabled) }}
+  ENABLE_NOTIFICATIONS: {{ .enabled | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.requests }}
+  {{- if not (kindIs "invalid" .enabled) }}
+  ENABLE_MEDIA_REQUESTS: {{ .enabled | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .allowTriage) }}
+  MEDIA_REQUESTS_ALLOW_TRIAGE: {{ .allowTriage | quote }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.issues }}
+  {{- if not (kindIs "invalid" .enabled) }}
+  ENABLE_REPORTED_ISSUES: {{ .enabled | quote }}
   {{- end }}
   {{- end }}
   UPDATE_CHECK_ENABLED: {{ .Values.updateCheck.enabled | quote }}

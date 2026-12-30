@@ -14,6 +14,7 @@ data class MediaSeerrLookupInput(
     val liveTmdbId: Long? = null,
     val showTitleFallback: String? = null,
     val limit: Int = DEFAULT_LIMIT,
+    val activeSources: Set<Pair<String, String>>? = null,
 ) {
     companion object {
         const val DEFAULT_LIMIT = 20

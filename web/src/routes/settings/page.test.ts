@@ -62,7 +62,17 @@ describe('Settings page (/settings)', () => {
 		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
 		authStore.principal = { ...linkedUserPrincipal };
-		capabilitiesStore.reset();
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		serversStore.reset();
 		preferencesStore.clearLoadedAccount();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };

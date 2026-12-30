@@ -4,6 +4,7 @@ import { api } from '$api/client';
 import type { MediaRequestItemDto, MediaRequestListResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import RequestsPage from './+page.svelte';
 
 const reactivePageState = await vi.hoisted(async () => {
@@ -73,6 +74,17 @@ describe('Requests page client-side ?request= deep-link navigation', () => {
 	beforeEach(() => {
 		reactivePageState.url.href = 'http://localhost/requests';
 		authStore.loading = false;
+		capabilitiesStore.features = {
+			seerrIntegration: true,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'admin-1',
 			username: 'admin',

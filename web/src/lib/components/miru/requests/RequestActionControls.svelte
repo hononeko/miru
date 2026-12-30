@@ -411,14 +411,7 @@
 					/>
 					<p class="text-pretty">{readOnlyHint}</p>
 				</div>
-				{#if triageDisabledByAdmin}
-					<a
-						href="/admin#integrations"
-						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"
-					>
-						Manage in Admin
-					</a>
-				{:else if sourceSupportsDecisions}
+				{#if !triageDisabledByAdmin && sourceSupportsDecisions}
 					<a
 						href={sourceSettingsHref(item)}
 						class="inline-flex min-h-11 items-center self-start font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-7"

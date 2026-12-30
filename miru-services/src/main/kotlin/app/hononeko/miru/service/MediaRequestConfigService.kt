@@ -49,6 +49,7 @@ class MediaRequestConfigService(
     private val usesManagedRealtimeKeyProvider: (serverId: String) -> Boolean = { false },
     private val onConfigChanged: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    private val allowTriageByConfig: Boolean = true,
 ) {
     suspend fun listSourceConfigs(principal: MiruPrincipal): Either<MiruError, MediaRequestConfigResult> =
         either {
@@ -88,7 +89,8 @@ class MediaRequestConfigService(
         sourceType: String,
         sourceInstanceId: String,
         syncEnabled: Boolean,
-        allowTriage: Boolean,
+        @Suppress("UNUSED_PARAMETER")
+        allowTriage: Boolean = true,
         showExternalUrlToViewers: Boolean,
     ): Either<MiruError, MediaRequestSourceConfigItem> =
         either {
@@ -124,6 +126,14 @@ class MediaRequestConfigService(
 
             val hasExternalUrl = provider.source.validatedExternalBaseUrl != null
             val effectiveShowToViewers = hasExternalUrl && showExternalUrlToViewers
+            val existingSettings = mediaRequestRepository.findSourceSettings(normalizedType, normalizedId).bind()
+            val reEnabled = existingSettings != null && !existingSettings.syncEnabled && syncEnabled
+            val nextBaselineRequired =
+                when {
+                    !syncEnabled -> false
+                    reEnabled -> true
+                    else -> existingSettings?.baselineRequired == true
+                }
             val nowMs = clock()
             val savedSettings =
                 mediaRequestRepository
@@ -133,8 +143,9 @@ class MediaRequestConfigService(
                             sourceInstanceId = normalizedId,
                             serverId = serverId,
                             syncEnabled = syncEnabled,
-                            allowTriage = allowTriage,
+                            allowTriage = true,
                             showExternalUrlToViewers = effectiveShowToViewers,
+                            baselineRequired = nextBaselineRequired,
                             updatedAtMs = nowMs,
                         ),
                     ).bind()
@@ -164,7 +175,7 @@ class MediaRequestConfigService(
         val src = provider.source
         val serverId = requireNotNull(src.serverId)
         val syncEnabled = settings?.syncEnabled ?: true
-        val allowTriage = settings?.allowTriage ?: true
+        val allowTriage = allowTriageByConfig
         val externalUrl = provider.buildDeepLinkUrl()
         val hasExternalUrl = src.validatedExternalBaseUrl != null
         val showToViewers = hasExternalUrl && (settings?.showExternalUrlToViewers == true)

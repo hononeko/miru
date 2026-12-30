@@ -2,10 +2,12 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.artwork.ImageOutputFormat
 import app.hononeko.miru.artwork.RequestPosterProxy
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
@@ -39,7 +41,8 @@ fun Route.mediaRequestRoutes(
     requestPosterProxy: RequestPosterProxy? = null,
 ) {
     requireAdmin {
-        route("/api/v1/admin/requests") {
+        requireFeatureFlag(MiruFeature.MEDIA_REQUESTS) {
+            route("/api/v1/admin/requests") {
             get {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val query = call.request.queryParameters
@@ -123,6 +126,7 @@ fun Route.mediaRequestRoutes(
                 )
             }
         }
+        }
     }
 }
 
@@ -166,20 +170,22 @@ private fun Route.registerMediaRequestLeaderRoutes(
         call.respondEither(result)
     }
 
-    post("/{id}/approve") {
-        call.handleDecision(triageService, CanonicalRequestDecisionKind.APPROVE, acceptsBody = false)
-    }
+    requireFeatureFlag(MiruFeature.MEDIA_REQUEST_TRIAGE) {
+        post("/{id}/approve") {
+            call.handleDecision(triageService, CanonicalRequestDecisionKind.APPROVE, acceptsBody = false)
+        }
 
-    post("/{id}/decline") {
-        call.handleDecision(triageService, CanonicalRequestDecisionKind.DECLINE, acceptsBody = true)
-    }
+        post("/{id}/decline") {
+            call.handleDecision(triageService, CanonicalRequestDecisionKind.DECLINE, acceptsBody = true)
+        }
 
-    post("/{id}/retry") {
-        call.handleDecision(triageService, CanonicalRequestDecisionKind.RETRY, acceptsBody = false)
-    }
+        post("/{id}/retry") {
+            call.handleDecision(triageService, CanonicalRequestDecisionKind.RETRY, acceptsBody = false)
+        }
 
-    post("/{id}/cancel") {
-        call.handleDecision(triageService, CanonicalRequestDecisionKind.CANCEL, acceptsBody = true)
+        post("/{id}/cancel") {
+            call.handleDecision(triageService, CanonicalRequestDecisionKind.CANCEL, acceptsBody = true)
+        }
     }
 }
 

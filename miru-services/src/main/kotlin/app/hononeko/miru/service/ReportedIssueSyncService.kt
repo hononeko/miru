@@ -14,7 +14,9 @@ import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueDetailPayload
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
+import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.locallyEnabledIssueSourceKeys
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -146,7 +148,15 @@ class ReportedIssueSyncService(
             }
 
             val actorContext = buildActorContext().bind()
-            val preSyncRecordsById = reportedIssueRepository.findAll().bind().associateBy { it.id }
+            val allSourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
+            val activeSourceKeys = locallyEnabledIssueSourceKeys(providers, allSourceSettings)
+            val preSyncRecordsById =
+                reportedIssueRepository
+                    .findAll()
+                    .bind()
+                    .asSequence()
+                    .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
+                    .associateBy { it.id }
             val tracker = SyncIssueChangeTracker(preSyncRecordsById = preSyncRecordsById)
             for (provider in providers) {
                 val source = provider.source
@@ -165,7 +175,7 @@ class ReportedIssueSyncService(
             }
 
             if (tracker.nonBaselineSyncedIds.isNotEmpty()) {
-                notifyIssueChangesBestEffort(tracker, actorContext)
+                notifyIssueChangesBestEffort(tracker, actorContext, activeSourceKeys)
             }
 
             val nonSkipped = outcomes.filterNot { it.skipped }
@@ -199,6 +209,22 @@ class ReportedIssueSyncService(
         either {
             val source = provider.source
             val existingStatus = reportedIssueRepository.findSourceStatus(source.providerType, source.instanceId).bind()
+            val sourceSettings = reportedIssueRepository.findSourceSettings(source.providerType, source.instanceId).bind()
+            val locallyEnabled =
+                if (source.serverId != null) {
+                    provider.isEnabled && sourceSettings?.enabled != false
+                } else {
+                    provider.isEnabled
+                }
+            if (!locallyEnabled) {
+                return@either ReportedIssueSourceSyncOutcome(
+                    sourceType = source.providerType,
+                    sourceInstanceId = source.instanceId,
+                    displayName = source.displayName,
+                    accessMode = CanonicalAccessMode.DISABLED,
+                    skipped = true,
+                )
+            }
 
             val status =
                 when (val statusResult = provider.fetchStatus()) {
@@ -243,6 +269,7 @@ class ReportedIssueSyncService(
                 provider = provider,
                 status = status,
                 existingStatus = existingStatus,
+                sourceSettings = sourceSettings,
                 canonicalIssues = canonicalIssues,
                 pagesFetched = pagesFetched,
                 actorLookup = actorLookup,
@@ -255,6 +282,7 @@ class ReportedIssueSyncService(
         provider: CanonicalIssueProvider,
         status: CanonicalIssueSourceStatus,
         existingStatus: ReportedIssueSourceStatusRecord?,
+        sourceSettings: ReportedIssueSourceSettingsRecord?,
         canonicalIssues: List<CanonicalMediaIssue>,
         pagesFetched: Int,
         actorLookup: CanonicalActorIdentityLookup,
@@ -311,9 +339,18 @@ class ReportedIssueSyncService(
                     )
                 }
 
-            val prunedCount = persistSyncedSource(provider, status, records, syncedAtMs).bind()
+            val prunedCount =
+                persistSyncedSource(
+                    provider = provider,
+                    status = status,
+                    records = records,
+                    syncedAtMs = syncedAtMs,
+                    clearBaselineRequired = sourceSettings?.baselineRequired == true,
+                ).bind()
             val isBaseline =
-                existingStatus?.lastSyncedAtMs == null || existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY
+                existingStatus?.lastSyncedAtMs == null ||
+                    existingStatus.accessMode == CanonicalAccessMode.COUNTS_ONLY ||
+                    sourceSettings?.baselineRequired == true
             tracker.recordSyncedSource(
                 sourceType = source.providerType,
                 sourceInstanceId = source.instanceId,
@@ -343,6 +380,7 @@ class ReportedIssueSyncService(
         status: CanonicalIssueSourceStatus,
         records: List<ReportedIssueCacheRecord>,
         syncedAtMs: Long,
+        clearBaselineRequired: Boolean = false,
     ): Either<MiruError, Int> =
         either {
             val source = provider.source
@@ -373,6 +411,9 @@ class ReportedIssueSyncService(
                                 activeExternalIds = activeExternalIds,
                             ).bind()
                     reportedIssueRepository.upsertSourceStatus(statusRecord).map {}.bind()
+                    if (clearBaselineRequired) {
+                        reportedIssueRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
+                    }
                     pruned
                 }.bind()
         }
@@ -619,6 +660,7 @@ class ReportedIssueSyncService(
     private suspend fun notifyIssueChangesBestEffort(
         tracker: SyncIssueChangeTracker,
         actorContext: ReportedIssueActorContext,
+        activeSourceKeys: Set<Pair<String, String>>,
     ) {
         val afterRecords =
             Either
@@ -634,7 +676,9 @@ class ReportedIssueSyncService(
                                 reportedIssueSyncLogger.warn("Failed to load synced reported issues for notifications: {}", err.message)
                                 return
                             },
-                            ifRight = { it },
+                            ifRight = { records ->
+                                records.filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
+                            },
                         )
                     },
                 )

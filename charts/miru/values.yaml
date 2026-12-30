@@ -224,6 +224,12 @@ networkPolicy:
       port: 9191
       # -- Optional destination selectors; empty allows all destinations on dispatcharr.port.
       to: []
+    seerr:
+      # -- Enabled automatically when integrations.seerr.enabled is true, or set explicitly to true.
+      enabled: false
+      port: 5055
+      # -- Optional destination selectors; empty allows all destinations on seerr.port.
+      to: []
     https:
       enabled: true
       port: 443
@@ -377,8 +383,36 @@ tautulliCompat:
 # -- Optional external API integrations (disabled by default).
 integrations:
   seerr:
-    # -- Enable Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints and sync job.
+    # -- Enable Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints and Admin UI.
     enabled: false
+    # -- Optional declarative Seerr base URL (e.g. http://seerr.media.svc:5055). Leave empty to configure via Admin UI.
+    url: ""
+    # -- Seerr API key (stored in the chart Secret; leave empty and set existingSecret if managing secrets externally).
+    apiKey: ""
+    # -- Optional browser-reachable Seerr URL for "Open in Seerr" deep links.
+    externalUrl: ""
+    # -- Show "Open in Seerr" links to non-admin viewers (requires externalUrl; emitted only when url is set).
+    showExternalUrlToViewers: null
+    # -- Enable Seerr media requests in declarative mode (emitted only when url is set; defaults to true).
+    requestsEnabled: null
+    # -- Enable Seerr reported issues in declarative mode (emitted only when url is set; defaults to true).
+    issuesEnabled: null
+
+# -- In-app and Web Push notification subsystem (enabled by default; outbound webhooks remain independent).
+notifications:
+  enabled: true
+
+# -- Unified Media Requests feature & immutable deployment triage posture.
+requests:
+  # -- Enable unified Media Requests (queue, Request Funnel, Zombie Requests, Personal Requests, sync job).
+  enabled: true
+  # -- Allow admins to execute inline approve/decline/retry/cancel triage mutations upstream. Set false for read-only Miru.
+  allowTriage: true
+
+# -- Unified Reported Issues feature.
+issues:
+  # -- Enable unified Reported Issues (queue, diagnostics, Media Details issues card, sync job).
+  enabled: true
 
 # -- Check GitHub Releases for newer Miru versions (shown in Admin System Status).
 updateCheck:

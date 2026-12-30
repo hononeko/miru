@@ -539,3 +539,88 @@ tests:
         equal:
           path: data.MIRU_MAX_HEADER_SIZE_BYTES
           value: "49152"
+
+  - it: renders notifications, requests, issues, and declarative Seerr settings across ConfigMap and Secret
+    set:
+      notifications:
+        enabled: false
+      requests:
+        enabled: true
+        allowTriage: false
+      issues:
+        enabled: false
+      integrations:
+        seerr:
+          enabled: true
+          url: http://seerr.media.svc:5055
+          apiKey: seerr-unit-test-api-key
+          externalUrl: https://requests.example.com
+          showExternalUrlToViewers: true
+          requestsEnabled: true
+          issuesEnabled: false
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_NOTIFICATIONS
+          value: "false"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_MEDIA_REQUESTS
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_REQUESTS_ALLOW_TRIAGE
+          value: "false"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_REPORTED_ISSUES
+          value: "false"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SEERR_URL
+          value: http://seerr.media.svc:5055
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SEERR_EXTERNAL_URL
+          value: https://requests.example.com
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SEERR_SHOW_EXTERNAL_URL_TO_VIEWERS
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SEERR_REQUESTS_ENABLED
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.SEERR_ISSUES_ENABLED
+          value: "false"
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.SEERR_API_KEY
+      - template: templates/secret.yaml
+        isNotNull:
+          path: data.SEERR_API_KEY
+
+  - it: omits declarative SEERR_* settings when only integrations.seerr.enabled is true (UI-managed mode)
+    set:
+      integrations:
+        seerr:
+          enabled: true
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ENABLE_SEERR_INTEGRATION
+          value: "true"
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.SEERR_URL
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.SEERR_REQUESTS_ENABLED
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.SEERR_ISSUES_ENABLED
+      - template: templates/secret.yaml
+        isNull:
+          path: data.SEERR_API_KEY

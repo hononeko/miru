@@ -1,7 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.http.auth.requireAdmin
+import app.hononeko.miru.http.auth.requireFeatureFlag
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.ReportedIssueQueryService
@@ -25,7 +27,8 @@ fun Route.reportedIssueRoutes(
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAdmin {
-        route("/api/v1/admin/issues") {
+        requireFeatureFlag(MiruFeature.REPORTED_ISSUES) {
+            route("/api/v1/admin/issues") {
             get {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val query = call.request.queryParameters
@@ -96,6 +99,7 @@ fun Route.reportedIssueRoutes(
                     call.respondEither(result)
                 }
             }
+        }
         }
     }
 }

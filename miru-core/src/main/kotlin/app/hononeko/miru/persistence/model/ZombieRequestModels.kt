@@ -63,6 +63,7 @@ data class ZombieRequestFilter(
     val sort: ZombieRequestSort = ZombieRequestSort.SIZE_DESC,
     val limit: Int = 50,
     val offset: Int = 0,
+    val activeSources: Set<Pair<String, String>>? = null,
 )
 
 /**

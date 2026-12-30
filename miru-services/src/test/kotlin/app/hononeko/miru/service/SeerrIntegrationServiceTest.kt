@@ -590,4 +590,61 @@ class SeerrIntegrationServiceTest :
                 ).shouldBeRight()
             enabledTriggers shouldBe 1
         }
+
+        test(
+            "env-managed Seerr exposes feature flags, allows override-free testConnection, " +
+                "and rejects save/delete/override tests with 409",
+        ) {
+            val envSecret = TestCredentials.apiKey(prefix = "seerr-env")
+            val declared =
+                app.hononeko.miru.integration.DeclaredExternalIntegration(
+                    type = IntegrationType.SEERR,
+                    baseUrl = "http://seerr.local:5055",
+                    secret = envSecret,
+                    enabled = true,
+                    configJson = """{"externalUrl":"https://requests.example.com","showExternalUrlToViewers":true,"issuesEnabled":false}""",
+                )
+            val extService =
+                ExternalIntegrationService(
+                    repository = InMemoryExternalIntegrationRepo(),
+                    encryptionKey = null,
+                    validateSsrfDns = false,
+                    declaredIntegrations = mapOf(IntegrationType.SEERR to declared),
+                )
+            val service =
+                SeerrIntegrationService(
+                    externalIntegrationService = extService,
+                    mediaRequestRepository = InMemoryMediaRequestRepo(),
+                    mediaRequestClient = StubMediaRequestClient(),
+                    encryptionKey = null,
+                    allowTriageByConfig = false,
+                )
+
+            val cfg = service.getConfig().shouldBeRight()
+            cfg.configured shouldBe true
+            cfg.envManaged shouldBe true
+            cfg.requestsEnabled shouldBe true
+            cfg.issuesEnabled shouldBe false
+            cfg.allowTriage shouldBe false
+            cfg.externalUrl shouldBe "https://requests.example.com"
+            cfg.showExternalUrlToViewers shouldBe true
+            cfg.encryptionKeyConfigured shouldBe false
+
+            // Override-free connection test succeeds
+            service.testConnection(baseUrlOverride = null, apiKeyOverride = null).shouldBeRight().ok shouldBe true
+
+            // Override connection test, save, and delete all fail with 409 Conflict
+            service
+                .testConnection(baseUrlOverride = "http://other:5055", apiKeyOverride = null)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            service
+                .saveConfig(baseUrl = "http://other:5055", apiKey = envSecret, enabled = true)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            service
+                .deleteConfig(clearCache = true)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+        }
     })

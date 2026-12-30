@@ -168,6 +168,17 @@ function makeAccounts(): AccountResponse[] {
 
 describe('Admin console Stream Guardrails & Audit Log', () => {
 	beforeEach(() => {
+		capabilitiesStore.features = {
+			seerrIntegration: false,
+			tautulliCompatApi: false,
+			music: false,
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
+		};
+		capabilitiesStore.loaded = true;
 		authStore.principal = {
 			accountId: 'acc-1',
 			username: 'admin',
@@ -2541,7 +2552,11 @@ describe('Admin console System Status release update badge & sheet', () => {
 				seerrIntegration: true,
 				tautulliCompatApi: false,
 				music: false,
-				liveTv: false
+				liveTv: false,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: true
 			};
 			capabilitiesStore.loaded = true;
 			render(AdminPage);
@@ -2645,6 +2660,17 @@ describe('Admin console System Status release update badge & sheet', () => {
 		const originalHash = window.location.hash;
 		try {
 			window.history.replaceState(null, '', '/admin#servers');
+			capabilitiesStore.features = {
+				seerrIntegration: false,
+				tautulliCompatApi: false,
+				music: false,
+				liveTv: false,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: true
+			};
+			capabilitiesStore.loaded = true;
 			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 				if (url === '/api/v1/admin/servers') {
 					return {
@@ -2667,7 +2693,8 @@ describe('Admin console System Status release update badge & sheet', () => {
 									canDisconnect: true,
 									canRemove: false,
 									capabilities: {
-										supportsMediaRequests: true
+										supportsMediaRequests: true,
+										supportsReportedIssues: true
 									}
 								}
 							],
@@ -2678,27 +2705,32 @@ describe('Admin console System Status release update badge & sheet', () => {
 						response: new Response(null, { status: 200 })
 					};
 				}
-				if (url === '/api/v1/admin/requests/config') {
+				if (url === '/api/v1/admin/integrations/servers') {
 					return {
 						data: {
-							sources: [
+							servers: [
 								{
 									sourceType: 'silo',
 									sourceInstanceId: 'srv-silo-1',
 									displayName: 'Home Silo',
 									serverId: 'srv-silo-1',
-									syncEnabled: true,
-									allowTriage: true,
-									showExternalUrlToViewers: false,
 									hasExternalUrl: false,
 									externalUrl: null,
+									showExternalUrlToViewers: false,
+									supportsRequests: true,
 									requestsEnabled: true,
-									accessMode: 'FULL',
-									effectiveDecisions: ['approve', 'decline', 'retry', 'cancel'],
-									supportedDecisions: ['approve', 'decline', 'retry', 'cancel'],
+									requestsAccessMode: 'FULL',
+									requestsEffectiveDecisions: ['approve', 'decline', 'retry', 'cancel'],
+									requestsSupportedDecisions: ['approve', 'decline', 'retry', 'cancel'],
 									cachedRequestCount: 3,
-									lastSyncedAtMs: 1_750_000_000_000,
-									lastError: null,
+									requestsLastSyncedAtMs: 1_750_000_000_000,
+									requestsLastError: null,
+									supportsIssues: true,
+									issuesEnabled: true,
+									issuesAccessMode: 'FULL',
+									cachedIssueCount: 1,
+									issuesLastSyncedAtMs: 1_750_000_000_000,
+									issuesLastError: null,
 									updatedAtMs: null,
 									usesManagedRealtimeKey: true
 								}
@@ -2731,7 +2763,7 @@ describe('Admin console System Status release update badge & sheet', () => {
 
 			await waitFor(() => {
 				expect(integrationsTab.getAttribute('aria-selected')).toBe('true');
-				expect(screen.getByTestId('media-server-requests-config-panel')).toBeTruthy();
+				expect(screen.getByTestId('server-integration-card')).toBeTruthy();
 			});
 			expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
 		} finally {

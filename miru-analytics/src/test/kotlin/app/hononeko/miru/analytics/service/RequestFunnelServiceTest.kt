@@ -108,6 +108,8 @@ private class FunnelFakeMediaRequestRepo(
 
     override suspend fun countBySourceType(sourceType: String) = cachedCount.right()
 
+    override suspend fun countBySource() = mapOf(("seerr" to "int-seerr") to cachedCount).right()
+
     override suspend fun findAllSourceStatuses() = emptyList<app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord>().right()
 
     override suspend fun findSourceStatus(sourceType: String, sourceInstanceId: String) = null.right()
@@ -140,7 +142,15 @@ private class FunnelFakeMediaRequestRepo(
     override suspend fun findMediaRequestContext(input: MediaSeerrLookupInput) = MediaRequestContextRecord.EMPTY.right()
 }
 
-private fun activeFunnelRegistry(providers: List<CanonicalRequestProvider> = emptyList()): CanonicalRequestSourceRegistry =
+private fun defaultFunnelProvider(): CanonicalRequestProvider =
+    mockk {
+        every { isEnabled } returns true
+        every { source } returns CanonicalSourceRef("seerr", "int-seerr", "Seerr")
+    }
+
+private fun activeFunnelRegistry(
+    providers: List<CanonicalRequestProvider> = listOf(defaultFunnelProvider()),
+): CanonicalRequestSourceRegistry =
     mockk {
         coEvery { availability() } returns
             CanonicalSourceAvailability(
@@ -425,6 +435,7 @@ class RequestFunnelServiceTest :
                     fromMs = nowMs - 90L * dayMs,
                     serverId = "srv-1",
                     mediaType = ExternalMediaType.MOVIE,
+                    activeSources = setOf("seerr" to "int-seerr"),
                 )
             funnel.stages.availableRatePercent shouldBe 80.0
             funnel.stages.watchedByAnyoneRatePercent shouldBe 75.0
@@ -597,6 +608,7 @@ class RequestFunnelServiceTest :
                     accountId = linkedViewer.accountId,
                     linkedMediaUserIds = setOf("u-alice"),
                     fromMs = null,
+                    activeSources = setOf("seerr" to "int-seerr"),
                 )
             userResult.seerrConfigured shouldBe true
             userResult.seerrEnabled shouldBe true
@@ -940,6 +952,7 @@ class RequestFunnelServiceTest :
             val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
             val siloProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns
                         CanonicalSourceRef(
                             providerType = "silo",
@@ -951,6 +964,7 @@ class RequestFunnelServiceTest :
             val unifiedRepo =
                 mockk<MediaRequestRepository> {
                     coEvery { count() } returns 5L.right()
+                    coEvery { countBySource() } returns mapOf(("silo" to "srv-silo") to 5L).right()
                     coEvery { findAllSourceSettings() } returns emptyList<MediaRequestSourceSettingsRecord>().right()
                     coEvery { analyzeRequestFunnel(any()) } returns sampleReport().right()
                     coEvery { analyzePersonalRequestFunnel(any()) } returns

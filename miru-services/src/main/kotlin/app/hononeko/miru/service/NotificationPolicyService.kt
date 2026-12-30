@@ -14,20 +14,25 @@ import app.hononeko.miru.notification.NotificationTopicDescriptor
 import app.hononeko.miru.notification.NotificationTopicGroup
 import app.hononeko.miru.notification.WebPushDisabledReason
 import app.hononeko.miru.persistence.model.NotificationPolicySnapshot
+import app.hononeko.miru.persistence.model.activeIssueSourceKeys
+import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.NotificationPolicyRepository
+import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import arrow.core.Either
 import arrow.core.raise.either
 import java.util.EnumMap
-import java.util.Locale
 
 /** Read-only resolver computing dynamic UI visibility/context hints for notification capability gates. */
 class NotificationCapabilityContext(
     private val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     private val mediaRequestRepository: MediaRequestRepository? = null,
     private val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
+    private val reportedIssueRepository: ReportedIssueRepository? = null,
     private val isSqliteBackupsSupported: Boolean = false,
+    private val mediaRequestsEnabled: Boolean = true,
+    private val reportedIssuesEnabled: Boolean = true,
 ) {
     suspend fun resolveActiveGates(): Either<MiruError, Set<NotificationCapabilityGate>> =
         either {
@@ -47,25 +52,24 @@ class NotificationCapabilityContext(
 
     private suspend fun hasActiveRequestSource(): Either<MiruError, Boolean> =
         either {
+            if (!mediaRequestsEnabled) return@either false
             val registry = canonicalRequestSourceRegistry ?: return@either false
             val requestRepo = mediaRequestRepository ?: return@either false
             val sources = registry.listSources().bind()
             if (sources.isEmpty()) return@either false
-            val settingsByKey =
-                requestRepo
-                    .findAllSourceSettings()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            sources.any { provider ->
-                val key = provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId
-                settingsByKey[key]?.syncEnabled != false
-            }
+            val settings = requestRepo.findAllSourceSettings().bind()
+            activeRequestSourceKeys(sources, settings).isNotEmpty()
         }
 
     private suspend fun hasActiveIssueSource(): Either<MiruError, Boolean> =
         either {
+            if (!reportedIssuesEnabled) return@either false
             val registry = canonicalIssueSourceRegistry ?: return@either false
-            registry.listSources().bind().isNotEmpty()
+            val sources = registry.listSources().bind()
+            if (sources.isEmpty()) return@either false
+            val settings = reportedIssueRepository?.findAllSourceSettings()?.bind().orEmpty()
+            val statuses = reportedIssueRepository?.findAllSourceStatuses()?.bind().orEmpty()
+            activeIssueSourceKeys(sources, settings, statuses).isNotEmpty()
         }
 }
 

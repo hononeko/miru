@@ -10,27 +10,33 @@ import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.integration.SeerrConfigJson
 import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
+import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 
 /**
- * Non-secret status view of the persisted Seerr integration configuration for admin read paths.
+ * Non-secret status view of the persisted or env-managed Seerr integration configuration for admin read paths.
  */
 data class SeerrConfigStatus(
     val configured: Boolean,
     val baseUrl: String?,
     val externalUrl: String? = null,
     val showExternalUrlToViewers: Boolean = false,
+    val requestsEnabled: Boolean = true,
+    val issuesEnabled: Boolean = true,
     val allowTriage: Boolean = true,
     val enabled: Boolean,
     val hasApiKey: Boolean,
     val encryptionKeyConfigured: Boolean,
+    val envManaged: Boolean = false,
     val createdAtMs: Long?,
     val updatedAtMs: Long?,
     val cachedRequestCount: Long,
+    val cachedIssueCount: Long = 0L,
 )
 
 /**
@@ -43,7 +49,7 @@ data class SeerrConfigDeleteResult(
 
 /**
  * Core orchestration service managing Seerr integration configuration CRUD and connection probes
- * over [ExternalIntegrationService] and [MediaRequestClientPort] (ADR-003 / MRU-263).
+ * over [ExternalIntegrationService] and [MediaRequestClientPort] (ADR-003 / MRU-263 / MRU-369).
  */
 class SeerrIntegrationService(
     private val externalIntegrationService: ExternalIntegrationService,
@@ -53,48 +59,81 @@ class SeerrIntegrationService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val onConfigChanged: () -> Unit = {},
     private val onConfigEnabled: () -> Unit = {},
+    private val onIssuesEnabled: () -> Unit = {},
     private val reportedIssueRepository: ReportedIssueRepository? = null,
+    private val allowTriageByConfig: Boolean = true,
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
             val summary = externalIntegrationService.get(IntegrationType.SEERR).bind()
-            val settings = SeerrConfigJson.parse(summary?.configJson)
+            val settings =
+                if (summary != null) {
+                    SeerrConfigJson.parse(summary.configJson, recordEnabled = summary.enabled)
+                } else {
+                    SeerrConfigSettings()
+                }
             val cachedCount = countSeerrRequests().bind()
+            val cachedIssueCount = countSeerrIssues().bind()
+            val requestsEnabled = if (summary != null) settings.requestsEnabled else false
+            val issuesEnabled = if (summary != null) settings.issuesEnabled else false
             SeerrConfigStatus(
                 configured = summary != null,
                 baseUrl = summary?.baseUrl,
                 externalUrl = settings.externalUrl,
                 showExternalUrlToViewers = settings.showExternalUrlToViewers,
-                allowTriage = settings.allowTriage,
-                enabled = summary?.enabled ?: false,
+                requestsEnabled = requestsEnabled,
+                issuesEnabled = issuesEnabled,
+                allowTriage = allowTriageByConfig,
+                enabled = summary != null && (requestsEnabled || issuesEnabled),
                 hasApiKey = summary?.hasSecret ?: false,
                 encryptionKeyConfigured = CredentialCrypto.validateKey(encryptionKey).isRight(),
+                envManaged = summary?.envManaged == true,
                 createdAtMs = summary?.createdAtMs,
                 updatedAtMs = summary?.updatedAtMs,
                 cachedRequestCount = cachedCount,
+                cachedIssueCount = cachedIssueCount,
             )
         }
 
+    @Suppress("LongParameterList", "LongMethod")
     suspend fun saveConfig(
         baseUrl: String,
         apiKey: String? = null,
         enabled: Boolean = true,
         externalUrl: String? = null,
         showExternalUrlToViewers: Boolean = false,
-        allowTriage: Boolean = true,
+        requestsEnabled: Boolean? = null,
+        issuesEnabled: Boolean? = null,
+        @Suppress("UNUSED_PARAMETER")
+        allowTriage: Boolean? = null,
     ): Either<MiruError, SeerrConfigStatus> =
         either {
+            ensure(!externalIntegrationService.isEnvManaged(IntegrationType.SEERR)) {
+                MiruError.Conflict(
+                    "Seerr integration is managed by environment variables and cannot be modified in the Admin UI",
+                )
+            }
             val validatedExternalUrl = MediaServerExternalUrl.validate(externalUrl).bind()
+            val effectiveRequestsEnabled = requestsEnabled ?: enabled
+            val effectiveIssuesEnabled = issuesEnabled ?: enabled
+            val effectiveEnabled = effectiveRequestsEnabled || effectiveIssuesEnabled
             val effectiveShowToViewers = validatedExternalUrl != null && showExternalUrlToViewers
             val serializedConfigJson =
                 SeerrConfigJson.serialize(
                     SeerrConfigSettings(
                         externalUrl = validatedExternalUrl,
                         showExternalUrlToViewers = effectiveShowToViewers,
-                        allowTriage = allowTriage,
+                        requestsEnabled = effectiveRequestsEnabled,
+                        issuesEnabled = effectiveIssuesEnabled,
                     ),
                 )
             val normalizedApiKey = apiKey?.trim()?.takeIf { it.isNotEmpty() }
+            val previousSummary = externalIntegrationService.get(IntegrationType.SEERR).bind()
+            val previousSettings =
+                previousSummary?.let { SeerrConfigJson.parse(it.configJson, recordEnabled = it.enabled) }
+            val requestsReEnabled = previousSettings != null && !previousSettings.requestsEnabled && effectiveRequestsEnabled
+            val issuesReEnabled = previousSettings != null && !previousSettings.issuesEnabled && effectiveIssuesEnabled
+
             val (saved, savedSettings) =
                 transactionRunner
                     .withTransaction("seerr_save_config") {
@@ -106,26 +145,38 @@ class SeerrIntegrationService(
                                         ExternalIntegrationUpsertInput(
                                             baseUrl = baseUrl,
                                             secret = normalizedApiKey,
-                                            enabled = enabled,
+                                            enabled = effectiveEnabled,
                                             configJson = serializedConfigJson,
                                         ),
                                     requireSecret = true,
                                 ).bind()
-                        val parsedSettings = SeerrConfigJson.parse(upserted.configJson)
+                        val parsedSettings = SeerrConfigJson.parse(upserted.configJson, recordEnabled = upserted.enabled)
+                        val updatedAtMs = upserted.updatedAtMs ?: System.currentTimeMillis()
+                        val existingReqSettings =
+                            mediaRequestRepository
+                                .findSourceSettings(IntegrationType.SEERR.wireValue, upserted.id)
+                                .bind()
+                        val nextReqBaseline =
+                            when {
+                                !parsedSettings.requestsEnabled -> false
+                                requestsReEnabled -> true
+                                else -> existingReqSettings?.baselineRequired == true
+                            }
                         mediaRequestRepository
                             .upsertSourceSettings(
                                 MediaRequestSourceSettingsRecord(
                                     sourceType = IntegrationType.SEERR.wireValue,
                                     sourceInstanceId = upserted.id,
                                     serverId = null,
-                                    syncEnabled = upserted.enabled,
-                                    allowTriage = parsedSettings.allowTriage,
+                                    syncEnabled = parsedSettings.requestsEnabled,
+                                    allowTriage = true,
                                     showExternalUrlToViewers = parsedSettings.showExternalUrlToViewers,
-                                    updatedAtMs = upserted.updatedAtMs,
+                                    baselineRequired = nextReqBaseline,
+                                    updatedAtMs = updatedAtMs,
                                 ),
                             ).map {}
                             .bind()
-                        if (upserted.enabled) {
+                        if (parsedSettings.requestsEnabled) {
                             val existingStatus =
                                 mediaRequestRepository
                                     .findSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
@@ -137,30 +188,79 @@ class SeerrIntegrationService(
                                     .bind()
                             }
                         }
+                        if (reportedIssueRepository != null) {
+                            val existingIssueSettings =
+                                reportedIssueRepository
+                                    .findSourceSettings(IntegrationType.SEERR.wireValue, upserted.id)
+                                    .bind()
+                            val nextIssueBaseline =
+                                when {
+                                    !parsedSettings.issuesEnabled -> false
+                                    issuesReEnabled -> true
+                                    else -> existingIssueSettings?.baselineRequired == true
+                                }
+                            reportedIssueRepository
+                                .upsertSourceSettings(
+                                    ReportedIssueSourceSettingsRecord(
+                                        sourceType = IntegrationType.SEERR.wireValue,
+                                        sourceInstanceId = upserted.id,
+                                        serverId = null,
+                                        enabled = parsedSettings.issuesEnabled,
+                                        baselineRequired = nextIssueBaseline,
+                                        updatedAtMs = updatedAtMs,
+                                    ),
+                                ).map {}
+                                .bind()
+                            if (parsedSettings.issuesEnabled) {
+                                val existingIssueStatus =
+                                    reportedIssueRepository
+                                        .findSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
+                                        .bind()
+                                if (existingIssueStatus != null && !existingIssueStatus.reportingEnabled) {
+                                    reportedIssueRepository
+                                        .deleteSourceStatus(IntegrationType.SEERR.wireValue, upserted.id)
+                                        .map {}
+                                        .bind()
+                                }
+                            }
+                        }
                         upserted to parsedSettings
                     }.bind()
             val cachedCount = countSeerrRequests().bind()
+            val cachedIssueCount = countSeerrIssues().bind()
             onConfigChanged()
-            if (saved.enabled) {
+            if (savedSettings.requestsEnabled) {
                 onConfigEnabled()
+            }
+            if (savedSettings.issuesEnabled) {
+                onIssuesEnabled()
             }
             SeerrConfigStatus(
                 configured = true,
                 baseUrl = saved.baseUrl,
                 externalUrl = savedSettings.externalUrl,
                 showExternalUrlToViewers = savedSettings.showExternalUrlToViewers,
-                allowTriage = savedSettings.allowTriage,
-                enabled = saved.enabled,
+                requestsEnabled = savedSettings.requestsEnabled,
+                issuesEnabled = savedSettings.issuesEnabled,
+                allowTriage = allowTriageByConfig,
+                enabled = savedSettings.anyFeatureEnabled,
                 hasApiKey = saved.hasSecret,
                 encryptionKeyConfigured = CredentialCrypto.validateKey(encryptionKey).isRight(),
+                envManaged = saved.envManaged,
                 createdAtMs = saved.createdAtMs,
                 updatedAtMs = saved.updatedAtMs,
                 cachedRequestCount = cachedCount,
+                cachedIssueCount = cachedIssueCount,
             )
         }
 
     suspend fun deleteConfig(clearCache: Boolean = true): Either<MiruError, SeerrConfigDeleteResult> =
         either {
+            ensure(!externalIntegrationService.isEnvManaged(IntegrationType.SEERR)) {
+                MiruError.Conflict(
+                    "Seerr integration is managed by environment variables and cannot be removed in the Admin UI",
+                )
+            }
             val (result, clearedIssues) =
                 transactionRunner
                     .withTransaction("seerr_delete_config") {
@@ -168,6 +268,7 @@ class SeerrIntegrationService(
                         val deleted = externalIntegrationService.delete(IntegrationType.SEERR).bind()
                         if (existingId != null) {
                             mediaRequestRepository.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId).map {}.bind()
+                            reportedIssueRepository?.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId)?.map {}?.bind()
                         }
                         val cleared =
                             if (clearCache) {
@@ -194,9 +295,19 @@ class SeerrIntegrationService(
         apiKeyOverride: String? = null,
     ): Either<MiruError, ExternalIntegrationTestResult> =
         either {
+            val envManaged = externalIntegrationService.isEnvManaged(IntegrationType.SEERR)
+            val trimmedUrlOverride = baseUrlOverride?.trim()?.takeIf { it.isNotEmpty() }
+            val trimmedKeyOverride = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+            if (envManaged) {
+                ensure(trimmedUrlOverride == null && trimmedKeyOverride == null) {
+                    MiruError.Conflict(
+                        "Seerr integration is managed by environment variables; connection tests cannot override baseUrl or apiKey",
+                    )
+                }
+            }
             val stored = externalIntegrationService.resolve(IntegrationType.SEERR).bind()
             val effectiveBaseUrl =
-                baseUrlOverride?.trim()?.takeIf { it.isNotEmpty() }
+                trimmedUrlOverride
                     ?: stored?.baseUrl
                     ?: raise(
                         MiruError.ValidationError(
@@ -205,7 +316,7 @@ class SeerrIntegrationService(
                         ),
                     )
             val effectiveApiKey =
-                apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() }
+                trimmedKeyOverride
                     ?: stored?.secret
                     ?: raise(
                         MiruError.ValidationError(
@@ -218,4 +329,7 @@ class SeerrIntegrationService(
 
     private suspend fun countSeerrRequests(): Either<MiruError.PersistenceError, Long> =
         mediaRequestRepository.countBySourceType(IntegrationType.SEERR.wireValue)
+
+    private suspend fun countSeerrIssues(): Either<MiruError.PersistenceError, Long> =
+        reportedIssueRepository?.countBySourceType(IntegrationType.SEERR.wireValue) ?: Either.Right(0L)
 }

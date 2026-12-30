@@ -299,6 +299,8 @@ class RouteAuthPolicyTest :
                     leadershipByKey["POST /api/v1/admin/api-keys"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/api-keys/{id}/rotate"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["DELETE /api/v1/admin/api-keys/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PUT /api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
                         RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
@@ -360,22 +362,67 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["POST /api/v1/admin/integrations/seerr/test"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
-                    byKey["GET /api/v1/admin/requests"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/admin/requests/config"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["PUT /api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
+                    byKey["GET /api/v1/admin/integrations/servers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/admin/requests/summary"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/admin/requests/{id}"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/admin/requests/{id}/poster"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["POST /api/v1/admin/requests/{id}/approve"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["POST /api/v1/admin/requests/{id}/decline"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["POST /api/v1/admin/requests/{id}/retry"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["POST /api/v1/admin/requests/{id}/cancel"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/libraries/zombie-requests"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/stats/request-funnel"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/stats/request-funnel/requesters"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
-                    byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
+                    byKey["GET /api/v1/admin/notifications/policy"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.NOTIFICATIONS))
+                    byKey["PUT /api/v1/admin/notifications/policy"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.NOTIFICATIONS))
+                    byKey["GET /api/v1/auth/me/notifications/preferences"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.NOTIFICATIONS))
+                    byKey["GET /api/v1/auth/me/push-subscriptions"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.NOTIFICATIONS))
+                    byKey["GET /api/v1/admin/requests"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/admin/requests/config"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["PUT /api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/admin/requests/summary"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/admin/requests/{id}"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/admin/requests/{id}/poster"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["POST /api/v1/admin/requests/{id}/approve"]?.policy shouldBe
+                        RouteAuthPolicy(
+                            AuthAccess.ADMIN,
+                            features = setOf(MiruFeature.MEDIA_REQUESTS, MiruFeature.MEDIA_REQUEST_TRIAGE),
+                        )
+                    byKey["POST /api/v1/admin/requests/{id}/decline"]?.policy shouldBe
+                        RouteAuthPolicy(
+                            AuthAccess.ADMIN,
+                            features = setOf(MiruFeature.MEDIA_REQUESTS, MiruFeature.MEDIA_REQUEST_TRIAGE),
+                        )
+                    byKey["POST /api/v1/admin/requests/{id}/retry"]?.policy shouldBe
+                        RouteAuthPolicy(
+                            AuthAccess.ADMIN,
+                            features = setOf(MiruFeature.MEDIA_REQUESTS, MiruFeature.MEDIA_REQUEST_TRIAGE),
+                        )
+                    byKey["POST /api/v1/admin/requests/{id}/cancel"]?.policy shouldBe
+                        RouteAuthPolicy(
+                            AuthAccess.ADMIN,
+                            features = setOf(MiruFeature.MEDIA_REQUESTS, MiruFeature.MEDIA_REQUEST_TRIAGE),
+                        )
+                    byKey["GET /api/v1/admin/issues"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["GET /api/v1/admin/issues/summary"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/admin/issues/sync"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["GET /api/v1/admin/issues/{id}"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["GET /api/v1/libraries/zombie-requests"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/stats/request-funnel"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/stats/request-funnel/requesters"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
+                    byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.MEDIA_REQUESTS))
 
                     // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect, gated by TAUTULLI_COMPAT)
                     byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe

@@ -18,6 +18,7 @@
 	import { cn } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 
 	type SettingsSectionId = 'preferences' | 'notifications' | 'account' | 'security';
 
@@ -43,6 +44,7 @@
 		return fromHash ?? 'preferences';
 	}
 
+	const showNotificationsTab = $derived(capabilitiesStore.notificationsEnabled);
 	const showAccountTab = $derived(authStore.authenticated);
 
 	const canChangePassword = $derived(
@@ -99,13 +101,15 @@
 				value: 'preferences',
 				label: 'Preferences',
 				icon: SlidersHorizontal
-			},
-			{
+			}
+		];
+		if (showNotificationsTab) {
+			opts.push({
 				value: 'notifications',
 				label: 'Notifications',
 				icon: Bell
-			}
-		];
+			});
+		}
 		if (showAccountTab) {
 			opts.push({
 				value: 'account',
@@ -191,6 +195,9 @@
 	}
 
 	const effectiveSection = $derived.by<SettingsSectionId>(() => {
+		if (activeSection === 'notifications' && capabilitiesStore.loaded && !showNotificationsTab) {
+			return 'preferences';
+		}
 		if (activeSection === 'account' && !showAccountTab) return 'preferences';
 		if (activeSection === 'security' && !showSecurityTab) return 'preferences';
 		return activeSection;
@@ -236,6 +243,7 @@
 	});
 
 	function selectSection(section: SettingsSectionId) {
+		if (section === 'notifications' && !showNotificationsTab) return;
 		if (section === 'account' && !showAccountTab) return;
 		if (section === 'security' && !showSecurityTab) return;
 		if (section !== activeSection) {
@@ -260,11 +268,14 @@
 		e.returnValue = '';
 	}
 
-	const pageSubtitle = $derived(
-		authStore.authMode === 'none'
-			? 'Personal appearance, display, notification, and profile settings.'
-			: 'Personal appearance, display, notification, profile, and security settings.'
-	);
+	const pageSubtitle = $derived.by(() => {
+		const parts = ['appearance', 'display'];
+		if (showNotificationsTab) parts.push('notification');
+		parts.push('profile');
+		if (authStore.authMode !== 'none') parts.push('security');
+		const last = parts.pop()!;
+		return `Personal ${parts.join(', ')}, and ${last} settings.`;
+	});
 </script>
 
 <svelte:window
@@ -335,15 +346,17 @@
 		<SettingsPreferencesPanel active={effectiveSection === 'preferences'} />
 	</div>
 
-	<div
-		role="tabpanel"
-		id="settings-panel-notifications"
-		aria-labelledby="settings-tab-notifications"
-		hidden={effectiveSection !== 'notifications'}
-		class={animateTabPanel && effectiveSection === 'notifications' ? 'animate-panel-in' : undefined}
-	>
-		<SettingsNotificationsPanel active={effectiveSection === 'notifications'} />
-	</div>
+	{#if showNotificationsTab}
+		<div
+			role="tabpanel"
+			id="settings-panel-notifications"
+			aria-labelledby="settings-tab-notifications"
+			hidden={effectiveSection !== 'notifications'}
+			class={animateTabPanel && effectiveSection === 'notifications' ? 'animate-panel-in' : undefined}
+		>
+			<SettingsNotificationsPanel active={effectiveSection === 'notifications'} />
+		</div>
+	{/if}
 
 	{#if showAccountTab}
 		<div

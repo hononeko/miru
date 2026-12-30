@@ -66,6 +66,7 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type MediaFilterValue = 'all' | ZombieRequestMediaType;
@@ -361,6 +362,7 @@
 
 	const requestsQuery = createMiruQuery<RequestsQueryPayload>(() => {
 		const isAdmin = authStore.isAdmin;
+		const featureEnabled = capabilitiesStore.loaded && capabilitiesStore.mediaRequestsEnabled;
 		const currentView = view;
 		const currentSort = sort;
 		const mType = mediaTypeFilter === 'all' ? undefined : mediaTypeFilter;
@@ -370,8 +372,8 @@
 		const { source, serverId } = parsedSourceFilter;
 		const sig = filterSignature;
 		return {
-			key: isAdmin ? queryKeys.adminRequestsList(sig) : null,
-			enabled: isAdmin && !authStore.loading,
+			key: isAdmin && featureEnabled ? queryKeys.adminRequestsList(sig) : null,
+			enabled: isAdmin && !authStore.loading && featureEnabled,
 			cache: false,
 			keepPreviousData: true,
 			fallbackError: "Couldn't load media requests. Check your connection and try again.",
@@ -451,6 +453,12 @@
 
 	const readOnlySources = $derived(
 		sources.filter((src) => src.accessMode === 'READ_ONLY' && src.supportedDecisions.length > 0)
+	);
+	const triageDisabledByConfig = $derived(
+		readOnlySources.some((src) => src.triageDisabledByAdmin)
+	);
+	const keyScopeReadOnlySources = $derived(
+		readOnlySources.filter((src) => !src.triageDisabledByAdmin)
 	);
 	const unavailableSources = $derived(sources.filter((src) => src.accessMode === 'UNAVAILABLE'));
 	const countsOnlySources = $derived(sources.filter((src) => src.accessMode === 'COUNTS_ONLY'));
@@ -762,6 +770,13 @@
 		description="Only Miru administrators can review and manage the unified media requests queue."
 		action={{ label: 'Go to Profile', href: '/profile' }}
 	/>
+{:else if !authStore.loading && capabilitiesStore.loaded && !capabilitiesStore.mediaRequestsEnabled}
+	<EmptyState
+		icon={Inbox}
+		title="Media requests are disabled"
+		description="This Miru deployment has media requests turned off via ENABLE_MEDIA_REQUESTS=false."
+		action={{ label: 'Open Admin', href: '/admin#servers' }}
+	/>
 {:else}
 	<div class="flex flex-col gap-5" data-testid="requests-page">
 		<PageHeader title="Requests" subtitle={headerSubtitle}>
@@ -789,8 +804,8 @@
 			{/snippet}
 		</PageHeader>
 
-		{#if readOnlySources.length > 0}
-			{@const hasKeyScopeWarning = readOnlySources.some((src) => !src.triageDisabledByAdmin)}
+		{#if triageDisabledByConfig || keyScopeReadOnlySources.length > 0}
+			{@const hasKeyScopeWarning = keyScopeReadOnlySources.length > 0}
 			<div
 				role="status"
 				data-testid="requests-readonly-callout"
@@ -801,23 +816,19 @@
 						: 'border-border bg-elevated/60'
 				)}
 			>
-				{#each readOnlySources as src (`${src.sourceType}:${src.sourceInstanceId}`)}
+				{#if triageDisabledByConfig}
+					<div class="flex items-start gap-2.5 leading-relaxed text-fg-secondary">
+						<Lock class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+						<span class="text-pretty">
+							Inline triage actions are disabled by server configuration (<code class="font-mono text-fg-primary">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code>). Requests stay visible in view-only mode.
+						</span>
+					</div>
+				{/if}
+				{#each keyScopeReadOnlySources as src (`${src.sourceType}:${src.sourceInstanceId}`)}
 					<div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
 						<div class="flex min-w-0 flex-1 items-start gap-2.5 leading-relaxed text-fg-secondary">
-							<Lock
-								class={cn(
-									'mt-0.5 h-4 w-4 shrink-0',
-									src.triageDisabledByAdmin ? 'text-fg-muted' : 'text-warning'
-								)}
-								aria-hidden="true"
-							/>
-							{#if src.triageDisabledByAdmin}
-								<span class="text-pretty">
-									Inline triage actions are paused for
-									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>.
-									Requests stay visible in view-only mode.
-								</span>
-							{:else if src.sourceType.toLowerCase() === 'silo'}
+							<Lock class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+							{#if src.sourceType.toLowerCase() === 'silo'}
 								<span class="text-pretty">
 									<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
 									is using a read-only key. Switch to an unscoped admin API key in Admin → Servers to enable approvals — Miru manages the scoped realtime WebSocket key automatically.
@@ -830,10 +841,10 @@
 							{/if}
 						</div>
 						<a
-							href={src.triageDisabledByAdmin ? '/admin#integrations' : sourceSettingsHref(src)}
+							href={sourceSettingsHref(src)}
 							class="inline-flex min-h-11 shrink-0 items-center self-start pl-[26px] font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:self-auto sm:pl-0"
 						>
-							{src.triageDisabledByAdmin ? 'Manage in Admin' : 'Update key in Admin'}
+							Update key in Admin
 						</a>
 					</div>
 				{/each}
@@ -973,7 +984,7 @@
 					Try again
 				</Button>
 			</div>
-		{:else if requestsQuery.loading && !data}
+		{:else if (!capabilitiesStore.loaded || requestsQuery.loading) && !data}
 			<div role="status" aria-busy="true" class="flex flex-col gap-3">
 				<span class="sr-only">Loading media requests…</span>
 				<Skeleton rounded="lg" class="h-11 w-80 max-w-full sm:h-9" />
@@ -995,9 +1006,9 @@
 		{:else if data && sources.length === 0}
 			<EmptyState
 				icon={Inbox}
-				title="No request sources connected"
-				description="Connect a Silo server or configure Seerr in Admin to view and triage media requests in Miru."
-				action={{ label: 'Open Admin', href: '/admin#servers', variant: 'primary' }}
+				title="No active request sources"
+				description="Enable requests on a connected integration or connect Silo or Seerr in Admin to view and manage media requests in Miru."
+				action={{ label: 'Open Integrations', href: '/admin#integrations', variant: 'primary' }}
 			/>
 		{:else if data}
 			<!-- Queue View Tabs -->

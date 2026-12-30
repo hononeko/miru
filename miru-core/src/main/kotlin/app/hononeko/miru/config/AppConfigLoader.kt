@@ -36,6 +36,9 @@ object AppConfigLoader {
             val guardrails = parseGuardrailsConfig(get, errors)
             val tautulliCompat = parseTautulliCompatConfig(get, errors)
             val integrations = parseIntegrationsConfig(get, errors)
+            val notifications = parseNotificationsConfig(get, errors)
+            val requests = parseMediaRequestsConfig(get, errors)
+            val issues = parseReportedIssuesConfig(get, errors)
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
             val analytics = parseAnalyticsConfig(get, errors)
@@ -64,6 +67,9 @@ object AppConfigLoader {
                 guardrails = guardrails,
                 tautulliCompat = tautulliCompat,
                 integrations = integrations,
+                notifications = notifications,
+                requests = requests,
+                issues = issues,
                 metrics = metrics,
                 statsCache = statsCache,
                 analytics = analytics,
@@ -314,11 +320,32 @@ private fun parseIntegrationsConfig(
     errors: MutableMap<String, String>,
 ): IntegrationsConfig =
     IntegrationsConfig(
-        seerr =
-            SeerrIntegrationConfig(
-                enabled =
-                    parseBooleanFlag("ENABLE_SEERR_INTEGRATION", "miru.integrations.seerr.enabled", false, get, errors),
-            ),
+        seerr = parseSeerrIntegrationConfig(get, errors),
+    )
+
+private fun parseNotificationsConfig(
+    get: ConfigLookup,
+    errors: MutableMap<String, String>,
+): NotificationsConfig =
+    NotificationsConfig(
+        enabled = parseBooleanFlag("ENABLE_NOTIFICATIONS", "miru.notifications.enabled", true, get, errors),
+    )
+
+private fun parseMediaRequestsConfig(
+    get: ConfigLookup,
+    errors: MutableMap<String, String>,
+): MediaRequestsConfig =
+    MediaRequestsConfig(
+        enabled = parseBooleanFlag("ENABLE_MEDIA_REQUESTS", "miru.requests.enabled", true, get, errors),
+        allowTriage = parseBooleanFlag("MEDIA_REQUESTS_ALLOW_TRIAGE", "miru.requests.allowTriage", true, get, errors),
+    )
+
+private fun parseReportedIssuesConfig(
+    get: ConfigLookup,
+    errors: MutableMap<String, String>,
+): ReportedIssuesConfig =
+    ReportedIssuesConfig(
+        enabled = parseBooleanFlag("ENABLE_REPORTED_ISSUES", "miru.issues.enabled", true, get, errors),
     )
 
 private fun parseUpdateCheckConfig(

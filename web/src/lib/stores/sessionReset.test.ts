@@ -33,7 +33,11 @@ describe('resetSessionStores', () => {
 			seerrIntegration: true,
 			tautulliCompatApi: true,
 			music: true,
-			liveTv: true
+			liveTv: true,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;

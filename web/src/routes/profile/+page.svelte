@@ -110,7 +110,8 @@
 		personalRequestsExpanded ? PERSONAL_REQUESTS_EXPANDED_LIMIT : PERSONAL_REQUESTS_DEFAULT_LIMIT
 	);
 	const requestsFeatureEnabled = $derived(
-		capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer
+		capabilitiesStore.mediaRequestsEnabled &&
+			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 
 	const personalRequestsQuery = createMiruQuery<PersonalRequestFunnelResponse>(() => {

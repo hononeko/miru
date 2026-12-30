@@ -346,7 +346,7 @@ export function readOnlyReasonForSource(
 	triageDisabledByAdmin = false
 ): string {
 	if (triageDisabledByAdmin) {
-		return 'Inline triage actions are disabled for this source. Re-enable them in Admin → Integrations.';
+		return 'Inline triage actions are disabled by server configuration (MEDIA_REQUESTS_ALLOW_TRIAGE=false). Requests stay visible in view-only mode.';
 	}
 	const normalized = sourceType.trim().toLowerCase();
 	if (!supportsDecisions) {

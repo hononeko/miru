@@ -21,8 +21,29 @@ enum class IntegrationType(
 }
 
 /**
- * Safe, non-secret summary of a persisted external integration connection suitable for admin
- * read paths and API responses. Never carries plaintext or encrypted credentials.
+ * Declarative external integration supplied via environment variables / HOCON rather than
+ * persisted encrypted in `external_integrations` (MRU-369).
+ *
+ * Always redacts [secret] in [toString].
+ */
+data class DeclaredExternalIntegration(
+    val type: IntegrationType,
+    val baseUrl: String,
+    val secret: String?,
+    val enabled: Boolean,
+    val configJson: String = "{}",
+) {
+    val defaultInstanceId: String
+        get() = "env:${type.wireValue}"
+
+    override fun toString(): String =
+        "DeclaredExternalIntegration(type=$type, baseUrl=$baseUrl, " +
+            "secret=${if (secret != null) "***" else "null"}, enabled=$enabled)"
+}
+
+/**
+ * Safe, non-secret summary of a persisted or env-managed external integration connection suitable
+ * for admin read paths and API responses. Never carries plaintext or encrypted credentials.
  */
 data class ExternalIntegrationSummary(
     val id: String,
@@ -31,8 +52,9 @@ data class ExternalIntegrationSummary(
     val enabled: Boolean,
     val hasSecret: Boolean,
     val configJson: String,
-    val createdAtMs: Long,
-    val updatedAtMs: Long,
+    val createdAtMs: Long? = null,
+    val updatedAtMs: Long? = null,
+    val envManaged: Boolean = false,
 )
 
 /**
@@ -46,13 +68,14 @@ data class ResolvedExternalIntegration(
     val secret: String?,
     val enabled: Boolean,
     val configJson: String,
-    val createdAtMs: Long,
-    val updatedAtMs: Long,
+    val createdAtMs: Long? = null,
+    val updatedAtMs: Long? = null,
+    val envManaged: Boolean = false,
 ) {
     override fun toString(): String =
         "ResolvedExternalIntegration(id=$id, type=$type, baseUrl=$baseUrl, " +
             "secret=${if (secret != null) "***" else "null"}, enabled=$enabled, " +
-            "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+            "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs, envManaged=$envManaged)"
 }
 
 /**

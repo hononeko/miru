@@ -27,7 +27,10 @@ import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueDeduplicator
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
+import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.activeIssueSourceKeys
+import app.hononeko.miru.persistence.model.locallyEnabledIssueSourceKeys
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
@@ -210,7 +213,7 @@ class ReportedIssueQueryService(
         either {
             principal.requireAdmin().bind()
             val availability = sourceRegistry.availability().bind()
-            if (!availability.hasAnySource) {
+            if (availability.configuredSourceCount == 0) {
                 return@either ReportedIssueSummaryResult(
                     hasSources = false,
                     configuredSourceCount = 0,
@@ -220,15 +223,26 @@ class ReportedIssueQueryService(
             }
             val providers = sourceRegistry.listSources().bind()
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
-            val records = activeCachedRecords(reportedIssueRepository.findAll().bind(), statuses)
+            val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
+            val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+            val records =
+                if (activeKeys.isEmpty()) {
+                    emptyList()
+                } else {
+                    reportedIssueRepository.findAll().bind().filter { rec ->
+                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    }
+                }
+            val activeStatuses =
+                statuses.filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeKeys }
             val baseUrls = buildSourceExternalBaseUrls(providers)
             val deduplicated = ReportedIssueDeduplicator.deduplicate(records, baseUrls)
-            val counts = computeAggregateCounts(deduplicated, statuses, records)
+            val counts = computeAggregateCounts(deduplicated, activeStatuses, records)
 
             ReportedIssueSummaryResult(
-                hasSources = availability.hasAnySource,
+                hasSources = activeKeys.isNotEmpty(),
                 configuredSourceCount = availability.configuredSourceCount,
-                enabledSourceCount = availability.enabledSourceCount,
+                enabledSourceCount = activeKeys.size,
                 counts = counts,
             )
         }
@@ -255,14 +269,30 @@ class ReportedIssueQueryService(
             val providers = sourceRegistry.listSources().bind()
             val availability = sourceRegistry.availability().bind()
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
-            val allRecords = activeCachedRecords(reportedIssueRepository.findAll().bind(), statuses)
+            val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
+            val locallyEnabledKeys = locallyEnabledIssueSourceKeys(providers, sourceSettings)
+            val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+            val allRecords =
+                if (activeKeys.isEmpty()) {
+                    emptyList()
+                } else {
+                    reportedIssueRepository.findAll().bind().filter { rec ->
+                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    }
+                }
 
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val statusByKey =
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            val settingsByKey =
+                sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val baseUrls = buildSourceExternalBaseUrls(providers)
-            val sourceInfos = buildSourceInfos(providers, statusByKey)
+            val visibleProviders =
+                providers.filter { provider ->
+                    (provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId) in locallyEnabledKeys
+                }
+            val sourceInfos = buildSourceInfos(visibleProviders, statusByKey, settingsByKey)
 
             val deduplicated = ReportedIssueDeduplicator.deduplicate(allRecords, baseUrls)
 
@@ -311,7 +341,8 @@ class ReportedIssueQueryService(
             val includeCountsOnlyStatuses =
                 if (params.category == null && normalizedQuery == null) {
                     statuses.filter { status ->
-                        (normalizedSource == null || status.sourceType.equals(normalizedSource, ignoreCase = true)) &&
+                        (status.sourceType.lowercase(Locale.ROOT) to status.sourceInstanceId) in activeKeys &&
+                            (normalizedSource == null || status.sourceType.equals(normalizedSource, ignoreCase = true)) &&
                             (normalizedServerId == null || status.serverId == normalizedServerId)
                     }
                 } else {
@@ -357,10 +388,20 @@ class ReportedIssueQueryService(
                 reportedIssueRepository.findById(normalizedId).bind()
                     ?: raise(MiruError.NotFound("Reported issue", normalizedId))
             val providers = sourceRegistry.listSources().bind()
+            val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
+            val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
+            val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+            val targetKey = target.sourceType.lowercase(Locale.ROOT) to target.sourceInstanceId
+            if (targetKey !in activeKeys) {
+                raise(MiruError.NotFound("Reported issue", normalizedId))
+            }
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val baseUrls = buildSourceExternalBaseUrls(providers)
-            val allRecords = reportedIssueRepository.findAll().bind()
+            val allRecords =
+                reportedIssueRepository.findAll().bind().filter { rec ->
+                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                }
             val entry =
                 ReportedIssueDeduplicator
                     .deduplicate(allRecords, baseUrls)
@@ -531,10 +572,19 @@ class ReportedIssueQueryService(
         val availability = sourceRegistry.availability().getOrNull() ?: return null
         if (availability.configuredSourceCount == 0) return null
 
-        val rawIssues = reportedIssueRepository.findOpenIssuesForMedia(input).getOrNull().orEmpty()
+        val providers = sourceRegistry.listSources().getOrNull().orEmpty()
+        val statuses = reportedIssueRepository.findAllSourceStatuses().getOrNull().orEmpty()
+        val sourceSettings = reportedIssueRepository.findAllSourceSettings().getOrNull().orEmpty()
+        val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
+        if (activeKeys.isEmpty()) return null
+
+        val rawIssues =
+            reportedIssueRepository
+                .findOpenIssuesForMedia(input.copy(activeSources = activeKeys))
+                .getOrNull()
+                .orEmpty()
         if (rawIssues.isEmpty()) return null
 
-        val providers = sourceRegistry.listSources().getOrNull().orEmpty()
         val providerByKey =
             providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
         val baseUrls = buildSourceExternalBaseUrls(providers)
@@ -677,21 +727,35 @@ class ReportedIssueQueryService(
     private fun buildSourceInfos(
         providers: List<CanonicalIssueProvider>,
         statusByKey: Map<Pair<String, String>, ReportedIssueSourceStatusRecord>,
+        settingsByKey: Map<Pair<String, String>, ReportedIssueSourceSettingsRecord> = emptyMap(),
     ): List<ReportedIssueSourceInfo> =
         providers.map { provider ->
             val src = provider.source
             val key = src.providerType.lowercase(Locale.ROOT) to src.instanceId
             val status = statusByKey[key]
+            val settings = settingsByKey[key]
+            val localEnabled =
+                if (src.serverId != null) {
+                    provider.isEnabled && settings?.enabled != false
+                } else {
+                    provider.isEnabled
+                }
+            val effectiveAccessMode =
+                if (!localEnabled) {
+                    CanonicalAccessMode.DISABLED
+                } else {
+                    status?.accessMode ?: CanonicalAccessMode.FULL
+                }
             ReportedIssueSourceInfo(
                 sourceType = src.providerType.lowercase(Locale.ROOT),
                 sourceInstanceId = src.instanceId,
                 displayName = src.displayName,
                 serverId = src.serverId,
-                reportingEnabled = status?.reportingEnabled ?: true,
-                accessMode = status?.accessMode ?: CanonicalAccessMode.FULL,
-                openCount = status?.openCount,
-                resolvedCount = status?.resolvedCount,
-                dismissedCount = status?.dismissedCount,
+                reportingEnabled = localEnabled && (status?.reportingEnabled ?: true),
+                accessMode = effectiveAccessMode,
+                openCount = if (localEnabled) status?.openCount else 0,
+                resolvedCount = if (localEnabled) status?.resolvedCount else 0,
+                dismissedCount = if (localEnabled) status?.dismissedCount else 0,
                 externalUrl = provider.buildDeepLinkUrl(null),
                 lastSyncedAtMs = status?.lastSyncedAtMs,
                 lastError = status?.lastError,
@@ -828,22 +892,6 @@ class ReportedIssueQueryService(
     companion object {
         const val DEFAULT_PAGE_SIZE = DEFAULT_ISSUES_PAGE_SIZE
         const val MAX_PAGE_SIZE = MAX_ISSUES_PAGE_SIZE
-    }
-}
-
-private fun activeCachedRecords(
-    records: List<ReportedIssueCacheRecord>,
-    statuses: List<ReportedIssueSourceStatusRecord>,
-): List<ReportedIssueCacheRecord> {
-    val disabledSourceKeys =
-        statuses
-            .asSequence()
-            .filter { it.accessMode == CanonicalAccessMode.DISABLED || !it.reportingEnabled }
-            .map { it.sourceType.trim().lowercase(Locale.ROOT) to it.sourceInstanceId }
-            .toHashSet()
-    if (disabledSourceKeys.isEmpty()) return records
-    return records.filterNot { record ->
-        (record.sourceType.trim().lowercase(Locale.ROOT) to record.sourceInstanceId) in disabledSourceKeys
     }
 }
 

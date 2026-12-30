@@ -78,10 +78,16 @@
 		}
 	] as const;
 
+	const hasCapabilityIntegrationServer = $derived(
+		(capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
+			serversStore.hasCapabilityIntegrationServer
+	);
+
 	const adminSectionShortcuts = $derived(
 		getVisibleAdminSections({
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
-			hasMediaRequestServer: serversStore.hasMediaRequestServer
+			hasCapabilityIntegrationServer,
+			notificationsEnabled: capabilitiesStore.notificationsEnabled
 		})
 	);
 
@@ -93,7 +99,8 @@
 				: '';
 		return resolveActiveAdminSection(url, {
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
-			hasMediaRequestServer: serversStore.hasMediaRequestServer,
+			hasCapabilityIntegrationServer,
+			notificationsEnabled: capabilitiesStore.notificationsEnabled,
 			liveHash
 		});
 	});

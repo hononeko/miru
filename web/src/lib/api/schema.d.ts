@@ -1511,6 +1511,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/integrations/servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List connected media servers exposing Requests or Reported Issues integration capabilities (admin only) */
+        get: operations["listServerIntegrationConfigs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update per-feature integration toggles (Requests, Reported Issues, viewer deep-links) for a media server (admin only, leader only) */
+        put: operations["updateServerIntegrationConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/integrations/seerr/test": {
         parameters: {
             query?: never;
@@ -2958,6 +2992,26 @@ export interface components {
             music: boolean;
             /** @description True when `ENABLE_LIVE_TV=true`. */
             liveTv: boolean;
+            /**
+             * @description True when `ENABLE_NOTIFICATIONS=true`.
+             * @default true
+             */
+            notifications: boolean;
+            /**
+             * @description True when `ENABLE_MEDIA_REQUESTS=true`.
+             * @default true
+             */
+            mediaRequests: boolean;
+            /**
+             * @description True when `ENABLE_REPORTED_ISSUES=true`.
+             * @default true
+             */
+            reportedIssues: boolean;
+            /**
+             * @description True when `ENABLE_MEDIA_REQUESTS=true` and `MEDIA_REQUESTS_ALLOW_TRIAGE=true`.
+             * @default true
+             */
+            mediaRequestTriage: boolean;
         };
         SystemCapabilitiesResponse: {
             features: components["schemas"]["SystemFeatureFlagsDto"];
@@ -6747,19 +6801,40 @@ export interface components {
              */
             showExternalUrlToViewers: boolean;
             /**
-             * @description Whether admins may perform inline Approve, Decline, Retry, and Cancel actions from Miru for Seerr requests.
+             * @description Whether Seerr Media Requests are enabled in Miru.
+             * @default true
+             */
+            requestsEnabled: boolean;
+            /**
+             * @description Whether Seerr Reported Issues are enabled in Miru.
+             * @default true
+             */
+            issuesEnabled: boolean;
+            /**
+             * @description Read-only reflection of deployment-level `MEDIA_REQUESTS_ALLOW_TRIAGE`.
              * @default true
              */
             allowTriage: boolean;
+            /** @description Derived as `requestsEnabled || issuesEnabled` when configured. */
             enabled: boolean;
             hasApiKey: boolean;
             encryptionKeyConfigured: boolean;
+            /**
+             * @description True when Seerr is declaratively configured via `SEERR_*` environment variables (read-only in Admin UI).
+             * @default false
+             */
+            envManaged: boolean;
             /** Format: int64 */
             createdAtMs?: number | null;
             /** Format: int64 */
             updatedAtMs?: number | null;
             /** Format: int64 */
             cachedRequestCount: number;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            cachedIssueCount: number;
         };
         UpsertSeerrConfigRequest: {
             baseUrl: string;
@@ -6774,11 +6849,65 @@ export interface components {
              * @default false
              */
             showExternalUrlToViewers: boolean;
+            /** @description Enable Seerr Media Requests in Miru (falls back to `enabled` when omitted). */
+            requestsEnabled?: boolean | null;
+            /** @description Enable Seerr Reported Issues in Miru (falls back to `enabled` when omitted). */
+            issuesEnabled?: boolean | null;
             /**
-             * @description Allow inline Approve, Decline, Retry, and Cancel triage actions for Seerr requests from Miru.
+             * @description Deprecated and ignored; inline triage posture is controlled solely by `MEDIA_REQUESTS_ALLOW_TRIAGE`.
              * @default true
              */
             allowTriage: boolean;
+        };
+        ServerIntegrationConfigDto: {
+            sourceType: string;
+            sourceInstanceId: string;
+            displayName: string;
+            serverId: string;
+            hasExternalUrl: boolean;
+            externalUrl?: string | null;
+            /** @default false */
+            showExternalUrlToViewers: boolean;
+            /** @default false */
+            supportsRequests: boolean;
+            /** @default false */
+            requestsEnabled: boolean;
+            requestsAccessMode?: string | null;
+            requestsEffectiveDecisions: string[];
+            requestsSupportedDecisions: string[];
+            /**
+             * Format: int64
+             * @default 0
+             */
+            cachedRequestCount: number;
+            /** Format: int64 */
+            requestsLastSyncedAtMs?: number | null;
+            requestsLastError?: string | null;
+            /** @default false */
+            supportsIssues: boolean;
+            /** @default false */
+            issuesEnabled: boolean;
+            issuesAccessMode?: string | null;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            cachedIssueCount: number;
+            /** Format: int64 */
+            issuesLastSyncedAtMs?: number | null;
+            issuesLastError?: string | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            /** @default false */
+            usesManagedRealtimeKey: boolean;
+        };
+        ServerIntegrationsConfigResponse: {
+            servers: components["schemas"]["ServerIntegrationConfigDto"][];
+        };
+        UpdateServerIntegrationConfigRequest: {
+            requestsEnabled?: boolean | null;
+            issuesEnabled?: boolean | null;
+            showExternalUrlToViewers?: boolean | null;
         };
         TestSeerrConnectionRequest: {
             baseUrl?: string | null;
@@ -13408,7 +13537,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or Seerr is managed via environment variables (`envManaged=true`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13474,8 +13603,120 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or Seerr is managed via environment variables (`envManaged=true`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listServerIntegrationConfigs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Media server integration capabilities and per-feature toggles */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerIntegrationsConfigResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateServerIntegrationConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateServerIntegrationConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated media server integration configuration */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerIntegrationConfigDto"];
+                };
+            };
+            /** @description Invalid parameters or empty update payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server integration source not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

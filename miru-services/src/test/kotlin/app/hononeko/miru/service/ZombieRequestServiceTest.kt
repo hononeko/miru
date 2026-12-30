@@ -252,6 +252,7 @@ class ZombieRequestServiceTest :
             val repo =
                 mockk<MediaRequestRepository> {
                     coEvery { count() } returns 25L.right()
+                    coEvery { countBySource() } returns mapOf(("seerr" to "int-1") to 25L).right()
                     coEvery { findZombieRequests(any()) } answers {
                         lastFilter = firstArg()
                         ZombieRequestReportRecord(
@@ -371,6 +372,7 @@ class ZombieRequestServiceTest :
                 }
             val seerrNoUrl =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns CanonicalSourceRef("seerr", "int-1", "Seerr")
                     every { buildDeepLinkUrl(any(), any(), any()) } returns null
                 }
@@ -411,6 +413,7 @@ class ZombieRequestServiceTest :
                     sort = ZombieRequestSort.AGE_DESC,
                     limit = 25,
                     offset = 5,
+                    activeSources = setOf("seerr" to "int-1"),
                 )
 
             result.seerrConfigured shouldBe true
@@ -434,6 +437,7 @@ class ZombieRequestServiceTest :
 
             val seerrWithUrl =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns CanonicalSourceRef("seerr", "int-1", "Seerr")
                     every { buildDeepLinkUrl("10", CanonicalRequestMediaType.MOVIE, 438631L) } returns
                         "https://requests.example.com/movie/438631"
@@ -473,6 +477,7 @@ class ZombieRequestServiceTest :
                 )
             val siloProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns
                         CanonicalSourceRef(
                             providerType = "silo",
@@ -485,6 +490,7 @@ class ZombieRequestServiceTest :
                 }
             val seerrProvider =
                 mockk<CanonicalRequestProvider> {
+                    every { isEnabled } returns true
                     every { source } returns
                         CanonicalSourceRef(
                             providerType = "seerr",
@@ -497,6 +503,8 @@ class ZombieRequestServiceTest :
             val unifiedRepo =
                 mockk<MediaRequestRepository> {
                     coEvery { count() } returns 12L.right()
+                    coEvery { countBySource() } returns
+                        mapOf(("silo" to "srv-silo") to 7L, ("seerr" to "int-seerr") to 5L).right()
                     coEvery { findAllSourceSettings() } returns emptyList<MediaRequestSourceSettingsRecord>().right()
                     coEvery { findZombieRequests(any()) } returns
                         ZombieRequestReportRecord(

@@ -26,6 +26,8 @@ class SeerrCanonicalIssueProvider(
     private val client: KtorSeerrClient,
 ) : CanonicalIssueProvider {
     override val capabilities: CanonicalIssueCapabilities = CAPABILITIES
+    override val isEnabled: Boolean
+        get() = enabled
 
     override suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus> =
         either {

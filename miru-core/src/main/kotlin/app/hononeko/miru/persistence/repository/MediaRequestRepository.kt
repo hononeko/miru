@@ -95,6 +95,11 @@ interface MediaRequestRepository {
         sourceInstanceId: String,
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
+    suspend fun clearBaselineRequired(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
     suspend fun clearViewerExternalUrlByServerId(
         serverId: String,
         updatedAtMs: Long,

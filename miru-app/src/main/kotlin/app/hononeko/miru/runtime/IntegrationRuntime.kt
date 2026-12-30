@@ -148,6 +148,7 @@ internal fun createIntegrationRuntime(
             repository = externalIntegrationRepository,
             encryptionKey = appConfig.security.encryptionKey,
             configSpecs = configSpecs,
+            declaredIntegrations = appConfig.integrations.declaredIntegrations(),
         )
     val context =
         ExternalIntegrationModuleContext(

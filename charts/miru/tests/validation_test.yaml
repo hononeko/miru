@@ -568,3 +568,28 @@ tests:
       - template: templates/deployment.yaml
         failedTemplate:
           errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore mediaServers.servers[music].password. Put these in the "miru-ext-secret" Secret instead.'
+
+  - it: rejects integrations.seerr.url without integrations.seerr.apiKey when existingSecret is unset
+    set:
+      integrations:
+        seerr:
+          enabled: true
+          url: http://seerr:5055
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "integrations.seerr.url requires integrations.seerr.apiKey unless existingSecret provides SEERR_API_KEY."
+
+  - it: rejects integrations.seerr.apiKey when existingSecret is set
+    set:
+      existingSecret: miru-ext-secret
+      auth.sessionSecret: ""
+      integrations:
+        seerr:
+          enabled: true
+          url: http://seerr:5055
+          apiKey: "${TEST_TOKEN}"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore integrations.seerr.apiKey. Put these in the "miru-ext-secret" Secret instead.'

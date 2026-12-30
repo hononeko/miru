@@ -16,7 +16,7 @@ import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDeduplicator
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
-import app.hononeko.miru.persistence.model.effectiveEnabledRequestSourceCount
+import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -198,6 +198,7 @@ class MediaRequestQueryService(
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,
     private val authAccountRepository: AuthAccountRepository,
+    private val allowTriageByConfig: Boolean = true,
 ) {
     suspend fun getSummary(principal: MiruPrincipal): Either<MiruError, MediaRequestSummaryResult> =
         either {
@@ -210,18 +211,20 @@ class MediaRequestQueryService(
                 } else {
                     emptyList()
                 }
-            val effectiveEnabledSources =
-                effectiveEnabledRequestSourceCount(
-                    availability = availability,
-                    providers = providers,
-                    sourceSettings = sourceSettings,
-                )
-            val records = mediaRequestRepository.findAll().bind()
+            val activeKeys = activeRequestSourceKeys(providers, sourceSettings)
+            val records =
+                if (activeKeys.isEmpty()) {
+                    emptyList()
+                } else {
+                    mediaRequestRepository.findAll().bind().filter { rec ->
+                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    }
+                }
             val deduplicated = MediaRequestDeduplicator.deduplicate(records)
             MediaRequestSummaryResult(
-                hasSources = availability.hasAnySource,
+                hasSources = activeKeys.isNotEmpty(),
                 configuredSourceCount = availability.configuredSourceCount,
-                enabledSourceCount = effectiveEnabledSources,
+                enabledSourceCount = activeKeys.size,
                 counts = computeQueueCounts(deduplicated),
             )
         }
@@ -259,9 +262,22 @@ class MediaRequestQueryService(
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val sourceInfos = buildSourceInfos(providers, statusByKey, settingsByKey)
+            val activeKeys = activeRequestSourceKeys(providers, settings)
+            val activeProviders =
+                providers.filter { provider ->
+                    (provider.source.providerType.lowercase(Locale.ROOT) to provider.source.instanceId) in activeKeys
+                }
+            val sourceInfos = buildSourceInfos(activeProviders, statusByKey, settingsByKey)
 
-            val deduplicated = MediaRequestDeduplicator.deduplicate(allRecords)
+            val activeRecords =
+                if (activeKeys.isEmpty()) {
+                    emptyList()
+                } else {
+                    allRecords.filter { rec ->
+                        (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    }
+                }
+            val deduplicated = MediaRequestDeduplicator.deduplicate(activeRecords)
 
             // Resolve requester identities only when search or requester filter needs them, or for visible page
             val preFiltered =
@@ -355,6 +371,11 @@ class MediaRequestQueryService(
             val providers = sourceRegistry.listSources().bind()
             val statuses = mediaRequestRepository.findAllSourceStatuses().bind()
             val settings = mediaRequestRepository.findAllSourceSettings().bind()
+            val activeKeys = activeRequestSourceKeys(providers, settings)
+            val targetKey = target.sourceType.lowercase(Locale.ROOT) to target.sourceInstanceId
+            if (targetKey !in activeKeys) {
+                raise(MiruError.NotFound("Media request", normalizedId))
+            }
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
             val statusByKey =
@@ -362,8 +383,11 @@ class MediaRequestQueryService(
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
 
-            // Deduplicate over all cached rows so detail view shows any mirrored partner too
-            val allRecords = mediaRequestRepository.findAll().bind()
+            // Deduplicate over active cached rows only so disabled partners never leak into detail view
+            val allRecords =
+                mediaRequestRepository.findAll().bind().filter { rec ->
+                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                }
             val entry =
                 MediaRequestDeduplicator
                     .deduplicate(allRecords)
@@ -408,8 +432,17 @@ class MediaRequestQueryService(
             val target =
                 mediaRequestRepository.findById(normalizedId).bind()
                     ?: raise(MiruError.NotFound("Media request", normalizedId))
+            val providers = sourceRegistry.listSources().bind()
+            val settings = mediaRequestRepository.findAllSourceSettings().bind()
+            val activeKeys = activeRequestSourceKeys(providers, settings)
+            if ((target.sourceType.lowercase(Locale.ROOT) to target.sourceInstanceId) !in activeKeys) {
+                raise(MiruError.NotFound("Media request", normalizedId))
+            }
             normalizeTmdbPosterPath(target.detail.posterPath)?.let { return@either it }
-            val allRecords = mediaRequestRepository.findAll().bind()
+            val allRecords =
+                mediaRequestRepository.findAll().bind().filter { rec ->
+                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                }
             val entry =
                 MediaRequestDeduplicator
                     .deduplicate(allRecords)
@@ -432,7 +465,11 @@ class MediaRequestQueryService(
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val allRecords = mediaRequestRepository.findAll().bind()
+            val activeKeys = activeRequestSourceKeys(providers, settings)
+            val allRecords =
+                mediaRequestRepository.findAll().bind().filter { rec ->
+                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                }
             val entry =
                 MediaRequestDeduplicator
                     .deduplicate(allRecords)
@@ -548,8 +585,13 @@ class MediaRequestQueryService(
         statusRecord: MediaRequestSourceStatusRecord?,
         sourceSettings: MediaRequestSourceSettingsRecord?,
     ): Pair<CanonicalAccessMode, Set<CanonicalRequestDecisionKind>> {
-        val syncEnabled = (sourceSettings?.syncEnabled ?: true) && (provider?.isEnabled ?: true)
-        val allowTriage = (sourceSettings?.allowTriage ?: true) && (provider?.isTriageAllowed ?: true)
+        val syncEnabled =
+            if (provider?.source?.serverId != null) {
+                (sourceSettings?.syncEnabled ?: true) && provider.isEnabled
+            } else {
+                provider?.isEnabled ?: true
+            }
+        val allowTriage = allowTriageByConfig && (provider?.isTriageAllowed ?: true)
         val baseMode =
             when {
                 provider == null -> CanonicalAccessMode.UNAVAILABLE
@@ -611,8 +653,13 @@ class MediaRequestQueryService(
             val key = src.providerType.lowercase(Locale.ROOT) to src.instanceId
             val status = statusByKey[key]
             val sourceSettings = settingsByKey[key]
-            val syncEnabled = (sourceSettings?.syncEnabled ?: true) && provider.isEnabled
-            val allowTriage = (sourceSettings?.allowTriage ?: true) && provider.isTriageAllowed
+            val syncEnabled =
+                if (src.serverId != null) {
+                    (sourceSettings?.syncEnabled ?: true) && provider.isEnabled
+                } else {
+                    provider.isEnabled
+                }
+            val allowTriage = allowTriageByConfig && provider.isTriageAllowed
             val baseAccessMode =
                 status?.accessMode ?: if (provider.capabilities.supportedDecisions.isEmpty()) {
                     CanonicalAccessMode.READ_ONLY

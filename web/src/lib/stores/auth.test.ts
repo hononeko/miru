@@ -353,7 +353,11 @@ describe('AuthStore provider initialization and logout', () => {
 				seerrIntegration: true,
 				tautulliCompatApi: true,
 				music: true,
-				liveTv: true
+				liveTv: true,
+				notifications: true,
+				mediaRequests: true,
+				reportedIssues: true,
+				mediaRequestTriage: true
 			};
 			capabilitiesStore.loaded = true;
 			serversStore.applyServers([

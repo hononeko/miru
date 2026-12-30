@@ -90,11 +90,15 @@
 	let serversMounted = $state(initialSection === 'servers');
 	let apiKeysMounted = $state(initialSection === 'api-keys');
 	let guardrailsMounted = $state(initialSection === 'guardrails');
-	let notificationsMounted = $state(initialSection === 'notifications');
+	let notificationsMounted = $state(
+		initialSection === 'notifications' && capabilitiesStore.notificationsEnabled
+	);
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let integrationsMounted = $state(
 		initialSection === 'integrations' &&
-			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
+			(capabilitiesStore.seerrIntegrationEnabled ||
+				((capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
+					serversStore.hasCapabilityIntegrationServer))
 	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
@@ -119,7 +123,8 @@
 	const adminSections = $derived.by((): ReadonlyArray<SegmentOption<AdminSectionId>> => {
 		const visible = getVisibleAdminSections({
 			seerrIntegrationEnabled: capabilitiesStore.seerrIntegrationEnabled,
-			hasMediaRequestServer: hasMediaRequestServer
+			hasCapabilityIntegrationServer,
+			notificationsEnabled: showNotificationsTab
 		});
 		return visible.map((section) => ({
 			value: section.id,
@@ -192,13 +197,28 @@
 
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
-	const hasMediaRequestServer = $derived(
-		serversStore.hasMediaRequestServer ||
-			adminServers.some((srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true)
+	const showNotificationsTab = $derived(capabilitiesStore.notificationsEnabled);
+	const hasCapabilityIntegrationServer = $derived(
+		(capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
+			(serversStore.hasCapabilityIntegrationServer ||
+				adminServers.some(
+					(srv) =>
+						srv.configured &&
+						(srv.capabilities?.supportsMediaRequests === true ||
+							srv.capabilities?.supportsReportedIssues === true)
+				))
 	);
 	const hasIntegrationsTab = $derived(
-		capabilitiesStore.seerrIntegrationEnabled || hasMediaRequestServer
+		capabilitiesStore.seerrIntegrationEnabled || hasCapabilityIntegrationServer
 	);
+	const adminSubtitle = $derived.by(() => {
+		const parts = ['media servers', 'API keys', 'guardrails'];
+		if (showNotificationsTab) parts.push('notifications');
+		parts.push('webhooks');
+		if (hasIntegrationsTab) parts.push('integrations');
+		parts.push('tasks', 'backups', 'and imports');
+		return `Manage ${parts.join(', ')}`;
+	});
 	const hasEligibleHistoryExportServer = $derived(
 		adminServers.some((srv) => isHistoryExportEligible(srv))
 	);
@@ -265,7 +285,15 @@
 		} else if (activeSection === 'guardrails') {
 			guardrailsMounted = true;
 		} else if (activeSection === 'notifications') {
-			notificationsMounted = true;
+			if (showNotificationsTab) {
+				notificationsMounted = true;
+			} else if (capabilitiesStore.loaded) {
+				activeSection = 'servers';
+				serversMounted = true;
+				if (typeof window !== 'undefined') {
+					syncAdminUrl(`${window.location.pathname}#servers`);
+				}
+			}
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
 		} else if (activeSection === 'integrations') {
@@ -284,6 +312,12 @@
 			backupsMounted = true;
 		} else if (activeSection === 'import') {
 			importMounted = true;
+		}
+	});
+
+	$effect(() => {
+		if (!showNotificationsTab && notificationsMounted) {
+			notificationsMounted = false;
 		}
 	});
 
@@ -377,6 +411,11 @@
 		} else if (section === 'guardrails') {
 			guardrailsMounted = true;
 		} else if (section === 'notifications') {
+			if (!showNotificationsTab) {
+				activeSection = 'servers';
+				serversMounted = true;
+				return;
+			}
 			notificationsMounted = true;
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
@@ -474,12 +513,7 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader
-		title="Admin"
-		subtitle={hasIntegrationsTab
-			? 'Manage media servers, API keys, guardrails, notifications, webhooks, integrations, tasks, backups, and imports'
-			: 'Manage media servers, API keys, guardrails, notifications, webhooks, tasks, backups, and imports'}
-	/>
+	<PageHeader title="Admin" subtitle={adminSubtitle} />
 
 	{#if adminConsoleQuery.error}
 		<div
@@ -688,7 +722,20 @@
 		{/if}
 	{/if}
 
-	{#if notificationsMounted}
+	{#if activeSection === 'notifications' && !showNotificationsTab}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+		>
+			<span class="sr-only">Loading Notification Policy…</span>
+			<Skeleton class="h-4 w-40" />
+			<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+			<Skeleton class="h-20 w-full rounded-lg" />
+		</div>
+	{/if}
+
+	{#if showNotificationsTab && notificationsMounted}
 		<div
 			role={isMobile.current ? undefined : 'tabpanel'}
 			id="admin-panel-notifications"
@@ -783,7 +830,7 @@
 				{@const IntegrationsPanel = integrationsPanel.Component}
 				<IntegrationsPanel
 					seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
-					showMediaServerRequests={hasMediaRequestServer}
+					showMediaServerIntegrations={hasCapabilityIntegrationServer}
 					onOpenTasks={() => selectSection('tasks')}
 					onOpenServers={() => selectSection('servers')}
 				/>

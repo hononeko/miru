@@ -271,6 +271,7 @@ export class BrowserNotificationsController {
 	private opSeq = 0;
 	private inFlightSyncAccountId: string | null = null;
 	private inFlightSyncPromise: Promise<void> | null = null;
+	private serverPushSyncedAccountId: string | null = null;
 	private channel: BroadcastChannel | null = null;
 	private peerVisibleTabs = new Map<string, number>();
 	private claimedNotificationWinners = new Map<string, { tabId: string; atMs: number }>();
@@ -292,7 +293,7 @@ export class BrowserNotificationsController {
 		this.navigateHandler = handler;
 	}
 
-	bindAccount(accountId: string | null): void {
+	bindAccount(accountId: string | null, options: { syncServerPush?: boolean } = {}): void {
 		const normalized = accountId?.trim() || null;
 		const changed = this.accountId !== normalized;
 		if (changed) {
@@ -300,6 +301,7 @@ export class BrowserNotificationsController {
 			this.opSeq++;
 			this.inFlightSyncAccountId = null;
 			this.inFlightSyncPromise = null;
+			this.serverPushSyncedAccountId = null;
 			this.clearOpenNotifications();
 		}
 		this.accountId = normalized;
@@ -318,10 +320,22 @@ export class BrowserNotificationsController {
 		}
 		if (normalized) {
 			this.attachLifecycle();
-			if (changed) {
+			if (changed && options.syncServerPush !== false) {
+				this.serverPushSyncedAccountId = normalized;
 				void this.syncServerPushConfig(normalized);
 			}
 		}
+	}
+
+	/**
+	 * Triggers the initial server Web Push config sync for the currently bound account once
+	 * deployment capabilities confirm notifications are enabled.
+	 */
+	syncServerPushForBoundAccount(): void {
+		if (!this.accountId) return;
+		if (this.serverPushSyncedAccountId === this.accountId) return;
+		this.serverPushSyncedAccountId = this.accountId;
+		void this.syncServerPushConfig(this.accountId);
 	}
 
 	refreshPermission(): BrowserNotificationPermissionState {
@@ -601,6 +615,7 @@ export class BrowserNotificationsController {
 		this.opSeq++;
 		this.inFlightSyncAccountId = null;
 		this.inFlightSyncPromise = null;
+		this.serverPushSyncedAccountId = null;
 		this.clearOpenNotifications();
 		this.detachLifecycle();
 		this.accountId = null;

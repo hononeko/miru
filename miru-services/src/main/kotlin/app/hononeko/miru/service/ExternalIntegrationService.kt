@@ -7,6 +7,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.DeclaredExternalIntegration
 import app.hononeko.miru.integration.ExternalIntegrationConfigSpec
 import app.hononeko.miru.integration.ExternalIntegrationSpecs
 import app.hononeko.miru.integration.ExternalIntegrationSummary
@@ -37,16 +38,51 @@ class ExternalIntegrationService(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val clock: () -> Long = System::currentTimeMillis,
     private val configSpecs: Map<IntegrationType, ExternalIntegrationConfigSpec> = ExternalIntegrationSpecs.defaultSpecs(),
+    private val declaredIntegrations: Map<IntegrationType, DeclaredExternalIntegration> = emptyMap(),
 ) {
+    fun isEnvManaged(type: IntegrationType): Boolean = type in declaredIntegrations
+
     suspend fun list(): Either<MiruError, List<ExternalIntegrationSummary>> =
-        repository.findAll().map { records -> records.map(ExternalIntegrationRecord::toSummary) }
+        either {
+            val persisted = repository.findAll().bind()
+            val persistedByType = persisted.associateBy { it.integrationType }
+            val result = ArrayList<ExternalIntegrationSummary>(persisted.size + declaredIntegrations.size)
+            for (record in persisted) {
+                val declared = declaredIntegrations[record.integrationType]
+                result +=
+                    if (declared != null) {
+                        declared.toSummary(instanceId = record.id)
+                    } else {
+                        record.toSummary()
+                    }
+            }
+            for ((type, declared) in declaredIntegrations) {
+                if (type !in persistedByType) {
+                    result += declared.toSummary(instanceId = declared.defaultInstanceId)
+                }
+            }
+            result
+        }
 
     suspend fun get(type: IntegrationType): Either<MiruError, ExternalIntegrationSummary?> =
-        repository.findByType(type).map { record -> record?.toSummary() }
+        either {
+            val declared = declaredIntegrations[type]
+            val existing = repository.findByType(type).bind()
+            if (declared != null) {
+                declared.toSummary(instanceId = existing?.id ?: declared.defaultInstanceId)
+            } else {
+                existing?.toSummary()
+            }
+        }
 
     suspend fun resolve(type: IntegrationType): Either<MiruError, ResolvedExternalIntegration?> =
         either {
-            val record = repository.findByType(type).bind() ?: return@either null
+            val declared = declaredIntegrations[type]
+            val record = repository.findByType(type).bind()
+            if (declared != null) {
+                return@either declared.toResolved(instanceId = record?.id ?: declared.defaultInstanceId)
+            }
+            if (record == null) return@either null
             val decryptedSecret =
                 record.encryptedSecret?.let { ciphertext ->
                     CredentialCrypto
@@ -66,6 +102,7 @@ class ExternalIntegrationService(
                 configJson = record.configJson,
                 createdAtMs = record.createdAtMs,
                 updatedAtMs = record.updatedAtMs,
+                envManaged = false,
             )
         }
 
@@ -75,6 +112,11 @@ class ExternalIntegrationService(
         requireSecret: Boolean = false,
     ): Either<MiruError, ExternalIntegrationSummary> =
         either {
+            ensure(type !in declaredIntegrations) {
+                MiruError.Conflict(
+                    "${type.displayName} integration is managed by environment variables and cannot be modified in the Admin UI",
+                )
+            }
             val spec = resolveSpec(type).bind()
             val normalizedBaseUrl = validateBaseUrl(type = type, rawUrl = input.baseUrl).bind()
             val normalizedConfigJson = validateAndNormalizeConfigJson(spec = spec, rawConfigJson = input.configJson).bind()
@@ -106,7 +148,15 @@ class ExternalIntegrationService(
             repository.upsert(record).bind().toSummary()
         }
 
-    suspend fun delete(type: IntegrationType): Either<MiruError, Boolean> = repository.deleteByType(type)
+    suspend fun delete(type: IntegrationType): Either<MiruError, Boolean> =
+        either {
+            ensure(type !in declaredIntegrations) {
+                MiruError.Conflict(
+                    "${type.displayName} integration is managed by environment variables and cannot be removed in the Admin UI",
+                )
+            }
+            repository.deleteByType(type).bind()
+        }
 
     private fun resolveSpec(type: IntegrationType): Either<MiruError.ValidationError, ExternalIntegrationConfigSpec> =
         either {
@@ -257,4 +307,31 @@ private fun ExternalIntegrationRecord.toSummary(): ExternalIntegrationSummary =
         configJson = configJson,
         createdAtMs = createdAtMs,
         updatedAtMs = updatedAtMs,
+        envManaged = false,
+    )
+
+private fun DeclaredExternalIntegration.toSummary(instanceId: String): ExternalIntegrationSummary =
+    ExternalIntegrationSummary(
+        id = instanceId,
+        type = type,
+        baseUrl = baseUrl,
+        enabled = enabled,
+        hasSecret = !secret.isNullOrBlank(),
+        configJson = configJson,
+        createdAtMs = null,
+        updatedAtMs = null,
+        envManaged = true,
+    )
+
+private fun DeclaredExternalIntegration.toResolved(instanceId: String): ResolvedExternalIntegration =
+    ResolvedExternalIntegration(
+        id = instanceId,
+        type = type,
+        baseUrl = baseUrl,
+        secret = secret,
+        enabled = enabled,
+        configJson = configJson,
+        createdAtMs = null,
+        updatedAtMs = null,
+        envManaged = true,
     )

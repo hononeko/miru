@@ -1238,7 +1238,11 @@ describe('Live Activity page', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: false,
-			liveTv: true
+			liveTv: true,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 		render(LiveActivityPage);
@@ -1344,7 +1348,11 @@ describe('Live Activity page', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: true,
-			liveTv: false
+			liveTv: false,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 
@@ -1513,7 +1521,11 @@ describe('Live Activity page', () => {
 			seerrIntegration: false,
 			tautulliCompatApi: false,
 			music: true,
-			liveTv: true
+			liveTv: true,
+			notifications: true,
+			mediaRequests: true,
+			reportedIssues: true,
+			mediaRequestTriage: true
 		};
 		capabilitiesStore.loaded = true;
 

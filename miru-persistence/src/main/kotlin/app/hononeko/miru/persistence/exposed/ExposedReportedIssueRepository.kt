@@ -14,14 +14,17 @@ import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
 import app.hononeko.miru.persistence.model.ReportedIssueJsonCodec
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
+import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
+import app.hononeko.miru.persistence.table.ReportedIssueSourceSettingsTable
 import app.hononeko.miru.persistence.table.ReportedIssueSourceStatusTable
 import app.hononeko.miru.persistence.table.ReportedIssuesCacheTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -30,6 +33,7 @@ import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.util.Locale
 
@@ -149,6 +153,36 @@ class ExposedReportedIssueRepository(
             ReportedIssuesCacheTable.selectAll().count()
         }
 
+    override suspend fun countBySourceType(sourceType: String): Either<MiruError.PersistenceError, Long> =
+        readDatabase.exposedReadQuery("reported_issues_count_source_type") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssuesCacheTable
+                .selectAll()
+                .where { ReportedIssuesCacheTable.sourceType eq normType }
+                .count()
+        }
+
+    override suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> =
+        readDatabase.exposedReadQuery("reported_issues_count_by_source") {
+            val countExpr = ReportedIssuesCacheTable.id.count()
+            val out = LinkedHashMap<Pair<String, String>, Long>()
+            ReportedIssuesCacheTable
+                .select(
+                    ReportedIssuesCacheTable.sourceType,
+                    ReportedIssuesCacheTable.sourceInstanceId,
+                    countExpr,
+                ).groupBy(
+                    ReportedIssuesCacheTable.sourceType,
+                    ReportedIssuesCacheTable.sourceInstanceId,
+                ).forEach { row ->
+                    val key =
+                        row[ReportedIssuesCacheTable.sourceType].lowercase(Locale.ROOT) to
+                            row[ReportedIssuesCacheTable.sourceInstanceId]
+                    out[key] = row[countExpr]
+                }
+            out
+        }
+
     override suspend fun findAllSourceStatuses(): Either<MiruError.PersistenceError, List<ReportedIssueSourceStatusRecord>> =
         readDatabase.exposedReadQuery("reported_issue_source_status_find_all") {
             ReportedIssueSourceStatusTable
@@ -213,6 +247,77 @@ class ExposedReportedIssueRepository(
         database.exposedQuery("reported_issue_source_status_delete_type") {
             val normType = sourceType.trim().lowercase(Locale.ROOT)
             ReportedIssueSourceStatusTable.deleteWhere { ReportedIssueSourceStatusTable.sourceType eq normType }
+        }
+
+    override suspend fun findAllSourceSettings(): Either<MiruError.PersistenceError, List<ReportedIssueSourceSettingsRecord>> =
+        readDatabase.exposedReadQuery("reported_issue_source_settings_find_all") {
+            ReportedIssueSourceSettingsTable
+                .selectAll()
+                .orderBy(
+                    ReportedIssueSourceSettingsTable.sourceType to SortOrder.ASC,
+                    ReportedIssueSourceSettingsTable.sourceInstanceId to SortOrder.ASC,
+                ).map { it.toReportedIssueSourceSettingsRecord() }
+        }
+
+    override suspend fun findSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueSourceSettingsRecord?> =
+        readDatabase.exposedReadQuery("reported_issue_source_settings_find_one") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssueSourceSettingsTable
+                .selectAll()
+                .where {
+                    (ReportedIssueSourceSettingsTable.sourceType eq normType) and
+                        (ReportedIssueSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
+                }.singleOrNull()
+                ?.toReportedIssueSourceSettingsRecord()
+        }
+
+    override suspend fun upsertSourceSettings(
+        settings: ReportedIssueSourceSettingsRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueSourceSettingsRecord> =
+        database.exposedQuery("reported_issue_source_settings_upsert") {
+            val normType = settings.sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssueSourceSettingsTable.upsert(
+                ReportedIssueSourceSettingsTable.sourceType,
+                ReportedIssueSourceSettingsTable.sourceInstanceId,
+            ) {
+                it[sourceType] = normType
+                it[sourceInstanceId] = settings.sourceInstanceId
+                it[serverId] = settings.serverId
+                it[enabled] = settings.enabled
+                it[baselineRequired] = settings.baselineRequired
+                it[updatedAtMs] = settings.updatedAtMs
+            }
+            settings.copy(sourceType = normType)
+        }
+
+    override suspend fun deleteSourceSettings(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("reported_issue_source_settings_delete") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssueSourceSettingsTable.deleteWhere {
+                (ReportedIssueSourceSettingsTable.sourceType eq normType) and
+                    (ReportedIssueSourceSettingsTable.sourceInstanceId eq sourceInstanceId)
+            } > 0
+        }
+
+    override suspend fun clearBaselineRequired(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        database.exposedQuery("reported_issue_source_settings_clear_baseline") {
+            val normType = sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssueSourceSettingsTable.update({
+                (ReportedIssueSourceSettingsTable.sourceType eq normType) and
+                    (ReportedIssueSourceSettingsTable.sourceInstanceId eq sourceInstanceId) and
+                    (ReportedIssueSourceSettingsTable.baselineRequired eq true)
+            }) {
+                it[baselineRequired] = false
+            } > 0
         }
 
     override suspend fun resolveMediaMetadataForEntities(
@@ -367,3 +472,13 @@ internal fun ResultRow.toReportedIssueSourceStatusRecord(): ReportedIssueSourceS
         lastError = this[ReportedIssueSourceStatusTable.lastError],
     )
 }
+
+internal fun ResultRow.toReportedIssueSourceSettingsRecord(): ReportedIssueSourceSettingsRecord =
+    ReportedIssueSourceSettingsRecord(
+        sourceType = this[ReportedIssueSourceSettingsTable.sourceType],
+        sourceInstanceId = this[ReportedIssueSourceSettingsTable.sourceInstanceId],
+        serverId = this[ReportedIssueSourceSettingsTable.serverId],
+        enabled = this[ReportedIssueSourceSettingsTable.enabled],
+        baselineRequired = this[ReportedIssueSourceSettingsTable.baselineRequired],
+        updatedAtMs = this[ReportedIssueSourceSettingsTable.updatedAtMs],
+    )

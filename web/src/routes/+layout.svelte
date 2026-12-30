@@ -103,7 +103,9 @@
 			}
 		});
 		const stopUserNotifications = streamsStore.onUserNotification((payload) => {
-			toastsStore.ingestServerNotification(payload);
+			if (!capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled) {
+				toastsStore.ingestServerNotification(payload);
+			}
 		});
 		browserNotificationsStore.setNavigateHandler((href) => {
 			void goto(href);
@@ -167,7 +169,9 @@
 			? computePrincipalScopeKey(authStore.principal)
 			: accountKey;
 		untrack(() => {
-			toastsStore.bindAccount(accountKey);
+			toastsStore.bindAccount(accountKey, {
+				syncServerPush: capabilitiesStore.loaded && capabilitiesStore.notificationsEnabled
+			});
 			streamsStore.bindAccount(accountKey, streamScopeKey);
 		});
 		if (preferencesStore.loadedAccountId !== accountKey) {
@@ -202,6 +206,17 @@
 		}
 
 		streamsStore.connect();
+	});
+
+	$effect(() => {
+		if (
+			!authStore.loading &&
+			authStore.authenticated &&
+			capabilitiesStore.loaded &&
+			capabilitiesStore.notificationsEnabled
+		) {
+			browserNotificationsStore.syncServerPushForBoundAccount();
+		}
 	});
 </script>
 

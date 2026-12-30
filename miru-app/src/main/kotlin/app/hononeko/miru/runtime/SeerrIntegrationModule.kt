@@ -33,6 +33,7 @@ class SeerrActivatedIntegration(
     private val probeRateLimiter: AdminProbeRateLimiter,
     private val externalIntegrationService: ExternalIntegrationService? = null,
     private val concreteSeerrClient: KtorSeerrClient? = seerrClient as? KtorSeerrClient,
+    private val allowTriageByConfig: Boolean = true,
 ) : ActivatedExternalIntegration {
     override val type: IntegrationType = IntegrationType.SEERR
 
@@ -41,13 +42,16 @@ class SeerrActivatedIntegration(
     override suspend fun canonicalRequestSources(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> {
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
-        return resolveCanonicalContribution(service) { source, enabled, allowTriage ->
+        return resolveCanonicalContribution(
+            service = service,
+            isFeatureEnabled = { settings -> settings.requestsEnabled },
+        ) { source, requestsEnabled ->
             SeerrCanonicalRequestProvider(
                 source = source,
-                enabled = enabled,
+                enabled = requestsEnabled,
                 credentialsResolver = { resolveSeerrCredentials(service) },
                 client = client,
-                allowTriage = allowTriage,
+                allowTriage = allowTriageByConfig,
             )
         }
     }
@@ -55,10 +59,13 @@ class SeerrActivatedIntegration(
     override suspend fun canonicalIssueSources(): List<CanonicalExternalSourceContribution<CanonicalIssueProvider>> {
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
-        return resolveCanonicalContribution(service) { source, enabled, _ ->
+        return resolveCanonicalContribution(
+            service = service,
+            isFeatureEnabled = { settings -> settings.issuesEnabled },
+        ) { source, issuesEnabled ->
             SeerrCanonicalIssueProvider(
                 source = source,
-                enabled = enabled,
+                enabled = issuesEnabled,
                 credentialsResolver = { resolveSeerrCredentials(service) },
                 client = client,
             )
@@ -67,7 +74,8 @@ class SeerrActivatedIntegration(
 
     private suspend fun <P> resolveCanonicalContribution(
         service: ExternalIntegrationService,
-        buildProvider: (source: CanonicalSourceRef, enabled: Boolean, allowTriage: Boolean) -> P,
+        isFeatureEnabled: (app.hononeko.miru.integration.SeerrConfigSettings) -> Boolean,
+        buildProvider: (source: CanonicalSourceRef, featureEnabled: Boolean) -> P,
     ): List<CanonicalExternalSourceContribution<P>> {
         val summary =
             service.get(IntegrationType.SEERR).fold(
@@ -86,7 +94,8 @@ class SeerrActivatedIntegration(
                     ),
                 )
 
-        val settings = SeerrConfigJson.parse(summary.configJson)
+        val settings = SeerrConfigJson.parse(summary.configJson, recordEnabled = summary.enabled)
+        val featureEnabled = summary.enabled && isFeatureEnabled(settings)
         val source =
             CanonicalSourceRef(
                 providerType = IntegrationType.SEERR.wireValue,
@@ -97,8 +106,8 @@ class SeerrActivatedIntegration(
             )
         return listOf(
             CanonicalExternalSourceContribution.Configured(
-                provider = buildProvider(source, summary.enabled, settings.allowTriage),
-                enabled = summary.enabled,
+                provider = buildProvider(source, featureEnabled),
+                enabled = featureEnabled,
             ),
         )
     }
@@ -161,6 +170,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     onConfigChanged = context.onCacheInvalidated,
                     onConfigEnabled = context.onRequestSourceActivated,
                     reportedIssueRepository = context.repositories.reportedIssueRepository,
+                    allowTriageByConfig = context.appConfig.requests.allowTriage,
                 )
             }
 
@@ -170,6 +180,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
             probeRateLimiter = context.probeRateLimiter,
             externalIntegrationService = context.externalIntegrationService,
             concreteSeerrClient = seerrClient,
+            allowTriageByConfig = context.appConfig.requests.allowTriage,
         )
     }
 

@@ -258,6 +258,10 @@ internal class ExposedReportedIssueContextQueries(
         input: ReportedIssueMediaLookupInput,
     ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
         readDatabase.exposedReadQuery("reported_issues_find_open_for_media") {
+            val activeSources = input.activeSources
+            if (activeSources != null && activeSources.isEmpty()) {
+                return@exposedReadQuery emptyList()
+            }
             val normalizedServerId = input.serverId?.trim()?.takeIf(String::isNotEmpty)
             val normalizedRootKey = input.rootRatingKey?.trim()?.takeIf(String::isNotEmpty)
             val normalizedItemKey = input.itemRatingKey.trim().takeIf(String::isNotEmpty)
@@ -305,6 +309,7 @@ internal class ExposedReportedIssueContextQueries(
                     tvdbId = resolvedTvdbId,
                     imdbId = resolvedImdbId,
                     fallbackKeys = fallbackKeys,
+                    activeSources = activeSources,
                     limit = safeLimit,
                 )
             }.query(this, dialect) { rs ->
@@ -325,6 +330,7 @@ internal class ExposedReportedIssueContextQueries(
         tvdbId: Long?,
         imdbId: String?,
         fallbackKeys: List<String>,
+        activeSources: Set<Pair<String, String>>? = null,
         limit: Int,
     ) {
         append(
@@ -378,6 +384,18 @@ internal class ExposedReportedIssueContextQueries(
             CanonicalMediaType.EPISODE,
             -> append(" AND ri.media_type IN ('show', 'season', 'episode')")
             CanonicalMediaType.OTHER -> Unit
+        }
+        if (activeSources != null) {
+            append(" AND (")
+            activeSources.forEachIndexed { idx, (srcType, srcInstanceId) ->
+                if (idx > 0) append(" OR ")
+                append("(LOWER(ri.source_type) = ")
+                param(srcType.lowercase(Locale.ROOT))
+                append(" AND ri.source_instance_id = ")
+                param(srcInstanceId)
+                append(")")
+            }
+            append(")")
         }
         append(" AND (")
         var addedClause = false

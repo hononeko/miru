@@ -2600,7 +2600,8 @@ describe('User profile View requests link', () => {
 	it('shows View requests link for admins when Seerr integration is enabled and prefers accountId', async () => {
 		capabilitiesStore.features = {
 			...capabilitiesStore.features,
-			seerrIntegration: true
+			seerrIntegration: true,
+			mediaRequests: true
 		};
 		render(UserProfilePage);
 		const link = await screen.findByRole('link', { name: 'View requests' });
@@ -2610,6 +2611,10 @@ describe('User profile View requests link', () => {
 	});
 
 	it('shows View requests link for admins when a media request server is configured', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			mediaRequests: true
+		};
 		serversStore.servers = [
 			{
 				id: 'srv-silo',

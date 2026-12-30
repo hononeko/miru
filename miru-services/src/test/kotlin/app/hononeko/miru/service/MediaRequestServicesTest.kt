@@ -736,22 +736,30 @@ class MediaRequestServicesTest :
                 ),
             ).shouldBeRight()
 
-            val emptyRegistry = FakeRequestSourceRegistry(providers = emptyList())
+            val activeSeerrRegistry =
+                FakeRequestSourceRegistry(
+                    providers =
+                        listOf(
+                            FakeCanonicalRequestProvider(
+                                source = CanonicalSourceRef("seerr", "int-seerr", "Seerr"),
+                            ),
+                        ),
+                )
             val queryService =
                 MediaRequestQueryService(
-                    sourceRegistry = emptyRegistry,
+                    sourceRegistry = activeSeerrRegistry,
                     mediaRequestRepository = repo,
                     mediaServerRepository = serverRepo,
                     userRepository = userRepo,
                     authAccountRepository = accountRepo,
                 )
 
+            // Disconnected/unregistered sources are hidden from the active queue
             val allList = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
-            val staleItem = allList.items.first { it.id == "req-stale-silo" }
-            staleItem.sourceAccessMode shouldBe CanonicalAccessMode.UNAVAILABLE
-            staleItem.availableDecisions shouldBe emptySet()
+            allList.items.none { it.id == "req-stale-silo" } shouldBe true
+            queryService.getRequestDetail(admin, "req-stale-silo").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
 
-            // Searching by entity-hydrated title finds the blank-title Seerr row
+            // Searching by entity-hydrated title finds the blank-title active Seerr row
             val searched = queryService.listRequests(admin, viewRaw = "all", q = "interstellar").shouldBeRight()
             searched.items shouldHaveSize 1
             searched.items.single().id shouldBe "req-seerr-notitle"
@@ -1085,8 +1093,8 @@ class MediaRequestServicesTest :
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
 
-            // Disable inline triage & enable viewer links on Silo
-            val readOnlyCfg =
+            // allowTriage is deployment-controlled (env-only); updating showExternalUrlToViewers persists while allowTriage stays true
+            val updatedCfg =
                 configService
                     .updateSourceConfig(
                         principal = admin,
@@ -1096,13 +1104,46 @@ class MediaRequestServicesTest :
                         allowTriage = false,
                         showExternalUrlToViewers = true,
                     ).shouldBeRight()
-            readOnlyCfg.allowTriage shouldBe false
-            readOnlyCfg.showExternalUrlToViewers shouldBe true
-            readOnlyCfg.accessMode shouldBe CanonicalAccessMode.READ_ONLY
-            readOnlyCfg.effectiveDecisions shouldBe emptySet()
+            updatedCfg.allowTriage shouldBe true
+            updatedCfg.showExternalUrlToViewers shouldBe true
+            updatedCfg.accessMode shouldBe CanonicalAccessMode.FULL
+            updatedCfg.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
             invalidated shouldBe 1
 
-            val listedReadOnly = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            // Deployment-level MEDIA_REQUESTS_ALLOW_TRIAGE=false forces READ_ONLY across config, query, and triage
+            val readOnlyConfigService =
+                MediaRequestConfigService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    usesManagedRealtimeKeyProvider = { it == "srv-silo-cfg" },
+                    allowTriageByConfig = false,
+                    clock = { 50_000L },
+                )
+            val readOnlyQueryService =
+                MediaRequestQueryService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    allowTriageByConfig = false,
+                )
+            val readOnlyTriageService =
+                MediaRequestTriageService(
+                    sourceRegistry = registry,
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    queryService = readOnlyQueryService,
+                    allowTriageByConfig = false,
+                )
+            val envReadOnlyCfg = readOnlyConfigService.listSourceConfigs(admin).shouldBeRight().sources.single()
+            envReadOnlyCfg.allowTriage shouldBe false
+            envReadOnlyCfg.accessMode shouldBe CanonicalAccessMode.READ_ONLY
+            envReadOnlyCfg.effectiveDecisions shouldBe emptySet()
+
+            val listedReadOnly = readOnlyQueryService.listRequests(admin, viewRaw = "all").shouldBeRight()
             val siloSourceInfo = listedReadOnly.sources.first { it.sourceType == "silo" }
             siloSourceInfo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
             siloSourceInfo.triageDisabledByAdmin shouldBe true
@@ -1110,13 +1151,13 @@ class MediaRequestServicesTest :
             val reqId = listedReadOnly.items.single().id
             listedReadOnly.items.single().availableDecisions shouldBe emptySet()
 
-            // Triage service blocks write with 409 Conflict when allowTriage is disabled
-            triageService
+            // Triage service blocks write with 409 Conflict when MEDIA_REQUESTS_ALLOW_TRIAGE=false
+            readOnlyTriageService
                 .applyDecision(admin, reqId, CanonicalRequestDecisionKind.APPROVE)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
 
-            // Pause sync -> MediaRequestSyncService skips Silo without calling upstream
+            // Pause sync -> MediaRequestSyncService skips Silo without calling upstream AND hides its items
             val pausedCfg =
                 configService
                     .updateSourceConfig(
@@ -1133,13 +1174,15 @@ class MediaRequestServicesTest :
             val callsBeforePausedSync = siloProvider.statusCalls
             syncService.syncAll().shouldBeRight()
             siloProvider.statusCalls shouldBe callsBeforePausedSync
+            queryService.listRequests(admin, viewRaw = "all").shouldBeRight().items shouldHaveSize 0
+            queryService.getRequestDetail(admin, reqId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
 
             // Summary reflects locally paused media-server source in enabledSourceCount
             val pausedSummary = queryService.getSummary(admin).shouldBeRight()
             pausedSummary.configuredSourceCount shouldBe 2
             pausedSummary.enabledSourceCount shouldBe 1
 
-            // Unpausing and re-enabling allowTriage immediately restores FULL without waiting for next sync
+            // Unpausing immediately restores FULL and marks baselineRequired = true for quiet resync
             val restoredCfg =
                 configService
                     .updateSourceConfig(
@@ -1152,30 +1195,10 @@ class MediaRequestServicesTest :
                     ).shouldBeRight()
             restoredCfg.accessMode shouldBe CanonicalAccessMode.FULL
             restoredCfg.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+            repo.findSourceSettings("silo", "srv-silo-cfg").shouldBeRight()?.baselineRequired shouldBe true
 
-            // Syncing while allowTriage = false preserves raw upstream FULL so flipping back true recovers immediately
-            configService
-                .updateSourceConfig(
-                    principal = admin,
-                    sourceType = "silo",
-                    sourceInstanceId = "srv-silo-cfg",
-                    syncEnabled = true,
-                    allowTriage = false,
-                    showExternalUrlToViewers = true,
-                ).shouldBeRight()
-            syncService.syncAll().shouldBeRight()
-            val afterReenable =
-                configService
-                    .updateSourceConfig(
-                        principal = admin,
-                        sourceType = "silo",
-                        sourceInstanceId = "srv-silo-cfg",
-                        syncEnabled = true,
-                        allowTriage = true,
-                        showExternalUrlToViewers = true,
-                    ).shouldBeRight()
-            afterReenable.accessMode shouldBe CanonicalAccessMode.FULL
-            afterReenable.effectiveDecisions shouldBe CanonicalRequestDecisionKind.entries.toSet()
+            // Keep triageService exercised when enabled
+            triageService.applyDecision(viewer, reqId, CanonicalRequestDecisionKind.APPROVE).shouldBeLeft()
 
             // Pausing and unpausing a genuinely READ_ONLY Silo source never falsely promotes it to FULL
             repo
@@ -1230,6 +1253,7 @@ class MediaRequestServicesTest :
                             mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
                             mediaType = CanonicalRequestMediaType.MOVIE,
                             title = "Legacy Disabled Seerr Movie",
+                            tmdbId = 999111L,
                             requestedAtMs = 10_000L,
                             syncedAtMs = 10_000L,
                         ),
@@ -1248,14 +1272,72 @@ class MediaRequestServicesTest :
                     ),
                 ).shouldBeRight()
             val upgradedList = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
-            val upgradedSeerrSource = upgradedList.sources.first { it.sourceType == "seerr" }
-            upgradedSeerrSource.accessMode shouldBe CanonicalAccessMode.DISABLED
-            upgradedSeerrSource.requestsEnabled shouldBe false
-            upgradedList.items.first { it.id == "seerr-legacy-1" }.availableDecisions shouldBe emptySet()
+            // Disabled Seerr is hidden from active sources & queue and blocked from detail/triage
+            upgradedList.sources.none { it.sourceType == "seerr" } shouldBe true
+            upgradedList.items.none { it.id == "seerr-legacy-1" } shouldBe true
+            queryService
+                .getRequestDetail(admin, "seerr-legacy-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
             triageService
                 .applyDecision(admin, "seerr-legacy-1", CanonicalRequestDecisionKind.APPROVE)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Coalesced Silo + Seerr 4-state visibility matrix (pre-dedup filtering)
+            seerrProvider.isEnabled = true
+            repo
+                .upsertOne(
+                    MediaRequestCacheRecord(
+                        id = "silo-coalesced-1",
+                        sourceType = "silo",
+                        sourceInstanceId = "srv-silo-cfg",
+                        serverId = "srv-silo-cfg",
+                        externalRequestId = "silo-c-1",
+                        requestStatus = CanonicalRequestStatus.PENDING,
+                        mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                        mediaType = CanonicalRequestMediaType.MOVIE,
+                        title = "Coalesced Film",
+                        tmdbId = 999111L,
+                        mirroredProviderHint = "seerr",
+                        mirroredExternalId = "900",
+                        requestedAtMs = 20_000L,
+                        syncedAtMs = 20_000L,
+                    ),
+                ).shouldBeRight()
+
+            // 1. Both ON -> coalesced into Silo primary with Seerr mirror
+            val bothOn = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            val coalescedItem = bothOn.items.first { it.id == "silo-coalesced-1" }
+            coalescedItem.mirroredSources shouldHaveSize 1
+            bothOn.items.none { it.id == "seerr-legacy-1" } shouldBe true
+
+            // 2. Silo ON, Seerr OFF -> Silo standalone with zero phantom mirror
+            seerrProvider.isEnabled = false
+            val siloOnly = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            siloOnly.items.first { it.id == "silo-coalesced-1" }.mirroredSources shouldHaveSize 0
+            siloOnly.items.none { it.id == "seerr-legacy-1" } shouldBe true
+
+            // 3. Silo OFF, Seerr ON -> Seerr standalone with zero phantom mirror
+            seerrProvider.isEnabled = true
+            configService
+                .updateSourceConfig(
+                    principal = admin,
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-cfg",
+                    syncEnabled = false,
+                    allowTriage = true,
+                    showExternalUrlToViewers = false,
+                ).shouldBeRight()
+            val seerrOnly = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            seerrOnly.items.map { it.id } shouldBe listOf("seerr-legacy-1")
+            seerrOnly.items.single().mirroredSources shouldHaveSize 0
+
+            // 4. Both OFF -> empty queue and hasSources = false
+            seerrProvider.isEnabled = false
+            val bothOff = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
+            bothOff.items shouldHaveSize 0
+            queryService.getSummary(admin).shouldBeRight().hasSources shouldBe false
         }
 
         test("poster metadata backfills for titled and untitled items, persists across resyncs, and APPROVED+AVAILABLE maps to DONE") {
@@ -1306,7 +1388,11 @@ class MediaRequestServicesTest :
                         }
                     },
                 )
-            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+            val siloMirrorProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider, siloMirrorProvider))
             val syncService =
                 MediaRequestSyncService(
                     sourceRegistry = registry,
@@ -1444,7 +1530,11 @@ class MediaRequestServicesTest :
                         responses[tmdbId] ?: null.right()
                     },
                 )
-            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+            val siloMirrorProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider, siloMirrorProvider))
 
             // 1. Tight budget of 1 selects untitled item (20) ahead of titled-but-posterless item (10)
             val prioritizedSync =
@@ -1865,7 +1955,11 @@ class MediaRequestServicesTest :
                         CanonicalMediaTitleInfo("Archived Movie", 2023, "/archived-poster.jpg").right()
                     },
                 )
-            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider))
+            val siloMirrorProvider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("silo", "srv-silo", "Home Silo", serverId = "srv-silo"),
+                )
+            val registry = FakeRequestSourceRegistry(providers = listOf(seerrProvider, siloMirrorProvider))
             val syncService =
                 MediaRequestSyncService(
                     sourceRegistry = registry,
@@ -2700,17 +2794,7 @@ class MediaRequestServicesTest :
             notifications.clear()
             webhooks.clear()
 
-            // 2. Pause Silo (primary) while Seerr (partner) transitions avail, failed, and terminal-guarded pairs
-            repo
-                .upsertSourceSettings(
-                    MediaRequestSourceSettingsRecord(
-                        sourceType = "silo",
-                        sourceInstanceId = "srv-silo",
-                        serverId = "srv-silo",
-                        syncEnabled = false,
-                        updatedAtMs = 2_500L,
-                    ),
-                ).shouldBeRight()
+            // 2. Both sources active: Seerr (partner) transitions avail, failed, and terminal-guarded pairs first
             seerrItems[0] =
                 seerrItems[0].copy(
                     status = CanonicalRequestStatus.COMPLETED,
@@ -2746,17 +2830,7 @@ class MediaRequestServicesTest :
             notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_AVAILABLE } shouldHaveSize 1
             notifications.filter { it.kind == UserNotificationKind.MEDIA_REQUEST_FAILED } shouldHaveSize 2
 
-            // 3. Unpause Silo and catch primary up to COMPLETED/AVAILABLE and FAILED -> zero duplicate emissions
-            repo
-                .upsertSourceSettings(
-                    MediaRequestSourceSettingsRecord(
-                        sourceType = "silo",
-                        sourceInstanceId = "srv-silo",
-                        serverId = "srv-silo",
-                        syncEnabled = true,
-                        updatedAtMs = 3_500L,
-                    ),
-                ).shouldBeRight()
+            // 3. Silo catches up to COMPLETED/AVAILABLE and FAILED -> zero duplicate emissions
             notifications.clear()
             webhooks.clear()
             siloItems[0] =

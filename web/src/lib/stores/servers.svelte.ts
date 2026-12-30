@@ -98,6 +98,13 @@ export class ServersStore {
 		this.configuredServers.filter((server) => server.capabilities?.supportsMediaRequests === true)
 	);
 	readonly hasMediaRequestServer = $derived(this.mediaRequestServers.length > 0);
+	readonly reportedIssueServers = $derived(
+		this.configuredServers.filter((server) => server.capabilities?.supportsReportedIssues === true)
+	);
+	readonly hasReportedIssueServer = $derived(this.reportedIssueServers.length > 0);
+	readonly hasCapabilityIntegrationServer = $derived(
+		this.hasMediaRequestServer || this.hasReportedIssueServer
+	);
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
 	readonly allOffline = $derived(
 		!this.stale &&

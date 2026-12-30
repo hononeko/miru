@@ -663,6 +663,7 @@ object MediaRequestSourceSettingsTable : Table("media_request_source_settings") 
     val syncEnabled = bool("sync_enabled").default(true)
     val allowTriage = bool("allow_triage").default(true)
     val showExternalUrlToViewers = bool("show_external_url_to_viewers").default(false)
+    val baselineRequired = bool("baseline_required").default(false)
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
@@ -724,6 +725,17 @@ object ReportedIssueSourceStatusTable : Table("reported_issue_source_status") {
     val dismissedCount = integer("dismissed_count").nullable()
     val lastSyncedAtMs = long("last_synced_at_ms").nullable()
     val lastError = text("last_error").nullable()
+
+    override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
+}
+
+object ReportedIssueSourceSettingsTable : Table("reported_issue_source_settings") {
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
+    val enabled = bool("enabled").default(true)
+    val baselineRequired = bool("baseline_required").default(false)
+    val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
 }

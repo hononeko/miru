@@ -198,6 +198,7 @@ class ExternalIntegrationRoutesTest :
                         val settings = app.hononeko.miru.integration.SeerrConfigJson.parse(seerr.configJson)
                         val provider =
                             mockk<CanonicalRequestProvider>(relaxed = true) {
+                                every { isEnabled } returns (seerr.enabled && settings.requestsEnabled)
                                 every { source } returns
                                     app.hononeko.miru.canonical.CanonicalSourceRef(
                                         providerType = IntegrationType.SEERR.wireValue,

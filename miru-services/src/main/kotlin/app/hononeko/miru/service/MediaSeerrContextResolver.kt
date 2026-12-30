@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.MediaRequestProvenanceRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
@@ -70,6 +71,9 @@ class MediaSeerrContextResolver(
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
     private val seerrIntegrationEnabled: Boolean = true,
+    private val externalIntegrationService: ExternalIntegrationService? = null,
+    private val mediaRequestsEnabled: Boolean = true,
+    private val reportedIssuesEnabled: Boolean = true,
 ) {
     suspend fun resolveForLive(
         principal: MiruPrincipal,
@@ -182,25 +186,68 @@ class MediaSeerrContextResolver(
         principal: MiruPrincipal,
         input: MediaSeerrLookupInput,
     ): MediaSeerrContext? {
-        val availability = canonicalRequestSourceRegistry.availability().getOrNull() ?: return null
-        if (availability.configuredSourceCount == 0) return null
-
-        val contextRecord = mediaRequestRepository.findMediaRequestContext(input).getOrNull() ?: return null
-        val providersByKey =
-            canonicalRequestSourceRegistry
-                .listSources()
-                .getOrNull()
-                .orEmpty()
-                .associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
-
-        val seerrIntegration =
+        val seerrSummary =
             if (seerrIntegrationEnabled) {
-                externalIntegrationRepository.findByType(IntegrationType.SEERR).getOrNull()
+                externalIntegrationService?.get(IntegrationType.SEERR)?.getOrNull()
+                    ?: externalIntegrationRepository.findByType(IntegrationType.SEERR).getOrNull()?.let { rec ->
+                        app.hononeko.miru.integration.ExternalIntegrationSummary(
+                            id = rec.id,
+                            type = rec.integrationType,
+                            baseUrl = rec.baseUrl,
+                            enabled = rec.enabled,
+                            hasSecret = !rec.encryptedSecret.isNullOrBlank(),
+                            configJson = rec.configJson,
+                            createdAtMs = rec.createdAtMs,
+                            updatedAtMs = rec.updatedAtMs,
+                            envManaged = false,
+                        )
+                    }
             } else {
                 null
             }
-        val seerrSettings = seerrIntegration?.let { SeerrConfigJson.parse(it.configJson) }
-        val canSeeSeerrUrl = principal.isAdmin() || seerrSettings?.showExternalUrlToViewers == true
+        val seerrSettings =
+            seerrSummary?.let { SeerrConfigJson.parse(it.configJson, recordEnabled = it.enabled) }
+        val seerrRequestsActive = seerrSettings != null && mediaRequestsEnabled && seerrSettings.requestsEnabled
+        val seerrIssuesActive = seerrSettings != null && reportedIssuesEnabled && seerrSettings.issuesEnabled
+        val seerrAnyFeatureActive = seerrRequestsActive || seerrIssuesActive
+
+        val providers =
+            if (mediaRequestsEnabled) {
+                canonicalRequestSourceRegistry.listSources().getOrNull().orEmpty()
+            } else {
+                emptyList()
+            }
+        val sourceSettings =
+            if (mediaRequestsEnabled && providers.isNotEmpty()) {
+                mediaRequestRepository.findAllSourceSettings().getOrNull().orEmpty()
+            } else {
+                emptyList()
+            }
+        val activeRequestSources =
+            if (mediaRequestsEnabled) {
+                activeRequestSourceKeys(providers, sourceSettings)
+            } else {
+                emptySet()
+            }
+
+        if (activeRequestSources.isEmpty() && !seerrAnyFeatureActive) {
+            return null
+        }
+
+        val contextRecord =
+            mediaRequestRepository
+                .findMediaRequestContext(input.copy(activeSources = activeRequestSources))
+                .getOrNull()
+                ?: return null
+        val providersByKey =
+            providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
+
+        val canSeeSeerrUrl =
+            when {
+                !seerrAnyFeatureActive -> false
+                principal.isAdmin() -> true
+                else -> seerrRequestsActive && seerrSettings.showExternalUrlToViewers
+            }
         val seerrUrl =
             if (seerrSettings != null && canSeeSeerrUrl) {
                 SeerrDeepLinkUrl.buildTitleUrl(
@@ -231,11 +278,7 @@ class MediaSeerrContextResolver(
             }
 
         val sourceSettingsByKey =
-            mediaRequestRepository
-                .findAllSourceSettings()
-                .getOrNull()
-                .orEmpty()
-                .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            sourceSettings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
 
         val entries =
             if (principal.isAdmin()) {

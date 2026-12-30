@@ -236,6 +236,12 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("PUT", "/api/v1/admin/integrations/seerr", jsonRoute<UpsertSeerrConfigRequest, SeerrConfigResponse>())
     bind("DELETE", "/api/v1/admin/integrations/seerr", RouteContract.NoBody)
     bind("POST", "/api/v1/admin/integrations/seerr/test", jsonRoute<TestSeerrConnectionRequest, ExternalIntegrationTestResponse>())
+    bind("GET", "/api/v1/admin/integrations/servers", jsonGet<ServerIntegrationsConfigResponse>())
+    bind(
+        "PUT",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}",
+        jsonRoute<UpdateServerIntegrationConfigRequest, ServerIntegrationConfigDto>(),
+    )
     bind("GET", "/api/v1/admin/requests", jsonGet<MediaRequestListResponse>())
     bind("GET", "/api/v1/admin/requests/config", jsonGet<MediaRequestConfigResponse>())
     bind(

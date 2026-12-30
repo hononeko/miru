@@ -204,6 +204,9 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if .secretAccessKey }}{{ $ignored = append $ignored "backup.s3.secretAccessKey" }}{{ end -}}
 {{- if .encryptionKey }}{{ $ignored = append $ignored "backup.s3.encryptionKey" }}{{ end -}}
 {{- end -}}
+{{- with (.Values.integrations).seerr -}}
+{{- if .apiKey }}{{ $ignored = append $ignored "integrations.seerr.apiKey" }}{{ end -}}
+{{- end -}}
 {{- if $ignored -}}
 {{- fail (printf "existingSecret is set, so the chart creates no Secret and would ignore %s. Put these in the %q Secret instead." (join ", " $ignored) .Values.existingSecret) -}}
 {{- end -}}
@@ -215,6 +218,21 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- $encryptionKey := include "miru.encryptionKey" . | trim -}}
 {{- if and $encryptionKey (lt (len $encryptionKey) 32) -}}
 {{- fail "security.encryptionKey must be at least 32 characters when set, for example $(openssl rand -base64 48)." -}}
+{{- end -}}
+{{- end -}}
+{{- with (.Values.integrations).seerr -}}
+{{- $seerrEnabled := .enabled | default false -}}
+{{- $seerrHasUrl := not (empty (.url | default "")) -}}
+{{- $seerrHasApiKey := not (empty (.apiKey | default "")) -}}
+{{- $seerrHasDeclarative := or $seerrHasUrl $seerrHasApiKey (not (empty (.externalUrl | default ""))) (not (kindIs "invalid" .showExternalUrlToViewers)) (not (kindIs "invalid" .requestsEnabled)) (not (kindIs "invalid" .issuesEnabled)) -}}
+{{- if and $seerrHasDeclarative (not $seerrEnabled) -}}
+{{- fail "integrations.seerr declarative settings require integrations.seerr.enabled=true." -}}
+{{- end -}}
+{{- if and $seerrHasUrl (not $.Values.existingSecret) (not $seerrHasApiKey) -}}
+{{- fail "integrations.seerr.url requires integrations.seerr.apiKey unless existingSecret provides SEERR_API_KEY." -}}
+{{- end -}}
+{{- if and (not $seerrHasUrl) $seerrHasApiKey -}}
+{{- fail "integrations.seerr.apiKey requires integrations.seerr.url." -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq (lower .Values.auth.mode) "local") (not .Values.auth.allowLocalLogin) (not .Values.auth.oidc.enabled) -}}

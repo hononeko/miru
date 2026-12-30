@@ -9,6 +9,10 @@ data class SystemFeatureFlagsDto(
     val tautulliCompatApi: Boolean,
     val music: Boolean = false,
     val liveTv: Boolean = false,
+    val notifications: Boolean = true,
+    val mediaRequests: Boolean = true,
+    val reportedIssues: Boolean = true,
+    val mediaRequestTriage: Boolean = true,
 )
 
 @Serializable
@@ -24,5 +28,9 @@ fun Set<MiruFeature>.toSystemCapabilitiesResponse(): SystemCapabilitiesResponse 
                 tautulliCompatApi = MiruFeature.TAUTULLI_COMPAT in this,
                 music = MiruFeature.MUSIC in this,
                 liveTv = MiruFeature.LIVE_TV in this,
+                notifications = MiruFeature.NOTIFICATIONS in this,
+                mediaRequests = MiruFeature.MEDIA_REQUESTS in this,
+                reportedIssues = MiruFeature.REPORTED_ISSUES in this,
+                mediaRequestTriage = MiruFeature.MEDIA_REQUEST_TRIAGE in this,
             ),
     )

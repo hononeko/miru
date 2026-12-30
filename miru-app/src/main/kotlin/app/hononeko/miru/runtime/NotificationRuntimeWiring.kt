@@ -34,10 +34,10 @@ import org.slf4j.LoggerFactory
 private val notificationWiringLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.NotificationRuntimeWiring")
 
 internal data class CoreNotificationComponents(
-    val bus: UserNotificationBus,
-    val emitter: PolicyEnforcingNotificationEmitter,
-    val routerScope: CoroutineScope,
-    val webPushService: WebPushService,
+    val bus: UserNotificationBus?,
+    val emitter: UserNotificationEmitter,
+    val routerScope: CoroutineScope?,
+    val webPushService: WebPushService?,
     val webPushDispatcher: WebPushDispatcher?,
     val webPushPosterCloseable: AutoCloseable?,
     val webPushScope: CoroutineScope?,
@@ -49,6 +49,17 @@ internal fun createCoreNotificationComponents(
     metricsTelemetry: MiruMetricsTelemetry?,
     cleanup: StartupCleanupStack,
 ): CoreNotificationComponents {
+    if (!appConfig.notifications.enabled) {
+        return CoreNotificationComponents(
+            bus = null,
+            emitter = UserNotificationEmitter.Noop,
+            routerScope = null,
+            webPushService = null,
+            webPushDispatcher = null,
+            webPushPosterCloseable = null,
+            webPushScope = null,
+        )
+    }
     val bus = UserNotificationBus()
     val routerScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("notification-policy-router"))
@@ -108,18 +119,25 @@ internal fun createCoreNotificationComponents(
 }
 
 internal fun createNotificationAdminAndPreferenceServices(
+    appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
     canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry?,
     canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry?,
     isSqliteBackupsSupported: Boolean,
-    webPushService: WebPushService,
-): Pair<NotificationPolicyService, AccountNotificationPreferencesService> {
+    webPushService: WebPushService?,
+): Pair<NotificationPolicyService?, AccountNotificationPreferencesService?> {
+    if (!appConfig.notifications.enabled) {
+        return null to null
+    }
     val capabilityContext =
         NotificationCapabilityContext(
             canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
             canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
+            reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
             isSqliteBackupsSupported = isSqliteBackupsSupported,
+            mediaRequestsEnabled = appConfig.requests.enabled,
+            reportedIssuesEnabled = appConfig.issues.enabled,
         )
     return NotificationPolicyService(
         policyRepository = persistenceRuntime.notificationPolicyRepository,

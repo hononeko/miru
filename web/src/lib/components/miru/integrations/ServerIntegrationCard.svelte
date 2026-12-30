@@ -1,0 +1,435 @@
+<script lang="ts">
+	import { onDestroy } from 'svelte';
+	import KeyRound from '@lucide/svelte/icons/key-round';
+	import { api, MiruApiError, unwrap } from '$api/client';
+	import type { ServerIntegrationConfigDto } from '$api/types';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import Button from '$components/ui/Button.svelte';
+	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
+	import { formatCount } from '$lib/format/numbers';
+	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
+
+	interface Props {
+		source: ServerIntegrationConfigDto;
+		refreshing?: boolean;
+		onOpenServers?: () => void;
+		onUpdated: (updated: ServerIntegrationConfigDto) => void;
+	}
+
+	let { source, refreshing = false, onOpenServers, onUpdated }: Props = $props();
+
+	const badgePulses = createBadgePulseTracker();
+	const key = $derived(`${source.sourceType}:${source.sourceInstanceId}`);
+	const toastKey = $derived(`admin:integrations:server:${key}`);
+	const headingId = $derived(`server-integration-heading-${source.sourceType}-${source.sourceInstanceId}`);
+
+	let optimisticRequestsEnabled = $state<boolean | null>(null);
+	let optimisticIssuesEnabled = $state<boolean | null>(null);
+	let optimisticShowExternalUrlToViewers = $state<boolean | null>(null);
+	let writeChain: Promise<void> = Promise.resolve();
+	let requestsWriteSeq = 0;
+	let issuesWriteSeq = 0;
+	let viewerLinksWriteSeq = 0;
+
+	onDestroy(() => {
+		toastsStore.dismissByDedupeKey(toastKey, { onlyErrors: true });
+	});
+
+	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
+	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
+	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
+
+	const showRequestsToggle = $derived(source.supportsRequests && envMediaRequestsEnabled);
+	const showIssuesToggle = $derived(source.supportsIssues && envReportedIssuesEnabled);
+	const anyVisibleToggle = $derived(showRequestsToggle || showIssuesToggle);
+
+	const displayedRequestsEnabled = $derived(
+		optimisticRequestsEnabled ?? source.requestsEnabled
+	);
+	const displayedIssuesEnabled = $derived(
+		optimisticIssuesEnabled ?? source.issuesEnabled
+	);
+	const displayedShowExternalUrlToViewers = $derived(
+		source.hasExternalUrl &&
+			(optimisticShowExternalUrlToViewers ?? source.showExternalUrlToViewers)
+	);
+
+	const latestSyncedAtMs = $derived.by((): number | null => {
+		const times = [
+			displayedRequestsEnabled ? source.requestsLastSyncedAtMs : null,
+			displayedIssuesEnabled ? source.issuesLastSyncedAtMs : null
+		].filter((t): t is number => typeof t === 'number' && t > 0);
+		return times.length > 0 ? Math.max(...times) : null;
+	});
+
+	const statusBadge = $derived.by((): {
+		tone: 'success' | 'warning' | 'danger' | 'neutral';
+		label: string;
+	} => {
+		const reqOn = showRequestsToggle && displayedRequestsEnabled;
+		const issOn = showIssuesToggle && displayedIssuesEnabled;
+		if (!reqOn && !issOn) {
+			return { tone: 'warning', label: 'Paused' };
+		}
+		if (
+			(reqOn && source.requestsAccessMode === 'UNAVAILABLE') ||
+			(issOn && source.issuesAccessMode === 'UNAVAILABLE')
+		) {
+			return { tone: 'danger', label: 'Unavailable' };
+		}
+		if (
+			(reqOn && source.requestsAccessMode === 'FULL') ||
+			(issOn && source.issuesAccessMode === 'FULL')
+		) {
+			return { tone: 'success', label: 'Active' };
+		}
+		if (
+			(reqOn && source.requestsAccessMode === 'READ_ONLY') ||
+			(issOn && source.issuesAccessMode === 'READ_ONLY')
+		) {
+			return { tone: 'neutral', label: 'Read-only' };
+		}
+		if (
+			(reqOn && source.requestsAccessMode === 'COUNTS_ONLY') ||
+			(issOn && source.issuesAccessMode === 'COUNTS_ONLY')
+		) {
+			return { tone: 'neutral', label: 'Counts only' };
+		}
+		if (
+			(reqOn && source.requestsAccessMode === 'DISABLED') ||
+			(issOn && source.issuesAccessMode === 'DISABLED')
+		) {
+			return { tone: 'warning', label: 'Disabled upstream' };
+		}
+		return { tone: 'success', label: 'Active' };
+	});
+
+	const showReadOnlyKeyScopeCallout = $derived(
+		(showRequestsToggle &&
+			displayedRequestsEnabled &&
+			envTriageEnabled &&
+			source.requestsAccessMode === 'READ_ONLY' &&
+			source.requestsSupportedDecisions.length > 0) ||
+			(showIssuesToggle &&
+				displayedIssuesEnabled &&
+				source.issuesAccessMode === 'COUNTS_ONLY')
+	);
+
+	const activeErrorMessage = $derived.by((): string | null => {
+		const errors: string[] = [];
+		if (showRequestsToggle && displayedRequestsEnabled && source.requestsLastError) {
+			errors.push(`Requests: ${source.requestsLastError}`);
+		}
+		if (showIssuesToggle && displayedIssuesEnabled && source.issuesLastError) {
+			errors.push(`Issues: ${source.issuesLastError}`);
+		}
+		return errors.length > 0 ? errors.join(' · ') : null;
+	});
+
+	function invalidateFeatureQueries() {
+		void invalidateMiruQueries(
+			'admin:requests:',
+			'admin:issues:',
+			'libraries:zombie-requests:',
+			'stats:request-funnel:',
+			'stats:request-funnel-requesters:',
+			'stats:request-funnel-me:',
+			'admin:notifications:policy',
+			'account:notifications:preferences'
+		);
+	}
+
+	function persistPatch(
+		patch: {
+			requestsEnabled?: boolean;
+			issuesEnabled?: boolean;
+			showExternalUrlToViewers?: boolean;
+		},
+		successLabel: string
+	) {
+		const targetSourceType = source.sourceType;
+		const targetInstanceId = source.sourceInstanceId;
+		const targetDisplayName = source.displayName;
+		const targetToastKey = toastKey;
+
+		const reqSeq = patch.requestsEnabled !== undefined ? ++requestsWriteSeq : null;
+		const issSeq = patch.issuesEnabled !== undefined ? ++issuesWriteSeq : null;
+		const linksSeq = patch.showExternalUrlToViewers !== undefined ? ++viewerLinksWriteSeq : null;
+
+		if (patch.requestsEnabled !== undefined) optimisticRequestsEnabled = patch.requestsEnabled;
+		if (patch.issuesEnabled !== undefined) optimisticIssuesEnabled = patch.issuesEnabled;
+		if (patch.showExternalUrlToViewers !== undefined) {
+			optimisticShowExternalUrlToViewers = patch.showExternalUrlToViewers;
+		}
+
+		writeChain = writeChain.then(async () => {
+			try {
+				const updated = unwrap(
+					await api.PUT('/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}', {
+						params: {
+							path: {
+								sourceType: targetSourceType,
+								sourceInstanceId: targetInstanceId
+							}
+						},
+						body: patch
+					})
+				);
+				onUpdated(updated);
+				if (reqSeq !== null && requestsWriteSeq === reqSeq) optimisticRequestsEnabled = null;
+				if (issSeq !== null && issuesWriteSeq === issSeq) optimisticIssuesEnabled = null;
+				if (linksSeq !== null && viewerLinksWriteSeq === linksSeq) {
+					optimisticShowExternalUrlToViewers = null;
+				}
+				invalidateFeatureQueries();
+				if (patch.requestsEnabled === true || patch.issuesEnabled === true) {
+					badgePulses.trigger('server-status');
+				}
+				toastsStore.push({
+					variant: 'compact',
+					tone: 'success',
+					title: successLabel,
+					dedupeKey: targetToastKey,
+					notifyInBackground: false
+				});
+			} catch (err) {
+				if (reqSeq !== null && requestsWriteSeq === reqSeq) optimisticRequestsEnabled = null;
+				if (issSeq !== null && issuesWriteSeq === issSeq) optimisticIssuesEnabled = null;
+				if (linksSeq !== null && viewerLinksWriteSeq === linksSeq) {
+					optimisticShowExternalUrlToViewers = null;
+				}
+				const detail =
+					err instanceof MiruApiError
+						? err.detail
+						: `Could not update settings for ${targetDisplayName}.`;
+				toastsStore.push({
+					variant: 'default',
+					tone: 'error',
+					title: `Couldn’t update ${targetDisplayName}`,
+					detail,
+					dedupeKey: targetToastKey,
+					durationMs: null,
+					notifyInBackground: false,
+					action: {
+						label: 'Retry',
+						icon: 'retry',
+						onclick: () => persistPatch(patch, successLabel)
+					}
+				});
+			}
+		});
+	}
+</script>
+
+<section
+	aria-labelledby={headingId}
+	data-testid="server-integration-card"
+	data-source-key={key}
+	class={cn(
+		'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
+		refreshing && 'opacity-65'
+	)}
+>
+	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
+		<div class="flex flex-wrap items-center gap-2">
+			<h2 id={headingId} class="font-heading text-sm font-semibold text-fg-primary">
+				{source.displayName}
+			</h2>
+			<ServerBadge serverType={source.sourceType} compact />
+			<StatusBadge tone={statusBadge.tone} confirmPulse={badgePulses.get('server-status')}>
+				{statusBadge.label}
+			</StatusBadge>
+			{#if showRequestsToggle && displayedRequestsEnabled}
+				<Tag tone="neutral" mono>
+					{formatCount(source.cachedRequestCount, 'request', 'requests')}
+				</Tag>
+			{/if}
+			{#if showIssuesToggle && displayedIssuesEnabled}
+				<Tag tone="neutral" mono>
+					{formatCount(source.cachedIssueCount, 'issue', 'issues')}
+				</Tag>
+			{/if}
+			{#if source.usesManagedRealtimeKey}
+				<Tag tone="accent">Auto realtime key</Tag>
+			{/if}
+		</div>
+		{#if latestSyncedAtMs != null}
+			<span class="text-xs text-fg-muted">
+				Last synced <Timestamp at={latestSyncedAtMs} />
+			</span>
+		{/if}
+	</div>
+
+	<div class="flex flex-col gap-3.5 p-4 sm:p-5">
+		{#if showReadOnlyKeyScopeCallout}
+			<div class="flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning-soft/50 px-3.5 py-3 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+				<div class="flex min-w-0 flex-1 items-start gap-2.5">
+					<KeyRound class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+					<p class="leading-relaxed text-pretty">
+						Connected with a scoped read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key in Servers to unlock full issue lists and inline request approvals — Miru automatically manages a temporary scoped key for realtime WebSocket updates.
+					</p>
+				</div>
+				{#if onOpenServers}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={onOpenServers}
+						class="ml-6 shrink-0 self-start bg-surface sm:ml-0 sm:self-auto"
+					>
+						Open Servers
+					</Button>
+				{/if}
+			</div>
+		{:else if source.usesManagedRealtimeKey}
+			<p class="text-xs text-fg-muted text-pretty">
+				Using your full-access admin key for requests &amp; issues and an auto-managed <code class="font-mono text-fg-secondary">admin:monitor:read</code> key for realtime WebSocket updates.
+			</p>
+		{/if}
+
+		{#if activeErrorMessage}
+			<p class="text-xs text-danger break-words">
+				Last sync error: {activeErrorMessage}
+			</p>
+		{/if}
+
+		{#if anyVisibleToggle}
+			<div class="flex flex-col gap-2.5">
+				{#if showRequestsToggle}
+					<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
+						<div class="min-w-0">
+							<label
+								for={`srv-requests-${key}`}
+								id={`srv-requests-label-${key}`}
+								class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+							>
+								Enable requests
+							</label>
+							<p id={`srv-requests-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
+								Sync and display media requests from {source.displayName}. Turning this off pauses syncing and hides its requests across Miru without deleting cached records.
+								{#if !envTriageEnabled}
+									<span class="mt-1 block text-fg-secondary">
+										Inline triage is disabled via <code class="font-mono">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code> (view-only).
+									</span>
+								{/if}
+							</p>
+						</div>
+						<Switch
+							id={`srv-requests-${key}`}
+							checked={displayedRequestsEnabled}
+							onCheckedChange={(v) =>
+								persistPatch(
+									{ requestsEnabled: v },
+									v
+										? `${source.displayName} requests enabled`
+										: `${source.displayName} requests paused`
+								)}
+							aria-labelledby={`srv-requests-label-${key}`}
+							aria-describedby={`srv-requests-desc-${key}`}
+						/>
+					</div>
+				{/if}
+
+				{#if showIssuesToggle}
+					<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
+						<div class="min-w-0">
+							<label
+								for={`srv-issues-${key}`}
+								id={`srv-issues-label-${key}`}
+								class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+							>
+								Enable issues
+							</label>
+							<p id={`srv-issues-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
+								Sync and display reported playback and media issues from {source.displayName}. Turning this off pauses syncing and hides its issues across Miru without deleting cached records.
+							</p>
+						</div>
+						<Switch
+							id={`srv-issues-${key}`}
+							checked={displayedIssuesEnabled}
+							onCheckedChange={(v) =>
+								persistPatch(
+									{ issuesEnabled: v },
+									v
+										? `${source.displayName} issues enabled`
+										: `${source.displayName} issues paused`
+								)}
+							aria-labelledby={`srv-issues-label-${key}`}
+							aria-describedby={`srv-issues-desc-${key}`}
+						/>
+					</div>
+				{/if}
+
+				{#if showRequestsToggle}
+					<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
+						<div class="min-w-0">
+							<label
+								for={`srv-viewer-links-${key}`}
+								id={`srv-viewer-links-label-${key}`}
+								class={cn(
+									'block font-heading text-xs font-semibold',
+									source.hasExternalUrl && displayedRequestsEnabled
+										? 'cursor-pointer text-fg-primary'
+										: 'text-fg-secondary'
+								)}
+							>
+								Show “Open in {source.displayName}” links to non-admin viewers
+							</label>
+							<p
+								id={`srv-viewer-links-desc-${key}`}
+								class="mt-0.5 text-xs text-fg-muted text-pretty"
+							>
+								Show external links on a viewer’s own requests in Media Details.
+								{#if !source.hasExternalUrl}
+									<span>
+										Set an External URL for {source.displayName} in
+										{#if onOpenServers}
+											<button
+												type="button"
+												onclick={onOpenServers}
+												class="inline cursor-pointer text-left font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											>
+												Servers
+											</button>
+										{:else}
+											Servers
+										{/if}
+										to enable.
+									</span>
+								{:else if !displayedRequestsEnabled}
+									<span> Enable requests above to show external links.</span>
+								{/if}
+							</p>
+						</div>
+						<Switch
+							id={`srv-viewer-links-${key}`}
+							checked={displayedShowExternalUrlToViewers}
+							disabled={!source.hasExternalUrl || !displayedRequestsEnabled}
+							onCheckedChange={(v) =>
+								persistPatch(
+									{ showExternalUrlToViewers: v },
+									v ? 'Viewer links enabled' : 'Viewer links hidden'
+								)}
+							aria-labelledby={`srv-viewer-links-label-${key}`}
+							aria-describedby={`srv-viewer-links-desc-${key}`}
+						/>
+					</div>
+				{/if}
+			</div>
+		{:else}
+			<div
+				role="note"
+				class="rounded-lg bg-elevated/60 px-3.5 py-3 text-xs text-fg-muted text-pretty"
+			>
+				Media requests and reported issues are both disabled in your deployment configuration.
+			</div>
+		{/if}
+	</div>
+</section>

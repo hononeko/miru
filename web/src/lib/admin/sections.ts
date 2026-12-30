@@ -24,21 +24,28 @@ export interface AdminSectionDefinition {
 	readonly href: `/admin#${AdminSectionId}`;
 	readonly label: string;
 	readonly icon: typeof Server;
-	readonly requiresSeerr?: boolean;
+	readonly requiresNotifications?: boolean;
+	readonly requiresIntegrations?: boolean;
 }
 
 export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
 	{ id: 'servers', href: '/admin#servers', label: 'Servers', icon: Server },
 	{ id: 'api-keys', href: '/admin#api-keys', label: 'API Keys', icon: KeyRound },
 	{ id: 'guardrails', href: '/admin#guardrails', label: 'Guardrails', icon: ShieldAlert },
-	{ id: 'notifications', href: '/admin#notifications', label: 'Notifications', icon: Bell },
+	{
+		id: 'notifications',
+		href: '/admin#notifications',
+		label: 'Notifications',
+		icon: Bell,
+		requiresNotifications: true
+	},
 	{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
 	{
 		id: 'integrations',
 		href: '/admin#integrations',
 		label: 'Integrations',
 		icon: Plug,
-		requiresSeerr: true
+		requiresIntegrations: true
 	},
 	{ id: 'tasks', href: '/admin#tasks', label: 'Tasks', icon: CalendarClock },
 	{ id: 'backups', href: '/admin#backups', label: 'Backups', icon: DatabaseBackup },
@@ -50,10 +57,20 @@ const VALID_ADMIN_SECTIONS = new Set<string>(ADMIN_SECTIONS.map((section) => sec
 /** Returns the ordered Admin sections currently visible for the active feature capabilities. */
 export function getVisibleAdminSections(options: {
 	seerrIntegrationEnabled: boolean;
+	hasCapabilityIntegrationServer?: boolean;
 	hasMediaRequestServer?: boolean;
+	notificationsEnabled?: boolean;
 }): ReadonlyArray<AdminSectionDefinition> {
-	if (options.seerrIntegrationEnabled || options.hasMediaRequestServer) return ADMIN_SECTIONS;
-	return ADMIN_SECTIONS.filter((section) => !section.requiresSeerr);
+	const showIntegrations =
+		options.seerrIntegrationEnabled ||
+		Boolean(options.hasCapabilityIntegrationServer) ||
+		Boolean(options.hasMediaRequestServer);
+	const showNotifications = options.notificationsEnabled !== false;
+	return ADMIN_SECTIONS.filter((section) => {
+		if (section.requiresNotifications && !showNotifications) return false;
+		if (section.requiresIntegrations && !showIntegrations) return false;
+		return true;
+	});
 }
 
 export function parseAdminSection(raw: string | null | undefined): AdminSectionId | null {
@@ -70,13 +87,17 @@ export function resolveActiveAdminSection(
 	url: { searchParams: Pick<URLSearchParams, 'get'>; hash: string },
 	options: {
 		seerrIntegrationEnabled?: boolean;
+		hasCapabilityIntegrationServer?: boolean;
 		hasMediaRequestServer?: boolean;
+		notificationsEnabled?: boolean;
 		liveHash?: string;
 	} = {}
 ): AdminSectionId {
 	const visible = getVisibleAdminSections({
 		seerrIntegrationEnabled: options.seerrIntegrationEnabled ?? true,
-		hasMediaRequestServer: options.hasMediaRequestServer ?? false
+		hasCapabilityIntegrationServer: options.hasCapabilityIntegrationServer ?? false,
+		hasMediaRequestServer: options.hasMediaRequestServer ?? false,
+		notificationsEnabled: options.notificationsEnabled ?? true
 	});
 	const fromQuery = parseAdminSection(url.searchParams.get('section'));
 	const rawHash = (options.liveHash || url.hash).replace(/^#/, '');

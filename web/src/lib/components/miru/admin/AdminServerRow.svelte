@@ -67,7 +67,7 @@
 	function credentialSourceLabel(source: PlexCredentialSource): string {
 		switch (source) {
 			case 'ENV_OVERRIDE':
-				return 'Managed by config';
+				return 'Env-managed';
 			case 'STORED_ENCRYPTED':
 				return 'Encrypted';
 			case 'NOT_CONFIGURED':
@@ -235,8 +235,8 @@
 				{/if}
 			{/if}
 			{#if envManaged}
-				<Tag tone="accent">
-					{srv.envKey ? `Managed by config · ${srv.envKey}` : 'Managed by config'}
+				<Tag tone="primary">
+					{srv.envKey ? `Env-managed · ${srv.envKey}` : 'Env-managed'}
 				</Tag>
 			{/if}
 		</div>
@@ -352,39 +352,39 @@
 			</p>
 		{/if}
 	</div>
-	<div class="flex shrink-0 items-center gap-1.5">
-		{#if envManaged}
-			<Tag tone="accent">Environment</Tag>
-		{:else if reconnectable}
-			<Button
-				variant={srv.configured ? 'outline' : 'secondary'}
-				size="sm"
-				disabled={!encryptionKeyConfigured || reconnectBlockedByLimit}
-				title={!encryptionKeyConfigured
-					? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-					: reconnectBlockedByLimit
-						? `Miru monitors up to ${maxServers} servers`
-						: undefined}
-				onclick={() => onReconnect(srv)}
-			>
-				<Link2 class="h-3.5 w-3.5" />
-				{reconnectLabel}
-			</Button>
-		{:else if srv.canRemove && srv.id}
-			<Button
-				variant="destructive"
-				size="sm"
-				onclick={() => onRemove(srv)}
-			>
-				<Trash2 class="h-3.5 w-3.5" />
-				Remove
-			</Button>
-		{/if}
-		{#if overflowItems.length > 0}
-			<ActionMenu
-				label={`More actions for ${srv.name}`}
-				items={overflowItems}
-			/>
-		{/if}
-	</div>
+	{#if !envManaged || overflowItems.length > 0}
+		<div class="flex shrink-0 items-center gap-1.5">
+			{#if !envManaged && reconnectable}
+				<Button
+					variant={srv.configured ? 'outline' : 'secondary'}
+					size="sm"
+					disabled={!encryptionKeyConfigured || reconnectBlockedByLimit}
+					title={!encryptionKeyConfigured
+						? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+						: reconnectBlockedByLimit
+							? `Miru monitors up to ${maxServers} servers`
+							: undefined}
+					onclick={() => onReconnect(srv)}
+				>
+					<Link2 class="h-3.5 w-3.5" />
+					{reconnectLabel}
+				</Button>
+			{:else if !envManaged && srv.canRemove && srv.id}
+				<Button
+					variant="destructive"
+					size="sm"
+					onclick={() => onRemove(srv)}
+				>
+					<Trash2 class="h-3.5 w-3.5" />
+					Remove
+				</Button>
+			{/if}
+			{#if overflowItems.length > 0}
+				<ActionMenu
+					label={`More actions for ${srv.name}`}
+					items={overflowItems}
+				/>
+			{/if}
+		</div>
+	{/if}
 </div>

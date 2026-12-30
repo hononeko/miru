@@ -4,6 +4,7 @@
 
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Info from '@lucide/svelte/icons/info';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -105,6 +106,9 @@
 	const atServerLimit = $derived(activeServerCount >= maxServers);
 	const encryptionKeyConfigured = $derived(serversResponse?.encryptionKeyConfigured ?? true);
 	const envManagedServers = $derived(adminServers.filter((srv) => isEnvManagedServer(srv)));
+	const hasConfiguredUiServer = $derived(
+		adminServers.some((srv) => srv.configured && !isEnvManagedServer(srv))
+	);
 	const availableProviders = $derived(serversResponse?.availableProviders ?? []);
 	const hasExtraProviders = $derived(
 		availableProviders.some((p) => !isBuiltInProvider(p.serverType))
@@ -299,22 +303,38 @@
 		{/if}
 
 		{#if envManagedServers.length > 0}
-			<div class="flex items-start gap-2.5 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
-				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-accent-hi" />
-				<div>
-					<p class="font-heading font-semibold text-accent-hi">
+			<div
+				role="note"
+				data-testid="env-managed-servers-banner"
+				class="flex items-start gap-2.5 border-b border-border bg-elevated/50 px-4 py-2.5 text-xs text-fg-secondary"
+			>
+				<Info class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+				<div class="space-y-1">
+					<p class="font-heading font-semibold text-fg-primary">
 						Environment-managed server configuration active (MEDIA_SERVER_*)
 					</p>
-					<p class="mt-0.5 text-xs text-pretty">
-						Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are managed by config. Monitoring policies (such as excluded libraries) can still be configured in the Admin UI.
+					<p class="text-xs text-pretty">
+						Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are env-managed and read-only in the Admin UI. Monitoring policies (such as excluded libraries) can still be configured here.
 					</p>
+					{#if !encryptionKeyConfigured && (!atServerLimit || hasConfiguredUiServer)}
+						<p data-testid="encryption-key-note" class="text-xs text-pretty text-fg-muted">
+							<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> is not configured — declarative servers do not require one; set it (at least 32 characters) only if you want to
+							{#if !atServerLimit}
+								connect additional servers from the Admin UI.
+							{:else}
+								reconnect UI-managed servers.
+							{/if}
+						</p>
+					{/if}
 				</div>
 			</div>
-		{/if}
-
-		{#if !encryptionKeyConfigured}
-			<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
-				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+		{:else if !encryptionKeyConfigured}
+			<div
+				role="note"
+				data-testid="encryption-key-banner"
+				class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
+			>
+				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 				<div>
 					<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
 					<p class="mt-0.5 text-xs text-pretty">

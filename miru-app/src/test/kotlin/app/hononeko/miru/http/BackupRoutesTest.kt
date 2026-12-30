@@ -5,6 +5,7 @@ import app.hononeko.miru.auth.service.Argon2Params
 import app.hononeko.miru.auth.service.Argon2idPasswordHasher
 import app.hononeko.miru.auth.service.AuthService
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.backup.S3BackupClient
 import app.hononeko.miru.backup.S3BackupObject
@@ -15,6 +16,8 @@ import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.BackupConfig
+import app.hononeko.miru.config.BackupS3Config
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
@@ -194,6 +197,7 @@ private fun createBackupRoutesHarness(
     supported: Boolean = true,
     isLeader: Boolean = true,
     s3Client: S3BackupClient? = null,
+    backupConfig: BackupConfig = BackupConfig(),
 ): BackupRoutesHarness {
     val buildTmp = Path.of("build/tmp").toAbsolutePath().normalize()
     Files.createDirectories(buildTmp)
@@ -212,6 +216,7 @@ private fun createBackupRoutesHarness(
             session = SessionConfig(),
             auth = authConfig,
             security = SecurityConfig(encryptionKey = "0123456789abcdef0123456789abcdef0123456789"),
+            backup = backupConfig,
         )
     val authService =
         AuthService(
@@ -675,6 +680,80 @@ class BackupRoutesTest :
                         .delete("/api/v1/admin/backups/miru-backup-1?location=bogus") {
                             cookie(SESSION_COOKIE_NAME, adminToken)
                         }.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
+
+        test("POST /api/v1/admin/backups/s3/test allows empty payloads and rejects overrides with RFC 7807 409 when env-managed") {
+            val fakeS3 = InMemoryRoutesS3Client()
+            val envBackupConfig =
+                BackupConfig(
+                    s3 =
+                        BackupS3Config(
+                            enabled = true,
+                            endpoint = "https://s3.us-east-1.amazonaws.com",
+                            region = "us-east-1",
+                            bucket = "env-backups",
+                            prefix = "miru/prod/",
+                            accessKeyId = TestCredentials.s3AccessKeyId(seed = "env-ak"),
+                            secretAccessKey = TestCredentials.s3SecretKey(seed = "env-sk"),
+                        ),
+                )
+            createBackupRoutesHarness(
+                supported = true,
+                isLeader = true,
+                s3Client = fakeS3,
+                backupConfig = envBackupConfig,
+            ).use { harness ->
+                val adminPassword = TestCredentials.password(seed = "admin")
+                val adminToken = harness.authService.setupInitialAdmin("admin", adminPassword).shouldBeRight().signedToken
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = harness.leadershipState),
+                            auth = AuthRouteDeps(authService = harness.authService),
+                            operations =
+                                OperationsRouteDeps(
+                                    scheduledJobService = harness.scheduledJobService,
+                                    databaseBackupService = harness.backupService,
+                                ),
+                        )
+                    }
+
+                    // Empty body and {} both test the declared env-managed S3 target cleanly.
+                    val emptyResp =
+                        client.post("/api/v1/admin/backups/s3/test") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    emptyResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<BackupS3TestResponse>(emptyResp.bodyAsText()).message shouldContain "env-backups"
+
+                    val emptyJsonResp =
+                        client.post("/api/v1/admin/backups/s3/test") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }
+                    emptyJsonResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<BackupS3TestResponse>(emptyJsonResp.bodyAsText()).ok shouldBe true
+
+                    // Any non-empty override field fails closed with RFC 7807 409 Conflict.
+                    val endpointOverrideResp =
+                        client.post("/api/v1/admin/backups/s3/test") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"endpoint":"https://evil.example.test"}""")
+                        }
+                    endpointOverrideResp.shouldBeProblem(HttpStatusCode.Conflict).detail shouldContain "environment variables"
+
+                    val flagOverrideResp =
+                        client.post("/api/v1/admin/backups/s3/test") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"forcePathStyle":true}""")
+                        }
+                    flagOverrideResp.shouldBeProblem(HttpStatusCode.Conflict)
                 }
             }
         }

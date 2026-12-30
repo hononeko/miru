@@ -1194,7 +1194,32 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(screen.getByText('Environment-managed server configuration active (MEDIA_SERVER_*)')).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: /Connect Jellyfin|Reconnect Jellyfin/ })).toBeNull();
-		expect(screen.getByText(/Managed by config/)).toBeTruthy();
+		expect(screen.getByText(/Env-managed/)).toBeTruthy();
+	});
+
+	it('merges a calm MIRU_ENCRYPTION_KEY note into the env-managed banner when running declarative MEDIA_SERVER_* servers without an encryption key', async () => {
+		setupJellyfinMocks({
+			jellyfinStatus: {
+				configured: true,
+				credentialSource: 'ENV_OVERRIDE',
+				encryptionKeyConfigured: false,
+				serverName: 'Env Jellyfin',
+				baseUrl: 'http://env-jf.local:8096',
+				reachable: true
+			}
+		});
+		render(AdminPage);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('env-managed-servers-banner')).toBeTruthy();
+		});
+		const banner = screen.getByTestId('env-managed-servers-banner');
+		expect(banner.className).not.toContain('bg-warning-soft');
+		expect(banner.textContent).toContain('env-managed and read-only in the Admin UI');
+		const note = within(banner).getByTestId('encryption-key-note');
+		expect(note.textContent).toContain('MIRU_ENCRYPTION_KEY');
+		expect(note.textContent).toContain('connect additional servers from the Admin UI');
+		expect(screen.queryByTestId('encryption-key-banner')).toBeNull();
 	});
 
 	it('shows error states for Quick Connect disabled, non-admin rejection, and expired code, then completes happy path and refreshes stores', async () => {
@@ -1699,9 +1724,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows Managed by config / Environment and only allows Manage libraries… (no Edit/Disconnect/Remove)
-		expect(screen.getAllByText(/Managed by config/).length).toBeGreaterThanOrEqual(1);
-		expect(screen.getAllByText('Environment').length).toBeGreaterThanOrEqual(1);
+		// Env-managed row shows a single Env-managed badge (no duplicate Environment pill) and only allows Manage libraries… (no Edit/Disconnect/Remove)
+		expect(screen.getAllByText(/Env-managed/).length).toBeGreaterThanOrEqual(1);
+		expect(screen.queryByText('Environment')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
 		const envMenu = await waitFor(() => screen.getByRole('menu'));
 		expect(within(envMenu).getByRole('menuitem', { name: /Manage libraries/i })).toBeTruthy();

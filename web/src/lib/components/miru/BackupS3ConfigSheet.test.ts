@@ -107,4 +107,79 @@ describe('BackupS3ConfigSheet', () => {
 		expect((screen.getByLabelText('Access Key ID') as HTMLInputElement).value).toBe('');
 		expect((screen.getByLabelText('Secret Access Key') as HTMLInputElement).value).toBe('');
 	});
+
+	it('hides the encryption-key warning when env-managed and client encryption is disabled, but shows it otherwise', async () => {
+		const onOpenChange = vi.fn();
+		const onSaved = vi.fn();
+		const onDeleted = vi.fn();
+
+		const view = render(BackupS3ConfigSheet, {
+			props: {
+				open: true,
+				config: makeS3Config({
+					envManaged: true,
+					clientEncryption: false,
+					encryptionKeyConfigured: false
+				}),
+				onOpenChange,
+				onSaved,
+				onDeleted
+			}
+		});
+
+		expect(screen.getByText('Env-managed')).toBeTruthy();
+		expect(screen.queryByText(/to enable client-side archive encryption/i)).toBeNull();
+
+		// UI-managed target without encryption key still warns why the toggle is disabled
+		await view.rerender({
+			open: false,
+			config: makeS3Config({
+				envManaged: false,
+				clientEncryption: false,
+				encryptionKeyConfigured: false
+			}),
+			onOpenChange,
+			onSaved,
+			onDeleted
+		});
+		await view.rerender({
+			open: true,
+			config: makeS3Config({
+				envManaged: false,
+				clientEncryption: false,
+				encryptionKeyConfigured: false
+			}),
+			onOpenChange,
+			onSaved,
+			onDeleted
+		});
+
+		expect(screen.getByText(/to enable client-side archive encryption/i)).toBeTruthy();
+
+		// Env-managed target with clientEncryption=true but missing key still surfaces the warning
+		await view.rerender({
+			open: false,
+			config: makeS3Config({
+				envManaged: true,
+				clientEncryption: true,
+				encryptionKeyConfigured: false
+			}),
+			onOpenChange,
+			onSaved,
+			onDeleted
+		});
+		await view.rerender({
+			open: true,
+			config: makeS3Config({
+				envManaged: true,
+				clientEncryption: true,
+				encryptionKeyConfigured: false
+			}),
+			onOpenChange,
+			onSaved,
+			onDeleted
+		});
+
+		expect(screen.getByText(/to enable client-side archive encryption/i)).toBeTruthy();
+	});
 });

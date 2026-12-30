@@ -990,6 +990,12 @@ class DatabaseBackupServiceTest :
                     ).shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.Conflict>()
                 envService.deleteS3Config().shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+                envService.testS3Connection().shouldBeRight().ok shouldBe true
+                envService.testS3Connection(BackupS3TestRequest()).shouldBeRight().ok shouldBe true
+                envService
+                    .testS3Connection(BackupS3TestRequest(bucket = "other-bucket"))
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.Conflict>()
             } finally {
                 dir.toFile().deleteRecursively()
             }

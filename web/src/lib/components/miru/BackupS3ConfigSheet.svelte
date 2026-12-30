@@ -484,7 +484,7 @@
 					aria-label="Enable client-side archive encryption"
 				/>
 			</div>
-			{#if !encryptionKeyConfigured}
+			{#if !encryptionKeyConfigured && (!envManaged || clientEncryption)}
 				<p class="text-xs text-warning">
 					Set <code class="font-mono">BACKUP_S3_ENCRYPTION_KEY</code> or{' '}
 					<code class="font-mono">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) to enable

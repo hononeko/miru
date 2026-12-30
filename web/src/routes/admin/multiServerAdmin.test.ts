@@ -440,11 +440,11 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(screen.getByTestId('server-limit-banner').textContent).toContain('Miru monitors up to 2 servers');
 		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(true);
 
-		// Env-managed server shows Managed by config + Environment badges, has no Reconnect,
+		// Env-managed server shows a single Env-managed badge (no redundant Environment pill), has no Reconnect,
 		// and its overflow menu only exposes Manage libraries… (no Edit/Disconnect/Remove)
 		const envRow = screen.getAllByTestId('admin-server-row')[0];
-		expect(within(envRow).getByText('Managed by config · PLEX_MAIN')).toBeTruthy();
-		expect(within(envRow).getByText('Environment')).toBeTruthy();
+		expect(within(envRow).getByText('Env-managed · PLEX_MAIN')).toBeTruthy();
+		expect(within(envRow).queryByText('Environment')).toBeNull();
 		expect(within(envRow).queryByRole('button', { name: /Reconnect/i })).toBeNull();
 		await fireEvent.click(within(envRow).getByRole('button', { name: /More actions/i }));
 		const envMenu = await waitFor(() => screen.getByRole('menu'));
@@ -459,6 +459,44 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect((within(activeJfRow).getByRole('button', { name: 'Reconnect Jellyfin' }) as HTMLButtonElement).disabled).toBe(false);
 		const discRow = screen.getAllByTestId('admin-server-row')[2];
 		expect((within(discRow).getByRole('button', { name: 'Connect with Plex' }) as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it('omits the redundant UI-add encryption-key note when pure-declarative servers are already at maxServers', async () => {
+		const envPlex = makeServer({
+			id: 'srv-env-1',
+			slug: 'plex-env',
+			name: 'Env Plex',
+			credentialSource: 'ENV_OVERRIDE',
+			envManaged: true,
+			envKey: 'PLEX_MAIN',
+			canDisconnect: false,
+			canRemove: false
+		});
+		const envJf = makeServer({
+			id: 'srv-env-2',
+			slug: 'jf-env',
+			name: 'Env Jellyfin',
+			serverType: 'jellyfin',
+			credentialSource: 'ENV_OVERRIDE',
+			envManaged: true,
+			envKey: 'JF_MAIN',
+			canDisconnect: false,
+			canRemove: false
+		});
+
+		setupAdminHarness({
+			servers: [envPlex, envJf],
+			maxServers: 2,
+			activeCount: 2,
+			encryptionKeyConfigured: false
+		});
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByTestId('server-limit-banner')).toBeTruthy());
+
+		expect(screen.getByTestId('env-managed-servers-banner')).toBeTruthy();
+		expect(screen.queryByTestId('encryption-key-note')).toBeNull();
+		expect(screen.queryByTestId('encryption-key-banner')).toBeNull();
 	});
 
 	it('displays persistent slug and copyable tautulliBasePath, validates slug inline, and updates slug via Edit server', async () => {

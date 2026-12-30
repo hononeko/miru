@@ -265,7 +265,7 @@ class TracearrImportRoutesAndCliTest :
                 // ImportCli help & unsupported source
                 val helpOut = ByteArrayOutputStream()
                 ImportCli.run(listOf("--help"), out = PrintStream(helpOut)) shouldBe 0
-                helpOut.toString() shouldContain "tautulli|tracearr"
+                helpOut.toString() shouldContain "tautulli|jellystat|tracearr"
 
                 val badErr = ByteArrayOutputStream()
                 ImportCli.run(listOf("unknown"), err = PrintStream(badErr)) shouldBe 1

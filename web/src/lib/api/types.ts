@@ -210,6 +210,20 @@ export type TautulliImportProgress = Schemas['TautulliImportProgress'];
 export type TautulliImportJobStatus = Schemas['TautulliImportJobStatus'];
 export type TautulliImportJobResponse = Schemas['TautulliImportJobResponse'];
 
+export type JellystatBackupFormat = Schemas['JellystatBackupFormat'];
+export type JellystatUploadEncoding = Schemas['JellystatUploadEncoding'];
+export type CreateJellystatUploadRequest = Schemas['CreateJellystatUploadRequest'];
+export type CreateJellystatUploadResponse = Schemas['CreateJellystatUploadResponse'];
+export type JellystatUploadChunkResponse = Schemas['JellystatUploadChunkResponse'];
+export type FinalizeJellystatUploadResponse = Schemas['FinalizeJellystatUploadResponse'];
+export type RunJellystatImportRequest = Schemas['RunJellystatImportRequest'];
+export type JellystatImportPhase = Schemas['JellystatImportPhase'];
+export type JellystatImportProgress = Schemas['JellystatImportProgress'];
+export type JellystatImportJobStatus = Schemas['JellystatImportJobStatus'];
+export type JellystatImportUserReport = Schemas['JellystatImportUserReport'];
+export type JellystatImportReport = Schemas['JellystatImportReport'];
+export type JellystatImportJobResponse = Schemas['JellystatImportJobResponse'];
+
 export type TracearrImportPhase = Schemas['TracearrImportPhase'];
 export type TracearrImportJobStatus = Schemas['TracearrImportJobStatus'];
 export type TracearrServerTargetMode = Schemas['TracearrServerTargetMode'];

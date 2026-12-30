@@ -99,6 +99,37 @@ export function validateTautulliImportFile(
 	return null;
 }
 
+/** Largest Jellystat backup the server accepts by default (1 GiB). */
+export const JELLYSTAT_IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
+export const JELLYSTAT_ALLOWED_EXTENSIONS = ['.jsonl', '.json', '.gz'] as const;
+
+export function jellystatImportTooLargeMessage(
+	sizeBytes?: number,
+	maxBytes: number = JELLYSTAT_IMPORT_MAX_BYTES
+): string {
+	const limitLabel = formatUploadLimit(maxBytes);
+	const received =
+		sizeBytes !== undefined ? ` is ${(sizeBytes / (1024 * 1024)).toFixed(1)} MiB, which` : '';
+	return `This Jellystat backup${received} exceeds the maximum upload size of ${limitLabel}. Compress the backup with gzip (.gz) or run 'miru import jellystat --file <path>' on the Miru host.`;
+}
+
+export function validateJellystatImportFile(
+	file: File,
+	maxBytes: number = JELLYSTAT_IMPORT_MAX_BYTES
+): string | null {
+	if (file.size <= 0) {
+		return 'Jellystat backup file must not be empty.';
+	}
+	const lowerName = file.name.trim().toLowerCase();
+	if (!JELLYSTAT_ALLOWED_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+		return 'Unsupported file type. Select a Jellystat backup file (.jsonl, .json, or .gz).';
+	}
+	if (file.size > maxBytes) {
+		return jellystatImportTooLargeMessage(file.size, maxBytes);
+	}
+	return null;
+}
+
 export async function uploadBinaryAvatar<T>(path: string, file: File): Promise<T> {
 	const validationError = validateAvatarFile(file);
 	if (validationError) {

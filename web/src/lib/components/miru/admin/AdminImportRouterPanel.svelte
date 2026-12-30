@@ -10,6 +10,7 @@
 	const loadServerHistoryImportPanel = () =>
 		import('$components/miru/ServerHistoryImportPanel.svelte');
 	const loadTautulliImportPanel = () => import('$components/miru/TautulliImportPanel.svelte');
+	const loadJellystatImportPanel = () => import('$components/miru/JellystatImportPanel.svelte');
 	const loadTracearrImportPanel = () => import('$components/miru/TracearrImportPanel.svelte');
 	const loadDuplicateReconciliationPanel = () =>
 		import('$components/miru/DuplicateReconciliationPanel.svelte');
@@ -29,11 +30,13 @@
 	const IMPORT_SOURCE_TABS: ReadonlyArray<{ value: AdminImportSource; label: string }> = [
 		{ value: 'server', label: 'Media Server' },
 		{ value: 'tautulli', label: 'Tautulli' },
+		{ value: 'jellystat', label: 'Jellystat' },
 		{ value: 'tracearr', label: 'Tracearr' }
 	];
 	const ALL_IMPORT_TABS: ReadonlyArray<AdminImportSource> = [
 		'server',
 		'tautulli',
+		'jellystat',
 		'tracearr',
 		'reconcile'
 	];
@@ -68,6 +71,7 @@
 
 	const serverHistoryImportPanel = createLazyComponent(loadServerHistoryImportPanel);
 	const tautulliImportPanel = createLazyComponent(loadTautulliImportPanel);
+	const jellystatImportPanel = createLazyComponent(loadJellystatImportPanel);
 	const tracearrImportPanel = createLazyComponent(loadTracearrImportPanel);
 	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
 
@@ -76,6 +80,7 @@
 		untrack(() => ({
 			server: importDefaultResolved && importSource === 'server',
 			tautulli: importDefaultResolved && importSource === 'tautulli',
+			jellystat: importDefaultResolved && importSource === 'jellystat',
 			tracearr: importDefaultResolved && importSource === 'tracearr',
 			reconcile: importDefaultResolved && importSource === 'reconcile'
 		}))
@@ -83,6 +88,7 @@
 	let importActivityBySource = $state<Record<AdminImportSource, boolean>>({
 		server: false,
 		tautulli: false,
+		jellystat: false,
 		tracearr: false,
 		reconcile: false
 	});
@@ -106,6 +112,12 @@
 	});
 
 	$effect(() => {
+		if (visitedImportSources.jellystat) {
+			void jellystatImportPanel.load();
+		}
+	});
+
+	$effect(() => {
 		if (visitedImportSources.tracearr) {
 			void tracearrImportPanel.load();
 		}
@@ -121,7 +133,7 @@
 		if (importActivityBySource[source] === sourceActive) return;
 		const next = { ...importActivityBySource, [source]: sourceActive };
 		importActivityBySource = next;
-		onActivityChange(next.server || next.tautulli || next.tracearr || next.reconcile);
+		onActivityChange(next.server || next.tautulli || next.jellystat || next.tracearr || next.reconcile);
 	}
 
 	function syncImportUrl(targetUrl: string) {
@@ -235,7 +247,7 @@
 			<span aria-hidden="true" class="mx-1.5 h-5 w-px shrink-0 bg-border"></span>
 
 			<button
-				bind:this={importTabButtons[3]}
+				bind:this={importTabButtons[4]}
 				type="button"
 				id="import-tab-reconcile"
 				role="tab"
@@ -258,7 +270,7 @@
 		</div>
 
 		<p class="text-xs text-fg-muted text-pretty">
-			Recommended order: import Tautulli or Tracearr first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
+			Recommended order: import Tautulli, Jellystat, or Tracearr first for full codec details, backfill missing plays from Media Server, then run Deduplicate.
 		</p>
 	</div>
 
@@ -332,6 +344,39 @@
 			{:else}
 				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 					<span class="sr-only">Loading Tautulli import…</span>
+					<Skeleton class="h-4 w-44" />
+					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+					<Skeleton tone="muted" class="h-9 w-64" />
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	{#if visitedImportSources.jellystat}
+		<div
+			role="tabpanel"
+			id="import-panel-jellystat"
+			aria-labelledby="import-tab-jellystat"
+			hidden={importSource !== 'jellystat'}
+			class={importSource === 'jellystat' ? '' : 'hidden'}
+		>
+			{#if jellystatImportPanel.Component}
+				{@const JellystatImportPanel = jellystatImportPanel.Component}
+				<JellystatImportPanel
+					{servers}
+					onImportCompleted={onImportCompleted}
+					onActivityChange={(sourceActive) => setImportSourceActivity('jellystat', sourceActive)}
+				/>
+			{:else if jellystatImportPanel.error}
+				<LazyLoadFallback
+					variant="panel"
+					label="Jellystat import"
+					error={jellystatImportPanel.error}
+					onretry={() => void jellystatImportPanel.retry()}
+				/>
+			{:else}
+				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+					<span class="sr-only">Loading Jellystat import…</span>
 					<Skeleton class="h-4 w-44" />
 					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
 					<Skeleton tone="muted" class="h-9 w-64" />

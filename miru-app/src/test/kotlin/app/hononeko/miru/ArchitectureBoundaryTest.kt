@@ -358,6 +358,7 @@ class ArchitectureBoundaryTest :
                 files = tautulliFiles,
                 forbiddenPrefixes =
                     listOf(
+                        "$ROOT_PKG.importer.jellystat",
                         "$ROOT_PKG.importer.tracearr",
                         "$ROOT_PKG.importer.server",
                         "$ROOT_PKG.importer.reconcile",
@@ -374,6 +375,18 @@ class ArchitectureBoundaryTest :
                     matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
                         matchesPrefix(imp, "$ROOT_PKG.importer.tracearr")
+                },
+            )
+
+            val jellystatFiles = filesInPackageOrSubpackages("$ROOT_PKG.importer.jellystat")
+            assertNoForbiddenImports(
+                scopeLabel = "importer.jellystat..",
+                files = jellystatFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.importer"),
+                ignoreImport = { _, imp ->
+                    matchesPrefix(imp, "$ROOT_PKG.importer.core") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.port") ||
+                        matchesPrefix(imp, "$ROOT_PKG.importer.jellystat")
                 },
             )
 
@@ -416,6 +429,7 @@ class ArchitectureBoundaryTest :
 
             val sourceImporterFiles =
                 filesInExactPackage("$ROOT_PKG.importer") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.jellystat") +
                     filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr")
             val forbiddenForSourceImporters =
                 listOf(
@@ -426,8 +440,8 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.analytics",
                     "$ROOT_PKG.session",
                 )
-            assertNoForbiddenImports("Tautulli & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
-            assertNoForbiddenFqns("Tautulli & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
+            assertNoForbiddenImports("Tautulli, Jellystat & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
+            assertNoForbiddenFqns("Tautulli, Jellystat & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
         }
 
         test("persistence.model.. has zero Exposed, Ktor, HTTP, webhook, service, or analytics imports") {

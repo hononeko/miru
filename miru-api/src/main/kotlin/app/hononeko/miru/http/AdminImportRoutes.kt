@@ -11,6 +11,8 @@ import app.hononeko.miru.importer.port.DuplicateReconciliationJobPort
 import app.hononeko.miru.importer.port.ImportChunkReader
 import app.hononeko.miru.importer.port.ImportOperationCoordinator
 import app.hononeko.miru.importer.port.InspectTracearrRequest
+import app.hononeko.miru.importer.port.JellystatDirectImporter
+import app.hononeko.miru.importer.port.JellystatImportJobPort
 import app.hononeko.miru.importer.port.MAX_RECONCILE_PAIRS_LIMIT
 import app.hononeko.miru.importer.port.RunTautulliImportRequest
 import app.hononeko.miru.importer.port.ServerHistoryImportJobPort
@@ -69,12 +71,14 @@ private const val STREAM_BUFFER_SIZE = 16 * 1024
 const val MAX_MULTIPART_FORM_FIELD_LENGTH: Int = 1_024
 private const val MAX_MULTIPART_PARTS = 16
 
-@Suppress("LongMethod")
+@Suppress("LongMethod", "LongParameterList")
 fun Route.adminImportRoutes(
     tautulliImporterService: TautulliDirectImporter? = null,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobPort? = null,
+    jellystatImporterService: JellystatDirectImporter? = null,
+    jellystatImportJobManager: JellystatImportJobPort? = null,
     tracearrImportJobManager: TracearrImportJobPort? = null,
     serverHistoryImportJobManager: ServerHistoryImportJobPort? = null,
     duplicateReconciliationJobManager: DuplicateReconciliationJobPort? = null,
@@ -157,14 +161,18 @@ fun Route.adminImportRoutes(
                                     multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                                     maxUploadBytes = maxUploadBytes,
                                 ) {
-                                    val created =
-                                        if (tempDir != null) {
-                                            Files.createDirectories(tempDir)
-                                            Files.createTempFile(tempDir, "miru-tautulli-", ".db")
-                                        } else {
-                                            Files.createTempFile("miru-tautulli-", ".db")
-                                        }
-                                    created.also { tempFile = it }
+                                    Either.Right(
+                                        run {
+                                            val created =
+                                                if (tempDir != null) {
+                                                    Files.createDirectories(tempDir)
+                                                    Files.createTempFile(tempDir, "miru-tautulli-", ".db")
+                                                } else {
+                                                    Files.createTempFile("miru-tautulli-", ".db")
+                                                }
+                                            created.also { tempFile = it }
+                                        },
+                                    )
                                 }
                             val result =
                                 either {
@@ -214,6 +222,18 @@ fun Route.adminImportRoutes(
                 ) {
                     tautulliChunkedImportRoutes(tautulliImportJobManager, probeRateLimiter)
                 }
+            }
+
+            if (jellystatImporterService != null || jellystatImportJobManager != null) {
+                jellystatImportRoutes(
+                    directImporter = jellystatImporterService,
+                    jobManager = jellystatImportJobManager,
+                    watchedThresholdPercent = watchedThresholdPercent,
+                    maxUploadBytes = maxUploadBytes,
+                    importCoordinator = importCoordinator,
+                    leadershipState = leadershipState,
+                    tempDir = tempDir,
+                )
             }
 
             if (tracearrImportJobManager != null) {
@@ -673,7 +693,7 @@ private fun Route.registerTautulliRunUploadRoute(jobManager: TautulliImportJobPo
     }
 }
 
-private data class ParsedMultipartUpload(
+internal data class ParsedMultipartUpload(
     val file: Path,
     val formDryRun: Boolean?,
     val formServerId: String?,
@@ -686,10 +706,11 @@ private data class ParsedMultipartUpload(
  * drained to its end before Miru answers.
  */
 @Suppress("CyclomaticComplexMethod", "NestedBlockDepth")
-private suspend fun readMultipartUpload(
+internal suspend fun readMultipartUpload(
     multipart: MultiPartData,
     maxUploadBytes: Long,
-    tempFileSupplier: () -> Path,
+    uploadTooLarge: (Long) -> MiruError.PayloadTooLarge = ::tautulliUploadTooLarge,
+    tempFileSupplier: suspend () -> Either<MiruError, Path>,
 ): Either<MiruError, ParsedMultipartUpload> {
     var tempFile: Path? = null
     var bytesWritten = 0L
@@ -720,11 +741,15 @@ private suspend fun readMultipartUpload(
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
                             hasFilePart = true
-                            val target = tempFileSupplier()
-                            tempFile = target
-                            copyPartWithLimit(part, target, maxUploadBytes).fold(
+                            tempFileSupplier().fold(
                                 ifLeft = { uploadError = it },
-                                ifRight = { bytesWritten = it },
+                                ifRight = { target ->
+                                    tempFile = target
+                                    copyPartWithLimit(part, target, maxUploadBytes, uploadTooLarge).fold(
+                                        ifLeft = { uploadError = it },
+                                        ifRight = { bytesWritten = it },
+                                    )
+                                },
                             )
                         }
                     }
@@ -785,7 +810,7 @@ private suspend fun readMultipartUpload(
             }
         }
     } catch (e: IOException) {
-        uploadError = multipartLimitError(e, maxUploadBytes) ?: throw e
+        uploadError = multipartLimitError(e, maxUploadBytes, uploadTooLarge) ?: throw e
     }
 
     return either {
@@ -814,19 +839,21 @@ private suspend fun readMultipartUpload(
 fun multipartLimitError(
     error: IOException,
     maxUploadBytes: Long,
+    uploadTooLarge: (Long) -> MiruError.PayloadTooLarge = ::tautulliUploadTooLarge,
 ): MiruError.PayloadTooLarge? {
     val limitExceeded =
         generateSequence<Throwable>(error) { it.cause }.any { cause ->
             val message = cause.message.orEmpty()
             message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
         }
-    return if (limitExceeded) tautulliUploadTooLarge(maxUploadBytes) else null
+    return if (limitExceeded) uploadTooLarge(maxUploadBytes) else null
 }
 
 private suspend fun copyPartWithLimit(
     part: PartData.FileItem,
     target: Path,
     maxUploadBytes: Long,
+    uploadTooLarge: (Long) -> MiruError.PayloadTooLarge = ::tautulliUploadTooLarge,
 ): Either<MiruError, Long> =
     either {
         var totalBytes = 0L
@@ -839,7 +866,7 @@ private suspend fun copyPartWithLimit(
                 if (read < 0) break
                 if (read == 0) continue
                 totalBytes += read
-                ensure(totalBytes <= maxUploadBytes) { tautulliUploadTooLarge(maxUploadBytes) }
+                ensure(totalBytes <= maxUploadBytes) { uploadTooLarge(maxUploadBytes) }
                 output.write(buffer, 0, read)
             }
         }

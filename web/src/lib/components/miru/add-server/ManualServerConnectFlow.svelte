@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Info from '@lucide/svelte/icons/info';
@@ -14,6 +15,7 @@
 		MediaServerProviderDescriptorDto
 	} from '$api/types';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Tooltip from '$components/ui/Tooltip.svelte';
 	import {
 		AUTH_METHOD_LABELS,
 		getProviderAuthTip,
@@ -525,12 +527,41 @@
 			</div>
 		{:else}
 			<div class="flex flex-col gap-1">
-				<label
-					for="manual-server-token-input"
-					class="font-heading text-xs font-semibold text-fg-primary"
-				>
-					{tokenFieldCopy.label}
-				</label>
+				<div class="flex items-center gap-1.5">
+					<label
+						for="manual-server-token-input"
+						class="font-heading text-xs font-semibold text-fg-primary"
+					>
+						{tokenFieldCopy.label}
+					</label>
+					{#if provider === 'silo'}
+						<Tooltip
+							side="top"
+							align="start"
+							alignOffset={-12}
+							testId="silo-api-key-tooltip"
+							class="max-w-[min(20rem,calc(100vw-1.5rem))]"
+						>
+							{#snippet trigger({ props })}
+								<button
+									type="button"
+									{...props}
+									aria-label="Why an unscoped Silo admin key is needed"
+									class="relative inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring before:absolute before:-inset-2 before:content-['']"
+								>
+									<Info class="h-3.5 w-3.5" aria-hidden="true" />
+								</button>
+							{/snippet}
+							<p class="text-pretty">
+								An <strong class="font-medium text-fg-primary">unscoped admin key</strong> is needed
+								for full monitoring, request triage, and the full issue queue. Miru automatically
+								generates a scoped
+								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+								key for realtime WebSocket updates.
+							</p>
+						</Tooltip>
+					{/if}
+				</div>
 				<div class="relative">
 					<input
 						id="manual-server-token-input"
@@ -545,6 +576,7 @@
 						placeholder={tokenFieldCopy.placeholder}
 						bind:value={tokenInput}
 						aria-invalid={attemptedSubmit && !tokenInput.trim() ? 'true' : undefined}
+						aria-describedby="manual-server-token-hint"
 						class={cn(
 							'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
 							attemptedSubmit && !tokenInput.trim()
@@ -569,21 +601,35 @@
 						</span>
 					</button>
 				</div>
-				<span class="text-xs text-fg-muted text-pretty">
+				<span id="manual-server-token-hint" class="text-xs text-fg-muted text-pretty">
 					{#if provider === 'silo'}
-						Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user. An
-						<strong>unscoped admin key</strong> is recommended for full access (monitoring, stream
-						termination, and inline media request triage) — Miru automatically provisions a scoped
-						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
-						companion key for Silo&apos;s realtime WebSocket. A <strong>Selected scopes</strong> key
-						(<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>,
-						and optionally
-						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>)
-						still works for monitoring without request triage. Encrypted with AES-256-GCM at rest.
+						Create an <strong class="font-medium text-fg-secondary">unscoped admin key</strong> in
+						Silo under Admin → Sign-in &amp; Security → API Keys.
 					{:else}
 						Encrypted with AES-256-GCM at rest and never logged.
 					{/if}
 				</span>
+				{#if provider === 'silo'}
+					<details class="group mt-0.5 text-xs leading-relaxed text-fg-secondary">
+						<summary
+							class="inline-flex cursor-pointer list-none items-center gap-1 rounded-xs py-0.5 font-heading font-medium text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring [&::-webkit-details-marker]:hidden"
+						>
+							<ChevronRight
+								class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+								aria-hidden="true"
+							/>
+							<span>Using a scoped key instead?</span>
+						</summary>
+						<p class="mt-1.5 rounded-lg bg-elevated/60 px-3 py-2.5 text-pretty">
+							A <strong class="font-medium text-fg-primary">Selected scopes</strong> key with
+							<code class="rounded bg-surface px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+							(plus
+							<code class="rounded bg-surface px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>
+							to terminate streams) works for read-only monitoring and issue counts without request
+							triage.
+						</p>
+					</details>
+				{/if}
 			</div>
 		{/if}
 

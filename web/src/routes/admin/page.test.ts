@@ -2005,8 +2005,10 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 		render(AdminPage);
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Connect with Plex' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Connect with Plex' }));
+		await waitFor(() => expect(screen.getByText('No media servers connected yet')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Server' }));
+		const addDialog = await waitFor(() => screen.getByRole('dialog'));
+		await fireEvent.click(within(addDialog).getByRole('button', { name: 'Continue' }));
 
 		await waitFor(() => expect(screen.getByText('1. Select Plex Server')).toBeTruthy(), { timeout: 4_000 });
 		expect(openSpy).not.toHaveBeenCalled();

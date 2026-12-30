@@ -122,7 +122,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			manualDescription: 'Connect directly using your Plex server URL and X-Plex-Token',
 			tokenLabel: 'Plex Token (X-Plex-Token)',
 			tokenPlaceholder: 'Paste X-Plex-Token',
-			connectLabel: 'Connect with Plex',
+			connectLabel: 'Connect Plex',
 			disconnectNote:
 				'Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.',
 			placeholders: {
@@ -151,8 +151,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 		},
 		silo: {
 			description: 'Silo media server with real-time WebSocket updates.',
-			manualDescription:
-				'Connect using your Silo server URL and an unscoped admin API key (full access, inline request triage, and the full issue queue with playback diagnostics, plus an auto-managed realtime WebSocket key) or a scoped admin:monitor:read key (read-only monitoring and issue counts)',
+			manualDescription: 'Connect directly using your Silo server URL and an admin API key',
 			tokenLabel: 'Silo API Key',
 			tokenPlaceholder: 'Paste Silo API key (sa_…)',
 			connectLabel: 'Connect Silo',

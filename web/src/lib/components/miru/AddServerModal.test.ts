@@ -1440,7 +1440,7 @@ describe('AddServerModal', () => {
 		expect(screen.getByRole('alert').textContent).toMatch(/already/i);
 	});
 
-	it('recommends an unscoped Silo admin API key with auto-managed realtime companion key', async () => {
+	it('explains why an unscoped Silo admin key is needed in a tooltip and discloses scoped-key fallback on demand', async () => {
 		vi.useRealTimers();
 		render(AddServerModal, {
 			props: {
@@ -1455,10 +1455,39 @@ describe('AddServerModal', () => {
 		});
 
 		await tick();
-		expect(screen.getByText(/unscoped admin key/i)).toBeTruthy();
-		expect(screen.getByText(/companion key for Silo's realtime WebSocket/i)).toBeTruthy();
-		expect(screen.getByText(/Selected scopes/i)).toBeTruthy();
-		expect(screen.getByText(/monitoring without request triage/i)).toBeTruthy();
+		expect(
+			screen.getByText('Connect directly using your Silo server URL and an admin API key')
+		).toBeTruthy();
+
+		const tokenInput = screen.getByLabelText(/Silo API Key/i);
+		expect(tokenInput.getAttribute('aria-describedby')).toBe('manual-server-token-hint');
+		const hint = document.getElementById('manual-server-token-hint');
+		expect(hint?.textContent).toMatch(/unscoped admin key/i);
+		expect(hint?.textContent).toMatch(/Admin → Sign-in & Security → API Keys/);
+
+		// Tooltip briefly explains why an unscoped admin key is needed and auto-generated scoped key
+		const infoTrigger = screen.getByRole('button', {
+			name: 'Why an unscoped Silo admin key is needed'
+		});
+		expect(screen.queryByTestId('silo-api-key-tooltip')).toBeNull();
+		await fireEvent.click(infoTrigger);
+		const tooltip = await screen.findByTestId('silo-api-key-tooltip');
+		const tooltipText = tooltip.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+		expect(tooltipText).toMatch(/unscoped admin key/i);
+		expect(tooltipText).toMatch(/automatically generates a scoped/i);
+		expect(tooltipText).toMatch(/admin:monitor:read/);
+		expect(tooltipText).toMatch(/realtime WebSocket updates/i);
+
+		const summary = screen.getByText('Using a scoped key instead?');
+		const details = summary.closest('details') as HTMLDetailsElement;
+		expect(details).toBeTruthy();
+		expect(details.open).toBe(false);
+
+		await fireEvent.click(summary);
+		expect(details.open).toBe(true);
+		expect(within(details).getByText(/Selected scopes/i)).toBeTruthy();
+		expect(within(details).getByText(/admin:sessions:control/i)).toBeTruthy();
+		expect(within(details).getByText(/without request triage/i)).toBeTruthy();
 		expect(screen.queryByText(/Full-access unscoped keys are rejected/i)).toBeNull();
 	});
 });

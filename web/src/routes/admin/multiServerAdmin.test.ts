@@ -458,7 +458,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		const activeJfRow = screen.getAllByTestId('admin-server-row')[1];
 		expect((within(activeJfRow).getByRole('button', { name: 'Reconnect Jellyfin' }) as HTMLButtonElement).disabled).toBe(false);
 		const discRow = screen.getAllByTestId('admin-server-row')[2];
-		expect((within(discRow).getByRole('button', { name: 'Connect with Plex' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((within(discRow).getByRole('button', { name: 'Connect Plex' }) as HTMLButtonElement).disabled).toBe(true);
 	});
 
 	it('omits the redundant UI-add encryption-key note when pure-declarative servers are already at maxServers', async () => {
@@ -804,10 +804,12 @@ describe('Admin multi-server management (MRU-62)', () => {
 		}) as never);
 
 		render(AdminPage);
-		const connectSiloBtn = await waitFor(() => screen.getByRole('button', { name: 'Connect Silo' }));
-		await fireEvent.click(connectSiloBtn);
+		await waitFor(() => expect(screen.getByText('No media servers connected yet')).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Server' }));
 
 		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		await fireEvent.click(within(dialog).getByRole('radio', { name: /^Silo/i }));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
 		expect(within(dialog).getByText('Connect Silo')).toBeTruthy();
 
 		const urlInput = within(dialog).getByLabelText(/Silo Server URL/i) as HTMLInputElement;
@@ -1131,7 +1133,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		});
 	});
 
-	it('renders Reconnect action for enabled music servers and Other Servers CTA in empty state', async () => {
+	it('renders Reconnect action for enabled music servers and a single empty-state Add Server CTA', async () => {
 		const navidromeDescriptor: MediaServerProviderDescriptorDto = {
 			serverType: 'navidrome',
 			displayName: 'Navidrome',
@@ -1156,14 +1158,17 @@ describe('Admin multi-server management (MRU-62)', () => {
 			}
 		};
 
-		// 1. Empty state exposes "Other Servers" when extra providers are enabled
+		// 1. Empty state renders a single primary "Add Server" button that opens all enabled providers
 		setupAdminHarness({
 			servers: [],
 			availableProviders: [navidromeDescriptor]
 		});
 		const firstRender = render(AdminPage);
-		const otherBtn = await waitFor(() => screen.getByRole('button', { name: 'Other Servers' }));
-		await fireEvent.click(otherBtn);
+		await waitFor(() => expect(screen.getByText('No media servers connected yet')).toBeTruthy());
+		const addBtns = screen.getAllByRole('button', { name: 'Add Server' });
+		expect(addBtns).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: /Connect (with )?Plex|Connect Jellyfin|Connect Silo|Other Servers/ })).toBeNull();
+		await fireEvent.click(addBtns[0]);
 		const addDialog = await waitFor(() => screen.getByRole('dialog'));
 		expect(within(addDialog).getByRole('heading', { name: 'Add Media Server' })).toBeTruthy();
 		expect(within(addDialog).getByRole('radio', { name: /^Navidrome/i })).toBeTruthy();

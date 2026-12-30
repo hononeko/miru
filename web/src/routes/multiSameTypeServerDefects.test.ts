@@ -378,8 +378,8 @@ describe('Multi-Plex / Multi-Jellyfin frontend defect coverage', () => {
 			expect(screen.getByText('Plex Two')).toBeTruthy();
 		});
 
-		// Disconnected Plex Two must STILL have a Connect with Plex action even while Plex One is configured.
-		expect(screen.getByRole('button', { name: /connect with plex/i })).toBeTruthy();
+		// Disconnected Plex Two must STILL have a Connect Plex action even while Plex One is configured.
+		expect(screen.getByRole('button', { name: /^connect plex$/i })).toBeTruthy();
 	});
 
 	it('F6: TerminateStreamSheet always sends stream.serverId even if serversStore.hasMultipleServers is false', async () => {

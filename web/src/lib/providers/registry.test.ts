@@ -85,7 +85,7 @@ describe('frontend provider registry', () => {
 		expect(hasDistinctProviderGlyph('nodecasttv')).toBe(false);
 		expect(hasDistinctProviderGlyph(null)).toBe(false);
 
-		expect(getProviderConnectLabel('plex', false)).toBe('Connect with Plex');
+		expect(getProviderConnectLabel('plex', false)).toBe('Connect Plex');
 		expect(getProviderConnectLabel('plex', true)).toBe('Reconnect Plex');
 		expect(getProviderConnectLabel('jellyfin', false)).toBe('Connect Jellyfin');
 		expect(getProviderConnectLabel('dispatcharr', true)).toBe('Reconnect Dispatcharr');

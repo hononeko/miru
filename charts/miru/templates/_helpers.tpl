@@ -222,17 +222,24 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- end -}}
 {{- with (.Values.integrations).seerr -}}
 {{- $seerrEnabled := .enabled | default false -}}
-{{- $seerrHasUrl := not (empty (.url | default "")) -}}
-{{- $seerrHasApiKey := not (empty (.apiKey | default "")) -}}
-{{- $seerrHasDeclarative := or $seerrHasUrl $seerrHasApiKey (not (empty (.externalUrl | default ""))) (not (kindIs "invalid" .showExternalUrlToViewers)) (not (kindIs "invalid" .requestsEnabled)) (not (kindIs "invalid" .issuesEnabled)) -}}
+{{- $seerrHasUrl := not (empty (trim (.url | default ""))) -}}
+{{- $seerrHasApiKey := not (empty (trim (.apiKey | default ""))) -}}
+{{- $seerrHasExternalUrl := not (empty (trim (.externalUrl | default ""))) -}}
+{{- $seerrHasDeclarative := or $seerrHasUrl $seerrHasApiKey $seerrHasExternalUrl (not (kindIs "invalid" .showExternalUrlToViewers)) (not (kindIs "invalid" .requestsEnabled)) (not (kindIs "invalid" .issuesEnabled)) -}}
 {{- if and $seerrHasDeclarative (not $seerrEnabled) -}}
 {{- fail "integrations.seerr declarative settings require integrations.seerr.enabled=true." -}}
+{{- end -}}
+{{- if and (not $seerrHasUrl) $seerrHasApiKey -}}
+{{- fail "integrations.seerr.apiKey requires integrations.seerr.url." -}}
+{{- end -}}
+{{- if and (not $seerrHasUrl) $seerrHasDeclarative -}}
+{{- fail "integrations.seerr declarative settings require integrations.seerr.url." -}}
 {{- end -}}
 {{- if and $seerrHasUrl (not $.Values.existingSecret) (not $seerrHasApiKey) -}}
 {{- fail "integrations.seerr.url requires integrations.seerr.apiKey unless existingSecret provides SEERR_API_KEY." -}}
 {{- end -}}
-{{- if and (not $seerrHasUrl) $seerrHasApiKey -}}
-{{- fail "integrations.seerr.apiKey requires integrations.seerr.url." -}}
+{{- if and (eq (.showExternalUrlToViewers | default false) true) (not $seerrHasExternalUrl) -}}
+{{- fail "integrations.seerr.showExternalUrlToViewers=true requires integrations.seerr.externalUrl." -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq (lower .Values.auth.mode) "local") (not .Values.auth.allowLocalLogin) (not .Values.auth.oidc.enabled) -}}

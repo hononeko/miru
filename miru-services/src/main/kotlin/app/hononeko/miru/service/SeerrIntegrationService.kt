@@ -158,7 +158,7 @@ class SeerrIntegrationService(
                                 .bind()
                         val nextReqBaseline =
                             when {
-                                !parsedSettings.requestsEnabled -> false
+                                !parsedSettings.requestsEnabled -> true
                                 requestsReEnabled -> true
                                 else -> existingReqSettings?.baselineRequired == true
                             }
@@ -195,7 +195,7 @@ class SeerrIntegrationService(
                                     .bind()
                             val nextIssueBaseline =
                                 when {
-                                    !parsedSettings.issuesEnabled -> false
+                                    !parsedSettings.issuesEnabled -> true
                                     issuesReEnabled -> true
                                     else -> existingIssueSettings?.baselineRequired == true
                                 }

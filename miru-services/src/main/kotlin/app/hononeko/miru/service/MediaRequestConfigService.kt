@@ -130,7 +130,7 @@ class MediaRequestConfigService(
             val reEnabled = existingSettings != null && !existingSettings.syncEnabled && syncEnabled
             val nextBaselineRequired =
                 when {
-                    !syncEnabled -> false
+                    !syncEnabled -> true
                     reEnabled -> true
                     else -> existingSettings?.baselineRequired == true
                 }

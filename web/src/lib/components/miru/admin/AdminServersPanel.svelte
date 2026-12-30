@@ -4,6 +4,7 @@
 
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Info from '@lucide/svelte/icons/info';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -145,7 +146,7 @@
 				'admin:console',
 				'admin:bundles',
 				'admin:server-libraries:',
-				'admin:integrations:requests-config',
+				'admin:integrations:servers',
 				'admin:requests:',
 				'admin:issues:'
 			)
@@ -194,7 +195,7 @@
 				'admin:console',
 				'admin:bundles',
 				'admin:server-libraries:',
-				'admin:integrations:requests-config',
+				'admin:integrations:servers',
 				'admin:requests:',
 				'admin:issues:'
 			)
@@ -313,15 +314,37 @@
 		{/if}
 
 		{#if !encryptionKeyConfigured}
-			<div class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary">
-				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-				<div>
-					<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-					<p class="mt-0.5 text-xs text-pretty">
-						Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save media server credentials encrypted at rest.
-					</p>
+			{#if envManagedServers.length > 0}
+				<div
+					role="note"
+					data-testid="encryption-key-banner"
+					class="flex items-start gap-2.5 border-b border-border bg-elevated/50 px-4 py-2.5 text-xs text-fg-secondary"
+				>
+					<Info class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+					<div>
+						<p class="font-heading font-semibold text-fg-primary">
+							MIRU_ENCRYPTION_KEY is only needed for UI-added servers
+						</p>
+						<p class="mt-0.5 text-xs text-pretty">
+							Declarative <code class="font-mono text-fg-primary">MEDIA_SERVER_*</code> servers do not require an encryption key. Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment only if you want to connect additional servers from the Admin UI.
+						</p>
+					</div>
 				</div>
-			</div>
+			{:else}
+				<div
+					role="note"
+					data-testid="encryption-key-banner"
+					class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
+				>
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<div>
+						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
+						<p class="mt-0.5 text-xs text-pretty">
+							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save media server credentials encrypted at rest.
+						</p>
+					</div>
+				</div>
+			{/if}
 		{/if}
 	{/if}
 

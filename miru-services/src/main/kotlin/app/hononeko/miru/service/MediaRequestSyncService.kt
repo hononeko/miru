@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
 import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
+import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.activeRequestSourceKeys
@@ -232,8 +233,7 @@ class MediaRequestSyncService(
                     provider.isEnabled
                 }
             if (!locallyEnabled) {
-                // Keep the last known upstream status & cached rows intact (hidden at read time)
-                // while this integration's Requests feature is disabled.
+                markDisabledSourceBaselineRequired(provider, existingStatus, sourceSettings).bind()
                 return@either MediaRequestSourceSyncOutcome(
                     sourceType = source.providerType,
                     sourceInstanceId = source.instanceId,
@@ -373,6 +373,31 @@ class MediaRequestSyncService(
                 mediaRequestRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
             }
             pruned
+        }
+
+    private suspend fun markDisabledSourceBaselineRequired(
+        provider: CanonicalRequestProvider,
+        existingStatus: MediaRequestSourceStatusRecord?,
+        sourceSettings: MediaRequestSourceSettingsRecord?,
+    ): Either<MiruError, Unit> =
+        either {
+            if (existingStatus?.lastSyncedAtMs != null && sourceSettings?.baselineRequired != true) {
+                val source = provider.source
+                mediaRequestRepository
+                    .upsertSourceSettings(
+                        MediaRequestSourceSettingsRecord(
+                            sourceType = source.providerType,
+                            sourceInstanceId = source.instanceId,
+                            serverId = sourceSettings?.serverId ?: source.serverId,
+                            syncEnabled = sourceSettings?.syncEnabled ?: false,
+                            allowTriage = sourceSettings?.allowTriage ?: true,
+                            showExternalUrlToViewers = sourceSettings?.showExternalUrlToViewers ?: false,
+                            baselineRequired = true,
+                            updatedAtMs = clock(),
+                        ),
+                    ).map {}
+                    .bind()
+            }
         }
 
     private fun buildSyncedStatusRecord(

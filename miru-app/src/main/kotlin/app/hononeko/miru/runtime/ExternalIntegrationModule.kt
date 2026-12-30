@@ -51,6 +51,7 @@ data class ExternalIntegrationModuleContext(
     val sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     val onCacheInvalidated: () -> Unit = {},
     val onRequestSourceActivated: () -> Unit = {},
+    val onIssueSourceActivated: () -> Unit = {},
 )
 
 /**

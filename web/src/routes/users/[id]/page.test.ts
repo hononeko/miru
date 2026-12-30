@@ -2548,7 +2548,10 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 });
 
 describe('User profile View requests link', () => {
+	let requestsSummaryHasSources = true;
+
 	beforeEach(() => {
+		requestsSummaryHasSources = true;
 		capabilitiesStore.reset();
 		serversStore.reset();
 		authStore.loading = false;
@@ -2562,6 +2565,18 @@ describe('User profile View requests link', () => {
 			avatarUrl: null
 		};
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/requests/summary') {
+				return {
+					data: {
+						needsApprovalCount: 0,
+						failedCount: 0,
+						activeCount: 0,
+						totalCount: 0,
+						hasSources: requestsSummaryHasSources
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/users/{id}') {
 				return {
 					data: {
@@ -2595,6 +2610,20 @@ describe('User profile View requests link', () => {
 		render(UserProfilePage);
 		await screen.findByRole('heading', { name: 'Vehkiya K' });
 		expect(screen.queryByRole('link', { name: 'View requests' })).toBeNull();
+	});
+
+	it('hides View requests when env flag is enabled but all integration sources are paused', async () => {
+		requestsSummaryHasSources = false;
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true
+		};
+		render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Vehkiya K' });
+		await waitFor(() => {
+			expect(screen.queryByRole('link', { name: 'View requests' })).toBeNull();
+		});
 	});
 
 	it('shows View requests link for admins when Seerr integration is enabled and prefers accountId', async () => {

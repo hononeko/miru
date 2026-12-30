@@ -91,7 +91,7 @@
 		<div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
 			<div class="min-w-0 flex-1">
 				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
-					Enable or pause features per integration. Turning a feature off stops syncing and hides its items across Miru without deleting cached records.
+					Choose which features each integration syncs. Turning one off pauses sync and hides its items without deleting cached records.
 					<span class="mt-1 inline-flex flex-wrap items-center gap-x-2 gap-y-1 sm:mt-0 sm:ml-1.5">
 						{#if capabilitiesStore.mediaRequestsEnabled}
 							<a
@@ -137,13 +137,13 @@
 					aria-label="Refresh integration settings"
 					title="Refresh settings"
 					onclick={() => void handleRefreshAll()}
-					class="px-2"
+					class="-ml-2 min-h-11 px-2 sm:ml-0 sm:min-h-8"
 				>
 					<RefreshCw
 						class={cn('h-3.5 w-3.5', anyRefreshing && 'animate-spin motion-reduce:animate-none')}
 						aria-hidden="true"
 					/>
-					<span class="sr-only sm:not-sr-only">Refresh</span>
+					<span>Refresh</span>
 				</Button>
 			</div>
 		</div>

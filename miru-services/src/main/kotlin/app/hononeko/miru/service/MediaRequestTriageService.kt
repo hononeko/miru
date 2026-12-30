@@ -80,7 +80,7 @@ class MediaRequestTriageService(
                     "Request source '${provider.source.displayName}' does not support '${kind.wireValue}'",
                 )
             }
-            ensure(allowTriageByConfig) {
+            ensure(allowTriageByConfig && provider.isTriageAllowed) {
                 MiruError.Conflict(
                     "Inline request triage is disabled by server configuration (MEDIA_REQUESTS_ALLOW_TRIAGE=false)",
                 )

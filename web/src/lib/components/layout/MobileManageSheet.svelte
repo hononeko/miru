@@ -79,8 +79,8 @@
 	] as const;
 
 	const hasCapabilityIntegrationServer = $derived(
-		(capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
-			serversStore.hasCapabilityIntegrationServer
+		(capabilitiesStore.mediaRequestsEnabled && serversStore.hasMediaRequestServer) ||
+			(capabilitiesStore.reportedIssuesEnabled && serversStore.hasReportedIssueServer)
 	);
 
 	const adminSectionShortcuts = $derived(
@@ -199,7 +199,9 @@
 									Requests
 								</span>
 								<span class="truncate text-xs text-fg-secondary">
-									Review &amp; triage media requests
+									{capabilitiesStore.mediaRequestTriageEnabled
+										? 'Review & triage media requests'
+										: 'Review media requests'}
 								</span>
 							</span>
 						</span>

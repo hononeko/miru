@@ -201,7 +201,7 @@ class ServerIntegrationConfigServiceTest :
             srv.cachedIssueCount shouldBe 3L
             srv.usesManagedRealtimeKey shouldBe true
 
-            // Disable requests + issues -> hides accessMode as DISABLED, does NOT set baselineRequired
+            // Disable requests + issues -> hides accessMode as DISABLED and marks baselineRequired = true
             val disabled =
                 service
                     .updateServerConfig(
@@ -217,8 +217,8 @@ class ServerIntegrationConfigServiceTest :
             disabled.showExternalUrlToViewers shouldBe true
             disabled.requestsAccessMode shouldBe CanonicalAccessMode.DISABLED
             disabled.issuesAccessMode shouldBe CanonicalAccessMode.DISABLED
-            reqSettings["silo" to "srv-silo-1"]?.baselineRequired shouldBe false
-            issueSettings["silo" to "srv-silo-1"]?.baselineRequired shouldBe false
+            reqSettings["silo" to "srv-silo-1"]?.baselineRequired shouldBe true
+            issueSettings["silo" to "srv-silo-1"]?.baselineRequired shouldBe true
             configChangedCount shouldBe 1
 
             // Re-enable requests + issues -> sets baselineRequired = true on both false -> true transitions

@@ -217,6 +217,22 @@ class ReportedIssueSyncService(
                     provider.isEnabled
                 }
             if (!locallyEnabled) {
+                // Record baseline_required=true once a previously synced source is observed disabled
+                // so re-enabling (including via env-managed SEERR_ISSUES_ENABLED) runs a quiet baseline.
+                if (existingStatus?.lastSyncedAtMs != null && sourceSettings?.baselineRequired != true) {
+                    reportedIssueRepository
+                        .upsertSourceSettings(
+                            ReportedIssueSourceSettingsRecord(
+                                sourceType = source.providerType,
+                                sourceInstanceId = source.instanceId,
+                                serverId = sourceSettings?.serverId ?: source.serverId,
+                                enabled = sourceSettings?.enabled ?: false,
+                                baselineRequired = true,
+                                updatedAtMs = clock(),
+                            ),
+                        ).map {}
+                        .bind()
+                }
                 return@either ReportedIssueSourceSyncOutcome(
                     sourceType = source.providerType,
                     sourceInstanceId = source.instanceId,

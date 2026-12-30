@@ -225,8 +225,8 @@ networkPolicy:
       # -- Optional destination selectors; empty allows all destinations on dispatcharr.port.
       to: []
     seerr:
-      # -- Enabled automatically when integrations.seerr.enabled is true, or set explicitly to true.
-      enabled: false
+      # -- Null (default) enables automatically when integrations.seerr.enabled is true; set false to disable or true to force.
+      enabled: null
       port: 5055
       # -- Optional destination selectors; empty allows all destinations on seerr.port.
       to: []

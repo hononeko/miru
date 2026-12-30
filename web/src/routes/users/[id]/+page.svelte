@@ -8,6 +8,7 @@
 		ActiveStreamDto,
 		AnalyticsMetricPreference,
 		LinkedUserProfileDto,
+		MediaRequestSummaryResponse,
 		PlayerPlatformStatDto,
 		StatsRange,
 		UpdateUserTrackingResponse,
@@ -435,10 +436,22 @@
 		return qs ? `/history?${qs}` : '/history';
 	});
 
-	const requestsEnabled = $derived(
+	const canQueryRequestSources = $derived(
 		authStore.isAdmin &&
 			capabilitiesStore.mediaRequestsEnabled &&
 			(capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
+	);
+
+	const requestsSummaryQuery = createMiruQuery<MediaRequestSummaryResponse | null>(() => ({
+		key: canQueryRequestSources ? queryKeys.adminRequestsSummary() : null,
+		enabled: canQueryRequestSources,
+		ttlMs: ROUTE_CACHE_TTL_MS,
+		fetcher: (signal) =>
+			api.GET('/api/v1/admin/requests/summary', { signal }).then((res) => res.data ?? null)
+	}));
+
+	const requestsEnabled = $derived(
+		canQueryRequestSources && requestsSummaryQuery.data?.hasSources === true
 	);
 
 	const userRequestsHref = $derived.by(() => {

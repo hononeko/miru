@@ -9,6 +9,7 @@ import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.requests.CanonicalRequestDecisionKind
@@ -60,6 +61,7 @@ class ServerIntegrationConfigService(
     private val issueSourceRegistry: CanonicalIssueSourceRegistry,
     private val mediaRequestRepository: MediaRequestRepository,
     private val reportedIssueRepository: ReportedIssueRepository,
+    private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val usesManagedRealtimeKeyProvider: (serverId: String) -> Boolean = { false },
     private val onConfigChanged: () -> Unit = {},
     private val onRequestsEnabled: () -> Unit = {},
@@ -181,38 +183,49 @@ class ServerIntegrationConfigService(
                 (reqProvider?.source?.validatedExternalBaseUrl ?: issueProvider?.source?.validatedExternalBaseUrl) != null
             val nowMs = clock()
 
-            val existingReqSettings = mediaRequestRepository.findSourceSettings(normalizedType, normalizedId).bind()
-            val existingIssueSettings = reportedIssueRepository.findSourceSettings(normalizedType, normalizedId).bind()
+            val (savedReqSettings, requestsTurnedOn, savedIssueSettings, issuesTurnedOn) =
+                transactionRunner
+                    .withTransaction("server_integration_update_config") {
+                        val existingReqSettings = mediaRequestRepository.findSourceSettings(normalizedType, normalizedId).bind()
+                        val existingIssueSettings = reportedIssueRepository.findSourceSettings(normalizedType, normalizedId).bind()
 
-            val (savedReqSettings, requestsTurnedOn) =
-                if (reqProvider != null && (requestsEnabled != null || showExternalUrlToViewers != null)) {
-                    persistRequestSettings(
-                        sourceType = normalizedType,
-                        sourceInstanceId = normalizedId,
-                        serverId = serverId,
-                        hasExternalUrl = hasExternalUrl,
-                        existing = existingReqSettings,
-                        requestsEnabled = requestsEnabled,
-                        showExternalUrlToViewers = showExternalUrlToViewers,
-                        nowMs = nowMs,
-                    ).bind()
-                } else {
-                    existingReqSettings to false
-                }
+                        val (reqSaved, reqTurnedOn) =
+                            if (reqProvider != null && (requestsEnabled != null || showExternalUrlToViewers != null)) {
+                                persistRequestSettings(
+                                    sourceType = normalizedType,
+                                    sourceInstanceId = normalizedId,
+                                    serverId = serverId,
+                                    hasExternalUrl = hasExternalUrl,
+                                    existing = existingReqSettings,
+                                    requestsEnabled = requestsEnabled,
+                                    showExternalUrlToViewers = showExternalUrlToViewers,
+                                    nowMs = nowMs,
+                                ).bind()
+                            } else {
+                                existingReqSettings to false
+                            }
 
-            val (savedIssueSettings, issuesTurnedOn) =
-                if (issueProvider != null && issuesEnabled != null) {
-                    persistIssueSettings(
-                        sourceType = normalizedType,
-                        sourceInstanceId = normalizedId,
-                        serverId = serverId,
-                        existing = existingIssueSettings,
-                        issuesEnabled = issuesEnabled,
-                        nowMs = nowMs,
-                    ).bind()
-                } else {
-                    existingIssueSettings to false
-                }
+                        val (issueSaved, issueTurnedOn) =
+                            if (issueProvider != null && issuesEnabled != null) {
+                                persistIssueSettings(
+                                    sourceType = normalizedType,
+                                    sourceInstanceId = normalizedId,
+                                    serverId = serverId,
+                                    existing = existingIssueSettings,
+                                    issuesEnabled = issuesEnabled,
+                                    nowMs = nowMs,
+                                ).bind()
+                            } else {
+                                existingIssueSettings to false
+                            }
+
+                        PersistedServerSettingsResult(
+                            requestSettings = reqSaved,
+                            requestsTurnedOn = reqTurnedOn,
+                            issueSettings = issueSaved,
+                            issuesTurnedOn = issueTurnedOn,
+                        )
+                    }.bind()
 
             val reqStatus = mediaRequestRepository.findSourceStatus(normalizedType, normalizedId).bind()
             val issueStatus = reportedIssueRepository.findSourceStatus(normalizedType, normalizedId).bind()
@@ -260,7 +273,7 @@ class ServerIntegrationConfigService(
             val reEnabled = !prevEnabled && nextEnabled
             val nextBaseline =
                 when {
-                    !nextEnabled -> false
+                    !nextEnabled -> true
                     reEnabled -> true
                     else -> existing?.baselineRequired == true
                 }
@@ -295,7 +308,7 @@ class ServerIntegrationConfigService(
             val reEnabled = !prevEnabled && issuesEnabled
             val nextBaseline =
                 when {
-                    !issuesEnabled -> false
+                    !issuesEnabled -> true
                     reEnabled -> true
                     else -> existing?.baselineRequired == true
                 }
@@ -398,4 +411,11 @@ class ServerIntegrationConfigService(
             usesManagedRealtimeKey = usesManagedRealtimeKeyProvider(serverId),
         )
     }
+
+    private data class PersistedServerSettingsResult(
+        val requestSettings: MediaRequestSourceSettingsRecord?,
+        val requestsTurnedOn: Boolean,
+        val issueSettings: ReportedIssueSourceSettingsRecord?,
+        val issuesTurnedOn: Boolean,
+    )
 }

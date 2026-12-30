@@ -593,3 +593,27 @@ tests:
       - template: templates/deployment.yaml
         failedTemplate:
           errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore integrations.seerr.apiKey. Put these in the "miru-ext-secret" Secret instead.'
+
+  - it: rejects partial declarative integrations.seerr settings without integrations.seerr.url
+    set:
+      integrations:
+        seerr:
+          enabled: true
+          requestsEnabled: false
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "integrations.seerr declarative settings require integrations.seerr.url."
+
+  - it: rejects integrations.seerr.showExternalUrlToViewers without integrations.seerr.externalUrl
+    set:
+      integrations:
+        seerr:
+          enabled: true
+          url: http://seerr:5055
+          apiKey: "${TEST_TOKEN}"
+          showExternalUrlToViewers: true
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "integrations.seerr.showExternalUrlToViewers=true requires integrations.seerr.externalUrl."

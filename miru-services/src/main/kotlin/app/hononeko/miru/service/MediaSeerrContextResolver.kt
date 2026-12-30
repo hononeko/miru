@@ -207,8 +207,9 @@ class MediaSeerrContextResolver(
             }
         val seerrSettings =
             seerrSummary?.let { SeerrConfigJson.parse(it.configJson, recordEnabled = it.enabled) }
-        val seerrRequestsActive = seerrSettings != null && mediaRequestsEnabled && seerrSettings.requestsEnabled
-        val seerrIssuesActive = seerrSettings != null && reportedIssuesEnabled && seerrSettings.issuesEnabled
+        val activeSeerrSettings = seerrSettings?.takeIf { seerrSummary.enabled }
+        val seerrRequestsActive = mediaRequestsEnabled && activeSeerrSettings?.requestsEnabled == true
+        val seerrIssuesActive = reportedIssuesEnabled && activeSeerrSettings?.issuesEnabled == true
         val seerrAnyFeatureActive = seerrRequestsActive || seerrIssuesActive
 
         val providers =

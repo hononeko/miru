@@ -6,6 +6,7 @@ import type {
 	WebPushDisabledReason,
 	WebPushSubscriptionDto
 } from '$api/types';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 
 export type BrowserNotificationPermissionState = NotificationPermission | 'unsupported';
 
@@ -471,8 +472,9 @@ export class BrowserNotificationsController {
 		this.inFlightSyncAccountId = null;
 		this.inFlightSyncPromise = null;
 		if (!this.accountId || !this.pushSupported) return;
+		const notifyServer = !capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled;
 		await Promise.race([
-			this.unsubscribeWebPush(),
+			this.unsubscribeWebPush(notifyServer),
 			new Promise<void>((resolve) => setTimeout(resolve, SIGN_OUT_UNSUBSCRIBE_TIMEOUT_MS))
 		]);
 	}
@@ -483,6 +485,7 @@ export class BrowserNotificationsController {
 	 * notifications when this device has an active Web Push subscription (handled by the SW).
 	 */
 	async notifyIfBackgrounded(payload: BackgroundAlertPayload): Promise<boolean> {
+		if (capabilitiesStore.loaded && !capabilitiesStore.notificationsEnabled) return false;
 		if (!this.active || typeof document === 'undefined') return false;
 		if (payload.fromServer && this.pushSubscribed) return false;
 		if (this.isDocumentVisible()) return false;
@@ -809,7 +812,7 @@ export class BrowserNotificationsController {
 		}
 	}
 
-	private async unsubscribeWebPush(): Promise<void> {
+	private async unsubscribeWebPush(notifyServer = true): Promise<void> {
 		this.pushSubscribed = false;
 		if (!this.pushSupported) return;
 		const reg = await this.getActiveServiceWorkerRegistration();
@@ -818,7 +821,9 @@ export class BrowserNotificationsController {
 			const existing = await reg.pushManager.getSubscription();
 			if (!existing) return;
 			const hash = await sha256Hex(existing.endpoint);
-			await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+			if (notifyServer) {
+				await this.webPushApi.unsubscribe(existing.endpoint).catch(() => false);
+			}
 			await existing.unsubscribe().catch(() => false);
 			this.pruneLocalSubscriptionByHash(hash);
 		} catch {

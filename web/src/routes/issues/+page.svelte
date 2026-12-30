@@ -55,6 +55,7 @@
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type IssuesQueryPayload = {
@@ -674,11 +675,17 @@
 				{/each}
 			</div>
 		{:else if data && sources.length === 0}
+			{@const hasIntegrationsPage =
+				capabilitiesStore.seerrIntegrationEnabled || serversStore.hasReportedIssueServer}
 			<EmptyState
 				icon={Flag}
 				title="No active issue sources"
 				description="Enable issues on a connected integration or connect Silo or Seerr in Admin to monitor reported media and playback issues in Miru."
-				action={{ label: 'Open Integrations', href: '/admin#integrations', variant: 'primary' }}
+				action={{
+					label: hasIntegrationsPage ? 'Open Integrations' : 'Open Servers',
+					href: hasIntegrationsPage ? '/admin#integrations' : '/admin#servers',
+					variant: 'primary'
+				}}
 			/>
 		{:else if data}
 			<!-- Status Tabs -->

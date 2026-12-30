@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ServerIntegrationConfigDto } from '$api/types';
@@ -37,9 +38,13 @@
 	let requestsWriteSeq = 0;
 	let issuesWriteSeq = 0;
 	let viewerLinksWriteSeq = 0;
+	let destroyed = false;
 
 	onDestroy(() => {
-		toastsStore.dismissByDedupeKey(toastKey, { onlyErrors: true });
+		destroyed = true;
+		for (const suffix of ['requests', 'issues', 'viewer-links'] as const) {
+			toastsStore.dismissByDedupeKey(`${toastKey}:${suffix}`, { onlyErrors: true });
+		}
 	});
 
 	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
@@ -102,9 +107,11 @@
 		) {
 			return { tone: 'neutral', label: 'Counts only' };
 		}
+		const reqActivating = optimisticRequestsEnabled === true && !source.requestsEnabled;
+		const issActivating = optimisticIssuesEnabled === true && !source.issuesEnabled;
 		if (
-			(reqOn && source.requestsAccessMode === 'DISABLED') ||
-			(issOn && source.issuesAccessMode === 'DISABLED')
+			(reqOn && !reqActivating && source.requestsAccessMode === 'DISABLED') ||
+			(issOn && !issActivating && source.issuesAccessMode === 'DISABLED')
 		) {
 			return { tone: 'warning', label: 'Disabled upstream' };
 		}
@@ -141,12 +148,14 @@
 			'stats:request-funnel:',
 			'stats:request-funnel-requesters:',
 			'stats:request-funnel-me:',
+			'media:details:',
 			'admin:notifications:policy',
 			'account:notifications:preferences'
 		);
 	}
 
 	function persistPatch(
+		field: 'requests' | 'issues' | 'viewer-links',
 		patch: {
 			requestsEnabled?: boolean;
 			issuesEnabled?: boolean;
@@ -157,7 +166,7 @@
 		const targetSourceType = source.sourceType;
 		const targetInstanceId = source.sourceInstanceId;
 		const targetDisplayName = source.displayName;
-		const targetToastKey = toastKey;
+		const targetToastKey = `${toastKey}:${field}`;
 
 		const reqSeq = patch.requestsEnabled !== undefined ? ++requestsWriteSeq : null;
 		const issSeq = patch.issuesEnabled !== undefined ? ++issuesWriteSeq : null;
@@ -182,13 +191,14 @@
 						body: patch
 					})
 				);
+				invalidateFeatureQueries();
+				if (destroyed) return;
 				onUpdated(updated);
 				if (reqSeq !== null && requestsWriteSeq === reqSeq) optimisticRequestsEnabled = null;
 				if (issSeq !== null && issuesWriteSeq === issSeq) optimisticIssuesEnabled = null;
 				if (linksSeq !== null && viewerLinksWriteSeq === linksSeq) {
 					optimisticShowExternalUrlToViewers = null;
 				}
-				invalidateFeatureQueries();
 				if (patch.requestsEnabled === true || patch.issuesEnabled === true) {
 					badgePulses.trigger('server-status');
 				}
@@ -200,6 +210,7 @@
 					notifyInBackground: false
 				});
 			} catch (err) {
+				if (destroyed) return;
 				if (reqSeq !== null && requestsWriteSeq === reqSeq) optimisticRequestsEnabled = null;
 				if (issSeq !== null && issuesWriteSeq === issSeq) optimisticIssuesEnabled = null;
 				if (linksSeq !== null && viewerLinksWriteSeq === linksSeq) {
@@ -220,7 +231,7 @@
 					action: {
 						label: 'Retry',
 						icon: 'retry',
-						onclick: () => persistPatch(patch, successLabel)
+						onclick: () => persistPatch(field, patch, successLabel)
 					}
 				});
 			}
@@ -257,7 +268,12 @@
 				</Tag>
 			{/if}
 			{#if source.usesManagedRealtimeKey}
-				<Tag tone="accent">Auto realtime key</Tag>
+				<span
+					class="inline-flex"
+					title="Uses your admin key for requests and issues, and an auto-managed admin:monitor:read key for WebSocket updates."
+				>
+					<Tag tone="neutral">Auto realtime key</Tag>
+				</span>
 			{/if}
 		</div>
 		{#if latestSyncedAtMs != null}
@@ -282,22 +298,24 @@
 						variant="outline"
 						size="sm"
 						onclick={onOpenServers}
-						class="ml-6 shrink-0 self-start bg-surface sm:ml-0 sm:self-auto"
+						class="ml-6 min-h-11 shrink-0 self-start bg-surface sm:ml-0 sm:min-h-8 sm:self-auto"
 					>
 						Open Servers
 					</Button>
 				{/if}
 			</div>
-		{:else if source.usesManagedRealtimeKey}
-			<p class="text-xs text-fg-muted text-pretty">
-				Using your full-access admin key for requests &amp; issues and an auto-managed <code class="font-mono text-fg-secondary">admin:monitor:read</code> key for realtime WebSocket updates.
-			</p>
 		{/if}
 
 		{#if activeErrorMessage}
-			<p class="text-xs text-danger break-words">
-				Last sync error: {activeErrorMessage}
-			</p>
+			<div
+				role="alert"
+				class="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger"
+			>
+				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<p class="min-w-0 leading-relaxed break-words">
+					Last sync error: {activeErrorMessage}
+				</p>
+			</div>
 		{/if}
 
 		{#if anyVisibleToggle}
@@ -313,7 +331,7 @@
 								Enable requests
 							</label>
 							<p id={`srv-requests-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
-								Sync and display media requests from {source.displayName}. Turning this off pauses syncing and hides its requests across Miru without deleting cached records.
+								Sync and show media requests from {source.displayName}.
 								{#if !envTriageEnabled}
 									<span class="mt-1 block text-fg-secondary">
 										Inline triage is disabled via <code class="font-mono">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code> (view-only).
@@ -326,6 +344,7 @@
 							checked={displayedRequestsEnabled}
 							onCheckedChange={(v) =>
 								persistPatch(
+									'requests',
 									{ requestsEnabled: v },
 									v
 										? `${source.displayName} requests enabled`
@@ -348,7 +367,7 @@
 								Enable issues
 							</label>
 							<p id={`srv-issues-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
-								Sync and display reported playback and media issues from {source.displayName}. Turning this off pauses syncing and hides its issues across Miru without deleting cached records.
+								Sync and show reported playback and media issues from {source.displayName}.
 							</p>
 						</div>
 						<Switch
@@ -356,6 +375,7 @@
 							checked={displayedIssuesEnabled}
 							onCheckedChange={(v) =>
 								persistPatch(
+									'issues',
 									{ issuesEnabled: v },
 									v
 										? `${source.displayName} issues enabled`
@@ -389,7 +409,7 @@
 								Show external links on a viewer’s own requests in Media Details.
 								{#if !source.hasExternalUrl}
 									<span>
-										Set an External URL for {source.displayName} in
+										{' '}Set an External URL for {source.displayName} in
 										{#if onOpenServers}
 											<button
 												type="button"
@@ -414,6 +434,7 @@
 							disabled={!source.hasExternalUrl || !displayedRequestsEnabled}
 							onCheckedChange={(v) =>
 								persistPatch(
+									'viewer-links',
 									{ showExternalUrlToViewers: v },
 									v ? 'Viewer links enabled' : 'Viewer links hidden'
 								)}
@@ -428,7 +449,7 @@
 				role="note"
 				class="rounded-lg bg-elevated/60 px-3.5 py-3 text-xs text-fg-muted text-pretty"
 			>
-				Media requests and reported issues are both disabled in your deployment configuration.
+				Media requests and reported issues are both disabled in your deployment configuration (<code class="font-mono text-fg-secondary">ENABLE_MEDIA_REQUESTS=false</code>, <code class="font-mono text-fg-secondary">ENABLE_REPORTED_ISSUES=false</code>).
 			</div>
 		{/if}
 	</div>

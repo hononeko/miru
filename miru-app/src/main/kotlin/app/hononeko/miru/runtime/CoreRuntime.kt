@@ -128,6 +128,8 @@ internal class CoreRuntime(
     private val webPushPosterCloseable: AutoCloseable? = null,
     private val webPushScope: CoroutineScope? = null,
     private val mediaRequestSyncTriggerScope: CoroutineScope? = null,
+    private val mediaRequestsEnabled: Boolean = true,
+    private val reportedIssuesEnabled: Boolean = true,
     val canonicalRequestSourceRegistry: CanonicalRequestSourceRegistry? = null,
     val canonicalIssueSourceRegistry: CanonicalIssueSourceRegistry? = null,
     val mediaRequestSyncService: MediaRequestSyncService? = null,
@@ -244,8 +246,15 @@ internal class CoreRuntime(
             }
         }
 
-    fun triggerMediaRequestSyncAsync(): Job? =
-        launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+    fun triggerMediaRequestSyncAsync(): Job? {
+        if (!mediaRequestsEnabled) return null
+        return launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
+    }
+
+    fun triggerReportedIssueSyncAsync(): Job? {
+        if (!reportedIssuesEnabled) return null
+        return launchReportedIssueSyncAsync(mediaRequestSyncTriggerScope, reportedIssueSyncService)
+    }
 }
 
 private fun launchMediaRequestSyncAsync(
@@ -257,6 +266,20 @@ private fun launchMediaRequestSyncAsync(
         syncService.syncAll().onLeft { err ->
             if (err !is MiruError.Conflict) {
                 coreRuntimeLogger.warn("Background media request sync trigger failed: {}", err.message)
+            }
+        }
+    }
+}
+
+private fun launchReportedIssueSyncAsync(
+    scope: CoroutineScope?,
+    syncService: ReportedIssueSyncService?,
+): Job? {
+    if (scope == null || syncService == null) return null
+    return scope.launch {
+        syncService.syncAll().onLeft { err ->
+            if (err !is MiruError.Conflict) {
+                coreRuntimeLogger.warn("Background reported issue sync trigger failed: {}", err.message)
             }
         }
     }
@@ -483,6 +506,7 @@ private fun buildCoreRuntime(
                 issueSourceRegistry = canonicalIssueSourceRegistry,
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
                 reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
+                transactionRunner = persistenceRuntime.transactionRunner,
                 usesManagedRealtimeKeyProvider = usesManagedRealtimeKeyProvider,
                 onConfigChanged = { analyticsRuntime.invalidateCaches() },
                 onRequestsEnabled = {
@@ -492,13 +516,7 @@ private fun buildCoreRuntime(
                 },
                 onIssuesEnabled = {
                     if (appConfig.issues.enabled) {
-                        mediaRequestSyncTriggerScope.launch {
-                            reportedIssueSyncService.syncAll().onLeft { err ->
-                                if (err !is MiruError.Conflict) {
-                                    coreRuntimeLogger.warn("Background reported issue sync trigger failed: {}", err.message)
-                                }
-                            }
-                        }
+                        launchReportedIssueSyncAsync(mediaRequestSyncTriggerScope, reportedIssueSyncService)
                     }
                 },
                 allowTriageByConfig = appConfig.requests.allowTriage,
@@ -633,6 +651,8 @@ private fun buildCoreRuntime(
             webPushPosterCloseable = notifications.webPushPosterCloseable,
             webPushScope = notifications.webPushScope,
             mediaRequestSyncTriggerScope = mediaRequestSyncTriggerScope,
+            mediaRequestsEnabled = appConfig.requests.enabled,
+            reportedIssuesEnabled = appConfig.issues.enabled,
             canonicalRequestSourceRegistry = canonicalRequestSourceRegistry,
             canonicalIssueSourceRegistry = canonicalIssueSourceRegistry,
             mediaRequestSyncService = mediaRequestSyncService,

@@ -360,6 +360,7 @@ internal fun createServerRuntime(
             statsCacheHandle.disarm()
             cleanup.registerBundle(analyticsRuntime)
             val requestSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+            val issueSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
             val integrationRuntime =
                 createIntegrationRuntime(
                     appConfig = appConfig,
@@ -370,6 +371,7 @@ internal fun createServerRuntime(
                     sectionAccessChecker = mediaInfra.sectionAccessChecker,
                     onCacheInvalidated = { statsCache.invalidateAll() },
                     onRequestSourceActivated = { requestSyncTrigger.get()?.invoke() },
+                    onIssueSourceActivated = { issueSyncTrigger.get()?.invoke() },
                 )
             cleanup.registerBundle(integrationRuntime)
 
@@ -410,6 +412,7 @@ internal fun createServerRuntime(
                 )
             cleanup.registerBundle(coreRuntime)
             requestSyncTrigger.set { coreRuntime.triggerMediaRequestSyncAsync() }
+            issueSyncTrigger.set { coreRuntime.triggerReportedIssueSyncAsync() }
 
             val importRuntime =
                 createImportRuntime(

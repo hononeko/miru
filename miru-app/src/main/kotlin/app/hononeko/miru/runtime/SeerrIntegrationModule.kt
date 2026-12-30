@@ -169,6 +169,7 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     transactionRunner = context.transactionRunner,
                     onConfigChanged = context.onCacheInvalidated,
                     onConfigEnabled = context.onRequestSourceActivated,
+                    onIssuesEnabled = context.onIssueSourceActivated,
                     reportedIssueRepository = context.repositories.reportedIssueRepository,
                     allowTriageByConfig = context.appConfig.requests.allowTriage,
                 )

@@ -2580,7 +2580,7 @@ export interface paths {
         };
         /**
          * List Seerr-requested items sitting unwatched past a configurable threshold (ADMIN only)
-         * @description Cross-references cached Seerr media requests with live synced library items and playback history to flag requested movies and TV shows that became available at least `unwatchedDays` ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`). Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+         * @description Cross-references cached Seerr media requests with live synced library items and playback history to flag requested movies and TV shows that became available at least `unwatchedDays` ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`). Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
          */
         get: operations["getZombieRequests"];
         put?: never;
@@ -2600,7 +2600,7 @@ export interface paths {
         };
         /**
          * Summarize Seerr Request-to-Play funnel conversion stages and time-to-first-play distribution (ADMIN only)
-         * @description Cross-references cached Seerr media requests with live synced media items and playback history to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer and the requesting user) along with median/p90 time-to-first-play and distribution buckets. Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+         * @description Cross-references cached Seerr media requests with live synced media items and playback history to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer and the requesting user) along with median/p90 time-to-first-play and distribution buckets. Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
          */
         get: operations["getRequestFunnel"];
         put?: never;
@@ -2620,7 +2620,7 @@ export interface paths {
         };
         /**
          * List per-requester Seerr watch rates, time-to-first-play medians, and requested storage footprint (ADMIN only)
-         * @description Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts, requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and deduplicated disk footprint. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+         * @description Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts, requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and deduplicated disk footprint. Requires `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
          */
         get: operations["getRequestFunnelRequesters"];
         put?: never;
@@ -2640,7 +2640,7 @@ export interface paths {
         };
         /**
          * Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
-         * @description Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you, completed by you, median time from availability to first play) and up to `limit` (default 5, max 100) most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+         * @description Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you, completed by you, median time from availability to first play) and up to `limit` (default 5, max 100) most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
          */
         get: operations["getPersonalRequestFunnel"];
         put?: never;
@@ -6872,9 +6872,10 @@ export interface components {
             supportsRequests: boolean;
             /** @default false */
             requestsEnabled: boolean;
-            requestsAccessMode?: string | null;
-            requestsEffectiveDecisions: string[];
-            requestsSupportedDecisions: string[];
+            /** @enum {string|null} */
+            requestsAccessMode?: "FULL" | "READ_ONLY" | "COUNTS_ONLY" | "DISABLED" | "UNAVAILABLE" | null;
+            requestsEffectiveDecisions: ("approve" | "decline" | "retry" | "cancel")[];
+            requestsSupportedDecisions: ("approve" | "decline" | "retry" | "cancel")[];
             /**
              * Format: int64
              * @default 0
@@ -6887,7 +6888,8 @@ export interface components {
             supportsIssues: boolean;
             /** @default false */
             issuesEnabled: boolean;
-            issuesAccessMode?: string | null;
+            /** @enum {string|null} */
+            issuesAccessMode?: "FULL" | "READ_ONLY" | "COUNTS_ONLY" | "DISABLED" | "UNAVAILABLE" | null;
             /**
              * Format: int64
              * @default 0
@@ -8428,6 +8430,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     updateAccountNotificationPreferences: {
@@ -8470,7 +8481,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Requested delivery mode exceeds the current server policy ceiling */
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) or requested delivery mode exceeds the current server policy ceiling */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8509,6 +8520,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getAdminNotificationPolicy: {
@@ -8540,6 +8560,15 @@ export interface operations {
             };
             /** @description Admin role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8598,6 +8627,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             413: components["responses"]["PayloadTooLarge"];
         };
     };
@@ -8637,6 +8675,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getWebPushConfig: {
@@ -8659,6 +8706,15 @@ export interface operations {
             };
             /** @description Missing, invalid, or expired credentials */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8717,7 +8773,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Web Push notifications are disabled on this instance */
+            /** @description Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push notifications are disabled on this instance */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8776,6 +8832,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     sendTestWebPush: {
@@ -8827,7 +8892,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Web Push is disabled on this Miru instance */
+            /** @description Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push is disabled on this Miru instance */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8894,6 +8959,15 @@ export interface operations {
             };
             /** @description Subscription not found for current account */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13419,6 +13493,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Backups unsupported or override settings were provided for an env-managed S3 backup target (`envManaged=true`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Too many S3 connection test requests */
             429: {
                 headers: {
@@ -13785,7 +13868,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or override settings were provided for an env-managed Seerr integration (`envManaged=true`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13879,6 +13962,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getReportedIssuesSummary: {
@@ -13911,6 +14003,15 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13957,7 +14058,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Reported issues sync is already running */
+            /** @description Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) or reported issues sync is already running */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14034,6 +14135,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     listMediaRequests: {
@@ -14092,6 +14202,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getMediaRequestsConfig: {
@@ -14124,6 +14243,15 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14195,6 +14323,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Follower instance cannot accept write operations */
             503: {
                 headers: {
@@ -14243,6 +14380,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     syncMediaRequests: {
@@ -14282,7 +14428,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Media request sync is already running */
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) or media request sync is already running */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14343,6 +14489,15 @@ export interface operations {
             };
             /** @description Media request not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14427,6 +14582,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Upstream image CDN error */
             502: {
                 headers: {
@@ -14486,7 +14650,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Source not configured or decision unsupported */
+            /** @description Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14576,7 +14740,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Source not configured or decision unsupported */
+            /** @description Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14653,7 +14817,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Source not configured or decision unsupported */
+            /** @description Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14743,7 +14907,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Source not configured or decision unsupported */
+            /** @description Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17535,7 +17699,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            /** @description Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17596,7 +17760,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            /** @description Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17660,7 +17824,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            /** @description Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17712,7 +17876,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            /** @description Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -393,4 +393,117 @@ describe('IntegrationsPanel', () => {
 			).toBe(true);
 		});
 	});
+
+	it('preserves a switch error toast when another switch on the same server card succeeds', async () => {
+		const silo = makeServerSource();
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/servers') {
+				return {
+					data: { servers: [silo] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: makeSeerrConfig(), response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		vi.spyOn(api, 'PUT')
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { title: 'Service Unavailable', status: 503, detail: 'Requests write failed' },
+				response: new Response(null, { status: 503 })
+			} as never)
+			.mockResolvedValueOnce({
+				data: makeServerSource({
+					issuesEnabled: false,
+					issuesAccessMode: 'DISABLED'
+				}),
+				response: new Response(null, { status: 200 })
+			} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: false,
+				showMediaServerIntegrations: true
+			}
+		});
+
+		const reqSwitch = await screen.findByRole('switch', { name: /Enable requests/i });
+		const issuesSwitch = screen.getByRole('switch', { name: /Enable issues/i });
+
+		await fireEvent.click(reqSwitch);
+		await fireEvent.click(issuesSwitch);
+
+		await waitFor(() => {
+			expect(toastsStore.items.some((t) => t.tone === 'error' && t.detail === 'Requests write failed')).toBe(
+				true
+			);
+			expect(toastsStore.items.some((t) => t.tone === 'success' && t.title === 'Home Silo issues paused')).toBe(
+				true
+			);
+		});
+	});
+
+	it('intersects Seerr feature flags with deployment capabilities when pausing the only visible feature', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true,
+			reportedIssues: false
+		};
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeSeerrConfig({
+				configured: true,
+				baseUrl: 'http://seerr.local:5055',
+				externalUrl: 'https://requests.example.com',
+				showExternalUrlToViewers: true,
+				enabled: true,
+				requestsEnabled: true,
+				issuesEnabled: true,
+				hasApiKey: true
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: makeSeerrConfig({
+				configured: true,
+				baseUrl: 'http://seerr.local:5055',
+				externalUrl: 'https://requests.example.com',
+				showExternalUrlToViewers: false,
+				enabled: false,
+				requestsEnabled: false,
+				issuesEnabled: false,
+				hasApiKey: true
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel);
+
+		const reqSwitch = await screen.findByRole('switch', { name: /Enable requests/i });
+		expect(screen.queryByRole('switch', { name: /Enable issues/i })).toBeNull();
+
+		await fireEvent.click(reqSwitch);
+
+		const viewerSwitch = screen.getByRole('switch', {
+			name: /Show.*Open in Seerr.*links to non-admin viewers/i
+		}) as HTMLButtonElement;
+		expect(viewerSwitch.disabled).toBe(true);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
+				body: {
+					baseUrl: 'http://seerr.local:5055',
+					apiKey: null,
+					enabled: false,
+					requestsEnabled: false,
+					issuesEnabled: false,
+					externalUrl: 'https://requests.example.com',
+					showExternalUrlToViewers: false,
+					allowTriage: true
+				}
+			});
+			expect(toastsStore.items.some((t) => t.title === 'Seerr paused')).toBe(true);
+		});
+	});
 });

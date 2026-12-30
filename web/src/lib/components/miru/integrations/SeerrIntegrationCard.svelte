@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Eye from '@lucide/svelte/icons/eye';
@@ -56,6 +56,7 @@
 
 	let saving = $state(false);
 	let testing = $state(false);
+	let removing = $state(false);
 	let formError = $state<string | null>(null);
 	let baseUrlError = $state<string | null>(null);
 	let externalUrlError = $state<string | null>(null);
@@ -86,18 +87,20 @@
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured ?? true);
 	const hasSavedApiKey = $derived(config?.hasApiKey === true);
 	const hasExternalUrlInput = $derived(externalUrl.trim().length > 0);
-	const anyFeatureOn = $derived(requestsEnabled || issuesEnabled);
-
 	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
 	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
 	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
 	const anyEnvFeatureEnabled = $derived(envMediaRequestsEnabled || envReportedIssuesEnabled);
+	const effectiveRequestsEnabled = $derived(envMediaRequestsEnabled && requestsEnabled);
+	const effectiveIssuesEnabled = $derived(envReportedIssuesEnabled && issuesEnabled);
+	const anyFeatureOn = $derived(effectiveRequestsEnabled || effectiveIssuesEnabled);
+	const anyMutating = $derived(saving || testing || removing);
 
 	$effect(() => {
 		onStateChange?.({
 			loading,
 			refreshing,
-			busy: saving || testing
+			busy: anyMutating
 		});
 	});
 
@@ -114,15 +117,15 @@
 				baseUrl.trim().length > 0 ||
 				apiKey.trim().length > 0 ||
 				trimmedExternalUrl.length > 0 ||
-				!requestsEnabled ||
-				!issuesEnabled
+				(envMediaRequestsEnabled && !requestsEnabled) ||
+				(envReportedIssuesEnabled && !issuesEnabled)
 			);
 		}
 		return (
 			baseUrl.trim() !== (config.baseUrl ?? '') ||
 			apiKey.trim().length > 0 ||
-			requestsEnabled !== config.requestsEnabled ||
-			issuesEnabled !== config.issuesEnabled ||
+			(envMediaRequestsEnabled && requestsEnabled !== config.requestsEnabled) ||
+			(envReportedIssuesEnabled && issuesEnabled !== config.issuesEnabled) ||
 			trimmedExternalUrl !== (config.externalUrl ?? '') ||
 			effectiveShowToViewers !== Boolean(config.externalUrl && config.showExternalUrlToViewers)
 		);
@@ -251,13 +254,14 @@
 			'stats:request-funnel:',
 			'stats:request-funnel-requesters:',
 			'stats:request-funnel-me:',
+			'media:details:',
 			'admin:notifications:policy',
 			'account:notifications:preferences'
 		);
 	}
 
 	async function handleTestConnection() {
-		if (testing || saving) return;
+		if (anyMutating) return;
 		formError = null;
 		baseUrlError = null;
 		apiKeyError = null;
@@ -353,16 +357,20 @@
 
 		saving = true;
 		try {
+			const submitRequestsEnabled = effectiveRequestsEnabled;
+			const submitIssuesEnabled = effectiveIssuesEnabled;
+			const submitAnyFeature = submitRequestsEnabled || submitIssuesEnabled;
 			const saved = await api
 				.PUT('/api/v1/admin/integrations/seerr', {
 					body: {
 						baseUrl: trimmedUrl,
 						apiKey: trimmedKey || null,
-						enabled: requestsEnabled || issuesEnabled,
-						requestsEnabled,
-						issuesEnabled,
+						enabled: submitAnyFeature,
+						requestsEnabled: submitRequestsEnabled,
+						issuesEnabled: submitIssuesEnabled,
 						externalUrl: trimmedExternalUrl || null,
-						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false,
+						showExternalUrlToViewers:
+							trimmedExternalUrl && submitAnyFeature ? showExternalUrlToViewers : false,
 						allowTriage: true
 					}
 				})
@@ -370,16 +378,16 @@
 			seerrQuery.setData(saved);
 			invalidateFeatureQueries();
 			hydrateFromConfig(saved, true);
-			if (saved.requestsEnabled || saved.issuesEnabled) {
+			const savedEffectiveActive =
+				(envMediaRequestsEnabled && saved.requestsEnabled) ||
+				(envReportedIssuesEnabled && saved.issuesEnabled);
+			if (savedEffectiveActive) {
 				badgePulses.trigger('seerr-status');
 			}
 			toastsStore.push({
 				variant: 'compact',
 				tone: 'success',
-				title:
-					saved.requestsEnabled || saved.issuesEnabled
-						? 'Seerr settings saved'
-						: 'Seerr paused',
+				title: savedEffectiveActive ? 'Seerr settings saved' : 'Seerr paused',
 				dedupeKey: SEERR_TOAST_KEY,
 				notifyInBackground: false
 			});
@@ -391,7 +399,8 @@
 	}
 
 	async function handleRemove(): Promise<string | null> {
-		if (envManaged) return null;
+		if (envManaged || anyMutating) return null;
+		removing = true;
 		formError = null;
 		baseUrlError = null;
 		externalUrlError = null;
@@ -430,9 +439,13 @@
 				dedupeKey: SEERR_TOAST_KEY,
 				notifyInBackground: false
 			});
+			await tick();
+			baseUrlInputEl?.focus();
 			return null;
 		} catch (err) {
 			return err instanceof MiruApiError ? err.detail : 'Could not remove Seerr settings.';
+		} finally {
+			removing = false;
 		}
 	}
 </script>
@@ -512,7 +525,7 @@
 		>
 			<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 			<p class="min-w-0 leading-relaxed text-pretty">
-				Managed via <code class="font-mono text-fg-primary">SEERR_*</code> environment variables — read-only in the Admin UI.
+				Configured via <code class="font-mono text-fg-primary">SEERR_*</code> environment variables. Update your deployment config to change these settings.
 			</p>
 		</div>
 	{:else if config && !encryptionKeyConfigured}
@@ -619,7 +632,12 @@
 
 			{#if anyEnvFeatureEnabled}
 				<div class="flex flex-col gap-2.5">
-					<span class="font-heading text-xs font-semibold text-fg-secondary">Features</span>
+					<div class="flex flex-wrap items-baseline justify-between gap-2">
+						<span class="font-heading text-xs font-semibold text-fg-secondary">Features</span>
+						{#if !envManaged}
+							<span class="text-xs text-fg-muted">Applied when you save settings</span>
+						{/if}
+					</div>
 
 					{#if envMediaRequestsEnabled}
 						<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
@@ -638,7 +656,7 @@
 									id="seerr-requests-enabled-desc"
 									class="mt-0.5 text-xs text-fg-muted text-pretty"
 								>
-									Sync and display media requests from Seerr. Turning this off pauses syncing and hides Seerr requests across Miru without deleting cached records.
+									Sync and show media requests from Seerr.
 									{#if !envTriageEnabled}
 										<span class="mt-1 block text-fg-secondary">
 											Inline triage is disabled via <code class="font-mono">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code> (view-only).
@@ -649,7 +667,7 @@
 							<Switch
 								id="seerr-requests-enabled-switch"
 								checked={requestsEnabled}
-								disabled={envManaged || saving || testing}
+								disabled={envManaged || anyMutating}
 								onCheckedChange={(v) => {
 									requestsEnabled = v;
 									clearFieldFeedback('requestsEnabled');
@@ -677,13 +695,13 @@
 									id="seerr-issues-enabled-desc"
 									class="mt-0.5 text-xs text-fg-muted text-pretty"
 								>
-									Sync and display reported playback and media issues from Seerr. Turning this off pauses syncing and hides Seerr issues across Miru without deleting cached records.
+									Sync and show reported playback and media issues from Seerr.
 								</p>
 							</div>
 							<Switch
 								id="seerr-issues-enabled-switch"
 								checked={issuesEnabled}
-								disabled={envManaged || saving || testing}
+								disabled={envManaged || anyMutating}
 								onCheckedChange={(v) => {
 									issuesEnabled = v;
 									clearFieldFeedback('issuesEnabled');
@@ -720,7 +738,7 @@
 							type="url"
 							bind:value={baseUrl}
 							oninput={() => clearFieldFeedback('baseUrl')}
-							disabled={envManaged || saving || testing}
+							disabled={envManaged || anyMutating}
 							autocomplete="url"
 							placeholder="http://seerr.local:5055"
 							aria-invalid={baseUrlError ? 'true' : undefined}
@@ -763,7 +781,7 @@
 									if (!apiKey) showApiKey = false;
 									clearFieldFeedback('apiKey');
 								}}
-								disabled={envManaged || saving || testing}
+								disabled={envManaged || anyMutating}
 								autocomplete="new-password"
 								placeholder={envManaged
 									? 'Configured via SEERR_API_KEY'
@@ -784,7 +802,7 @@
 								<button
 									type="button"
 									aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
-									disabled={saving || testing}
+									disabled={anyMutating}
 									onclick={() => (showApiKey = !showApiKey)}
 									class="absolute top-1 right-1 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none"
 								>
@@ -843,7 +861,7 @@
 								}
 								clearFieldFeedback('externalUrl');
 							}}
-							disabled={envManaged || saving || testing}
+							disabled={envManaged || anyMutating}
 							autocomplete="url"
 							placeholder="https://requests.example.com"
 							aria-invalid={externalUrlError ? 'true' : undefined}
@@ -894,7 +912,7 @@
 						<Switch
 							id="seerr-show-external-url-to-viewers-switch"
 							checked={hasExternalUrlInput && showExternalUrlToViewers}
-							disabled={envManaged || !hasExternalUrlInput || !anyFeatureOn || saving || testing}
+							disabled={envManaged || !hasExternalUrlInput || !anyFeatureOn || anyMutating}
 							onCheckedChange={(v) => {
 								showExternalUrlToViewers = v;
 								clearFieldFeedback('showExternalUrlToViewers');
@@ -906,14 +924,14 @@
 				</div>
 			</div>
 
-			{#if !envManaged && ((config?.configured && config.updatedAtMs != null) || hasUnsavedChanges)}
+			{#if !envManaged && config?.configured && (config.updatedAtMs != null || hasUnsavedChanges)}
 				<div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-					{#if config?.configured && config.updatedAtMs != null}
+					{#if config.updatedAtMs != null}
 						<span>
 							Last saved <Timestamp at={config.updatedAtMs} />
 						</span>
 					{/if}
-					{#if config?.configured && hasUnsavedChanges}
+					{#if hasUnsavedChanges}
 						<Tag tone="warning">Unsaved changes</Tag>
 					{/if}
 				</div>
@@ -925,8 +943,8 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						class="min-h-11 md:min-h-0"
-						disabled={testing || saving}
+						class="min-h-11 sm:min-h-8"
+						disabled={anyMutating}
 						onclick={handleTestConnection}
 					>
 						{#if testing}
@@ -945,6 +963,7 @@
 							confirmLabel="Remove Seerr"
 							busyLabel="Removing…"
 							triggerLabel="Remove Seerr integration"
+							disabled={saving || testing}
 							onconfirm={handleRemove}
 						>
 							<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
@@ -958,8 +977,8 @@
 						type="submit"
 						variant={!config?.configured || hasUnsavedChanges ? 'primary' : 'outline'}
 						size="sm"
-						disabled={saving || testing || !encryptionKeyConfigured}
-						class="min-h-11 w-full sm:w-auto md:min-h-0"
+						disabled={anyMutating || !encryptionKeyConfigured}
+						class="min-h-11 w-full sm:min-h-8 sm:w-auto"
 					>
 						{#if saving}
 							<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

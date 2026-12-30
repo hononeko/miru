@@ -117,9 +117,9 @@ data:
   {{- if not (kindIs "invalid" .enabled) }}
   ENABLE_SEERR_INTEGRATION: {{ .enabled | quote }}
   {{- end }}
-  {{- if .url }}
+  {{- if trim (.url | default "") }}
   SEERR_URL: {{ trim .url | quote }}
-  {{- if .externalUrl }}
+  {{- if trim (.externalUrl | default "") }}
   SEERR_EXTERNAL_URL: {{ trim .externalUrl | quote }}
   {{- end }}
   {{- if not (kindIs "invalid" .showExternalUrlToViewers) }}

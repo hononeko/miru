@@ -99,12 +99,14 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     {{- end }}
-    {{- if or (((.Values.networkPolicy.egress).seerr).enabled) (((.Values.integrations).seerr).enabled) }}
+    {{- $seerrEgress := ((.Values.networkPolicy.egress).seerr) | default dict }}
+    {{- $seerrEgressEnabled := ternary (((.Values.integrations).seerr).enabled | default false) $seerrEgress.enabled (kindIs "invalid" $seerrEgress.enabled) }}
+    {{- if $seerrEgressEnabled }}
     # Seerr / Overseerr / Jellyseerr
     - ports:
-        - port: {{ (((.Values.networkPolicy.egress).seerr).port) | default 5055 }}
+        - port: {{ $seerrEgress.port | default 5055 }}
           protocol: TCP
-      {{- with (((.Values.networkPolicy.egress).seerr).to) }}
+      {{- with $seerrEgress.to }}
       to:
         {{- toYaml . | nindent 8 }}
       {{- end }}

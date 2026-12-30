@@ -97,8 +97,8 @@
 	let integrationsMounted = $state(
 		initialSection === 'integrations' &&
 			(capabilitiesStore.seerrIntegrationEnabled ||
-				((capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
-					serversStore.hasCapabilityIntegrationServer))
+				(capabilitiesStore.mediaRequestsEnabled && serversStore.hasMediaRequestServer) ||
+				(capabilitiesStore.reportedIssuesEnabled && serversStore.hasReportedIssueServer))
 	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
@@ -199,14 +199,16 @@
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
 	const showNotificationsTab = $derived(capabilitiesStore.notificationsEnabled);
 	const hasCapabilityIntegrationServer = $derived(
-		(capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled) &&
-			(serversStore.hasCapabilityIntegrationServer ||
+		(capabilitiesStore.mediaRequestsEnabled &&
+			(serversStore.hasMediaRequestServer ||
 				adminServers.some(
-					(srv) =>
-						srv.configured &&
-						(srv.capabilities?.supportsMediaRequests === true ||
-							srv.capabilities?.supportsReportedIssues === true)
-				))
+					(srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true
+				))) ||
+			(capabilitiesStore.reportedIssuesEnabled &&
+				(serversStore.hasReportedIssueServer ||
+					adminServers.some(
+						(srv) => srv.configured && srv.capabilities?.supportsReportedIssues === true
+					)))
 	);
 	const hasIntegrationsTab = $derived(
 		capabilitiesStore.seerrIntegrationEnabled || hasCapabilityIntegrationServer
@@ -299,7 +301,10 @@
 		} else if (activeSection === 'integrations') {
 			if (hasIntegrationsTab) {
 				integrationsMounted = true;
-			} else if (!capabilitiesStore.loading && (adminServersQuery.hasLoaded || adminServersQuery.error != null)) {
+			} else if (
+				capabilitiesStore.loaded &&
+				(adminServersQuery.hasLoaded || adminServersQuery.error != null)
+			) {
 				activeSection = 'servers';
 				serversMounted = true;
 				if (typeof window !== 'undefined') {

@@ -103,7 +103,7 @@
 			}
 		});
 		const stopUserNotifications = streamsStore.onUserNotification((payload) => {
-			if (!capabilitiesStore.loaded || capabilitiesStore.notificationsEnabled) {
+			if (capabilitiesStore.loaded && capabilitiesStore.notificationsEnabled) {
 				toastsStore.ingestServerNotification(payload);
 			}
 		});

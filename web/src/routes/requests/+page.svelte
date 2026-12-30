@@ -67,6 +67,7 @@
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
+	import { serversStore } from '$stores/servers.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type MediaFilterValue = 'all' | ZombieRequestMediaType;
@@ -1004,11 +1005,17 @@
 				{/each}
 			</div>
 		{:else if data && sources.length === 0}
+			{@const hasIntegrationsPage =
+				capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer}
 			<EmptyState
 				icon={Inbox}
 				title="No active request sources"
 				description="Enable requests on a connected integration or connect Silo or Seerr in Admin to view and manage media requests in Miru."
-				action={{ label: 'Open Integrations', href: '/admin#integrations', variant: 'primary' }}
+				action={{
+					label: hasIntegrationsPage ? 'Open Integrations' : 'Open Servers',
+					href: hasIntegrationsPage ? '/admin#integrations' : '/admin#servers',
+					variant: 'primary'
+				}}
 			/>
 		{:else if data}
 			<!-- Queue View Tabs -->

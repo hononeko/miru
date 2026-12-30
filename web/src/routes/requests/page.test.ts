@@ -779,7 +779,7 @@ describe('/requests route', () => {
 
 		await waitFor(() => {
 			const notice = screen.getByTestId('request-disabled-notice');
-			expect(notice.textContent).toContain('paused or disabled');
+			expect(notice.textContent).toContain('Requests are paused for Home Silo');
 			const link = within(notice).getByRole('link', { name: 'Manage in Admin' });
 			expect(link.getAttribute('href')).toBe('/admin#integrations');
 		});

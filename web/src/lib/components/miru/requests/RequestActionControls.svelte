@@ -379,7 +379,7 @@
 				<div class="flex items-start gap-2">
 					<Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 					<p class="text-pretty">
-						Media requests are paused or disabled for {item.sourceDisplayName}. Re-enable syncing in Admin → Integrations to manage requests.
+						Requests are paused for {item.sourceDisplayName}. Turn on Enable requests in Admin → Integrations to manage them.
 					</p>
 				</div>
 				<a

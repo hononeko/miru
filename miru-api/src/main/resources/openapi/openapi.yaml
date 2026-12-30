@@ -574,6 +574,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
     put:
       tags: [Auth]
       operationId: updateAccountNotificationPreferences
@@ -608,7 +614,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Requested delivery mode exceeds the current server policy ceiling
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`) or requested delivery mode exceeds the current server policy ceiling
           content:
             application/problem+json:
               schema:
@@ -638,6 +644,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/notifications/policy:
     get:
@@ -663,6 +675,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Admin role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -706,6 +724,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
@@ -737,6 +761,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/auth/me/push-subscriptions:
     get:
@@ -756,6 +786,12 @@ paths:
                 $ref: '#/components/schemas/WebPushConfigResponse'
         '401':
           description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -798,7 +834,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Web Push notifications are disabled on this instance
+          description: Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push notifications are disabled on this instance
           content:
             application/problem+json:
               schema:
@@ -836,6 +872,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Interactive user session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -880,7 +922,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Web Push is disabled on this Miru instance
+          description: Notifications (`ENABLE_NOTIFICATIONS=false`) or Web Push is disabled on this Miru instance
           content:
             application/problem+json:
               schema:
@@ -928,6 +970,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Subscription not found for current account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Notifications feature is disabled (`ENABLE_NOTIFICATIONS=false`)
           content:
             application/problem+json:
               schema:
@@ -4775,6 +4823,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported or override settings were provided for an env-managed S3 backup target (`envManaged=true`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '429':
           description: Too many S3 connection test requests
           content:
@@ -5082,7 +5136,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) or override settings were provided for an env-managed Seerr integration (`envManaged=true`)
           content:
             application/problem+json:
               schema:
@@ -5202,6 +5256,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/issues/summary:
     get:
@@ -5232,6 +5292,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
           content:
             application/problem+json:
               schema:
@@ -5271,7 +5337,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Reported issues sync is already running
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) or reported issues sync is already running
           content:
             application/problem+json:
               schema:
@@ -5330,6 +5396,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`)
           content:
             application/problem+json:
               schema:
@@ -5430,6 +5502,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/requests/config:
     get:
@@ -5460,6 +5538,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
           content:
             application/problem+json:
               schema:
@@ -5527,6 +5611,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '503':
           description: Follower instance cannot accept write operations
           content:
@@ -5567,6 +5657,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/requests/sync:
     post:
@@ -5602,7 +5698,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Media request sync is already running
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`) or media request sync is already running
           content:
             application/problem+json:
               schema:
@@ -5655,6 +5751,12 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '404':
           description: Media request not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
           content:
             application/problem+json:
               schema:
@@ -5751,6 +5853,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media requests feature is disabled (`ENABLE_MEDIA_REQUESTS=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: Upstream image CDN error
           content:
@@ -5804,7 +5912,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -5880,7 +5988,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -5944,7 +6052,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -6020,7 +6128,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Source not configured or decision unsupported
+          description: Media requests or inline triage is disabled (`ENABLE_MEDIA_REQUESTS=false` or `MEDIA_REQUESTS_ALLOW_TRIAGE=false`), source is disabled/unconfigured, or decision is unsupported
           content:
             application/problem+json:
               schema:
@@ -9045,7 +9153,7 @@ paths:
         Cross-references cached Seerr media requests with live synced library items and playback
         history to flag requested movies and TV shows that became available at least `unwatchedDays`
         ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`).
-        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+        Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9127,7 +9235,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9142,7 +9250,7 @@ paths:
         Cross-references cached Seerr media requests with live synced media items and playback history
         to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer
         and the requesting user) along with median/p90 time-to-first-play and distribution buckets.
-        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+        Requires `ENABLE_MEDIA_REQUESTS=true` (returns `409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9190,7 +9298,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9204,7 +9312,7 @@ paths:
       description: >-
         Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts,
         requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and
-        deduplicated disk footprint. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+        deduplicated disk footprint. Requires `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9272,7 +9380,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -9288,7 +9396,7 @@ paths:
         completed by you, median time from availability to first play) and up to `limit` (default 5, max 100)
         most recent available unwatched requests belonging solely to the authenticated viewer's linked account/media
         profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires
-        `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+        `ENABLE_MEDIA_REQUESTS=true` (`409 Conflict` when disabled).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -9329,7 +9437,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          description: Media requests feature flag (`ENABLE_MEDIA_REQUESTS`) is disabled
           content:
             application/problem+json:
               schema:
@@ -19435,15 +19543,18 @@ components:
           default: false
         requestsAccessMode:
           type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
           nullable: true
         requestsEffectiveDecisions:
           type: array
           items:
             type: string
+            enum: [approve, decline, retry, cancel]
         requestsSupportedDecisions:
           type: array
           items:
             type: string
+            enum: [approve, decline, retry, cancel]
         cachedRequestCount:
           type: integer
           format: int64
@@ -19463,6 +19574,7 @@ components:
           default: false
         issuesAccessMode:
           type: string
+          enum: [FULL, READ_ONLY, COUNTS_ONLY, DISABLED, UNAVAILABLE]
           nullable: true
         cachedIssueCount:
           type: integer

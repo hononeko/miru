@@ -10,6 +10,7 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import SettingsAccountPanel from '$components/miru/SettingsAccountPanel.svelte';
 	import SettingsNotificationsPanel from '$components/miru/SettingsNotificationsPanel.svelte';
 	import SettingsPreferencesPanel from '$components/miru/SettingsPreferencesPanel.svelte';
@@ -330,9 +331,24 @@
 				size="md"
 				mobileTouchTarget
 				options={sections}
-				value={effectiveSection}
+				value={effectiveSection === 'notifications' && !showNotificationsTab
+					? 'preferences'
+					: effectiveSection}
 				onchange={selectSection}
 			/>
+		</div>
+	{/if}
+
+	{#if effectiveSection === 'notifications' && !showNotificationsTab}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4"
+		>
+			<span class="sr-only">Loading Notifications settings…</span>
+			<Skeleton class="h-4 w-40" />
+			<Skeleton tone="muted" class="h-3.5 w-full max-w-md" />
+			<Skeleton class="h-20 w-full rounded-lg" />
 		</div>
 	{/if}
 

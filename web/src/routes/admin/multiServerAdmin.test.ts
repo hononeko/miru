@@ -461,6 +461,44 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect((within(discRow).getByRole('button', { name: 'Connect with Plex' }) as HTMLButtonElement).disabled).toBe(true);
 	});
 
+	it('omits the redundant UI-add encryption-key note when pure-declarative servers are already at maxServers', async () => {
+		const envPlex = makeServer({
+			id: 'srv-env-1',
+			slug: 'plex-env',
+			name: 'Env Plex',
+			credentialSource: 'ENV_OVERRIDE',
+			envManaged: true,
+			envKey: 'PLEX_MAIN',
+			canDisconnect: false,
+			canRemove: false
+		});
+		const envJf = makeServer({
+			id: 'srv-env-2',
+			slug: 'jf-env',
+			name: 'Env Jellyfin',
+			serverType: 'jellyfin',
+			credentialSource: 'ENV_OVERRIDE',
+			envManaged: true,
+			envKey: 'JF_MAIN',
+			canDisconnect: false,
+			canRemove: false
+		});
+
+		setupAdminHarness({
+			servers: [envPlex, envJf],
+			maxServers: 2,
+			activeCount: 2,
+			encryptionKeyConfigured: false
+		});
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByTestId('server-limit-banner')).toBeTruthy());
+
+		expect(screen.getByTestId('env-managed-servers-banner')).toBeTruthy();
+		expect(screen.queryByTestId('encryption-key-note')).toBeNull();
+		expect(screen.queryByTestId('encryption-key-banner')).toBeNull();
+	});
+
 	it('displays persistent slug and copyable tautulliBasePath, validates slug inline, and updates slug via Edit server', async () => {
 		const writeText = vi.fn().mockResolvedValue(undefined);
 		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });

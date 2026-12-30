@@ -106,6 +106,9 @@
 	const atServerLimit = $derived(activeServerCount >= maxServers);
 	const encryptionKeyConfigured = $derived(serversResponse?.encryptionKeyConfigured ?? true);
 	const envManagedServers = $derived(adminServers.filter((srv) => isEnvManagedServer(srv)));
+	const hasConfiguredUiServer = $derived(
+		adminServers.some((srv) => srv.configured && !isEnvManagedServer(srv))
+	);
 	const availableProviders = $derived(serversResponse?.availableProviders ?? []);
 	const hasExtraProviders = $derived(
 		availableProviders.some((p) => !isBuiltInProvider(p.serverType))
@@ -300,51 +303,45 @@
 		{/if}
 
 		{#if envManagedServers.length > 0}
-			<div class="flex items-start gap-2.5 border-b border-border bg-accent-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
-				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-accent-hi" />
-				<div>
-					<p class="font-heading font-semibold text-accent-hi">
+			<div
+				role="note"
+				data-testid="env-managed-servers-banner"
+				class="flex items-start gap-2.5 border-b border-border bg-elevated/50 px-4 py-2.5 text-xs text-fg-secondary"
+			>
+				<Info class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+				<div class="space-y-1">
+					<p class="font-heading font-semibold text-fg-primary">
 						Environment-managed server configuration active (MEDIA_SERVER_*)
 					</p>
+					<p class="text-xs text-pretty">
+						Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are env-managed and read-only in the Admin UI. Monitoring policies (such as excluded libraries) can still be configured here.
+					</p>
+					{#if !encryptionKeyConfigured && (!atServerLimit || hasConfiguredUiServer)}
+						<p data-testid="encryption-key-note" class="text-xs text-pretty text-fg-muted">
+							<code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> is not configured — declarative servers do not require one; set it (at least 32 characters) only if you want to
+							{#if !atServerLimit}
+								connect additional servers from the Admin UI.
+							{:else}
+								reconnect UI-managed servers.
+							{/if}
+						</p>
+					{/if}
+				</div>
+			</div>
+		{:else if !encryptionKeyConfigured}
+			<div
+				role="note"
+				data-testid="encryption-key-banner"
+				class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
+			>
+				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+				<div>
+					<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
 					<p class="mt-0.5 text-xs text-pretty">
-						Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are managed by config. Monitoring policies (such as excluded libraries) can still be configured in the Admin UI.
+						Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save media server credentials encrypted at rest.
 					</p>
 				</div>
 			</div>
-		{/if}
-
-		{#if !encryptionKeyConfigured}
-			{#if envManagedServers.length > 0}
-				<div
-					role="note"
-					data-testid="encryption-key-banner"
-					class="flex items-start gap-2.5 border-b border-border bg-elevated/50 px-4 py-2.5 text-xs text-fg-secondary"
-				>
-					<Info class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-					<div>
-						<p class="font-heading font-semibold text-fg-primary">
-							MIRU_ENCRYPTION_KEY is only needed for UI-added servers
-						</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Declarative <code class="font-mono text-fg-primary">MEDIA_SERVER_*</code> servers do not require an encryption key. Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment only if you want to connect additional servers from the Admin UI.
-						</p>
-					</div>
-				</div>
-			{:else}
-				<div
-					role="note"
-					data-testid="encryption-key-banner"
-					class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
-				>
-					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-					<div>
-						<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
-						<p class="mt-0.5 text-xs text-pretty">
-							Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save media server credentials encrypted at rest.
-						</p>
-					</div>
-				</div>
-			{/if}
 		{/if}
 	{/if}
 

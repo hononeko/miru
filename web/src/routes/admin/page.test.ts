@@ -1197,7 +1197,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		expect(screen.getByText(/Env-managed/)).toBeTruthy();
 	});
 
-	it('softens MIRU_ENCRYPTION_KEY notice when running declarative MEDIA_SERVER_* servers without an encryption key', async () => {
+	it('merges a calm MIRU_ENCRYPTION_KEY note into the env-managed banner when running declarative MEDIA_SERVER_* servers without an encryption key', async () => {
 		setupJellyfinMocks({
 			jellyfinStatus: {
 				configured: true,
@@ -1211,12 +1211,15 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		render(AdminPage);
 
 		await waitFor(() => {
-			expect(screen.getByText('MIRU_ENCRYPTION_KEY is only needed for UI-added servers')).toBeTruthy();
+			expect(screen.getByTestId('env-managed-servers-banner')).toBeTruthy();
 		});
-		const banner = screen.getByTestId('encryption-key-banner');
-		expect(banner.textContent).toContain('MEDIA_SERVER_*');
+		const banner = screen.getByTestId('env-managed-servers-banner');
 		expect(banner.className).not.toContain('bg-warning-soft');
-		expect(screen.queryByText('MIRU_ENCRYPTION_KEY is not configured')).toBeNull();
+		expect(banner.textContent).toContain('env-managed and read-only in the Admin UI');
+		const note = within(banner).getByTestId('encryption-key-note');
+		expect(note.textContent).toContain('MIRU_ENCRYPTION_KEY');
+		expect(note.textContent).toContain('connect additional servers from the Admin UI');
+		expect(screen.queryByTestId('encryption-key-banner')).toBeNull();
 	});
 
 	it('shows error states for Quick Connect disabled, non-admin rejection, and expired code, then completes happy path and refreshes stores', async () => {

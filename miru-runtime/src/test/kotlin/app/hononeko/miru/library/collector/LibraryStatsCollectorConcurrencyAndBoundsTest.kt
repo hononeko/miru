@@ -538,7 +538,7 @@ class LibraryStatsCollectorConcurrencyAndBoundsTest :
                     },
                 )
             val logger = org.slf4j.LoggerFactory.getLogger("test-parent-metadata")
-            val result =
+            val parentResult =
                 fetchSectionParentMetadata(
                     catalog = catalog,
                     sectionKey = "2",
@@ -547,7 +547,10 @@ class LibraryStatsCollectorConcurrencyAndBoundsTest :
                     logger = logger,
                     maxEntries = 3,
                 )
+            val result = parentResult.metadataByKey
 
+            parentResult.fetchSucceeded shouldBe true
+            parentResult.distinctParentCount shouldBe 5
             result.size shouldBe 3
             result.keys.toList() shouldBe listOf("show-1", "show-2", "show-3")
             val first = result.getValue("show-1")

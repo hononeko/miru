@@ -747,13 +747,13 @@ class RealtimeAndSessionDecompositionTest :
             coEvery { adapter.fetchLibrarySections() } returns
                 listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right()
             coEvery { adapter.fetchLibraryCount("1", any()) } returns 1.right()
-            coEvery { adapter.fetchLibraryItems("1", any(), any(), any()) } coAnswers {
+            coEvery { adapter.fetchLibraryItemsPage("1", any(), any(), any()) } coAnswers {
                 deepEntered.complete(Unit)
                 releaseDeep.await()
-                LibraryItemsPage(
-                    totalSize = 1,
-                    offset = 0,
+                app.hononeko.miru.adapter.LibraryCursorPage(
                     items = listOf(LibraryItemInfo("m-1", "1", MediaType.MOVIE, "Dune")),
+                    nextCursor = null,
+                    totalSize = 1,
                 ).right()
             }
             coEvery { adapter.fetchUserLibraryAccess() } returns

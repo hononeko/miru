@@ -8,6 +8,7 @@ import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
 import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
@@ -103,6 +104,21 @@ open class StubLibraryRepository : LibraryRepository {
         serverId: String,
         sectionKey: String,
     ): Either<MiruError.PersistenceError, Pair<Long, Long>> = Either.Right(0L to 0L)
+
+    override suspend fun summarizeCachedSectionStats(
+        serverId: String,
+        sectionKey: String,
+        sectionType: String,
+    ): Either<MiruError.PersistenceError, CachedSectionStatsRecord> =
+        summarizeCachedSectionMedia(serverId, sectionKey).map { (size, duration) ->
+            CachedSectionStatsRecord(
+                itemCount = 0,
+                childCount = 0,
+                leafCount = 0,
+                totalSizeBytes = size,
+                totalDurationMs = duration,
+            )
+        }
 
     override suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean> =
         Either.Right(false)

@@ -1,7 +1,9 @@
 package app.hononeko.miru.library.collector
 
 import app.hononeko.miru.adapter.FullMediaServerAdapter
+import app.hononeko.miru.adapter.LibraryCursorPage
 import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionCounts
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -50,8 +52,14 @@ class LibraryStatsCollectorMusicGatingTest :
                     LibrarySectionInfo(sectionKey = "3", title = "Music", type = LibrarySectionType.ARTIST, count = 50),
                 ).right()
             coEvery { adapter.fetchLibraryCount("1", any()) } returns 10.right()
+            coEvery { adapter.fetchSectionCounts(match { it.sectionKey == "1" }) } returns
+                LibrarySectionCounts(itemCount = 10, childCount = 0, leafCount = 10).right()
             coEvery { adapter.fetchLibraryItems("1", any(), any(), any()) } returns
                 LibraryItemsPage(totalSize = 0, offset = 0, items = emptyList()).right()
+            coEvery { adapter.fetchLibraryItemsPage("1", any(), any(), any()) } returns
+                LibraryCursorPage(items = emptyList(), nextCursor = null, totalSize = 0).right()
+            coEvery { adapter.fetchRecentLibraryItemsPage("1", any(), any(), any()) } returns
+                LibraryCursorPage(items = emptyList(), nextCursor = null, totalSize = 0).right()
             coEvery { adapter.fetchUserLibraryAccess() } returns emptyList<app.hononeko.miru.adapter.MediaUserLibraryAccess>().right()
             coEvery { libRepo.findSectionsByServerIncludingExcluded("srv-1") } returns
                 listOf(
@@ -93,18 +101,21 @@ class LibraryStatsCollectorMusicGatingTest :
             val fast = collector.syncFastCounts().shouldBeRight()
             fast.syncedSections shouldBe 1
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
+            coVerify(exactly = 0) { adapter.fetchSectionCounts(match { it.sectionKey == "3" }) }
             coVerify(exactly = 0) { libRepo.deleteItemsUpdatedBefore("srv-1", "3", any()) }
 
             // Deep sync skips ARTIST with zero upstream item/count fetches
             val deep = collector.syncDeep().shouldBeRight()
             deep.syncedSections shouldBe 1
             coVerify(exactly = 0) { adapter.fetchLibraryItems("3", any(), any(), any()) }
+            coVerify(exactly = 0) { adapter.fetchLibraryItemsPage("3", any(), any(), any()) }
             coVerify(exactly = 0) { libRepo.deleteItemsUpdatedBefore("srv-1", "3", any()) }
 
             // Timeline incremental sync for disabled ARTIST section silently returns empty summary (no error)
             val timeline = collector.syncTimelineIncremental("3").shouldBeRight()
             timeline.syncedSections shouldBe 0
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
+            coVerify(exactly = 0) { adapter.fetchSectionCounts(match { it.sectionKey == "3" }) }
 
             // Unscoped timeline sync and initial bootstrap also skip disabled ARTIST section cleanly
             val unscopedTimeline = collector.syncTimelineIncremental(null).shouldBeRight()
@@ -112,7 +123,9 @@ class LibraryStatsCollectorMusicGatingTest :
             val initialBootstrap = collector.syncInitial().shouldBeRight()
             initialBootstrap.syncedSections shouldBe 1
             coVerify(exactly = 0) { adapter.fetchLibraryCount("3", any()) }
+            coVerify(exactly = 0) { adapter.fetchSectionCounts(match { it.sectionKey == "3" }) }
             coVerify(exactly = 0) { adapter.fetchLibraryItems("3", any(), any(), any()) }
+            coVerify(exactly = 0) { adapter.fetchLibraryItemsPage("3", any(), any(), any()) }
 
             // Explicit manual sync targeting disabled ARTIST section returns 409 Conflict without emitting sync_failed
             emittedEvents.clear()

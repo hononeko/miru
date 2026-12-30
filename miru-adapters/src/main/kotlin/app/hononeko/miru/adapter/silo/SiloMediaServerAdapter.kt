@@ -5,9 +5,11 @@ import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.HistoryExportCapability
 import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.LibraryCursorPage
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionCounts
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaDetailsCapability
@@ -74,10 +76,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val SILO_MAX_PAGE_LIMIT = 200
 private const val MAX_CURSOR_PAGES = 500
-private const val MAX_CURSOR_CACHE_ENTRIES = 64
+private const val MAX_PENDING_CHANGED_SECTIONS = 64
 private const val MAX_SECTION_CACHE_ENTRIES = 256
-private const val CATALOG_CURSOR_CACHE_TTL_MS = 10L * 60L * 1_000L
-private const val EPISODE_COUNT_CACHE_TTL_MS = 60_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
 private const val CONTENT_IDS_BATCH_SIZE = 50
 internal const val MAX_CONCURRENT_PROFILE_FETCHES = 8
@@ -93,6 +93,7 @@ private const val MAX_SESSION_ID_LENGTH = 256
 private const val MAX_TERMINATE_REASON_LENGTH = 500
 private const val MAX_HISTORY_CURSOR_LENGTH = 4_096
 private const val HISTORY_CURSOR_PREFIX = "silo:v1:"
+private const val CATALOG_CURSOR_PREFIX = "silo:v1:"
 private const val ARTWORK_ACCEPT_HEADER = "image/jpeg, image/png, image/webp, image/*;q=0.8"
 private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/png, image/*;q=0.8"
 private const val DEFAULT_ARTWORK_CONTENT_TYPE = "image/jpeg"
@@ -168,17 +169,6 @@ class SiloMediaServerAdapter(
     private val allowedOrigins: Set<ServerOrigin> = siloAllowedRestOrigins(baseUrl)
     private val authHeaderValue: String = "Bearer ${config.apiKey}"
 
-    private data class CursorCacheKey(
-        val sectionKey: String,
-        val siloType: String?,
-        val limit: Int,
-    )
-
-    private data class CursorCheckpoint(
-        val nextOffset: Int,
-        val cursor: String,
-    )
-
     private data class UserRosterStreamSummary(
         val complete: Boolean,
     )
@@ -210,12 +200,6 @@ class SiloMediaServerAdapter(
             sleepMs = sleepMs,
         )
 
-    private val catalogCursors =
-        BoundedTtlCache<CursorCacheKey, CursorCheckpoint>(
-            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
-            defaultTtlMs = CATALOG_CURSOR_CACHE_TTL_MS,
-            clock = clockMs,
-        )
     private val sectionTitleById =
         BoundedTtlCache<String, String>(
             maxEntries = MAX_SECTION_CACHE_ENTRIES,
@@ -233,13 +217,7 @@ class SiloMediaServerAdapter(
         )
     private val pendingChangedIdsBySection =
         BoundedTtlCache<String, MutableSet<String>>(
-            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
-            clock = clockMs,
-        )
-    private val episodeCountCache =
-        BoundedTtlCache<String, Int>(
-            maxEntries = MAX_CURSOR_CACHE_ENTRIES,
-            defaultTtlMs = EPISODE_COUNT_CACHE_TTL_MS,
+            maxEntries = MAX_PENDING_CHANGED_SECTIONS,
             clock = clockMs,
         )
     private val keyScopeState = SiloKeyScopeState(clockMs = clockMs)
@@ -380,32 +358,9 @@ class SiloMediaServerAdapter(
 
                 LibraryItemType.TRACK -> return@either insightTitleCountBySection.get(normalizedSectionKey) ?: 0
 
-                LibraryItemType.SEASON -> {
-                    val seasonsBySeries = HashMap<String, HashSet<Int>>()
-                    var seasonCount = 0
-                    var totalEpisodes = 0
-                    forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
-                        totalEpisodes += items.size
-                        for (item in items) {
-                            val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                            val seasonNum = item.seasonNumber ?: continue
-                            if (seasonsBySeries.getOrPut(seriesId) { HashSet() }.add(seasonNum)) {
-                                seasonCount++
-                            }
-                        }
-                    }.bind()
-                    putEpisodeCountSnapshot(sectionKey, totalEpisodes)
-                    return@either seasonCount
-                }
+                LibraryItemType.SEASON -> countSeasonsAndEpisodes(sectionKey).bind().first
 
-                LibraryItemType.EPISODE -> {
-                    consumeFreshEpisodeCount(sectionKey)?.let { return@either it }
-                    var count = 0
-                    forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
-                        count += items.size
-                    }.bind()
-                    return@either count
-                }
+                LibraryItemType.EPISODE -> countSeasonsAndEpisodes(sectionKey).bind().second
 
                 else -> {
                     val siloType = mapSiloCatalogType(itemType)
@@ -418,6 +373,131 @@ class SiloMediaServerAdapter(
             }
         }
 
+    override suspend fun fetchSectionCounts(section: LibrarySectionInfo): Either<MiruError, LibrarySectionCounts> =
+        either {
+            val normalizedSectionKey = validateId(section.sectionKey, "sectionKey").bind()
+            when (section.type) {
+                LibrarySectionType.ARTIST ->
+                    LibrarySectionCounts(
+                        itemCount = 0,
+                        childCount = 0,
+                        leafCount = insightTitleCountBySection.get(normalizedSectionKey) ?: 0,
+                    )
+
+                LibrarySectionType.SHOW -> {
+                    val shows = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
+                    val (seasons, episodes) = countSeasonsAndEpisodes(section.sectionKey).bind()
+                    LibrarySectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
+                }
+
+                LibrarySectionType.MOVIE -> {
+                    val movies = fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.MOVIE).bind()
+                    LibrarySectionCounts(itemCount = movies, childCount = 0, leafCount = movies)
+                }
+
+                LibrarySectionType.PHOTO,
+                LibrarySectionType.OTHER,
+                -> {
+                    val count = fetchLibraryCount(section.sectionKey).bind()
+                    LibrarySectionCounts(itemCount = count, childCount = 0, leafCount = count)
+                }
+            }
+        }
+
+    private suspend fun countSeasonsAndEpisodes(sectionKey: String): Either<MiruError, Pair<Int, Int>> =
+        either {
+            val seasonsBySeries = HashMap<String, HashSet<Int>>()
+            var seasonCount = 0
+            var totalEpisodes = 0
+            forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
+                totalEpisodes += items.size
+                for (item in items) {
+                    val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    val seasonNum = item.seasonNumber ?: continue
+                    if (seasonsBySeries.getOrPut(seriesId) { HashSet() }.add(seasonNum)) {
+                        seasonCount++
+                    }
+                }
+            }.bind()
+            seasonCount to totalEpisodes
+        }
+
+    private fun validateCatalogPagination(
+        sectionKey: String,
+        size: Int,
+        start: Int = 0,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            validateId(sectionKey, "sectionKey").map {}.bind()
+            ensure(start >= 0) {
+                MiruError.ValidationError("Invalid pagination offset", mapOf("start" to "must be greater than or equal to 0"))
+            }
+            ensure(size > 0) {
+                MiruError.ValidationError("Invalid pagination size", mapOf("size" to "must be greater than 0"))
+            }
+        }
+
+    override suspend fun fetchLibraryItemsPage(
+        sectionKey: String,
+        cursor: String?,
+        size: Int,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, LibraryCursorPage> =
+        either {
+            validateCatalogPagination(sectionKey, size).bind()
+            val rawCursor = parseCatalogCursor(cursor).bind()
+            if (isUnsupportedCatalogType(itemType)) return@either LibraryCursorPage(emptyList(), nextCursor = null, totalSize = null)
+            val siloType = mapSiloCatalogType(itemType)
+            val limit = size.coerceAtMost(SILO_MAX_PAGE_LIMIT)
+            val posterCacheGen = signedPosterCache.currentGeneration()
+            val page = fetchAdminCatalogPage(sectionKey, siloType, limit, rawCursor, siloType != SILO_TYPE_EPISODE).bind()
+            val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
+            mapped.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
+            val rawNextCursor =
+                page.page
+                    ?.takeIf { it.hasMore && page.items.isNotEmpty() }
+                    ?.nextCursor
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            if (rawNextCursor != null && rawNextCursor == rawCursor) {
+                raise(MiruError.UpstreamUnavailable(PROVIDER_NAME, "Silo catalog pagination returned a repeated cursor"))
+            }
+            LibraryCursorPage(mapped, rawNextCursor?.let { "$CATALOG_CURSOR_PREFIX$it" }, totalSize = null)
+        }
+
+    override suspend fun fetchRecentLibraryItemsPage(
+        sectionKey: String,
+        cursor: String?,
+        size: Int,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, LibraryCursorPage> =
+        either {
+            validateCatalogPagination(sectionKey, size).bind()
+            val rawCursor = parseCatalogCursor(cursor).bind()
+            if (isUnsupportedCatalogType(itemType)) return@either LibraryCursorPage(emptyList(), nextCursor = null, totalSize = null)
+            if (rawCursor != null) return@either fetchLibraryItemsPage(sectionKey, cursor, size, itemType).bind()
+            val changedIds = drainPendingChangedIds(sectionKey)
+            if (changedIds.isEmpty()) return@either fetchLibraryItemsPage(sectionKey, null, size, itemType).bind()
+            val siloType = mapSiloCatalogType(itemType)
+            val posterCacheGen = signedPosterCache.currentGeneration()
+            val changedItems =
+                fetchCatalogItemsByIds(changedIds, includePeople = siloType != SILO_TYPE_EPISODE)
+                    .getOrNull()
+                    .orEmpty()
+                    .filter { dto -> siloType == null || dto.type.trim().equals(siloType, ignoreCase = true) }
+                    .mapNotNull { dto -> SiloMapper.mapLibraryItem(sectionKey, dto) }
+            changedItems.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
+            val basePage = fetchLibraryItemsPage(sectionKey, null, size, itemType).bind()
+            if (changedItems.isEmpty()) return@either basePage
+            val merged = LinkedHashMap<String, LibraryItemInfo>(changedItems.size + basePage.items.size)
+            changedItems.forEach { merged.putIfAbsent(it.ratingKey, it) }
+            for (item in basePage.items) {
+                if (merged.size >= size && item.ratingKey !in merged) break
+                merged.putIfAbsent(item.ratingKey, item)
+            }
+            LibraryCursorPage(merged.values.toList(), nextCursor = basePage.nextCursor, totalSize = null)
+        }
+
     override suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int,
@@ -425,61 +505,15 @@ class SiloMediaServerAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         either {
-            validateId(sectionKey, "sectionKey").map {}.bind()
-            ensure(start >= 0) {
-                MiruError.ValidationError(
-                    message = "Invalid pagination offset",
-                    fieldErrors = mapOf("start" to "must be greater than or equal to 0"),
-                )
+            validateCatalogPagination(sectionKey, size, start).bind()
+            if (isUnsupportedCatalogType(itemType)) return@either LibraryItemsPage(0, start, emptyList())
+            if (start == 0 && size <= SILO_MAX_PAGE_LIMIT) {
+                val firstPage = fetchLibraryItemsPage(sectionKey, null, size, itemType).bind()
+                val reportedTotal = if (firstPage.nextCursor != null) firstPage.items.size + 1 else firstPage.items.size
+                return@either LibraryItemsPage(reportedTotal, 0, firstPage.items)
             }
-            ensure(size > 0) {
-                MiruError.ValidationError(
-                    message = "Invalid pagination size",
-                    fieldErrors = mapOf("size" to "must be greater than 0"),
-                )
-            }
-            if (isUnsupportedCatalogType(itemType)) {
-                return@either LibraryItemsPage(totalSize = 0, offset = start, items = emptyList())
-            }
-
-            val limit = size.coerceAtMost(SILO_MAX_PAGE_LIMIT)
             val siloType = mapSiloCatalogType(itemType)
-            val includePeople = siloType != SILO_TYPE_EPISODE
-            val cacheKey = CursorCacheKey(sectionKey = sectionKey, siloType = siloType, limit = limit)
-
-            val checkpoint = if (start > 0) catalogCursors.get(cacheKey) else null
-            if (start == 0) {
-                catalogCursors.remove(cacheKey)
-            }
-
             val posterCacheGen = signedPosterCache.currentGeneration()
-            if (start == 0 || checkpoint?.nextOffset == start) {
-                val page =
-                    fetchAdminCatalogPage(
-                        sectionKey = sectionKey,
-                        siloType = siloType,
-                        limit = limit,
-                        cursor = checkpoint?.cursor,
-                        includePeople = includePeople,
-                    ).bind()
-                val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
-                mapped.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
-                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
-                val hasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != checkpoint?.cursor
-                if (hasMore && mapped.isNotEmpty()) {
-                    putCursorCheckpoint(cacheKey, CursorCheckpoint(nextOffset = start + mapped.size, cursor = nextCursor))
-                } else {
-                    catalogCursors.remove(cacheKey)
-                }
-                val reportedTotal = if (hasMore && mapped.isNotEmpty()) start + mapped.size + 1 else start + mapped.size
-                return@either LibraryItemsPage(
-                    totalSize = reportedTotal,
-                    offset = start,
-                    items = mapped,
-                )
-            }
-
-            // Random offset without a matching cursor checkpoint: walk pages from 0 and slice cleanly.
             val collected = mutableListOf<LibraryItemInfo>()
             var seen = 0
             var hasMoreAfterSlice = false
@@ -489,25 +523,19 @@ class SiloMediaServerAdapter(
             while (pages < MAX_CURSOR_PAGES) {
                 pages++
                 val page =
-                    fetchAdminCatalogPage(
-                        sectionKey = sectionKey,
-                        siloType = siloType,
-                        limit = SILO_MAX_PAGE_LIMIT,
-                        cursor = cursor,
-                        includePeople = includePeople,
-                    ).bind()
+                    fetchAdminCatalogPage(sectionKey, siloType, SILO_MAX_PAGE_LIMIT, cursor, siloType != SILO_TYPE_EPISODE).bind()
                 for (dto in page.items) {
+                    val mapped = SiloMapper.mapLibraryItem(sectionKey, dto) ?: continue
                     if (seen >= start && collected.size < size) {
-                        SiloMapper.mapLibraryItem(sectionKey, dto)?.let { item ->
-                            signedPosterCache.putIfSafe(item.ratingKey, item.thumbPath, posterCacheGen)
-                            collected += item
-                        }
+                        signedPosterCache.putIfSafe(mapped.ratingKey, mapped.thumbPath, posterCacheGen)
+                        collected += mapped
                     }
                     seen++
                 }
                 val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
                 val pageHasMore =
                     page.page?.hasMore == true &&
+                        page.items.isNotEmpty() &&
                         nextCursor != null &&
                         nextCursor != cursor &&
                         seenCursors.add(nextCursor)
@@ -518,12 +546,7 @@ class SiloMediaServerAdapter(
                 if (!pageHasMore) break
                 cursor = nextCursor
             }
-            val reportedTotal = if (hasMoreAfterSlice) start + collected.size + 1 else seen
-            LibraryItemsPage(
-                totalSize = reportedTotal,
-                offset = start,
-                items = collected,
-            )
+            LibraryItemsPage(if (hasMoreAfterSlice) start + collected.size + 1 else seen, start, collected)
         }
 
     override suspend fun fetchRecentLibraryItems(
@@ -533,61 +556,11 @@ class SiloMediaServerAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         either {
-            validateId(sectionKey, "sectionKey").map {}.bind()
-            ensure(start >= 0) {
-                MiruError.ValidationError(
-                    message = "Invalid pagination offset",
-                    fieldErrors = mapOf("start" to "must be greater than or equal to 0"),
-                )
-            }
-            ensure(size > 0) {
-                MiruError.ValidationError(
-                    message = "Invalid pagination size",
-                    fieldErrors = mapOf("size" to "must be greater than 0"),
-                )
-            }
-            if (isUnsupportedCatalogType(itemType)) {
-                return@either LibraryItemsPage(totalSize = 0, offset = start, items = emptyList())
-            }
-
-            if (start != 0) {
-                return@either fetchLibraryItems(sectionKey, start, size, itemType).bind()
-            }
-
-            val changedIds = drainPendingChangedIds(sectionKey)
-            if (changedIds.isEmpty()) {
-                return@either fetchLibraryItems(sectionKey, start = 0, size = size, itemType = itemType).bind()
-            }
-
-            val posterCacheGen = signedPosterCache.currentGeneration()
-            val siloType = mapSiloCatalogType(itemType)
-            val includePeople = siloType != SILO_TYPE_EPISODE
-            val changedItems =
-                fetchCatalogItemsByIds(changedIds, includePeople = includePeople)
-                    .getOrNull()
-                    .orEmpty()
-                    .filter { dto -> siloType == null || dto.type.trim().equals(siloType, ignoreCase = true) }
-                    .mapNotNull { dto -> SiloMapper.mapLibraryItem(sectionKey, dto) }
-            changedItems.forEach { signedPosterCache.putIfSafe(it.ratingKey, it.thumbPath, posterCacheGen) }
-
-            val basePage = fetchLibraryItems(sectionKey, start = 0, size = size, itemType = itemType).bind()
-            if (changedItems.isEmpty()) {
-                return@either basePage
-            }
-            val merged = LinkedHashMap<String, LibraryItemInfo>(changedItems.size + basePage.items.size)
-            for (item in changedItems) {
-                merged.putIfAbsent(item.ratingKey, item)
-            }
-            for (item in basePage.items) {
-                if (merged.size >= size && item.ratingKey !in merged) break
-                merged.putIfAbsent(item.ratingKey, item)
-            }
-            val items = merged.values.toList()
-            LibraryItemsPage(
-                totalSize = maxOf(basePage.totalSize, items.size),
-                offset = 0,
-                items = items,
-            )
+            validateCatalogPagination(sectionKey, size, start).bind()
+            if (isUnsupportedCatalogType(itemType)) return@either LibraryItemsPage(0, start, emptyList())
+            if (start != 0) return@either fetchLibraryItems(sectionKey, start, size, itemType).bind()
+            val page = fetchRecentLibraryItemsPage(sectionKey, null, size, itemType).bind()
+            LibraryItemsPage(if (page.nextCursor != null) page.items.size + 1 else page.items.size, 0, page.items)
         }
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
@@ -799,25 +772,48 @@ class SiloMediaServerAdapter(
         ).mapLeft(::mapPlaybackHistoryError)
 
     private fun parseHistoryCursor(cursor: String?): Either<MiruError.ValidationError, String?> =
+        parseOpaqueCursor(
+            cursor = cursor,
+            prefix = HISTORY_CURSOR_PREFIX,
+            message = "Invalid history pagination cursor",
+            fieldDetail = "must be an opaque Silo history cursor token",
+        )
+
+    private fun parseCatalogCursor(cursor: String?): Either<MiruError.ValidationError, String?> =
+        parseOpaqueCursor(
+            cursor = cursor,
+            prefix = CATALOG_CURSOR_PREFIX,
+            message = "Invalid library pagination cursor",
+            fieldDetail = "must be an opaque Silo library cursor token",
+        )
+
+    private fun parseOpaqueCursor(
+        cursor: String?,
+        prefix: String,
+        message: String,
+        fieldDetail: String,
+    ): Either<MiruError.ValidationError, String?> =
         either {
             val trimmed = cursor?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
             ensure(
-                trimmed.startsWith(HISTORY_CURSOR_PREFIX) &&
+                trimmed.startsWith(prefix) &&
                     trimmed.length <= MAX_HISTORY_CURSOR_LENGTH &&
                     !hasControlChars(trimmed),
             ) {
-                invalidHistoryCursorError()
+                MiruError.ValidationError(
+                    message = message,
+                    fieldErrors = mapOf("cursor" to fieldDetail),
+                )
             }
-            val rawToken = trimmed.removePrefix(HISTORY_CURSOR_PREFIX).trim()
-            ensure(rawToken.isNotEmpty()) { invalidHistoryCursorError() }
+            val rawToken = trimmed.removePrefix(prefix).trim()
+            ensure(rawToken.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = message,
+                    fieldErrors = mapOf("cursor" to fieldDetail),
+                )
+            }
             rawToken
         }
-
-    private fun invalidHistoryCursorError(): MiruError.ValidationError =
-        MiruError.ValidationError(
-            message = "Invalid history pagination cursor",
-            fieldErrors = mapOf("cursor" to "must be an opaque Silo history cursor token"),
-        )
 
     private fun mapPlaybackHistoryError(error: MiruError): MiruError =
         if (error.isSiloForbiddenScopeError()) {
@@ -1306,22 +1302,6 @@ class SiloMediaServerAdapter(
             header(HttpHeaders.Accept, ContentType.Application.Json.toString())
             configure()
         }
-
-    private fun putEpisodeCountSnapshot(
-        sectionKey: String,
-        episodeCount: Int,
-    ) {
-        episodeCountCache.put(sectionKey, episodeCount)
-    }
-
-    private fun consumeFreshEpisodeCount(sectionKey: String): Int? = episodeCountCache.remove(sectionKey)
-
-    private fun putCursorCheckpoint(
-        key: CursorCacheKey,
-        checkpoint: CursorCheckpoint,
-    ) {
-        catalogCursors.put(key, checkpoint)
-    }
 
     private fun isUnsupportedCatalogType(itemType: LibraryItemType?): Boolean =
         itemType in UNSUPPORTED_CATALOG_TYPES

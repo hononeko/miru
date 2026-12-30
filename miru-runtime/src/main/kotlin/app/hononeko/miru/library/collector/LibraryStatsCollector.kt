@@ -2,8 +2,8 @@ package app.hononeko.miru.library.collector
 
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.LibraryCatalogCapability
-import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibrarySectionCounts
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaFeaturePolicy
@@ -15,7 +15,6 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
-import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import app.hononeko.miru.persistence.repository.LibraryAccessRepository
 import app.hononeko.miru.persistence.repository.LibraryAnalyticsRepository
@@ -801,6 +800,27 @@ class LibraryStatsCollector(
             summary
         }
 
+    private suspend fun resolveIncrementalSectionStats(
+        serverId: String,
+        section: LibrarySectionInfo,
+        existingSection: LibrarySectionRecord,
+        remoteCounts: LibrarySectionCounts?,
+    ): Either<MiruError, Triple<LibrarySectionCounts, Long, Long>> =
+        either {
+            if (remoteCounts != null) {
+                val (sizeBytes, durationMs) =
+                    libraryAnalyticsRepository.summarizeCachedSectionMedia(serverId, section.sectionKey).bind()
+                Triple(remoteCounts, sizeBytes, durationMs)
+            } else {
+                val stats =
+                    libraryAnalyticsRepository
+                        .summarizeCachedSectionStats(serverId, section.sectionKey, section.type.name.lowercase())
+                        .bind()
+                val derivedCounts = deriveIncrementalSectionCounts(section, existingSection, stats)
+                Triple(derivedCounts, stats.totalSizeBytes, stats.totalDurationMs)
+            }
+        }
+
     private suspend fun syncSectionIncremental(
         catalog: LibraryCatalogCapability,
         serverId: String,
@@ -809,41 +829,37 @@ class LibraryStatsCollector(
         latestSnapshot: LibrarySnapshotRecord,
     ): Either<MiruError, IncrementalSectionOutcome> =
         either {
-            val counts = fetchSectionCounts(catalog, section).bind()
+            val remoteCounts =
+                if (adapter.capabilities.hasFastSectionCounts) {
+                    fetchSectionCounts(catalog, section).bind()
+                } else {
+                    null
+                }
             val leafItemType = leafLibraryItemType(section.type)
             val lookbackThresholdMs = (existingSection.lastSyncedAtMs ?: 0L) - TIMELINE_LOOKBACK_OVERLAP_MS
             val seenKeys = linkedSetOf<String>()
+            val seenCursors = HashSet<String>()
             val newlyAdded = BoundedNewlyAddedAggregator(maxGroups = maxNewlyAddedGroups)
             var itemsSynced = 0
 
-            var start = 0
+            var cursor: String? = null
             var pagesFetched = 0
             while (pagesFetched < incrementalMaxPages) {
                 pagesFetched++
                 val page =
                     catalog
-                        .fetchRecentLibraryItems(
+                        .fetchRecentLibraryItemsPage(
                             sectionKey = section.sectionKey,
-                            start = start,
+                            cursor = cursor,
                             size = pageSize,
                             itemType = leafItemType,
                         ).bind()
-
                 val items = page.items
                 if (items.isEmpty()) break
 
-                val itemTimestampMs = clock()
                 val inheritedShowMetadata = loadInheritedShowMetadata(mediaGraphReadRepository, serverId, section.type, items)
                 val uniquePageItems =
-                    buildIncrementalPageItems(
-                        serverId = serverId,
-                        section = section,
-                        items = items,
-                        seenKeys = seenKeys,
-                        inheritedShowMetadata = inheritedShowMetadata,
-                        nowMs = itemTimestampMs,
-                    )
-
+                    buildIncrementalPageItems(serverId, section, items, seenKeys, inheritedShowMetadata, clock())
                 var allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
                 if (uniquePageItems.isNotEmpty()) {
                     val pageKeys = uniquePageItems.mapTo(linkedSetOf()) { it.first.ratingKey }
@@ -861,44 +877,64 @@ class LibraryStatsCollector(
                     yield()
                 }
 
-                val nextStart = start + items.size
-                if (nextStart >= page.totalSize || allCachedAndOlderThanLookback) break
-                start = nextStart
+                if (allCachedAndOlderThanLookback) break
+                cursor = advanceLibraryCursor(cursor, page.nextCursor, seenCursors, adapter.serverType).bind() ?: break
             }
 
             val completedAtMs = clock()
-            val (cachedSizeBytes, cachedDurationMs) =
-                libraryAnalyticsRepository.summarizeCachedSectionMedia(serverId, section.sectionKey).bind()
+            val (counts, cachedSizeBytes, cachedDurationMs) =
+                resolveIncrementalSectionStats(serverId, section, existingSection, remoteCounts).bind()
             val hasItems = counts.leafCount > 0 || counts.itemCount > 0
-            val totalSizeBytes =
-                if (cachedSizeBytes == 0L && hasItems) existingSection.totalSizeBytes else cachedSizeBytes
-            val totalDurationMs =
-                if (cachedDurationMs == 0L && hasItems) existingSection.totalDurationMs else cachedDurationMs
-
-            val sectionRecord =
-                LibrarySectionRecord(
+            val totalSizeBytes = if (cachedSizeBytes == 0L && hasItems) existingSection.totalSizeBytes else cachedSizeBytes
+            val totalDurationMs = if (cachedDurationMs == 0L && hasItems) existingSection.totalDurationMs else cachedDurationMs
+            val snapshotsCreated =
+                persistIncrementalSectionResult(
                     serverId = serverId,
-                    sectionKey = section.sectionKey,
-                    title = section.title,
-                    sectionType = section.type.name.lowercase(),
-                    itemCount = counts.itemCount,
-                    childCount = counts.childCount,
-                    leafCount = counts.leafCount,
+                    section = section,
+                    counts = counts,
                     totalSizeBytes = totalSizeBytes,
                     totalDurationMs = totalDurationMs,
-                    lastSyncedAtMs = completedAtMs,
-                    updatedAtMs = completedAtMs,
-                )
-            libraryCatalogRepository.upsertSection(sectionRecord).bind()
+                    completedAtMs = completedAtMs,
+                    latestSnapshot = latestSnapshot,
+                ).bind()
+            emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
+            IncrementalSectionOutcome(itemsSynced = itemsSynced, snapshotsCreated = snapshotsCreated)
+        }
 
+    private suspend fun persistIncrementalSectionResult(
+        serverId: String,
+        section: LibrarySectionInfo,
+        counts: LibrarySectionCounts,
+        totalSizeBytes: Long,
+        totalDurationMs: Long,
+        completedAtMs: Long,
+        latestSnapshot: LibrarySnapshotRecord,
+    ): Either<MiruError, Int> =
+        either {
+            libraryCatalogRepository
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = serverId,
+                        sectionKey = section.sectionKey,
+                        title = section.title,
+                        sectionType = section.type.name.lowercase(),
+                        itemCount = counts.itemCount,
+                        childCount = counts.childCount,
+                        leafCount = counts.leafCount,
+                        totalSizeBytes = totalSizeBytes,
+                        totalDurationMs = totalDurationMs,
+                        lastSyncedAtMs = completedAtMs,
+                        updatedAtMs = completedAtMs,
+                    ),
+                ).bind()
             val snapshotChanged =
                 counts.itemCount != latestSnapshot.itemCount ||
                     counts.childCount != latestSnapshot.childCount ||
                     counts.leafCount != latestSnapshot.leafCount ||
                     totalSizeBytes != latestSnapshot.totalSizeBytes
-            val snapshotsCreated =
-                if (snapshotChanged) {
-                    val snapshot =
+            if (snapshotChanged) {
+                libraryCatalogRepository
+                    .insertSnapshot(
                         LibrarySnapshotRecord(
                             id = idGenerator(),
                             serverId = serverId,
@@ -910,19 +946,12 @@ class LibraryStatsCollector(
                             totalSizeBytes = totalSizeBytes,
                             totalDurationMs = totalDurationMs,
                             aggregatesJson = latestSnapshot.aggregatesJson,
-                        )
-                    libraryCatalogRepository.insertSnapshot(snapshot).bind()
-                    1
-                } else {
-                    0
-                }
-
-            emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
-
-            IncrementalSectionOutcome(
-                itemsSynced = itemsSynced,
-                snapshotsCreated = snapshotsCreated,
-            )
+                        ),
+                    ).bind()
+                1
+            } else {
+                0
+            }
         }
 
     private suspend fun compactOldSnapshotsLocked(): Either<MiruError, Int> {
@@ -960,24 +989,43 @@ class LibraryStatsCollector(
     private fun nextSyncGenerationMs(): Long =
         lastSyncGenerationMs.updateAndGet { prev -> maxOf(clock(), prev + 1L) }
 
+    private suspend fun fetchDeepParentMetadata(
+        catalog: LibraryCatalogCapability,
+        section: LibrarySectionInfo,
+    ): ParentMetadataResult {
+        val parentItemType =
+            when (section.type) {
+                LibrarySectionType.SHOW -> LibraryItemType.SHOW
+                LibrarySectionType.ARTIST -> LibraryItemType.ARTIST
+                else -> return ParentMetadataResult.EMPTY
+            }
+        return fetchSectionParentMetadata(
+            catalog = catalog,
+            sectionKey = section.sectionKey,
+            parentItemType = parentItemType,
+            pageSize = pageSize,
+            logger = logger,
+            provider = adapter.serverType,
+        )
+    }
+
     private suspend fun syncSectionDeep(
         catalog: LibraryCatalogCapability,
         serverId: String,
         section: LibrarySectionInfo,
     ): Either<MiruError, DeepSectionOutcome> =
         either {
-            val counts = fetchSectionCounts(catalog, section).bind()
-            val leafItemType = leafLibraryItemType(section.type)
-            val showMetadataByKey =
-                when (section.type) {
-                    LibrarySectionType.SHOW ->
-                        fetchSectionParentMetadata(catalog, section.sectionKey, LibraryItemType.SHOW, pageSize, logger)
-
-                    LibrarySectionType.ARTIST ->
-                        fetchSectionParentMetadata(catalog, section.sectionKey, LibraryItemType.ARTIST, pageSize, logger)
-
-                    else -> emptyMap()
+            val isHierarchical =
+                section.type == LibrarySectionType.SHOW || section.type == LibrarySectionType.ARTIST
+            val fastHierarchyCounts =
+                if (isHierarchical && adapter.capabilities.hasFastSectionCounts) {
+                    fetchSectionCounts(catalog, section).bind()
+                } else {
+                    null
                 }
+            val leafItemType = leafLibraryItemType(section.type)
+            val parentMetadata = fetchDeepParentMetadata(catalog, section)
+            val showMetadataByKey = parentMetadata.metadataByKey
             val trackNewlyAdded =
                 libraryAnalyticsRepository
                     .findRecentlyAdded(serverId, section.sectionKey, limit = 1)
@@ -986,7 +1034,10 @@ class LibraryStatsCollector(
             val newlyAdded = BoundedNewlyAddedAggregator(maxGroups = maxNewlyAddedGroups)
 
             val syncGenerationMs = nextSyncGenerationMs()
-            val seenRatingKeys = CompactRatingKeySet(initialCapacity = maxOf(64, counts.leafCount.coerceAtMost(4_096)))
+            val initialCapacity = maxOf(64, (fastHierarchyCounts?.leafCount ?: pageSize).coerceAtMost(4_096))
+            val seenRatingKeys = CompactRatingKeySet(initialCapacity = initialCapacity)
+            val seenCursors = HashSet<String>()
+            val countAccumulator = SectionCountAccumulator(section.type)
             val byResolution = linkedMapOf<String, Int>()
             val byVideoCodec = linkedMapOf<String, Int>()
             val byAudioCodec = linkedMapOf<String, Int>()
@@ -994,112 +1045,70 @@ class LibraryStatsCollector(
             var totalDurationMs = 0L
             var itemsSynced = 0
 
-            var start = 0
+            var cursor: String? = null
             while (true) {
                 val page =
-                    catalog
-                        .fetchLibraryItems(
-                            sectionKey = section.sectionKey,
-                            start = start,
-                            size = pageSize,
-                            itemType = leafItemType,
-                        ).bind()
-
+                    catalog.fetchLibraryItemsPage(section.sectionKey, cursor, pageSize, leafItemType).bind()
                 val items = page.items
                 if (items.isEmpty()) break
 
                 val pageSeenKeys = HashSet<String>(items.size)
-                val uniqueRawItems = ArrayList<LibraryItemInfo>(items.size)
-                for (item in items) {
-                    if (item.ratingKey.isBlank() || !seenRatingKeys.add(item.ratingKey)) continue
-                    pageSeenKeys.add(item.ratingKey)
-                    uniqueRawItems += item
-                }
-
+                val uniqueRawItems =
+                    items.filter { item ->
+                        item.ratingKey.isNotBlank() && seenRatingKeys.add(item.ratingKey).also { added ->
+                            if (added) pageSeenKeys.add(item.ratingKey)
+                        }
+                    }
                 val existingPageKeys =
                     if (trackNewlyAdded && pageSeenKeys.isNotEmpty()) {
                         libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageSeenKeys).getOrNull().orEmpty()
                     } else {
                         emptySet()
                     }
-
-                val pageItems = ArrayList<MediaItemCacheRecord>(uniqueRawItems.size)
-                for (item in uniqueRawItems) {
-                    if (trackNewlyAdded && item.ratingKey !in existingPageKeys) {
-                        newlyAdded.record(item)
-                    }
-                    totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
-                    totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
-                    accumulateHistograms(
-                        sectionType = section.type,
-                        item = item,
-                        byResolution = byResolution,
-                        byVideoCodec = byVideoCodec,
-                        byAudioCodec = byAudioCodec,
-                    )
-                    val enrichedItem =
-                        if (showMetadataByKey.isNotEmpty()) {
-                            val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-                            item.mergeShowMetadata(gpKey?.let { showMetadataByKey[it] })
-                        } else {
-                            item
+                val pageItems =
+                    uniqueRawItems.map { item ->
+                        if (trackNewlyAdded && item.ratingKey !in existingPageKeys) {
+                            newlyAdded.record(item)
                         }
-                    pageItems +=
-                        enrichedItem.toCacheRecord(
-                            serverId = serverId,
-                            sectionKey = section.sectionKey,
-                            nowMs = syncGenerationMs,
-                            markMetadataSynced = true,
-                        )
-                }
-
+                        countAccumulator.record(item)
+                        totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
+                        totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
+                        accumulateHistograms(section.type, item, byResolution, byVideoCodec, byAudioCodec)
+                        val enrichedItem =
+                            if (showMetadataByKey.isNotEmpty()) {
+                                val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+                                item.mergeShowMetadata(gpKey?.let { showMetadataByKey[it] })
+                            } else {
+                                item
+                            }
+                        enrichedItem.toCacheRecord(serverId, section.sectionKey, syncGenerationMs, markMetadataSynced = true)
+                    }
                 if (pageItems.isNotEmpty()) {
                     libraryCatalogRepository.upsertMediaItems(pageItems).map {}.bind()
                     itemsSynced += pageItems.size
                     yield()
                 }
 
-                val nextStart = start + items.size
-                if (nextStart >= page.totalSize) break
-                start = nextStart
+                cursor = advanceLibraryCursor(cursor, page.nextCursor, seenCursors, adapter.serverType).bind() ?: break
             }
 
+            val counts =
+                fastHierarchyCounts
+                    ?: countAccumulator.buildCounts(itemsSynced, parentMetadata, section.count)
             val completedAtMs = clock()
             val pruned =
-                libraryCatalogRepository
-                    .deleteItemsUpdatedBefore(
-                        serverId = serverId,
-                        sectionKey = section.sectionKey,
-                        updatedBeforeMs = syncGenerationMs,
-                    ).bind()
-
-            persistDeepSectionResult(
-                serverId = serverId,
-                section = section,
-                counts = counts,
-                totalSizeBytes = totalSizeBytes,
-                totalDurationMs = totalDurationMs,
-                completedAtMs = completedAtMs,
-                aggregates =
-                    LibraryAggregates(
-                        byResolution = byResolution.toMap(),
-                        byVideoCodec = byVideoCodec.toMap(),
-                        byAudioCodec = byAudioCodec.toMap(),
-                    ),
-            ).bind()
-
+                libraryCatalogRepository.deleteItemsUpdatedBefore(serverId, section.sectionKey, syncGenerationMs).bind()
+            val aggregates =
+                LibraryAggregates(byResolution.toMap(), byVideoCodec.toMap(), byAudioCodec.toMap())
+            persistDeepSectionResult(serverId, section, counts, totalSizeBytes, totalDurationMs, completedAtMs, aggregates).bind()
             emitLibraryItemAddedEvents(serverId, section, newlyAdded, completedAtMs)
-
-            DeepSectionOutcome(
-                itemsSynced = itemsSynced,
-                prunedItems = pruned,
-            )
+            DeepSectionOutcome(itemsSynced = itemsSynced, prunedItems = pruned)
         }
 
     private suspend fun persistDeepSectionResult(
         serverId: String,
         section: LibrarySectionInfo,
-        counts: SectionCounts,
+        counts: LibrarySectionCounts,
         totalSizeBytes: Long,
         totalDurationMs: Long,
         completedAtMs: Long,

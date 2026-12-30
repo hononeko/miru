@@ -96,6 +96,7 @@ import app.hononeko.miru.persistence.model.TopStatsEntity
 import app.hononeko.miru.persistence.model.TopStatsQuery
 import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TrackTargetLookup
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -294,6 +295,7 @@ private fun FunSpecRootScope.registerCoreContractTests(ctx: () -> ContractContex
     playbackHistorySortAndStatsTests(ctx)
     libraryTests(ctx)
     libraryIncrementalHelperTests(ctx)
+    libraryCachedSectionStatsTests(ctx)
     libraryGenerationPruneTests(ctx)
     libraryGrowthTests(ctx)
     librarySnapshotCompactionTests(ctx)
@@ -3761,6 +3763,68 @@ private fun FunSpecRootScope.libraryIncrementalHelperTests(ctxProvider: () -> Co
             ctx.library.summarizeCachedSectionMedia("srv-1", "sec-1").shouldBeRight() shouldBe (4_000_000_000L to 300_000L)
             ctx.library.summarizeCachedSectionMedia("srv-1", "sec-2").shouldBeRight() shouldBe (9_999_000_000L to 999_000L)
             ctx.library.summarizeCachedSectionMedia("srv-2", "sec-1").shouldBeRight() shouldBe (8_888_000_000L to 888_000L)
+        }
+    }
+}
+
+private fun FunSpecRootScope.libraryCachedSectionStatsTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository cached section stats") {
+        test("summarizeCachedSectionStats derives movie, show, artist, and empty counts accurately across edge cases") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-stats", machineId = "m-stats")).shouldBeRight()
+            ctx.library.summarizeCachedSectionStats("srv-stats", "empty", "show").shouldBeRight() shouldBe
+                CachedSectionStatsRecord(0, 0, 0, 0L, 0L)
+
+            fun cached(
+                key: String,
+                section: String,
+                type: String,
+                size: Long,
+                dur: Long,
+                gpKey: String? = null,
+                gpTitle: String? = null,
+                parentTitle: String? = null,
+                parentIndex: Int? = null,
+            ) = MediaItemCacheRecord(
+                serverId = "srv-stats",
+                ratingKey = key,
+                sectionKey = section,
+                mediaType = type,
+                title = key,
+                parentTitle = parentTitle,
+                grandparentTitle = gpTitle,
+                grandparentRatingKey = gpKey,
+                parentIndex = parentIndex,
+                durationMs = dur,
+                tech = MediaItemTechRecord(fileSizeBytes = size),
+                addedAtMs = 1L,
+                updatedAtMs = 1L,
+            )
+
+            val records =
+                listOf(
+                    cached("m-1", "movies", "movie", 100L, 1_000L),
+                    cached("m-2", "movies", "movie", 200L, 2_000L),
+                    // Show section: colons in gp key, season 0, duplicate season, null parentIndex, blank gp key
+                    cached("ep-1", "shows", "episode", 10L, 100L, gpKey = "show:a", parentIndex = 1),
+                    cached("ep-2", "shows", "episode", 20L, 200L, gpKey = "show:a", parentIndex = 1),
+                    cached("ep-3", "shows", "episode", 30L, 300L, gpKey = "show:a", parentIndex = 0),
+                    cached("ep-4", "shows", "episode", 40L, 400L, gpKey = "show:b", parentIndex = null),
+                    cached("ep-5", "shows", "episode", 50L, 500L, gpKey = "   ", parentIndex = 2),
+                    // Music section: 2 artists, 3 distinct albums (case-insensitive dedup + blank gp key fallback to title)
+                    cached("t-1", "music", "track", 10L, 100L, gpKey = "artist:1", gpTitle = "Artist One", parentTitle = "Greatest Hits"),
+                    cached("t-2", "music", "track", 20L, 200L, gpKey = "artist:1", gpTitle = "Artist One", parentTitle = "greatest hits"),
+                    cached("t-3", "music", "track", 30L, 300L, gpKey = "artist:2", gpTitle = "Artist Two", parentTitle = "Greatest Hits"),
+                    cached("t-4", "music", "track", 40L, 400L, gpKey = " ", gpTitle = "Unknown Artist", parentTitle = "Solo Album"),
+                )
+            ctx.library.upsertMediaItems(records).shouldBeRight()
+
+            ctx.library.summarizeCachedSectionStats("srv-stats", "movies", "movie").shouldBeRight() shouldBe
+                CachedSectionStatsRecord(itemCount = 2, childCount = 0, leafCount = 2, totalSizeBytes = 300L, totalDurationMs = 3_000L)
+            ctx.library.summarizeCachedSectionStats("srv-stats", "shows", "show").shouldBeRight() shouldBe
+                CachedSectionStatsRecord(itemCount = 2, childCount = 2, leafCount = 5, totalSizeBytes = 150L, totalDurationMs = 1_500L)
+            ctx.library.summarizeCachedSectionStats("srv-stats", "music", "artist").shouldBeRight() shouldBe
+                CachedSectionStatsRecord(itemCount = 2, childCount = 3, leafCount = 4, totalSizeBytes = 100L, totalDurationMs = 1_000L)
         }
     }
 }

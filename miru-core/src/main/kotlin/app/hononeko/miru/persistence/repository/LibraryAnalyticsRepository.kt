@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
 import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -59,6 +60,16 @@ interface LibraryAnalyticsRepository {
         serverId: String,
         sectionKey: String,
     ): Either<MiruError.PersistenceError, Pair<Long, Long>>
+
+    /**
+     * Aggregate hierarchy counts (`itemCount`, `childCount`, `leafCount`) and media totals
+     * (`totalSizeBytes`, `totalDurationMs`) across cached items for ([serverId], [sectionKey]).
+     */
+    suspend fun summarizeCachedSectionStats(
+        serverId: String,
+        sectionKey: String,
+        sectionType: String,
+    ): Either<MiruError.PersistenceError, CachedSectionStatsRecord>
 
     suspend fun summarizeStaleMediaBySection(
         serverId: String? = null,

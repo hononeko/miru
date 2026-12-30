@@ -45,6 +45,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 private const val STREAMYSTATS_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 private const val STREAMYSTATS_STREAM_BUFFER_SIZE = 16 * 1024
@@ -249,7 +250,7 @@ private suspend fun handleStreamystatsMultipartImport(
             ifRight = { it },
         )
 
-    var tempFile: Path? = null
+    val tempFile = AtomicReference<Path?>()
     try {
         val result =
             either {
@@ -258,13 +259,13 @@ private suspend fun handleStreamystatsMultipartImport(
                         multipart = call.receiveMultipart(formFieldLimit = requestLimit),
                         maxUploadBytes = config.maxUploadBytes,
                     ) {
-                        createUploadTempFile(config.tempDir).onRight { tempFile = it }
+                        createUploadTempFile(config.tempDir, tempFile::set)
                     }.bind()
                 executeDirectImport(config, queryParams, parsed).bind()
             }
         call.respondEither(result)
     } finally {
-        tempFile?.let { path ->
+        tempFile.get()?.let { path ->
             withContext(NonCancellable + Dispatchers.IO) {
                 Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
             }
@@ -306,16 +307,22 @@ private fun validateMultipartHeaders(
         requestLimit
     }
 
-private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+private suspend fun createUploadTempFile(
+    tempDir: Path?,
+    onCreated: (Path) -> Unit,
+): Either<MiruError, Path> =
     withContext(Dispatchers.IO) {
         Either
             .catch {
-                if (tempDir != null) {
-                    Files.createDirectories(tempDir)
-                    Files.createTempFile(tempDir, "miru-streamystats-", ".json")
-                } else {
-                    Files.createTempFile("miru-streamystats-", ".json")
-                }
+                val created =
+                    if (tempDir != null) {
+                        Files.createDirectories(tempDir)
+                        Files.createTempFile(tempDir, "miru-streamystats-", ".json")
+                    } else {
+                        Files.createTempFile("miru-streamystats-", ".json")
+                    }
+                onCreated(created)
+                created
             }.mapLeft { ex ->
                 MiruError.InternalError(
                     "Failed to create temp file for Streamystats upload: ${ex.message ?: "I/O error"}",

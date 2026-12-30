@@ -40,6 +40,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -47,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -197,7 +199,7 @@ class SiloNotificationListenerTest :
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             try {
                 val attempts = AtomicInteger(0)
-                val sentFrames = mutableListOf<String>()
+                val sentFrames = CopyOnWriteArrayList<String>()
                 val secondConnected = CompletableDeferred<Unit>()
                 val holdSecond = CompletableDeferred<Unit>()
 
@@ -233,15 +235,22 @@ class SiloNotificationListenerTest :
                         secretToRedact = "sa_secret",
                     )
 
-                val receivedEvents = mutableListOf<MediaServerEvent>()
+                val receivedEvents = CopyOnWriteArrayList<MediaServerEvent>()
+                val twoEventsReceived = CompletableDeferred<Unit>()
                 val collector =
-                    scope.launch {
-                        listener.events.collect { receivedEvents += it }
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        listener.events.collect { event ->
+                            receivedEvents += event
+                            if (receivedEvents.size >= 2) {
+                                twoEventsReceived.complete(Unit)
+                            }
+                        }
                     }
 
                 listener.start()
                 withTimeout(2.seconds) {
                     secondConnected.await()
+                    twoEventsReceived.await()
                 }
                 sentFrames shouldHaveSize 1
                 sentFrames.single() shouldContain "\"subscribe\""
@@ -422,7 +431,7 @@ class SiloNotificationListenerTest :
                     )
                 val firstEvent = CompletableDeferred<MediaServerEvent>()
                 val collector =
-                    scope.launch {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         firstEvent.complete(listener.events.first())
                     }
 
@@ -538,7 +547,10 @@ class SiloNotificationListenerTest :
                     scope = scope,
                     secretToRedact = "sa_secret_tok",
                 )
-            val collector = scope.launch { receivedEvent.complete(listener.events.first()) }
+            val collector =
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    receivedEvent.complete(listener.events.first())
+                }
             try {
                 listener.start()
                 val evt = withTimeout(2.seconds) { receivedEvent.await() }

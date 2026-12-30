@@ -838,7 +838,7 @@ class LibraryStatsCollector(
             val leafItemType = leafLibraryItemType(section.type)
             val lookbackThresholdMs = (existingSection.lastSyncedAtMs ?: 0L) - TIMELINE_LOOKBACK_OVERLAP_MS
             val seenKeys = linkedSetOf<String>()
-            val seenCursors = HashSet<String>()
+            val cursorTracker = LibraryCursorTracker(provider = adapter.serverType)
             val newlyAdded = BoundedNewlyAddedAggregator(maxGroups = maxNewlyAddedGroups)
             var itemsSynced = 0
 
@@ -847,38 +847,33 @@ class LibraryStatsCollector(
             while (pagesFetched < incrementalMaxPages) {
                 pagesFetched++
                 val page =
-                    catalog
-                        .fetchRecentLibraryItemsPage(
-                            sectionKey = section.sectionKey,
-                            cursor = cursor,
-                            size = pageSize,
-                            itemType = leafItemType,
-                        ).bind()
+                    catalog.fetchRecentLibraryItemsPage(section.sectionKey, cursor, pageSize, leafItemType).bind()
                 val items = page.items
-                if (items.isEmpty()) break
-
-                val inheritedShowMetadata = loadInheritedShowMetadata(mediaGraphReadRepository, serverId, section.type, items)
-                val uniquePageItems =
-                    buildIncrementalPageItems(serverId, section, items, seenKeys, inheritedShowMetadata, clock())
-                var allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
-                if (uniquePageItems.isNotEmpty()) {
-                    val pageKeys = uniquePageItems.mapTo(linkedSetOf()) { it.first.ratingKey }
-                    val existingKeys = libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
-                    for ((item, cacheRecord) in uniquePageItems) {
-                        if (item.ratingKey !in existingKeys) {
-                            newlyAdded.record(item)
-                            allCachedAndOlderThanLookback = false
-                        } else if (cacheRecord.addedAtMs >= lookbackThresholdMs) {
-                            allCachedAndOlderThanLookback = false
+                var allCachedAndOlderThanLookback = false
+                if (items.isNotEmpty()) {
+                    val inheritedShowMetadata = loadInheritedShowMetadata(mediaGraphReadRepository, serverId, section.type, items)
+                    val uniquePageItems =
+                        buildIncrementalPageItems(serverId, section, items, seenKeys, inheritedShowMetadata, clock())
+                    allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
+                    if (uniquePageItems.isNotEmpty()) {
+                        val pageKeys = uniquePageItems.mapTo(linkedSetOf()) { it.first.ratingKey }
+                        val existingKeys = libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageKeys).bind()
+                        for ((item, cacheRecord) in uniquePageItems) {
+                            if (item.ratingKey !in existingKeys) {
+                                newlyAdded.record(item)
+                                allCachedAndOlderThanLookback = false
+                            } else if (cacheRecord.addedAtMs >= lookbackThresholdMs) {
+                                allCachedAndOlderThanLookback = false
+                            }
                         }
+                        libraryCatalogRepository.upsertMediaItems(uniquePageItems.map { it.second }).map {}.bind()
+                        itemsSynced += uniquePageItems.size
+                        yield()
                     }
-                    libraryCatalogRepository.upsertMediaItems(uniquePageItems.map { it.second }).map {}.bind()
-                    itemsSynced += uniquePageItems.size
-                    yield()
                 }
 
                 if (allCachedAndOlderThanLookback) break
-                cursor = advanceLibraryCursor(cursor, page.nextCursor, seenCursors, adapter.serverType).bind() ?: break
+                cursor = cursorTracker.nextCursor(page.nextCursor, pageWasEmpty = items.isEmpty()).bind() ?: break
             }
 
             val completedAtMs = clock()
@@ -1036,7 +1031,7 @@ class LibraryStatsCollector(
             val syncGenerationMs = nextSyncGenerationMs()
             val initialCapacity = maxOf(64, (fastHierarchyCounts?.leafCount ?: pageSize).coerceAtMost(4_096))
             val seenRatingKeys = CompactRatingKeySet(initialCapacity = initialCapacity)
-            val seenCursors = HashSet<String>()
+            val cursorTracker = LibraryCursorTracker(provider = adapter.serverType)
             val countAccumulator = SectionCountAccumulator(section.type)
             val byResolution = linkedMapOf<String, Int>()
             val byVideoCodec = linkedMapOf<String, Int>()
@@ -1050,46 +1045,50 @@ class LibraryStatsCollector(
                 val page =
                     catalog.fetchLibraryItemsPage(section.sectionKey, cursor, pageSize, leafItemType).bind()
                 val items = page.items
-                if (items.isEmpty()) break
-
-                val pageSeenKeys = HashSet<String>(items.size)
-                val uniqueRawItems =
-                    items.filter { item ->
-                        item.ratingKey.isNotBlank() && seenRatingKeys.add(item.ratingKey).also { added ->
-                            if (added) pageSeenKeys.add(item.ratingKey)
-                        }
-                    }
-                val existingPageKeys =
-                    if (trackNewlyAdded && pageSeenKeys.isNotEmpty()) {
-                        libraryCatalogRepository.findExistingRatingKeys(serverId, section.sectionKey, pageSeenKeys).getOrNull().orEmpty()
-                    } else {
-                        emptySet()
-                    }
-                val pageItems =
-                    uniqueRawItems.map { item ->
-                        if (trackNewlyAdded && item.ratingKey !in existingPageKeys) {
-                            newlyAdded.record(item)
-                        }
-                        countAccumulator.record(item)
-                        totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
-                        totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
-                        accumulateHistograms(section.type, item, byResolution, byVideoCodec, byAudioCodec)
-                        val enrichedItem =
-                            if (showMetadataByKey.isNotEmpty()) {
-                                val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-                                item.mergeShowMetadata(gpKey?.let { showMetadataByKey[it] })
-                            } else {
-                                item
+                if (items.isNotEmpty()) {
+                    val pageSeenKeys = HashSet<String>(items.size)
+                    val uniqueRawItems =
+                        items.filter { item ->
+                            item.ratingKey.isNotBlank() && seenRatingKeys.add(item.ratingKey).also { added ->
+                                if (added) pageSeenKeys.add(item.ratingKey)
                             }
-                        enrichedItem.toCacheRecord(serverId, section.sectionKey, syncGenerationMs, markMetadataSynced = true)
+                        }
+                    val existingPageKeys =
+                        if (trackNewlyAdded && pageSeenKeys.isNotEmpty()) {
+                            libraryCatalogRepository.findExistingRatingKeys(
+                                serverId,
+                                section.sectionKey,
+                                pageSeenKeys,
+                            ).getOrNull().orEmpty()
+                        } else {
+                            emptySet()
+                        }
+                    val pageItems =
+                        uniqueRawItems.map { item ->
+                            if (trackNewlyAdded && item.ratingKey !in existingPageKeys) {
+                                newlyAdded.record(item)
+                            }
+                            countAccumulator.record(item)
+                            totalSizeBytes += (item.fileSizeBytes ?: 0L).coerceAtLeast(0L)
+                            totalDurationMs += (item.durationMs ?: 0L).coerceAtLeast(0L)
+                            accumulateHistograms(section.type, item, byResolution, byVideoCodec, byAudioCodec)
+                            val enrichedItem =
+                                if (showMetadataByKey.isNotEmpty()) {
+                                    val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+                                    item.mergeShowMetadata(gpKey?.let { showMetadataByKey[it] })
+                                } else {
+                                    item
+                                }
+                            enrichedItem.toCacheRecord(serverId, section.sectionKey, syncGenerationMs, markMetadataSynced = true)
+                        }
+                    if (pageItems.isNotEmpty()) {
+                        libraryCatalogRepository.upsertMediaItems(pageItems).map {}.bind()
+                        itemsSynced += pageItems.size
+                        yield()
                     }
-                if (pageItems.isNotEmpty()) {
-                    libraryCatalogRepository.upsertMediaItems(pageItems).map {}.bind()
-                    itemsSynced += pageItems.size
-                    yield()
                 }
 
-                cursor = advanceLibraryCursor(cursor, page.nextCursor, seenCursors, adapter.serverType).bind() ?: break
+                cursor = cursorTracker.nextCursor(page.nextCursor, pageWasEmpty = items.isEmpty()).bind() ?: break
             }
 
             val counts =

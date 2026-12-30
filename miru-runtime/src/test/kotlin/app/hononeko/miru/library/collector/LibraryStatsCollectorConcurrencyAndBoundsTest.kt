@@ -5,9 +5,11 @@ package app.hononeko.miru.library.collector
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryCatalogCapability
+import app.hononeko.miru.adapter.LibraryCursorPage
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionCounts
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaServerAdapter
@@ -17,6 +19,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.CachedSectionStatsRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -559,5 +562,132 @@ class LibraryStatsCollectorConcurrencyAndBoundsTest :
             first.genres.first() shouldBeSameInstanceAs second.genres.first()
             first.directors.first() shouldBeSameInstanceAs second.directors.first()
             first.cast.first() shouldBeSameInstanceAs second.cast.first()
+        }
+
+        test("SectionCountAccumulator and deriveIncrementalSectionCounts handle ARTIST branches accurately") {
+            val acc = SectionCountAccumulator(LibrarySectionType.ARTIST)
+            acc.record(
+                LibraryItemInfo(
+                    ratingKey = "t-1",
+                    sectionKey = "3",
+                    mediaType = MediaType.TRACK,
+                    title = "Track 1",
+                    parentTitle = "Greatest Hits",
+                    grandparentTitle = "Artist One",
+                    grandparentRatingKey = "artist:1",
+                ),
+            )
+            acc.record(
+                LibraryItemInfo(
+                    ratingKey = "t-2",
+                    sectionKey = "3",
+                    mediaType = MediaType.TRACK,
+                    title = "Track 2",
+                    parentTitle = "greatest hits",
+                    grandparentTitle = "Artist One",
+                    grandparentRatingKey = "artist:1",
+                ),
+            )
+            acc.record(
+                LibraryItemInfo(
+                    ratingKey = "t-3",
+                    sectionKey = "3",
+                    mediaType = MediaType.TRACK,
+                    title = "Track 3",
+                    parentTitle = "Solo Album",
+                    grandparentTitle = "Unlinked Artist",
+                    grandparentRatingKey = "  ",
+                ),
+            )
+            acc.record(
+                LibraryItemInfo(
+                    ratingKey = "t-4",
+                    sectionKey = "3",
+                    mediaType = MediaType.TRACK,
+                    title = "Track 4",
+                    parentTitle = "  ",
+                    grandparentTitle = "Artist Two",
+                    grandparentRatingKey = "artist:2",
+                ),
+            )
+            val parentMeta = ParentMetadataResult(emptyMap(), distinctParentCount = 3, fetchSucceeded = true)
+            acc.buildCounts(itemsSynced = 4, parentMeta = parentMeta, sectionCountHint = 99) shouldBe
+                LibrarySectionCounts(itemCount = 3, childCount = 2, leafCount = 4)
+            SectionCountAccumulator(LibrarySectionType.ARTIST)
+                .buildCounts(itemsSynced = 0, parentMeta = ParentMetadataResult.EMPTY, sectionCountHint = 27) shouldBe
+                LibrarySectionCounts(itemCount = 0, childCount = 0, leafCount = 27)
+
+            val existing = LibrarySectionRecord("srv-1", "3", "Music", "artist", 5, 2, 10, 0L, 0L, 1L, 1L)
+            val hintedSection = LibrarySectionInfo("3", "Audiobooks", LibrarySectionType.ARTIST, count = 27)
+            val plainSection = LibrarySectionInfo("3", "Music", LibrarySectionType.ARTIST, count = null)
+            deriveIncrementalSectionCounts(hintedSection, existing, CachedSectionStatsRecord(0, 0, 0, 0L, 0L)) shouldBe
+                LibrarySectionCounts(itemCount = 0, childCount = 0, leafCount = 27)
+            deriveIncrementalSectionCounts(plainSection, existing, CachedSectionStatsRecord(3, 2, 10, 100L, 200L)) shouldBe
+                LibrarySectionCounts(itemCount = 5, childCount = 2, leafCount = 10)
+            deriveIncrementalSectionCounts(plainSection, existing, CachedSectionStatsRecord(7, 3, 12, 100L, 200L)) shouldBe
+                LibrarySectionCounts(itemCount = 7, childCount = 3, leafCount = 12)
+        }
+
+        test("fetchSectionParentMetadata skips empty pages, aborts on repeated cursor, and bounds consecutive empty pages") {
+            val logger = org.slf4j.LoggerFactory.getLogger("test-parent-metadata-cursor")
+            val emptyThenRepeat =
+                object : LibraryCatalogCapability by ConcurrencyCatalogAdapter() {
+                    override suspend fun fetchLibraryItemsPage(
+                        sectionKey: String,
+                        cursor: String?,
+                        size: Int,
+                        itemType: LibraryItemType?,
+                    ): Either<MiruError, LibraryCursorPage> =
+                        when (cursor) {
+                            null ->
+                                LibraryCursorPage(
+                                    items =
+                                        listOf(
+                                            LibraryItemInfo(
+                                                ratingKey = "show-1",
+                                                sectionKey = "2",
+                                                mediaType = MediaType.SHOW,
+                                                title = "Show 1",
+                                                genres = listOf("Drama"),
+                                            ),
+                                        ),
+                                    nextCursor = "empty-page",
+                                ).right()
+                            "empty-page" -> LibraryCursorPage(items = emptyList(), nextCursor = "repeat").right()
+                            "repeat" -> LibraryCursorPage(items = emptyList(), nextCursor = "repeat").right()
+                            else -> error("Unexpected cursor $cursor")
+                        }
+                }
+            val partial =
+                fetchSectionParentMetadata(emptyThenRepeat, "2", LibraryItemType.SHOW, pageSize = 1, logger = logger, provider = "silo")
+            partial.fetchSucceeded shouldBe false
+            partial.distinctParentCount shouldBe 1
+            partial.metadataByKey.keys shouldBe setOf("show-1")
+
+            var endlessCalls = 0
+            val endlessEmpty =
+                object : LibraryCatalogCapability by ConcurrencyCatalogAdapter() {
+                    override suspend fun fetchLibraryItemsPage(
+                        sectionKey: String,
+                        cursor: String?,
+                        size: Int,
+                        itemType: LibraryItemType?,
+                    ): Either<MiruError, LibraryCursorPage> {
+                        endlessCalls++
+                        return LibraryCursorPage(items = emptyList(), nextCursor = "e-$endlessCalls").right()
+                    }
+                }
+            val bounded =
+                fetchSectionParentMetadata(
+                    catalog = endlessEmpty,
+                    sectionKey = "2",
+                    parentItemType = LibraryItemType.SHOW,
+                    pageSize = 1,
+                    logger = logger,
+                    provider = "silo",
+                    maxConsecutiveEmptyPages = 3,
+                )
+            bounded.fetchSucceeded shouldBe false
+            endlessCalls shouldBe 3
         }
     })

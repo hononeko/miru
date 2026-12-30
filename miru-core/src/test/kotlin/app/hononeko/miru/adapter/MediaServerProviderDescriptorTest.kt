@@ -189,6 +189,17 @@ class MediaServerProviderDescriptorTest :
             val err = adapter.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             err.provider shouldBe "unknown"
             err.message shouldBe "Media server (unknown) is not configured"
+
+            val catalog = adapter.libraryCatalog.shouldNotBeNull()
+            catalog.fetchSectionCounts(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE))
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
+                app.hononeko.miru.domain.error.UpstreamFailureReason.NOT_CONFIGURED
+            catalog.fetchLibraryItemsPage("1", cursor = "bad", size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
+                app.hononeko.miru.domain.error.UpstreamFailureReason.NOT_CONFIGURED
+            catalog.fetchRecentLibraryItemsPage("1", cursor = "bad", size = 10)
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>().reason shouldBe
+                app.hononeko.miru.domain.error.UpstreamFailureReason.NOT_CONFIGURED
         }
 
         test("fallbackCapabilitiesFor preserves descriptor identity/access semantics and buildThumbUrl maps Dispatcharr VOD logos") {

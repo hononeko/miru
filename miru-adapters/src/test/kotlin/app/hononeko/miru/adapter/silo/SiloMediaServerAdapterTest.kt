@@ -1131,8 +1131,9 @@ class SiloMediaServerAdapterTest :
                     eventSource = eventBus,
                 )
             recentAdapter.onTimelineEvent(MediaServerEvent.TimelineEvent(itemId = "m-changed", sectionId = "1", metadataState = "created"))
+            // size = 1 with 1 changed item + 1 basePage item keeps all items so nextCursor never skips a dropped tail item
             val recent =
-                recentAdapter.fetchRecentLibraryItemsPage("1", cursor = null, size = 10, itemType = LibraryItemType.MOVIE).shouldBeRight()
+                recentAdapter.fetchRecentLibraryItemsPage("1", cursor = null, size = 1, itemType = LibraryItemType.MOVIE).shouldBeRight()
             recent.items.map { it.ratingKey } shouldContainExactly listOf("m-changed", "m-1")
             recent.nextCursor shouldBe "silo:v1:c2"
             recent.totalSize.shouldBeNull()

@@ -34,6 +34,7 @@ import app.hononeko.miru.library.LibrarySyncSummary
 private const val CACHE_MILLIS_PER_SECOND = 1_000L
 private const val MAX_ADDED_ITEM_TITLES = 25
 internal const val DEFAULT_MAX_PARENT_METADATA_ENTRIES = 16_384
+internal const val MAX_CONSECUTIVE_EMPTY_CURSOR_PAGES = 16
 
 /**
  * Thread-safe bounded queue of dirty library sections awaiting incremental timeline sync.
@@ -392,6 +393,36 @@ internal fun advanceLibraryCursor(
     return Either.Right(trimmed)
 }
 
+internal class LibraryCursorTracker(
+    private val provider: String,
+    private val maxConsecutiveEmptyPages: Int = MAX_CONSECUTIVE_EMPTY_CURSOR_PAGES,
+) {
+    private val seenCursors = HashSet<String>()
+    private var currentCursor: String? = null
+    private var consecutiveEmptyPages: Int = 0
+
+    fun nextCursor(
+        rawNextCursor: String?,
+        pageWasEmpty: Boolean,
+    ): Either<MiruError, String?> =
+        either {
+            val next = advanceLibraryCursor(currentCursor, rawNextCursor, seenCursors, provider).bind() ?: return@either null
+            if (pageWasEmpty) {
+                consecutiveEmptyPages++
+                ensure(consecutiveEmptyPages < maxConsecutiveEmptyPages) {
+                    MiruError.UpstreamUnavailable(
+                        provider = provider,
+                        message = "Library pagination exceeded consecutive empty page limit ($maxConsecutiveEmptyPages)",
+                    )
+                }
+            } else {
+                consecutiveEmptyPages = 0
+            }
+            currentCursor = next
+            next
+        }
+}
+
 internal class SectionCountAccumulator(
     private val sectionType: LibrarySectionType,
     initialParentCapacity: Int = 64,
@@ -638,10 +669,11 @@ internal suspend fun fetchSectionParentMetadata(
     logger: Logger,
     provider: String = "media_server",
     maxEntries: Int = DEFAULT_MAX_PARENT_METADATA_ENTRIES,
+    maxConsecutiveEmptyPages: Int = MAX_CONSECUTIVE_EMPTY_CURSOR_PAGES,
 ): ParentMetadataResult {
     val result = LinkedHashMap<String, ShowEnrichedMetadata>()
     val seenParentKeys = CompactRatingKeySet()
-    val seenCursors = HashSet<String>()
+    val cursorTracker = LibraryCursorTracker(provider = provider, maxConsecutiveEmptyPages = maxConsecutiveEmptyPages)
     val stringPool = HashMap<String, String>()
     fun dedup(value: String): String = stringPool.getOrPut(value) { value }
     fun dedupList(values: List<String>): List<String> =
@@ -675,7 +707,6 @@ internal suspend fun fetchSectionParentMetadata(
                     ifRight = { it },
                 )
         val items = page.items
-        if (items.isEmpty()) break
         for (item in items) {
             val key = item.ratingKey.trim()
             if (key.isEmpty()) continue
@@ -714,12 +745,7 @@ internal suspend fun fetchSectionParentMetadata(
                 )
         }
         val nextCursor =
-            advanceLibraryCursor(
-                currentCursor = cursor,
-                nextCursor = page.nextCursor,
-                seenCursors = seenCursors,
-                provider = provider,
-            ).fold(
+            cursorTracker.nextCursor(rawNextCursor = page.nextCursor, pageWasEmpty = items.isEmpty()).fold(
                 ifLeft = { error ->
                     logger.warn(
                         "Parent {} metadata pagination aborted for section {} ({}); continuing leaf sync with partial parent metadata",

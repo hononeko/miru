@@ -491,10 +491,7 @@ class SiloMediaServerAdapter(
             if (changedItems.isEmpty()) return@either basePage
             val merged = LinkedHashMap<String, LibraryItemInfo>(changedItems.size + basePage.items.size)
             changedItems.forEach { merged.putIfAbsent(it.ratingKey, it) }
-            for (item in basePage.items) {
-                if (merged.size >= size && item.ratingKey !in merged) break
-                merged.putIfAbsent(item.ratingKey, item)
-            }
+            basePage.items.forEach { merged.putIfAbsent(it.ratingKey, it) }
             LibraryCursorPage(merged.values.toList(), nextCursor = basePage.nextCursor, totalSize = null)
         }
 

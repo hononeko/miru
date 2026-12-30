@@ -2924,4 +2924,99 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("MRU-377: empty mapped pages advance cursor in deep and incremental syncs, and endless empty pages abort safely") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val m1 = movieItem("m-1", sizeBytes = 100L, addedAtSec = 1_700_000_000L)
+                    val m2 = movieItem("m-2", sizeBytes = 200L, addedAtSec = 1_700_000_100L)
+                    var endlessEmptyMode = false
+                    var emptyCounter = 0
+                    val adapter =
+                        object : MediaServerAdapter, LibraryCatalogCapability {
+                            override val serverType: String = "silo"
+                            override val declaredCapabilities: MediaServerCapabilities =
+                                MediaServerCapabilities.FULL.copy(hasFastSectionCounts = false)
+                            override suspend fun checkHealth(): Either<MiruError, ServerIdentity> = error("unused")
+                            override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> = error("unused")
+                            override suspend fun fetchArtwork(path: String, width: Int?, height: Int?): Either<MiruError, ArtworkData> =
+                                error("unused")
+                            override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                            override suspend fun fetchLibrarySections() =
+                                listOf(LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE)).right()
+                            override suspend fun fetchLibraryCount(sectionKey: String, itemType: LibraryItemType?) = error("unused")
+                            override suspend fun fetchLibraryItems(
+                                sectionKey: String,
+                                start: Int,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryItemsPage> = error("unused")
+                            override suspend fun fetchLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                if (endlessEmptyMode) {
+                                    emptyCounter++
+                                    LibraryCursorPage(emptyList(), nextCursor = "empty-$emptyCounter").right()
+                                } else {
+                                    when (cursor) {
+                                        null -> LibraryCursorPage(emptyList(), nextCursor = "p2").right()
+                                        "p2" -> LibraryCursorPage(listOf(m1, m2), nextCursor = null).right()
+                                        else -> error("Unexpected cursor $cursor")
+                                    }
+                                }
+                            override suspend fun fetchRecentLibraryItemsPage(
+                                sectionKey: String,
+                                cursor: String?,
+                                size: Int,
+                                itemType: LibraryItemType?,
+                            ): Either<MiruError, LibraryCursorPage> =
+                                when (cursor) {
+                                    null -> LibraryCursorPage(emptyList(), nextCursor = "inc-p2").right()
+                                    "inc-p2" ->
+                                        LibraryCursorPage(
+                                            listOf(movieItem("m-3", sizeBytes = 300L, addedAtSec = 1_700_000_200L)),
+                                            nextCursor = null,
+                                        ).right()
+                                    else -> error("Unexpected cursor $cursor")
+                                }
+                        }
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            incrementalMaxPages = 2,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    // Deep sync continues past empty mapped page 1 and syncs m-1 and m-2 from page 2
+                    val deep = collector.syncDeep("1").shouldBeRight()
+                    deep.totalItemsSynced shouldBe 2
+                    deep.prunedItems shouldBe 0
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().itemCount shouldBe 2
+
+                    // Incremental sync also continues past empty mapped page 1 and picks up m-3 on page 2
+                    harness.clockMs.addAndGet(600_000L)
+                    val inc = collector.syncTimelineIncremental("1").shouldBeRight()
+                    inc.totalItemsSynced shouldBe 1
+                    harness.libraryRepository.findSection(harness.serverId, "1").shouldBeRight().shouldNotBeNull().itemCount shouldBe 3
+
+                    // Endless distinct-cursor empty pages abort cleanly with UpstreamUnavailable without pruning
+                    endlessEmptyMode = true
+                    harness.clockMs.addAndGet(30_000L)
+                    collector.syncDeep("1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    emptyCounter shouldBe 16
+                    harness.libraryRepository
+                        .findRecentlyAdded(harness.serverId, "1", limit = 10)
+                        .shouldBeRight()
+                        .map { it.ratingKey }
+                        .toSet() shouldBe setOf("m-1", "m-2", "m-3")
+                }
+            }
+        }
     })

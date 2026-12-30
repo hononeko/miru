@@ -2250,4 +2250,124 @@ class SiloMediaServerAdapterTest :
             adapter.fetchLibrarySections().shouldBeRight().single().count.shouldBeNull()
             librariesCalls shouldBe 2
         }
+
+        test("stale failing roster leader cannot wipe a fresh cache populated after clear()") {
+            val cache = SiloUserRosterCache(ttlMs = 30_000L)
+            val staleStarted = CompletableDeferred<Unit>()
+            val releaseStale = CompletableDeferred<Unit>()
+            val freshSnapshot = SiloUserRosterSnapshot(users = emptyList(), libraryAccess = emptyList(), complete = true)
+            val postClearCalls = AtomicInteger(0)
+
+            coroutineScope {
+                val staleLeader =
+                    async {
+                        cache.getOrFetch {
+                            staleStarted.complete(Unit)
+                            releaseStale.await()
+                            arrow.core.Either.Left(
+                                MiruError.UpstreamUnavailable(provider = "silo", message = "transient failure"),
+                            )
+                        }
+                    }
+                staleStarted.await()
+                cache.clear()
+
+                val freshResult =
+                    cache.getOrFetch {
+                        postClearCalls.incrementAndGet()
+                        arrow.core.Either.Right(freshSnapshot)
+                    }
+                freshResult.shouldBeRight() shouldBe freshSnapshot
+
+                // Stale leader now completes with Left; fresh cache entry must survive.
+                releaseStale.complete(Unit)
+                staleLeader.await().shouldBeLeft()
+            }
+
+            cache.getOrFetch {
+                postClearCalls.incrementAndGet()
+                arrow.core.Either.Right(freshSnapshot)
+            }.shouldBeRight() shouldBe freshSnapshot
+            postClearCalls.get() shouldBe 1
+        }
+
+        test("SiloKeyScopeState.markDenied bumps generation so stale in-flight probes cannot overwrite 403") {
+            val state = SiloKeyScopeState(ttlMs = 60_000L)
+            val staleProbeGen = state.currentGeneration()
+            state.markDenied(SiloScopeCapability.REQUESTS_WRITE)
+            state.recordIfGeneration(staleProbeGen, SiloScopeCapability.REQUESTS_WRITE, allowed = true) shouldBe false
+            state.get(SiloScopeCapability.REQUESTS_WRITE) shouldBe false
+            state.isDenied(SiloScopeCapability.REQUESTS_WRITE) shouldBe true
+        }
+
+        test("fetchMediaDetails captures poster cache generation before network I/O") {
+            val requestStarted = CompletableDeferred<Unit>()
+            val releaseRequest = CompletableDeferred<Unit>()
+            val (adapter, _) =
+                buildAdapter { req ->
+                    if (req.url.encodedPath == "/api/v2/admin/catalog/items") {
+                        requestStarted.complete(Unit)
+                        releaseRequest.await()
+                        respondJson(
+                            """{"items":[{"content_id":"det-race","type":"movie","title":"Race",""" +
+                                """"poster_url":"/api/v2/item-posters/det-race?sig=v1"}]}""",
+                        )
+                    } else {
+                        respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            coroutineScope {
+                val detailsDeferred = async { adapter.fetchMediaDetails("det-race") }
+                requestStarted.await()
+                adapter.close()
+                releaseRequest.complete(Unit)
+                detailsDeferred.await().shouldBeRight()
+            }
+            adapter.signedPosterCacheSize() shouldBe 0
+        }
+
+        test("SiloSignedPosterCache rejects unsigned poster paths and evicts unchanged failing refreshed URLs") {
+            val cache = SiloSignedPosterCache(maxEntries = 8)
+            val gen = cache.currentGeneration()
+            cache.putIfSafe("u-1", "/api/v2/item-posters/u-1", gen)
+            cache.putIfSafe("u-2", "/api/v2/item-posters/u-2?design=1", gen)
+            cache.putIfSafe("u-3", "/api/v2/item-posters/u-3?sig=", gen)
+            cache.putIfSafe("u-4", "/api/v2/item-posters/u-4?sig=   ", gen)
+            cache.size() shouldBe 0
+
+            cache.putIfSafe("s-1", "/api/v2/item-posters/s-1?exp=1&sig=valid", gen)
+            cache.putIfSafe("a-1", "/api/v2/artwork/direct.webp", gen)
+            cache.size() shouldBe 2
+
+            // Synthetic refresh returning the exact same failing URL must not leave it cached.
+            val sameUrl = "/api/v2/item-posters/s-1?exp=1&sig=valid"
+            cache.fetchPoster(
+                requestedPath = "/api/v2/item-posters/s-1",
+                acceptHeader = "image/webp",
+                fetchCatalogItem = { id ->
+                    arrow.core.Either.Right(SiloAdminCatalogItemDto(contentId = id, type = "movie", posterUrl = sameUrl))
+                },
+                fetchBytes = { _, _ -> arrow.core.Either.Left(MiruError.NotFound(resource = "Artwork")) },
+            ).shouldBeLeft()
+            // s-1 was evicted while unrelated a-1 remains.
+            cache.size() shouldBe 1
+
+            // Signed refresh returning the exact same failing URL must not leave it cached.
+            cache.fetchPoster(
+                requestedPath = "/api/v2/item-posters/s-2?exp=1&sig=dead",
+                acceptHeader = "image/webp",
+                fetchCatalogItem = { id ->
+                    arrow.core.Either.Right(
+                        SiloAdminCatalogItemDto(
+                            contentId = id,
+                            type = "movie",
+                            posterUrl = "/api/v2/item-posters/s-2?exp=1&sig=dead",
+                        ),
+                    )
+                },
+                fetchBytes = { _, _ -> arrow.core.Either.Left(MiruError.NotFound(resource = "Artwork")) },
+            ).shouldBeLeft()
+            cache.size() shouldBe 1
+        }
     })

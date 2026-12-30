@@ -50,6 +50,7 @@ internal class SiloSignedPosterCache(
         val normalizedId = contentId.trim().takeIf { it.isNotEmpty() } ?: return
         val sanitized = sanitizeRelativePosterPath(rawPath) ?: return
         val validated = validateSiloArtworkPath(sanitized).getOrNull() ?: return
+        if (extractUnsignedPosterContentId(validated) != null) return
         cache.putIfGeneration(expectedGeneration, normalizedId, validated)
     }
 
@@ -91,6 +92,8 @@ internal class SiloSignedPosterCache(
                         if (refreshedPath != cachedPath) {
                             return@either fetchBytes(refreshedPath, acceptHeader).bind()
                         }
+                        // Do not leave the just-failed URL hot in cache if Silo returned it unchanged.
+                        cache.invalidateKey(contentId)
                         raise(cachedAttempt.value)
                     }
                 }
@@ -135,6 +138,10 @@ internal class SiloSignedPosterCache(
             val refreshedPath = resolveFreshPosterPath(signedContentId, fetchCatalogItem).getOrNull()
             if (refreshedPath != null && refreshedPath != requestedPath && refreshedPath != cachedPath) {
                 return@either fetchBytes(refreshedPath, acceptHeader).bind()
+            }
+            if (refreshedPath != null) {
+                // Evict the known-failing URL that resolveFreshPosterPath() just re-inserted.
+                cache.invalidateKey(signedContentId)
             }
             raise(primaryError)
         }
@@ -187,7 +194,12 @@ internal class SiloSignedPosterCache(
 
     private fun extractUnsignedPosterContentId(path: String): String? {
         if (!path.startsWith(SILO_ITEM_POSTERS_PREFIX)) return null
-        if (path.substringAfter('?', missingDelimiterValue = "").contains("sig=")) return null
+        val query = path.substringAfter('?', missingDelimiterValue = "")
+        val hasNonEmptySig =
+            query
+                .split('&')
+                .any { param -> param.startsWith("sig=") && param.removePrefix("sig=").isNotBlank() }
+        if (hasNonEmptySig) return null
         return extractSignedPosterContentId(path)
     }
 

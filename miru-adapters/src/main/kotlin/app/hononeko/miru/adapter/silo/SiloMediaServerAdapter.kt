@@ -593,6 +593,7 @@ class SiloMediaServerAdapter(
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         either {
             validateId(ratingKey, "ratingKey").map {}.bind()
+            val posterCacheGen = signedPosterCache.currentGeneration()
             val normalizedKey = ratingKey.trim()
             val item =
                 fetchCatalogItemById(normalizedKey, includePeople = true).bind()
@@ -610,7 +611,6 @@ class SiloMediaServerAdapter(
                     null
                 }
 
-            val posterCacheGen = signedPosterCache.currentGeneration()
             val sectionId = item.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
             val sectionTitle = sectionId?.let { sectionTitleById.get(it) }
             val details =

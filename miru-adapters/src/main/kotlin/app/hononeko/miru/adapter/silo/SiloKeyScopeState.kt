@@ -37,6 +37,7 @@ internal class SiloKeyScopeState(
     ttlMs: Long = DEFAULT_SCOPE_PROBE_TTL_MS,
     clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val lock = Any()
     private val cache =
         BoundedTtlCache<SiloScopeCapability, Boolean>(
             maxEntries = SiloScopeCapability.entries.size,
@@ -44,7 +45,7 @@ internal class SiloKeyScopeState(
             clock = clockMs,
         )
 
-    fun currentGeneration(): Long = cache.currentGeneration()
+    fun currentGeneration(): Long = synchronized(lock) { cache.currentGeneration() }
 
     fun get(capability: SiloScopeCapability): Boolean? = cache.get(capability)
 
@@ -54,14 +55,23 @@ internal class SiloKeyScopeState(
         expectedGeneration: Long,
         capability: SiloScopeCapability,
         allowed: Boolean,
-    ): Boolean = cache.putIfGeneration(expectedGeneration, capability, allowed)
+    ): Boolean =
+        synchronized(lock) {
+            cache.putIfGeneration(expectedGeneration, capability, allowed)
+        }
 
     fun markDenied(capability: SiloScopeCapability) {
-        cache.put(capability, false)
+        synchronized(lock) {
+            // Bump generation so in-flight probes started before this live 403 cannot overwrite it back to true.
+            cache.invalidateKey(capability)
+            cache.put(capability, false)
+        }
     }
 
     fun clear() {
-        cache.clear()
+        synchronized(lock) {
+            cache.clear()
+        }
     }
 }
 

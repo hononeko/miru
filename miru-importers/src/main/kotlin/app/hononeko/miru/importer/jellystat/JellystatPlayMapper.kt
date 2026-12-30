@@ -249,98 +249,195 @@ internal object JellystatPlayMapper {
         }
     }
 
-    @Suppress("CyclomaticComplexMethod")
+    private data class StreamSelection(
+        val video: JsonObject?,
+        val audio: JsonObject?,
+        val subtitle: JsonObject?,
+        val transcoding: JsonObject?,
+    )
+
+    private data class VideoTech(
+        val codec: String?,
+        val resolution: String?,
+        val decision: String?,
+        val transcodeCodec: String?,
+        val transcodeResolution: String?,
+        val hdrToneMapped: Boolean,
+    )
+
+    private data class AudioTech(
+        val codec: String?,
+        val channels: Int?,
+        val decision: String?,
+        val transcodeCodec: String?,
+        val transcodeChannels: Int?,
+    )
+
+    private data class SubtitleTech(
+        val decision: String?,
+        val codec: String?,
+    )
+
+    private data class TranscodeTech(
+        val hwTranscode: Boolean,
+        val container: String?,
+        val transcodeContainer: String?,
+        val bandwidthKbps: Int?,
+        val reasons: List<String>,
+    )
+
     private fun mapStreamTech(
         row: JsonObject,
         playState: JsonObject?,
         isTrack: Boolean,
     ): CanonicalImportStreamTech {
-        val streams = row.jsonArrayOrNull("MediaStreams")?.mapNotNull { it as? JsonObject }.orEmpty()
-        val videoStream = streams.firstOrNull { it.stringOrNull("Type").equals("Video", ignoreCase = true) }
-        val audioStream = selectAudioStream(streams, playState?.intOrNull("AudioStreamIndex"))
-        val subtitleStream = selectSubtitleStream(streams, playState?.intOrNull("SubtitleStreamIndex"))
-        val transcoding = row.jsonObjectOrNull("TranscodingInfo")
-
-        val isVideoDirect = transcoding?.booleanOrNull("IsVideoDirect")
-        val isAudioDirect = transcoding?.booleanOrNull("IsAudioDirect")
+        val selection = selectStreams(row, playState)
+        val isVideoDirect = selection.transcoding?.booleanOrNull("IsVideoDirect")
+        val isAudioDirect = selection.transcoding?.booleanOrNull("IsAudioDirect")
         val playMethod = row.stringOrNull("PlayMethod") ?: playState?.stringOrNull("PlayMethod")
-        val streamDecision = resolveStreamDecision(playMethod, transcoding, isVideoDirect, isAudioDirect)
-
+        val streamDecision = resolveStreamDecision(playMethod, selection.transcoding, isVideoDirect, isAudioDirect)
         val videoDecision =
             resolveTrackDecision(
-                hasTrack = videoStream != null || transcoding?.stringOrNull("VideoCodec") != null,
+                hasTrack = selection.video != null || selection.transcoding?.stringOrNull("VideoCodec") != null,
                 streamDecision = streamDecision,
                 isDirect = isVideoDirect,
             )
         val audioDecision =
             resolveTrackDecision(
-                hasTrack = audioStream != null || transcoding?.stringOrNull("AudioCodec") != null,
+                hasTrack = selection.audio != null || selection.transcoding?.stringOrNull("AudioCodec") != null,
                 streamDecision = streamDecision,
                 isDirect = isAudioDirect,
             )
         val isVideoTranscode = ImportPlayNormalizer.isVideoTranscode(isTrack, streamDecision, videoDecision, audioDecision)
+        val transcode = extractTranscodeTech(row, selection, streamDecision, isVideoTranscode)
+        val video = extractVideoTech(selection, videoDecision, isVideoTranscode, transcode.reasons)
+        val audio = extractAudioTech(selection, audioDecision)
+        val subtitle = extractSubtitleTech(selection.subtitle, transcode.reasons)
 
-        val hwAccel =
-            transcoding
-                ?.stringOrNull("HardwareAccelerationType")
-                ?.takeIf { !it.equals("none", ignoreCase = true) }
-        val hwTranscode = isVideoTranscode && hwAccel != null
-        val serverReasons = parseTranscodeReasons(transcoding)
+        return CanonicalImportStreamTech(
+            streamDecision = streamDecision,
+            videoDecision = video.decision,
+            audioDecision = audio.decision,
+            hwTranscode = transcode.hwTranscode,
+            videoCodec = video.codec,
+            audioCodec = audio.codec,
+            videoResolution = video.resolution,
+            bandwidthKbps = transcode.bandwidthKbps,
+            transcodeVideoCodec = video.transcodeCodec,
+            transcodeAudioCodec = audio.transcodeCodec,
+            container = transcode.container,
+            transcodeContainer = transcode.transcodeContainer,
+            subtitleDecision = subtitle.decision,
+            subtitleCodec = subtitle.codec,
+            transcodeVideoResolution = video.transcodeResolution,
+            audioChannels = audio.channels,
+            transcodeAudioChannels = audio.transcodeChannels,
+            hdrToneMapped = video.hdrToneMapped,
+            serverTranscodeReasons = transcode.reasons,
+        )
+    }
+
+    private fun selectStreams(
+        row: JsonObject,
+        playState: JsonObject?,
+    ): StreamSelection {
+        val streams = row.jsonArrayOrNull("MediaStreams")?.mapNotNull { it as? JsonObject }.orEmpty()
+        return StreamSelection(
+            video = streams.firstOrNull { it.stringOrNull("Type").equals("Video", ignoreCase = true) },
+            audio = selectAudioStream(streams, playState?.intOrNull("AudioStreamIndex")),
+            subtitle = selectSubtitleStream(streams, playState?.intOrNull("SubtitleStreamIndex")),
+            transcoding = row.jsonObjectOrNull("TranscodingInfo"),
+        )
+    }
+
+    private fun extractVideoTech(
+        selection: StreamSelection,
+        videoDecision: String?,
+        isVideoTranscode: Boolean,
+        serverReasons: List<String>,
+    ): VideoTech {
         val hdrToneMapped =
             isVideoTranscode &&
                 (
                     serverReasons.any { it.lowercase(Locale.ROOT) in JELLYFIN_HDR_REASON_TOKENS } ||
-                        isHdrVideoStream(videoStream)
+                        isHdrVideoStream(selection.video)
                 )
+        return VideoTech(
+            codec = ImportPlayNormalizer.knownCodec(selection.video?.stringOrNull("Codec")),
+            resolution =
+                ImportPlayNormalizer.classifyResolution(
+                    selection.video?.intOrNull("Width"),
+                    selection.video?.intOrNull("Height"),
+                ),
+            decision = videoDecision,
+            transcodeCodec =
+                ImportPlayNormalizer
+                    .knownCodec(selection.transcoding?.stringOrNull("VideoCodec"))
+                    ?.takeIf { videoDecision == "transcode" },
+            transcodeResolution =
+                ImportPlayNormalizer
+                    .classifyResolution(
+                        selection.transcoding?.intOrNull("Width"),
+                        selection.transcoding?.intOrNull("Height"),
+                    )?.takeIf { videoDecision == "transcode" },
+            hdrToneMapped = hdrToneMapped,
+        )
+    }
 
+    private fun extractAudioTech(
+        selection: StreamSelection,
+        audioDecision: String?,
+    ): AudioTech =
+        AudioTech(
+            codec = ImportPlayNormalizer.knownCodec(selection.audio?.stringOrNull("Codec")),
+            channels = selection.audio?.intOrNull("Channels")?.takeIf { it > 0 },
+            decision = audioDecision,
+            transcodeCodec =
+                ImportPlayNormalizer
+                    .knownCodec(selection.transcoding?.stringOrNull("AudioCodec"))
+                    ?.takeIf { audioDecision == "transcode" },
+            transcodeChannels =
+                selection.transcoding
+                    ?.intOrNull("AudioChannels")
+                    ?.takeIf { it > 0 && audioDecision == "transcode" },
+        )
+
+    private fun extractSubtitleTech(
+        subtitleStream: JsonObject?,
+        serverReasons: List<String>,
+    ): SubtitleTech =
+        SubtitleTech(
+            decision = resolveSubtitleDecision(subtitleStream, serverReasons),
+            codec = TranscodeCauseClassifier.normalizeSubtitleCodec(subtitleStream?.stringOrNull("Codec")),
+        )
+
+    private fun extractTranscodeTech(
+        row: JsonObject,
+        selection: StreamSelection,
+        streamDecision: String,
+        isVideoTranscode: Boolean,
+    ): TranscodeTech {
+        val hwAccel =
+            selection.transcoding
+                ?.stringOrNull("HardwareAccelerationType")
+                ?.takeIf { !it.equals("none", ignoreCase = true) }
         val rawBitrateBps =
-            transcoding?.longOrNull("Bitrate")
-                ?: videoStream?.longOrNull("BitRate")
-                ?: audioStream?.longOrNull("BitRate")
+            selection.transcoding?.longOrNull("Bitrate")
+                ?: selection.video?.longOrNull("BitRate")
+                ?: selection.audio?.longOrNull("BitRate")
         val bandwidthKbps =
             rawBitrateBps
                 ?.takeIf { it > 0L }
                 ?.let { (it / BITS_PER_KILOBIT).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
-
-        return CanonicalImportStreamTech(
-            streamDecision = streamDecision,
-            videoDecision = videoDecision,
-            audioDecision = audioDecision,
-            hwTranscode = hwTranscode,
-            videoCodec = ImportPlayNormalizer.knownCodec(videoStream?.stringOrNull("Codec")),
-            audioCodec = ImportPlayNormalizer.knownCodec(audioStream?.stringOrNull("Codec")),
-            videoResolution =
-                ImportPlayNormalizer.classifyResolution(
-                    videoStream?.intOrNull("Width"),
-                    videoStream?.intOrNull("Height"),
-                ),
-            bandwidthKbps = bandwidthKbps,
-            transcodeVideoCodec =
-                ImportPlayNormalizer
-                    .knownCodec(transcoding?.stringOrNull("VideoCodec"))
-                    ?.takeIf { videoDecision == "transcode" },
-            transcodeAudioCodec =
-                ImportPlayNormalizer
-                    .knownCodec(transcoding?.stringOrNull("AudioCodec"))
-                    ?.takeIf { audioDecision == "transcode" },
+        return TranscodeTech(
+            hwTranscode = isVideoTranscode && hwAccel != null,
             container = ImportPlayNormalizer.knownCodec(row.stringOrNull("OriginalContainer")),
             transcodeContainer =
                 ImportPlayNormalizer
-                    .knownCodec(transcoding?.stringOrNull("Container"))
+                    .knownCodec(selection.transcoding?.stringOrNull("Container"))
                     ?.takeIf { streamDecision != "direct_play" },
-            subtitleDecision = resolveSubtitleDecision(subtitleStream, serverReasons),
-            subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(subtitleStream?.stringOrNull("Codec")),
-            transcodeVideoResolution =
-                ImportPlayNormalizer
-                    .classifyResolution(transcoding?.intOrNull("Width"), transcoding?.intOrNull("Height"))
-                    ?.takeIf { videoDecision == "transcode" },
-            audioChannels = audioStream?.intOrNull("Channels")?.takeIf { it > 0 },
-            transcodeAudioChannels =
-                transcoding
-                    ?.intOrNull("AudioChannels")
-                    ?.takeIf { it > 0 && audioDecision == "transcode" },
-            hdrToneMapped = hdrToneMapped,
-            serverTranscodeReasons = serverReasons,
+            bandwidthKbps = bandwidthKbps,
+            reasons = parseTranscodeReasons(selection.transcoding),
         )
     }
 

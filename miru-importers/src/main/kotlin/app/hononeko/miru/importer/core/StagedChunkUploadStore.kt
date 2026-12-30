@@ -221,7 +221,6 @@ class StagedChunkUploadStore(
         }
 
     /** Appends an ordered binary chunk to the staged upload [uploadId]. */
-    @Suppress("CyclomaticComplexMethod")
     suspend fun appendChunk(
         uploadId: String,
         chunkIndex: Int,
@@ -240,39 +239,58 @@ class StagedChunkUploadStore(
             val entry = uploads[uploadId] ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
 
             entry.mutex.withLock {
-                ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound(spec.resourceName, uploadId) }
-                ensure(!entry.ready) { MiruError.Conflict("Upload '$uploadId' has already been finalized") }
-                ensure(chunkIndex == entry.expectedChunkIndex) {
-                    MiruError.ValidationError(
-                        message = "Expected chunk index ${entry.expectedChunkIndex}, got $chunkIndex",
-                        fieldErrors = mapOf("index" to "expected ${entry.expectedChunkIndex}"),
+                val targetPath = validateChunkAppendState(entry, uploadId, chunkIndex, declaredLength).bind()
+                val previousBytes = entry.receivedBytes
+                val outcome = streamChunkToFile(entry, targetPath, previousBytes, reader)
+                applyChunkWriteOutcome(entry, uploadId, chunkIndex, previousBytes, outcome).bind()
+            }
+        }
+
+    private fun validateChunkAppendState(
+        entry: StagedUploadEntry,
+        uploadId: String,
+        chunkIndex: Int,
+        declaredLength: Long?,
+    ): Either<MiruError, Path> =
+        either {
+            ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound(spec.resourceName, uploadId) }
+            ensure(!entry.ready) { MiruError.Conflict("Upload '$uploadId' has already been finalized") }
+            ensure(chunkIndex == entry.expectedChunkIndex) {
+                MiruError.ValidationError(
+                    message = "Expected chunk index ${entry.expectedChunkIndex}, got $chunkIndex",
+                    fieldErrors = mapOf("index" to "expected ${entry.expectedChunkIndex}"),
+                )
+            }
+            validateDeclaredLength(entry, declaredLength).bind()
+            entry.gzFile ?: entry.plainFile
+                ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
+        }
+
+    private fun applyChunkWriteOutcome(
+        entry: StagedUploadEntry,
+        uploadId: String,
+        chunkIndex: Int,
+        previousBytes: Long,
+        outcome: ChunkWriteOutcome,
+    ): Either<MiruError, StagedUploadChunkResult> =
+        either {
+            when (outcome) {
+                is ChunkWriteOutcome.Success -> {
+                    entry.receivedBytes = previousBytes + outcome.bytesWritten
+                    entry.expectedChunkIndex += 1
+                    entry.expiresAtMs = clock() + uploadIdleTtlMs
+                    StagedUploadChunkResult(
+                        uploadId = uploadId,
+                        chunkIndex = chunkIndex,
+                        receivedBytes = entry.receivedBytes,
                     )
                 }
-                validateDeclaredLength(entry, declaredLength).bind()
 
-                val targetPath =
-                    entry.gzFile ?: entry.plainFile
-                        ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
-
-                val previousBytes = entry.receivedBytes
-                when (val outcome = streamChunkToFile(entry, targetPath, previousBytes, reader)) {
-                    is ChunkWriteOutcome.Success -> {
-                        entry.receivedBytes = previousBytes + outcome.bytesWritten
-                        entry.expectedChunkIndex += 1
-                        entry.expiresAtMs = clock() + uploadIdleTtlMs
-                        StagedUploadChunkResult(
-                            uploadId = uploadId,
-                            chunkIndex = chunkIndex,
-                            receivedBytes = entry.receivedBytes,
-                        )
+                is ChunkWriteOutcome.Error -> {
+                    if (outcome.deleteUpload) {
+                        removeAndDeleteEntry(entry)
                     }
-
-                    is ChunkWriteOutcome.Error -> {
-                        if (outcome.deleteUpload) {
-                            removeAndDeleteEntry(entry)
-                        }
-                        raise(outcome.error)
-                    }
+                    raise(outcome.error)
                 }
             }
         }

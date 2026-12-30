@@ -8,6 +8,7 @@ import app.hononeko.miru.importer.port.JELLYSTAT_MAX_CHUNK_BYTES
 import app.hononeko.miru.importer.port.JellystatDirectImporter
 import app.hononeko.miru.importer.port.JellystatImportJobPort
 import app.hononeko.miru.importer.port.JellystatImportOptions
+import app.hononeko.miru.importer.port.JellystatImportReport
 import app.hononeko.miru.importer.port.RunJellystatImportRequest
 import app.hononeko.miru.importer.port.jellystatUploadTooLarge
 import app.hononeko.miru.leadership.LeadershipState
@@ -15,8 +16,11 @@ import app.hononeko.miru.notification.interactiveAccountIdOrNull
 import app.hononeko.miru.persistence.port.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentLength
 import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
@@ -24,6 +28,7 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveMultipart
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.RoutingContext
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -38,7 +43,14 @@ import java.util.UUID
 
 private const val JELLYSTAT_CHUNK_OVERHEAD_BYTES: Long = 64L * 1024L
 
-@Suppress("LongParameterList", "LongMethod")
+private data class DirectJellystatQueryParams(
+    val dryRun: Boolean?,
+    val serverId: String?,
+    val upgradeSparsePlays: Boolean?,
+    val deduplicateExistingPlays: Boolean?,
+)
+
+@Suppress("LongParameterList")
 internal fun Route.jellystatImportRoutes(
     directImporter: JellystatDirectImporter? = null,
     jobManager: JellystatImportJobPort? = null,
@@ -75,118 +87,96 @@ internal fun Route.jellystatImportRoutes(
 
         if (jobManager != null) {
             route("/jellystat") {
-                post("/uploads") {
-                    val request = call.receive<CreateJellystatUploadRequest>()
-                    val result =
-                        jobManager.createUpload(
-                            fileName = request.fileName,
-                            contentEncoding = request.contentEncoding,
-                            totalSizeBytes = request.totalSizeBytes,
-                        )
-                    call.respondEither(result, HttpStatusCode.Created)
-                }
-
-                routeBodyLimit(maxBytes = JELLYSTAT_MAX_CHUNK_BYTES + JELLYSTAT_CHUNK_OVERHEAD_BYTES) {
-                    put("/uploads/{uploadId}/chunks/{index}") {
-                        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                        if (uploadId == null) {
-                            call.respondError(
-                                MiruError.ValidationError(
-                                    "uploadId is required",
-                                    fieldErrors = mapOf("uploadId" to "is required"),
-                                ),
-                            )
-                            return@put
-                        }
-                        val chunkIndex = call.parameters["index"]?.toIntOrNull()
-                        if (chunkIndex == null || chunkIndex < 0) {
-                            call.respondError(
-                                MiruError.ValidationError(
-                                    "Chunk index must be a non-negative integer",
-                                    fieldErrors = mapOf("index" to "must be a non-negative integer"),
-                                ),
-                            )
-                            return@put
-                        }
-                        val result =
-                            jobManager.appendChunk(
-                                uploadId = uploadId,
-                                chunkIndex = chunkIndex,
-                                reader = call.receiveChannel().asImportChunkReader(),
-                                declaredLength = call.request.contentLength(),
-                            )
-                        call.respondEither(result)
-                    }
-                }
-
-                post("/uploads/{uploadId}/finalize") {
-                    val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    if (uploadId == null) {
-                        call.respondError(
-                            MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                        )
-                        return@post
-                    }
-                    call.respondEither(jobManager.finalizeUpload(uploadId))
-                }
-
-                delete("/uploads/{uploadId}") {
-                    val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    if (uploadId == null) {
-                        call.respondError(
-                            MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
-                        )
-                        return@delete
-                    }
-                    jobManager.deleteUpload(uploadId).fold(
-                        ifLeft = { call.respondError(it) },
-                        ifRight = { call.respond(HttpStatusCode.NoContent) },
-                    )
-                }
-
-                registerJellystatRunUploadRoute(jobManager)
-
-                get("/jobs/{jobId}") {
-                    val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    if (jobId == null) {
-                        call.respondError(
-                            MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-                        )
-                        return@get
-                    }
-                    call.respondEither(jobManager.getJob(jobId))
-                }
-
-                delete("/jobs/{jobId}") {
-                    val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    if (jobId == null) {
-                        call.respondError(
-                            MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
-                        )
-                        return@delete
-                    }
-                    jobManager.cancelOrDeleteJob(jobId).fold(
-                        ifLeft = { call.respondError(it) },
-                        ifRight = { call.respond(HttpStatusCode.NoContent) },
-                    )
-                }
+                registerJellystatUploadRoutes(jobManager)
+                registerJellystatJobRoutes(jobManager)
             }
         }
     }
 }
 
-private fun Route.registerJellystatRunUploadRoute(jobManager: JellystatImportJobPort) {
-    post("/uploads/{uploadId}/run") {
-        val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
-        if (uploadId == null) {
-            call.respondError(
-                MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+private fun Route.registerJellystatUploadRoutes(jobManager: JellystatImportJobPort) {
+    post("/uploads") {
+        val request = call.receive<CreateJellystatUploadRequest>()
+        val result =
+            jobManager.createUpload(
+                fileName = request.fileName,
+                contentEncoding = request.contentEncoding,
+                totalSizeBytes = request.totalSizeBytes,
             )
-            return@post
+        call.respondEither(result, HttpStatusCode.Created)
+    }
+
+    routeBodyLimit(maxBytes = JELLYSTAT_MAX_CHUNK_BYTES + JELLYSTAT_CHUNK_OVERHEAD_BYTES) {
+        put("/uploads/{uploadId}/chunks/{index}") {
+            val result =
+                either {
+                    val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                    val chunkIndex = call.parseNonNegativeChunkIndex().bind()
+                    jobManager
+                        .appendChunk(
+                            uploadId = uploadId,
+                            chunkIndex = chunkIndex,
+                            reader = call.receiveChannel().asImportChunkReader(),
+                            declaredLength = call.request.contentLength(),
+                        ).bind()
+                }
+            call.respondEither(result)
         }
-        val request = call.receive<RunJellystatImportRequest>()
+    }
+
+    post("/uploads/{uploadId}/finalize") {
         val result =
             either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                jobManager.finalizeUpload(uploadId).bind()
+            }
+        call.respondEither(result)
+    }
+
+    delete("/uploads/{uploadId}") {
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                jobManager.deleteUpload(uploadId).bind()
+            }
+        result.fold(
+            ifLeft = { call.respondError(it) },
+            ifRight = { call.respond(HttpStatusCode.NoContent) },
+        )
+    }
+
+    registerJellystatRunUploadRoute(jobManager)
+}
+
+private fun Route.registerJellystatJobRoutes(jobManager: JellystatImportJobPort) {
+    get("/jobs/{jobId}") {
+        val result =
+            either {
+                val jobId = call.requireNonBlankPathParam("jobId").bind()
+                jobManager.getJob(jobId).bind()
+            }
+        call.respondEither(result)
+    }
+
+    delete("/jobs/{jobId}") {
+        val result =
+            either {
+                val jobId = call.requireNonBlankPathParam("jobId").bind()
+                jobManager.cancelOrDeleteJob(jobId).bind()
+            }
+        result.fold(
+            ifLeft = { call.respondError(it) },
+            ifRight = { call.respond(HttpStatusCode.NoContent) },
+        )
+    }
+}
+
+private fun Route.registerJellystatRunUploadRoute(jobManager: JellystatImportJobPort) {
+    post("/uploads/{uploadId}/run") {
+        val result =
+            either {
+                val uploadId = call.requireNonBlankPathParam("uploadId").bind()
+                val request = call.receive<RunJellystatImportRequest>()
                 val principal = call.requireMiruPrincipal().bind()
                 jobManager
                     .startJob(
@@ -202,120 +192,163 @@ private fun Route.registerJellystatRunUploadRoute(jobManager: JellystatImportJob
     }
 }
 
-private suspend fun io.ktor.server.routing.RoutingContext.handleDirectJellystatUpload(
+private fun ApplicationCall.requireNonBlankPathParam(name: String): Either<MiruError, String> =
+    either {
+        parameters[name]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: raise(
+                MiruError.ValidationError(
+                    "$name is required",
+                    fieldErrors = mapOf(name to "is required"),
+                ),
+            )
+    }
+
+private fun ApplicationCall.parseNonNegativeChunkIndex(): Either<MiruError, Int> =
+    either {
+        val chunkIndex = parameters["index"]?.toIntOrNull()
+        ensure(chunkIndex != null && chunkIndex >= 0) {
+            MiruError.ValidationError(
+                "Chunk index must be a non-negative integer",
+                fieldErrors = mapOf("index" to "must be a non-negative integer"),
+            )
+        }
+        chunkIndex
+    }
+
+private suspend fun RoutingContext.handleDirectJellystatUpload(
     directImporter: JellystatDirectImporter,
     watchedThresholdPercent: Int,
     maxUploadBytes: Long,
     importCoordinator: ImportOperationCoordinator,
     tempDir: Path?,
 ) {
-    val query = call.request.queryParameters
-    val queryDryRun =
-        parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryUpgradeSparse =
-        parseOptionalBooleanParam(query, "upgradeSparsePlays", message = "Invalid parameter 'upgradeSparsePlays'").fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryDedupExisting =
-        parseOptionalBooleanParam(
-            query,
-            "deduplicateExistingPlays",
-            message = "Invalid parameter 'deduplicateExistingPlays'",
-        ).fold(
-            ifLeft = {
-                call.respondError(it)
-                return
-            },
-            ifRight = { it },
-        )
-    val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-
-    if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
-        call.respondError(
-            MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"),
-        )
-        return
-    }
-
-    val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
-    val declaredLength = call.request.contentLength()
-    if (declaredLength != null && declaredLength > requestLimit) {
-        call.respondError(jellystatUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
-        return
-    }
-
     var tempFile: Path? = null
     var lease: ImportOperationCoordinator.Lease? = null
     try {
-        val upload =
-            readMultipartUpload(
-                multipart = call.receiveMultipart(formFieldLimit = requestLimit),
-                maxUploadBytes = maxUploadBytes,
-                uploadTooLarge = { max -> jellystatUploadTooLarge(max) },
-            ) {
-                withContext(Dispatchers.IO) {
-                    Either
-                        .catch {
-                            val created =
-                                if (tempDir != null) {
-                                    Files.createDirectories(tempDir)
-                                    Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
-                                } else {
-                                    Files.createTempFile("miru-jellystat-", ".backup")
-                                }
-                            created.also { tempFile = it }
-                        }.mapLeft { ex ->
-                            MiruError.InternalError(
-                                "Failed to create temporary Jellystat upload file: ${ex.message ?: "I/O error"}",
-                                ex,
-                            )
-                        }
-                }
-            }
         val result =
             either {
-                val parsedUpload = upload.bind()
-                val effectiveDryRun = queryDryRun ?: parsedUpload.formDryRun ?: false
-                val effectiveServerId = queryServerId ?: parsedUpload.formServerId
-                val effectiveUpgradeSparse = queryUpgradeSparse ?: parsedUpload.formUpgradeSparsePlays ?: true
-                val effectiveDedupExisting = queryDedupExisting ?: parsedUpload.formDeduplicateExistingPlays ?: true
-                if (!effectiveDryRun) {
-                    lease =
-                        importCoordinator
-                            .tryAcquire("Jellystat import", "jellystat-direct:${UUID.randomUUID()}")
-                            .bind()
-                }
-                withBackgroundWritePriority {
-                    directImporter.import(
-                        file = parsedUpload.file,
-                        options =
-                            JellystatImportOptions(
-                                dryRun = effectiveDryRun,
-                                serverId = effectiveServerId,
-                                watchedThresholdPercent = watchedThresholdPercent,
-                                upgradeSparsePlays = effectiveUpgradeSparse,
-                                deduplicateExistingPlays = effectiveDedupExisting,
-                            ),
-                    )
-                }.bind()
+                val queryParams = parseDirectJellystatQueryParams(call.request.queryParameters).bind()
+                val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+                validateMultipartHeaders(call, maxUploadBytes, requestLimit).bind()
+                val parsedUpload =
+                    readMultipartUpload(
+                        multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                        maxUploadBytes = maxUploadBytes,
+                        uploadTooLarge = { max -> jellystatUploadTooLarge(max) },
+                    ) {
+                        createUploadTempFile(tempDir).onRight { tempFile = it }
+                    }.bind()
+                executeDirectJellystatImport(
+                    directImporter = directImporter,
+                    importCoordinator = importCoordinator,
+                    queryParams = queryParams,
+                    parsedUpload = parsedUpload,
+                    watchedThresholdPercent = watchedThresholdPercent,
+                    onLeaseAcquired = { lease = it },
+                ).bind()
             }
         call.respondEither(result)
     } finally {
         lease?.release()
-        tempFile?.let { path ->
-            withContext(NonCancellable + Dispatchers.IO) {
-                Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
-            }
-        }
+        tempFile?.let { deleteTempUploadQuietly(it) }
     }
 }
+
+private fun parseDirectJellystatQueryParams(query: Parameters): Either<MiruError, DirectJellystatQueryParams> =
+    either {
+        val dryRun = parseOptionalBooleanParam(query, "dryRun", message = "Invalid parameter 'dryRun'").bind()
+        val upgradeSparse =
+            parseOptionalBooleanParam(
+                query,
+                "upgradeSparsePlays",
+                message = "Invalid parameter 'upgradeSparsePlays'",
+            ).bind()
+        val dedupExisting =
+            parseOptionalBooleanParam(
+                query,
+                "deduplicateExistingPlays",
+                message = "Invalid parameter 'deduplicateExistingPlays'",
+            ).bind()
+        DirectJellystatQueryParams(
+            dryRun = dryRun,
+            serverId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() },
+            upgradeSparsePlays = upgradeSparse,
+            deduplicateExistingPlays = dedupExisting,
+        )
+    }
+
+private fun validateMultipartHeaders(
+    call: ApplicationCall,
+    maxUploadBytes: Long,
+    requestLimit: Long,
+): Either<MiruError, Unit> =
+    either {
+        ensure(call.request.contentType().match(ContentType.MultiPart.FormData)) {
+            MiruError.ValidationError("Request must be multipart/form-data with a 'file' part")
+        }
+        val declaredLength = call.request.contentLength()
+        ensure(declaredLength == null || declaredLength <= requestLimit) {
+            jellystatUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength)
+        }
+    }
+
+private suspend fun createUploadTempFile(tempDir: Path?): Either<MiruError, Path> =
+    withContext(Dispatchers.IO) {
+        Either
+            .catch {
+                if (tempDir != null) {
+                    Files.createDirectories(tempDir)
+                    Files.createTempFile(tempDir, "miru-jellystat-", ".backup")
+                } else {
+                    Files.createTempFile("miru-jellystat-", ".backup")
+                }
+            }.mapLeft { ex ->
+                MiruError.InternalError(
+                    "Failed to create temporary Jellystat upload file: ${ex.message ?: "I/O error"}",
+                    ex,
+                )
+            }
+    }
+
+private suspend fun deleteTempUploadQuietly(path: Path) {
+    withContext(NonCancellable + Dispatchers.IO) {
+        Either.catch { Files.deleteIfExists(path) }.fold(ifLeft = {}, ifRight = {})
+    }
+}
+
+@Suppress("LongParameterList")
+private suspend fun executeDirectJellystatImport(
+    directImporter: JellystatDirectImporter,
+    importCoordinator: ImportOperationCoordinator,
+    queryParams: DirectJellystatQueryParams,
+    parsedUpload: ParsedMultipartUpload,
+    watchedThresholdPercent: Int,
+    onLeaseAcquired: (ImportOperationCoordinator.Lease) -> Unit,
+): Either<MiruError, JellystatImportReport> =
+    either {
+        val effectiveDryRun = queryParams.dryRun ?: parsedUpload.formDryRun ?: false
+        val effectiveServerId = queryParams.serverId ?: parsedUpload.formServerId
+        val effectiveUpgradeSparse = queryParams.upgradeSparsePlays ?: parsedUpload.formUpgradeSparsePlays ?: true
+        val effectiveDedupExisting =
+            queryParams.deduplicateExistingPlays ?: parsedUpload.formDeduplicateExistingPlays ?: true
+        if (!effectiveDryRun) {
+            val lease =
+                importCoordinator
+                    .tryAcquire("Jellystat import", "jellystat-direct:${UUID.randomUUID()}")
+                    .bind()
+            onLeaseAcquired(lease)
+        }
+        withBackgroundWritePriority {
+            directImporter.import(
+                file = parsedUpload.file,
+                options =
+                    JellystatImportOptions(
+                        dryRun = effectiveDryRun,
+                        serverId = effectiveServerId,
+                        watchedThresholdPercent = watchedThresholdPercent,
+                        upgradeSparsePlays = effectiveUpgradeSparse,
+                        deduplicateExistingPlays = effectiveDedupExisting,
+                    ),
+            )
+        }.bind()
+    }

@@ -249,102 +249,118 @@ class JellystatImportJobManager(
         val jobId = idGenerator()
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
         val meta = JellystatJobMetadata(uploadId = uploadId, dryRun = dryRun, requestedServerId = normalizedServerId)
-
-        return registry
-            .submit(
-                BackgroundJobSpec(
-                    jobId = jobId,
-                    initialProgress = JellystatImportProgress(phase = JellystatImportPhase.OPENING),
-                    leaseSpec = if (!dryRun) BackgroundJobLeaseSpec("Jellystat import", "jellystat:$jobId") else null,
-                    cancelledMessage = "Jellystat import job was cancelled",
-                    unexpectedErrorMessage = "Unexpected Jellystat import failure",
-                    logLabel = "Jellystat import",
-                    finalizeProgress = { current, report ->
-                        JellystatImportProgress(
-                            phase = JellystatImportPhase.DONE,
-                            usersIndexed = current.usersIndexed,
-                            metadataIndexed = current.metadataIndexed,
-                            rowsRead = report.historyRowsRead,
-                            historyImported = report.historyImported,
-                            historyUpgraded = report.historyUpgraded,
-                            historySkippedDuplicate = report.historySkippedDuplicate,
-                            historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
-                            historySkippedShort = report.historySkippedShort,
-                            historySkippedUnsupportedMedia = report.historySkippedUnsupportedMedia,
-                            malformedRows = report.malformedRows,
-                        )
-                    },
-                    onRegistered = { id, _ ->
-                        jobMeta[id] = meta
-                        uploadStore.bindActiveJob(uploadId, id)
-                    },
-                    onBeforeCompleted = { id, _ ->
-                        uploadStore.completeUploadJob(uploadId, id, deleteAfterCommit = !dryRun)
-                    },
-                    onCompletedWebhook = { completion ->
-                        WebhookEvent.ImportCompleted(
-                            serverId = completion.report.serverId.takeIf { it.isNotBlank() },
-                            jobId = completion.jobId,
-                            dryRun = completion.report.dryRun,
-                            usersUpserted = completion.report.usersUpserted,
-                            historyImported = completion.report.historyImported,
-                            historySkippedDuplicate = completion.report.historySkippedDuplicate,
-                            malformedRows = completion.report.malformedRows,
-                            durationMs = completion.durationMs,
-                            timestampMs = completion.finishedAtMs,
-                        )
-                    },
-                    onCompletedNotification = { completion ->
-                        actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
-                            UserNotification(
-                                targetAccountId = accountId,
-                                kind = UserNotificationKind.IMPORT_COMPLETED,
-                                severity = UserNotificationSeverity.SUCCESS,
-                                title = if (completion.report.dryRun) "Jellystat dry-run complete" else "Jellystat import complete",
-                                detail =
-                                    buildPlayImportDetail(
-                                        imported = completion.report.historyImported,
-                                        upgraded = completion.report.historyUpgraded,
-                                        dryRun = completion.report.dryRun,
-                                    ),
-                                dedupeKey = "import:jellystat:${completion.jobId}",
-                                inlineScope = "import:jellystat",
-                                actionHref = "/admin?section=import&source=jellystat",
-                                actionLabel = "View import",
-                                createdAtMs = completion.finishedAtMs,
-                            )
-                        }
-                    },
-                    onFailed = { id, finishedAtMs, _ ->
-                        uploadStore.releaseActiveJob(uploadId, id, finishedAtMs)
-                    },
-                    onFailedWebhook = { failure ->
-                        WebhookEvent.ImportFailed(
-                            serverId = normalizedServerId,
-                            jobId = failure.jobId,
-                            dryRun = dryRun,
-                            reason = failure.problem.detail,
-                            durationMs = failure.durationMs,
-                            timestampMs = failure.finishedAtMs,
-                        )
-                    },
-                    onFailedNotification = { failure, cancelled ->
-                        buildImportFailureNotification(
-                            actorAccountId = actorAccountId,
-                            sourceLabel = "Jellystat import",
-                            sourceParam = "jellystat",
-                            jobId = failure.jobId,
-                            failure = failure,
-                            cancelled = cancelled,
-                        )
-                    },
-                    onRemoved = { id ->
-                        uploadStore.releaseActiveJob(uploadId, id)
-                    },
-                    execute = execute,
-                ),
-            ).map { it.toResponse(meta) }
+        return registry.submit(buildJobSpec(jobId, meta, actorAccountId, execute)).map { it.toResponse(meta) }
     }
+
+    private fun buildJobSpec(
+        jobId: String,
+        meta: JellystatJobMetadata,
+        actorAccountId: String?,
+        execute: suspend (BackgroundJobContext<JellystatImportProgress>) -> Either<MiruError, JellystatImportReport>,
+    ): BackgroundJobSpec<JellystatImportProgress, JellystatImportReport> =
+        BackgroundJobSpec(
+            jobId = jobId,
+            initialProgress = JellystatImportProgress(phase = JellystatImportPhase.OPENING),
+            leaseSpec = if (!meta.dryRun) BackgroundJobLeaseSpec("Jellystat import", "jellystat:$jobId") else null,
+            cancelledMessage = "Jellystat import job was cancelled",
+            unexpectedErrorMessage = "Unexpected Jellystat import failure",
+            logLabel = "Jellystat import",
+            finalizeProgress = ::buildFinalProgress,
+            onRegistered = { id, _ ->
+                jobMeta[id] = meta
+                uploadStore.bindActiveJob(meta.uploadId, id)
+            },
+            onBeforeCompleted = { id, _ ->
+                uploadStore.completeUploadJob(meta.uploadId, id, deleteAfterCommit = !meta.dryRun)
+            },
+            onCompletedWebhook = { completion ->
+                WebhookEvent.ImportCompleted(
+                    serverId = completion.report.serverId.takeIf { it.isNotBlank() },
+                    jobId = completion.jobId,
+                    dryRun = completion.report.dryRun,
+                    usersUpserted = completion.report.usersUpserted,
+                    historyImported = completion.report.historyImported,
+                    historySkippedDuplicate = completion.report.historySkippedDuplicate,
+                    malformedRows = completion.report.malformedRows,
+                    durationMs = completion.durationMs,
+                    timestampMs = completion.finishedAtMs,
+                )
+            },
+            onCompletedNotification = { completion ->
+                buildCompletedNotification(actorAccountId, completion.jobId, completion.report, completion.finishedAtMs)
+            },
+            onFailed = { id, finishedAtMs, _ ->
+                uploadStore.releaseActiveJob(meta.uploadId, id, finishedAtMs)
+            },
+            onFailedWebhook = { failure ->
+                WebhookEvent.ImportFailed(
+                    serverId = meta.requestedServerId,
+                    jobId = failure.jobId,
+                    dryRun = meta.dryRun,
+                    reason = failure.problem.detail,
+                    durationMs = failure.durationMs,
+                    timestampMs = failure.finishedAtMs,
+                )
+            },
+            onFailedNotification = { failure, cancelled ->
+                buildImportFailureNotification(
+                    actorAccountId = actorAccountId,
+                    sourceLabel = "Jellystat import",
+                    sourceParam = "jellystat",
+                    jobId = failure.jobId,
+                    failure = failure,
+                    cancelled = cancelled,
+                )
+            },
+            onRemoved = { id ->
+                uploadStore.releaseActiveJob(meta.uploadId, id)
+            },
+            execute = execute,
+        )
+
+    private fun buildFinalProgress(
+        current: JellystatImportProgress,
+        report: JellystatImportReport,
+    ): JellystatImportProgress =
+        JellystatImportProgress(
+            phase = JellystatImportPhase.DONE,
+            usersIndexed = current.usersIndexed,
+            metadataIndexed = current.metadataIndexed,
+            rowsRead = report.historyRowsRead,
+            historyImported = report.historyImported,
+            historyUpgraded = report.historyUpgraded,
+            historySkippedDuplicate = report.historySkippedDuplicate,
+            historySkippedSemanticDuplicate = report.historySkippedSemanticDuplicate,
+            historySkippedShort = report.historySkippedShort,
+            historySkippedUnsupportedMedia = report.historySkippedUnsupportedMedia,
+            malformedRows = report.malformedRows,
+        )
+
+    private fun buildCompletedNotification(
+        actorAccountId: String?,
+        jobId: String,
+        report: JellystatImportReport,
+        finishedAtMs: Long,
+    ): UserNotification? =
+        actorAccountId?.trim()?.takeIf { it.isNotEmpty() }?.let { accountId ->
+            UserNotification(
+                targetAccountId = accountId,
+                kind = UserNotificationKind.IMPORT_COMPLETED,
+                severity = UserNotificationSeverity.SUCCESS,
+                title = if (report.dryRun) "Jellystat dry-run complete" else "Jellystat import complete",
+                detail =
+                    buildPlayImportDetail(
+                        imported = report.historyImported,
+                        upgraded = report.historyUpgraded,
+                        dryRun = report.dryRun,
+                    ),
+                dedupeKey = "import:jellystat:$jobId",
+                inlineScope = "import:jellystat",
+                actionHref = "/admin?section=import&source=jellystat",
+                actionLabel = "View import",
+                createdAtMs = finishedAtMs,
+            )
+        }
 
     private fun BackgroundJobSnapshot<JellystatImportProgress, JellystatImportReport>.toResponse(
         meta: JellystatJobMetadata,

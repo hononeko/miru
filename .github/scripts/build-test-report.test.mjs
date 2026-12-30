@@ -807,7 +807,57 @@ test('buildReport supports dual commit/release toggleable deltas and durable Rel
 		assert.equal(summaryMigrated.previousRelease.shortCommit, '1111111');
 		assert.equal(summaryMigrated.releaseDeltas.suites['backend-unit'].passed, 8);
 
-		// 7. Malformed previousSummary and releasesJson degrade gracefully without throwing
+		// 7. seedReleaseDir backfills pre-ledger releases without overwriting existing ledger entries
+		const seedDir = path.join(tmp, 'seed-releases');
+		fs.mkdirSync(seedDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(seedDir, '2.11.0.json'),
+			JSON.stringify({
+				tag: '2.11.0',
+				releasedAt: '2026-12-10T00:00:00Z',
+				summary: {
+					...baseA,
+					commit: '0000000aaaaaaaa',
+					shortCommit: '0000000',
+					totals: { tests: 1200, passed: 1200, failed: 0, skipped: 0, suites: 1 }
+				}
+			})
+		);
+		// Duplicate 2.12.0 seed with bogus total must NOT overwrite the existing 2.12.0 entry
+		fs.writeFileSync(
+			path.join(seedDir, '2.12.0.json'),
+			JSON.stringify({
+				tag: '2.12.0',
+				releasedAt: '2026-12-19T12:00:00.000Z',
+				summary: {
+					...baseA,
+					totals: { tests: 1, passed: 1, failed: 0, skipped: 0, suites: 1 }
+				}
+			})
+		);
+		const outDirSeeded = path.join(tmp, 'site-seeded');
+		const { releaseHistory: historySeeded } = buildReport({
+			backendUnitDir: unitDir,
+			e2eJson,
+			koverXml,
+			detektDir,
+			previousSummary: path.join(outDirC, 'summary.json'),
+			releasesJson: path.join(outDirA, 'releases.json'),
+			seedReleaseDir: seedDir,
+			baselineTag: '2.12.0',
+			outDir: outDirSeeded,
+			commit: '3333333cccccccc',
+			generatedAt: '2026-12-21T12:00:00.000Z'
+		});
+		assert.deepEqual(
+			historySeeded.releases.map((r) => r.tag),
+			['2.12.0', '2.11.0']
+		);
+		assert.equal(historySeeded.releases[0].totals.passed, 1261);
+		assert.equal(historySeeded.releases[0].previousTag, '2.11.0');
+		assert.equal(historySeeded.releases[0].deltas.totals.passed, 61);
+
+		// 8. Malformed previousSummary and releasesJson degrade gracefully without throwing
 		const badPrev = path.join(tmp, 'bad.json');
 		fs.writeFileSync(badPrev, '{ not valid json');
 		const outDirBad = path.join(tmp, 'site-bad');

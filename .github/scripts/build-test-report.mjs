@@ -2880,6 +2880,33 @@ export function buildReport(options) {
 		});
 	}
 
+	// Backfill historical pre-ledger release seeds (e.g. 2.11.0) without overwriting
+	// existing ledger entries or freshly archived snapshots.
+	if (options.seedReleaseDir && fs.existsSync(options.seedReleaseDir)) {
+		const knownTags = new Set([
+			...(Array.isArray(existingReleaseHistory?.releases)
+				? existingReleaseHistory.releases.map((r) => r?.tag)
+				: []),
+			...releaseAdditions.map((r) => r?.tag ?? r?.summary?.tag)
+		]);
+		const seedFiles = walkFiles(options.seedReleaseDir, (_full, name) => name.endsWith('.json'));
+		for (const file of seedFiles) {
+			try {
+				const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+				const seedTag =
+					(typeof parsed?.tag === 'string' && parsed.tag.trim()) ||
+					(typeof parsed?.summary?.tag === 'string' && parsed.summary.tag.trim()) ||
+					'';
+				if (seedTag && !knownTags.has(seedTag)) {
+					releaseAdditions.push(parsed);
+					knownTags.add(seedTag);
+				}
+			} catch {
+				// Ignore malformed seed release files
+			}
+		}
+	}
+
 	// Migrate legacy release baseline stored in previous.releaseTag (pre-releases.json schema)
 	// when neither the existing ledger nor newly fetched snapshots already contain that release.
 	const legacyPrev = rawPrevious?.previous;
@@ -3008,6 +3035,10 @@ function parseArgs(argv) {
 				break;
 			case '--add-release-dir':
 				opts.addReleaseDir = next;
+				i += 1;
+				break;
+			case '--seed-release-dir':
+				opts.seedReleaseDir = next;
 				i += 1;
 				break;
 			case '--current-release-tag':

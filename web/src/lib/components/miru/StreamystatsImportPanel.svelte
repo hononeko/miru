@@ -70,6 +70,7 @@
 	let stagedUploadFile = $state<File | null>(null);
 	let inspectResult = $state.raw<StreamystatsInspectResponse | null>(null);
 	let inspecting = $state(false);
+	let cancelling = $state(false);
 	let uploadProgress = $state<StreamystatsUploadProgress | null>(null);
 	let importJobProgress = $state<StreamystatsImportProgress | null>(null);
 	let importReport = $state.raw<StreamystatsImportReport | null>(null);
@@ -89,7 +90,7 @@
 
 	const sparseNativePlayCount = $derived(sparseCountQuery.data?.sparseNativePlayCount ?? 0);
 
-	const importSubmitting = $derived(jobController.submitting || inspecting);
+	const importSubmitting = $derived(jobController.submitting || inspecting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
@@ -203,14 +204,15 @@
 		return matched ? formatDisambiguatedServerName(matched, servers) : serverId;
 	}
 
-	function clearStagedUpload(): Promise<void> {
-		const previousId = stagedUploadId;
-		stagedUploadId = null;
-		stagedUploadFile = null;
-		if (previousId) {
-			return deleteStagedStreamystatsUpload(previousId);
+	function clearStagedUpload(targetUploadId: string | null = stagedUploadId): Promise<void> {
+		if (!targetUploadId) {
+			return Promise.resolve();
 		}
-		return Promise.resolve();
+		if (stagedUploadId === targetUploadId) {
+			stagedUploadId = null;
+			stagedUploadFile = null;
+		}
+		return deleteStagedStreamystatsUpload(targetUploadId);
 	}
 
 	function applySelectedFile(nextFile: File | null) {
@@ -405,22 +407,29 @@
 	}
 
 	async function cancelImport() {
+		if (cancelling) return;
 		const activeJobId = jobController.activeJobId;
+		const uploadIdToClear = stagedUploadId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
-		jobController.abort();
-		if (activeJobId) {
-			await cancelStreamystatsImportJob(activeJobId);
-		}
-		await clearStagedUpload();
-		jobController.cancelledNotice = wasDryRun
-			? 'Streamystats preview cancelled.'
-			: importedSoFar > 0
-				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-				: 'Upload and import cancelled.';
-		if (!wasDryRun && importedSoFar > 0) {
-			void sparseCountQuery.refetch();
-			await onImportCompleted?.();
+		cancelling = true;
+		try {
+			jobController.abort();
+			if (activeJobId) {
+				await cancelStreamystatsImportJob(activeJobId);
+			}
+			await clearStagedUpload(uploadIdToClear);
+			jobController.cancelledNotice = wasDryRun
+				? 'Streamystats preview cancelled.'
+				: importedSoFar > 0
+					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+					: 'Upload and import cancelled.';
+			if (!wasDryRun && importedSoFar > 0) {
+				void sparseCountQuery.refetch();
+				await onImportCompleted?.();
+			}
+		} finally {
+			cancelling = false;
 		}
 	}
 
@@ -716,9 +725,9 @@
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button variant="outline" size="md" onclick={() => void cancelImport()}>
+					<Button variant="outline" size="md" disabled={cancelling} onclick={() => void cancelImport()}>
 						<X class="h-3.5 w-3.5" />
-						Cancel
+						{cancelling ? 'Cancelling…' : 'Cancel'}
 					</Button>
 				{/if}
 				<Button

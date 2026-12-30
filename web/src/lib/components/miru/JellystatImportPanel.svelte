@@ -59,6 +59,7 @@
 	let selectedImportFile = $state<File | null>(null);
 	let dropZoneActive = $state(false);
 	let selectedImportServerId = $state<string>('');
+	let hasExplicitServerSelection = $state(false);
 	let upgradeSparsePlays = $state(true);
 	let deduplicateExistingPlays = $state(true);
 	let optionsOpen = $state(false);
@@ -87,8 +88,22 @@
 		servers.filter((srv) => srv.serverType.toLowerCase() === 'jellyfin' && Boolean(srv.id))
 	);
 
+	function buildOptionsSignature(
+		serverId: string,
+		upgradeSparse: boolean,
+		dedupExisting: boolean,
+		fileName: string
+	): string {
+		return `${serverId}|${upgradeSparse}|${dedupExisting}|${fileName}`;
+	}
+
 	const currentOptionsSignature = $derived(
-		`${selectedImportServerId}|${upgradeSparsePlays}|${deduplicateExistingPlays}|${selectedImportFile?.name ?? ''}`
+		buildOptionsSignature(
+			selectedImportServerId,
+			upgradeSparsePlays,
+			deduplicateExistingPlays,
+			selectedImportFile?.name ?? ''
+		)
 	);
 
 	const isReportStale = $derived(
@@ -134,10 +149,12 @@
 	$effect(() => {
 		if (jellyfinImportServers.length <= 1) {
 			selectedImportServerId = jellyfinImportServers[0]?.id ?? '';
+			hasExplicitServerSelection = false;
 			return;
 		}
 		if (!jellyfinImportServers.some((srv) => srv.id === selectedImportServerId)) {
 			selectedImportServerId = jellyfinImportServers[0]?.id ?? '';
+			hasExplicitServerSelection = false;
 		}
 	});
 
@@ -261,6 +278,7 @@
 		stagedUploadFile = file;
 		detectedFormat = staged.detectedFormat;
 		if (
+			!hasExplicitServerSelection &&
 			staged.suggestedServerId &&
 			jellyfinImportServers.some((srv) => srv.id === staged.suggestedServerId)
 		) {
@@ -274,33 +292,51 @@
 		file: File,
 		dryRun: boolean,
 		signal: AbortSignal
-	): Promise<JellystatImportJobResponse> {
+	): Promise<{ job: JellystatImportJobResponse; submittedOptionsSignature: string }> {
 		const alreadyStaged = stagedUploadId !== null && stagedUploadFile === file;
 		const uploadId = await ensureStagedUpload(file, signal);
-		const targetServerId = jellyfinImportServers.length > 1 ? selectedImportServerId || null : null;
+		const effectiveServerId = selectedImportServerId;
+		const targetServerId = jellyfinImportServers.length > 1 ? effectiveServerId || null : null;
+		const submittedUpgradeSparse = upgradeSparsePlays;
+		const submittedDedup = deduplicateExistingPlays;
+		const submittedOptionsSignature = buildOptionsSignature(
+			effectiveServerId,
+			submittedUpgradeSparse,
+			submittedDedup,
+			file.name
+		);
 		try {
-			return await startJellystatImportJob({
+			const job = await startJellystatImportJob({
 				uploadId,
 				dryRun,
 				serverId: targetServerId,
-				upgradeSparsePlays,
-				deduplicateExistingPlays,
+				upgradeSparsePlays: submittedUpgradeSparse,
+				deduplicateExistingPlays: submittedDedup,
 				signal
 			});
+			return { job, submittedOptionsSignature };
 		} catch (err) {
 			if (alreadyStaged && err instanceof MiruApiError && err.status === 404) {
 				void clearStagedUpload();
 				const freshId = await ensureStagedUpload(file, signal);
-				const refreshedServerId =
-					jellyfinImportServers.length > 1 ? selectedImportServerId || null : null;
-				return startJellystatImportJob({
+				const refreshedServerId = selectedImportServerId;
+				const refreshedTargetServerId =
+					jellyfinImportServers.length > 1 ? refreshedServerId || null : null;
+				const refreshedOptionsSignature = buildOptionsSignature(
+					refreshedServerId,
+					submittedUpgradeSparse,
+					submittedDedup,
+					file.name
+				);
+				const job = await startJellystatImportJob({
 					uploadId: freshId,
 					dryRun,
-					serverId: refreshedServerId,
-					upgradeSparsePlays,
-					deduplicateExistingPlays,
+					serverId: refreshedTargetServerId,
+					upgradeSparsePlays: submittedUpgradeSparse,
+					deduplicateExistingPlays: submittedDedup,
 					signal
 				});
+				return { job, submittedOptionsSignature: refreshedOptionsSignature };
 			}
 			throw err;
 		}
@@ -314,7 +350,6 @@
 			jobController.error = validationError;
 			return;
 		}
-		const optionsSig = currentOptionsSignature;
 		const controller = jobController.beginRun(dryRun);
 		warningsOpen = false;
 		uploadProgress = null;
@@ -322,7 +357,11 @@
 
 		let stage: 'upload' | 'poll' = 'upload';
 		try {
-			const job = await startOrReuploadJob(selectedImportFile, dryRun, controller.signal);
+			const { job, submittedOptionsSignature } = await startOrReuploadJob(
+				selectedImportFile,
+				dryRun,
+				controller.signal
+			);
 			if (controller.signal.aborted) {
 				void cancelJellystatImportJob(job.jobId);
 				return;
@@ -341,7 +380,7 @@
 			if (completed.report) {
 				detectedFormat = completed.report.detectedFormat;
 			}
-			reportOptionsSignature = optionsSig;
+			reportOptionsSignature = submittedOptionsSignature;
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
@@ -511,6 +550,9 @@
 						id="jellystat-target-server"
 						options={importTargetServerOptions}
 						bind:value={selectedImportServerId}
+						onchange={() => {
+							hasExplicitServerSelection = true;
+						}}
 						disabled={importSubmitting}
 					/>
 				</div>

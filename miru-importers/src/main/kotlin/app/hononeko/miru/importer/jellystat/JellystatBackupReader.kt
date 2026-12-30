@@ -5,6 +5,7 @@ import app.hononeko.miru.importer.port.DEFAULT_JELLYSTAT_MAX_UPLOAD_BYTES
 import app.hononeko.miru.importer.port.JellystatBackupFormat
 import app.hononeko.miru.importer.port.jellystatUploadTooLarge
 import arrow.core.Either
+import arrow.core.raise.Raise
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import kotlinx.coroutines.CancellationException
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -25,6 +27,7 @@ import java.io.Reader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipException
 
 private const val GZIP_MAGIC_BYTE_0 = 0x1F
 private const val GZIP_MAGIC_BYTE_1 = 0x8B
@@ -64,8 +67,10 @@ object JellystatBackupReader {
     ): Either<MiruError, JellystatBackupFormat> =
         withContext(Dispatchers.IO) {
             either {
-                openBufferedInput(path, allowGzip = allowGzip).bind().use { input ->
-                    sniffFormat(input).bind()
+                catchBackupIoErrors {
+                    openBufferedInput(path, allowGzip = allowGzip).bind().use { input ->
+                        sniffFormat(input).bind()
+                    }
                 }
             }
         }
@@ -132,7 +137,7 @@ object JellystatBackupReader {
         onRow: suspend (tableName: String, row: JsonObject) -> Either<MiruError, Boolean>,
     ): Either<MiruError, JellystatStreamStats> =
         either {
-            try {
+            catchBackupIoErrors {
                 openBufferedInput(
                     path = path,
                     allowGzip = allowGzip,
@@ -145,22 +150,47 @@ object JellystatBackupReader {
                     val malformed =
                         when (format) {
                             JellystatBackupFormat.JSONL -> streamJsonl(reader, warnings, job, onRow).bind()
-                            JellystatBackupFormat.LEGACY_JSON -> LegacyJsonArrayStreamer(reader, warnings, job).stream(onRow).bind()
+                            JellystatBackupFormat.LEGACY_JSON ->
+                                LegacyJsonArrayStreamer(
+                                    reader = reader,
+                                    warnings = warnings,
+                                    job = job,
+                                    allowTruncatedEof = truncateAtLimit,
+                                ).stream(onRow).bind()
                         }
                     JellystatStreamStats(format = format, malformedRecords = malformed)
                 }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: UncompressedLimitExceededException) {
-                raise(jellystatUploadTooLarge(ex.maxBytes, receivedBytes = ex.bytesRead))
-            } catch (ex: IOException) {
-                raise(
-                    MiruError.ValidationError(
-                        message = "Failed to read Jellystat backup: ${ex.message ?: "I/O error"}",
-                        fieldErrors = mapOf("file" to "must be a readable Jellystat backup"),
-                    ),
-                )
             }
+        }
+
+    private inline fun <T> Raise<MiruError>.catchBackupIoErrors(block: () -> T): T =
+        try {
+            block()
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: UncompressedLimitExceededException) {
+            raise(jellystatUploadTooLarge(ex.maxBytes, receivedBytes = ex.bytesRead))
+        } catch (ex: ZipException) {
+            raise(
+                MiruError.ValidationError(
+                    message = "Invalid gzip-compressed Jellystat backup: ${ex.message ?: "corrupt gzip stream"}",
+                    fieldErrors = mapOf("file" to "must be a valid gzip stream"),
+                ),
+            )
+        } catch (ex: EOFException) {
+            raise(
+                MiruError.ValidationError(
+                    message = "Unexpected end of Jellystat backup: ${ex.message ?: "truncated stream"}",
+                    fieldErrors = mapOf("file" to "must not be truncated"),
+                ),
+            )
+        } catch (ex: IOException) {
+            raise(
+                MiruError.ValidationError(
+                    message = "Failed to read Jellystat backup: ${ex.message ?: "I/O error"}",
+                    fieldErrors = mapOf("file" to "must be a readable Jellystat backup"),
+                ),
+            )
         }
 
     private fun openBufferedInput(
@@ -183,7 +213,13 @@ object JellystatBackupReader {
                             fieldErrors = mapOf("file" to "must be readable"),
                         )
                     }.bind()
-            val isGzip = hasGzipMagic(raw)
+            val isGzip =
+                try {
+                    hasGzipMagic(raw)
+                } catch (ex: IOException) {
+                    Either.catch { raw.close() }.fold(ifLeft = {}, ifRight = {})
+                    throw ex
+                }
             if (isGzip && !allowGzip) {
                 Either.catch { raw.close() }.fold(ifLeft = {}, ifRight = {})
                 raise(
@@ -435,6 +471,7 @@ private class LegacyJsonArrayStreamer(
     private val reader: Reader,
     private val warnings: MutableList<String>,
     private val job: Job?,
+    private val allowTruncatedEof: Boolean = false,
 ) {
     private var pushback: Int = -1
     private var malformed: Int = 0
@@ -459,7 +496,18 @@ private class LegacyJsonArrayStreamer(
                 currentCoroutineContext().ensureActive()
                 skipWhitespace()
                 when (val ch = nextChar()) {
-                    ']'.code, -1 -> break
+                    ']'.code -> break
+                    -1 ->
+                        if (allowTruncatedEof) {
+                            break
+                        } else {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Unexpected end of legacy Jellystat JSON backup; expected ']'",
+                                    fieldErrors = mapOf("file" to "truncated JSON array"),
+                                ),
+                            )
+                        }
                     ','.code -> continue
                     '{'.code -> keepGoing = streamWrapperObject(onRow).bind()
                     else ->
@@ -483,7 +531,18 @@ private class LegacyJsonArrayStreamer(
                 currentCoroutineContext().ensureActive()
                 skipWhitespace()
                 when (nextChar()) {
-                    '}'.code, -1 -> break
+                    '}'.code -> break
+                    -1 ->
+                        if (allowTruncatedEof) {
+                            break
+                        } else {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Unexpected end of legacy Jellystat JSON backup; expected '}'",
+                                    fieldErrors = mapOf("file" to "truncated JSON object"),
+                                ),
+                            )
+                        }
                     ','.code -> continue
                     '"'.code -> {
                         val tableName = readJsonString(maxChars = MAX_JELLYSTAT_KEY_CHARS).bind()
@@ -502,6 +561,13 @@ private class LegacyJsonArrayStreamer(
                         } else if (valueStart >= 0) {
                             unread(valueStart)
                             skipJsonValue().bind()
+                        } else if (!allowTruncatedEof) {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Unexpected end of legacy Jellystat JSON backup after key '$tableName'",
+                                    fieldErrors = mapOf("file" to "truncated JSON object"),
+                                ),
+                            )
                         }
                     }
                     else ->
@@ -526,7 +592,18 @@ private class LegacyJsonArrayStreamer(
                 currentCoroutineContext().ensureActive()
                 skipWhitespace()
                 when (val ch = nextChar()) {
-                    ']'.code, -1 -> return@either true
+                    ']'.code -> return@either true
+                    -1 ->
+                        if (allowTruncatedEof) {
+                            return@either true
+                        } else {
+                            raise(
+                                MiruError.ValidationError(
+                                    message = "Unexpected end of legacy Jellystat JSON backup inside table '$tableName'; expected ']'",
+                                    fieldErrors = mapOf("file" to "truncated JSON array"),
+                                ),
+                            )
+                        }
                     ','.code -> continue
                     '{'.code -> {
                         rowIndex++
@@ -629,7 +706,15 @@ private class LegacyJsonArrayStreamer(
         either {
             skipWhitespace()
             val first = nextChar()
-            if (first < 0) return@either
+            if (first < 0) {
+                ensure(allowTruncatedEof) {
+                    MiruError.ValidationError(
+                        message = "Unexpected end of legacy Jellystat JSON backup inside value",
+                        fieldErrors = mapOf("file" to "truncated JSON value"),
+                    )
+                }
+                return@either
+            }
             when (first.toChar()) {
                 '"' -> {
                     readJsonString(maxChars = MAX_OVERSIZED_DRAIN_CHARS, discard = true).map {}.bind()
@@ -666,7 +751,15 @@ private class LegacyJsonArrayStreamer(
             var drained = 0
             while (depth > 0) {
                 val chInt = nextChar()
-                if (chInt < 0) return@either
+                if (chInt < 0) {
+                    ensure(allowTruncatedEof) {
+                        MiruError.ValidationError(
+                            message = "Unexpected end of legacy Jellystat JSON backup; expected '$close'",
+                            fieldErrors = mapOf("file" to "truncated JSON value"),
+                        )
+                    }
+                    return@either
+                }
                 drained++
                 ensure(drained <= MAX_OVERSIZED_DRAIN_CHARS) {
                     MiruError.ValidationError(

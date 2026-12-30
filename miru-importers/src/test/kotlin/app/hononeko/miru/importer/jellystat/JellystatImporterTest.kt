@@ -219,6 +219,21 @@ class JellystatImporterTest :
                 val empty = Files.writeString(tempDir.resolve("empty.jsonl"), "   \n")
                 val invalid = Files.writeString(tempDir.resolve("bad.txt"), "not json at all")
                 val badGzip = Files.write(tempDir.resolve("bad.gz"), byteArrayOf(0x1f, 0x8b.toByte(), 0x00, 0x01))
+                // Valid 10-byte gzip header followed by corrupt deflate body (triggers ZipException on sniff read)
+                val corruptGzipBody =
+                    Files.write(
+                        tempDir.resolve("corrupt-body.gz"),
+                        byteArrayOf(
+                            0x1f, 0x8b.toByte(), 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff.toByte(),
+                            0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte(), 0x00, 0x01, 0x02, 0x03,
+                        ),
+                    )
+                // Valid 10-byte gzip header truncated immediately (triggers EOFException on sniff read)
+                val truncatedGzip =
+                    Files.write(
+                        tempDir.resolve("truncated.gz"),
+                        byteArrayOf(0x1f, 0x8b.toByte(), 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff.toByte()),
+                    )
 
                 JellystatBackupReader.detectFormat(jsonl).shouldBeRight() shouldBe JellystatBackupFormat.JSONL
                 JellystatBackupReader.detectFormat(legacy).shouldBeRight() shouldBe JellystatBackupFormat.LEGACY_JSON
@@ -228,6 +243,10 @@ class JellystatImporterTest :
                 JellystatBackupReader.detectFormat(empty).shouldBeLeft()
                 JellystatBackupReader.detectFormat(invalid).shouldBeLeft()
                 JellystatBackupReader.detectFormat(badGzip).shouldBeLeft()
+                JellystatBackupReader.detectFormat(corruptGzipBody).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                JellystatBackupReader.detectFormat(truncatedGzip).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
                 JellystatBackupReader.detectFormat(tempDir.resolve("missing.jsonl")).shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.NotFound>()
             } finally {
@@ -758,6 +777,19 @@ class JellystatImporterTest :
                         """[{"unterminated""",
                         """[{"\u12""",
                         """[{"\uZZZZ": []}]""",
+                        // Truncated right after a valid activity row (missing table ']', wrapper '}', root ']')
+                        """[{"jf_playback_activity":[{"Id":"1","NowPlayingItemId":"$MOVIE_ID",""" +
+                            """"NowPlayingItemName":"Dune","ActivityDateInserted":"$MOVIE_STOP_ISO"}""",
+                        // Truncated inside wrapper object (table ']' closed, wrapper '}' and root ']' missing)
+                        """[{"jf_playback_activity":[{"Id":"1","NowPlayingItemId":"$MOVIE_ID",""" +
+                            """"NowPlayingItemName":"Dune","ActivityDateInserted":"$MOVIE_STOP_ISO"}]""",
+                        // Truncated before root ']' (wrapper '}' closed, root ']' missing)
+                        """[{"jf_playback_activity":[{"Id":"1","NowPlayingItemId":"$MOVIE_ID",""" +
+                            """"NowPlayingItemName":"Dune","ActivityDateInserted":"$MOVIE_STOP_ISO"}]}""",
+                        // Truncated right after key colon in wrapper object
+                        """[{"jf_playback_activity":""",
+                        // Truncated inside skipped composite object
+                        """[{"meta":{"nested":1}""",
                     )
                 badInputs.forEachIndexed { idx, content ->
                     val f = Files.writeString(tempDir.resolve("bad-$idx.json"), content)
@@ -766,6 +798,14 @@ class JellystatImporterTest :
                         .shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.ValidationError>()
                 }
+
+                // Prefix peek tolerates truncated legacy JSON once ServerId is seen
+                val truncatedPeek =
+                    Files.writeString(
+                        tempDir.resolve("peek-trunc.json"),
+                        """[{"jf_playback_activity":[{"Id":"1","ServerId":"$SERVER_MACHINE_ID"}""",
+                    )
+                JellystatBackupReader.peekFirstServerId(truncatedPeek) shouldBe compact(SERVER_MACHINE_ID)
 
                 // Cooperative cancellation during drain inside oversized record
                 val cancelledFile =

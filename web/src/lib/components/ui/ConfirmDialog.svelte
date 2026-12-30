@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
+	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import Confirmation from './Confirmation.svelte';
 
 	/**
@@ -63,9 +64,21 @@
 	const titleId = $derived(`confirm-dialog-${id}`);
 
 	let contentEl = $state<HTMLDivElement | null>(null);
+	let overlayEl = $state<HTMLDivElement | null>(null);
 	let busy = $state(false);
 	let confirmed = false;
 	let error = $state<string | null>(null);
+
+	$effect(() => {
+		if (!contentEl) return;
+		const drag = sheetDrag(contentEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => {
+				if (!busy) handleOpenChange(false);
+			}
+		});
+		return () => drag.destroy();
+	});
 
 	$effect(() => {
 		if (open) {
@@ -102,7 +115,8 @@
 <Dialog.Root bind:open={() => open, handleOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
+			bind:ref={overlayEl}
+			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			bind:ref={contentEl}
@@ -130,8 +144,15 @@
 					returnFocusTo.focus();
 				}
 			}}
-			class="fixed inset-x-0 bottom-0 z-50 w-full rounded-t-2xl border-t border-border-strong bg-surface px-5 pt-5 pb-5 safe-pb text-fg-primary shadow-2xl outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:w-[min(26rem,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:p-5 md:data-[state=open]:animate-popover-in md:data-[state=closed]:animate-fade-out"
+			class="fixed inset-x-0 bottom-0 z-50 w-full rounded-t-2xl border-t border-border-strong bg-surface px-5 pt-4 pb-5 safe-pb text-fg-primary shadow-2xl outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:w-[min(26rem,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:p-5 md:data-[state=open]:animate-popover-in md:data-[state=closed]:animate-fade-out"
 		>
+			<div
+				data-sheet-drag-handle
+				aria-hidden="true"
+				class="mx-auto -mt-1.5 mb-2.5 flex cursor-grab touch-none justify-center py-1.5 active:cursor-grabbing md:hidden"
+			>
+				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+			</div>
 			<Confirmation
 				{titleId}
 				{title}

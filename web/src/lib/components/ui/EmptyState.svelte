@@ -40,9 +40,22 @@
 	{#if action}
 		{@const actionVariant = action.variant ?? 'outline'}
 		{#if action.href}
-			<a href={action.href} class={buttonVariants({ variant: actionVariant, size: 'sm' })}>{action.label}</a>
+			<a
+				href={action.href}
+				class={cn(buttonVariants({ variant: actionVariant, size: 'sm' }), 'min-h-11 sm:min-h-8')}
+			>
+				{action.label}
+			</a>
 		{:else}
-			<Button variant={actionVariant} size="sm" disabled={action.disabled} onclick={action.onclick}>{action.label}</Button>
+			<Button
+				variant={actionVariant}
+				size="sm"
+				disabled={action.disabled}
+				onclick={action.onclick}
+				class="min-h-11 sm:min-h-8"
+			>
+				{action.label}
+			</Button>
 		{/if}
 	{/if}
 {/snippet}

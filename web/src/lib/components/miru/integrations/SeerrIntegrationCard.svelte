@@ -497,7 +497,7 @@
 					<Skeleton inline rounded="full" class="h-5 w-24" />
 				{/if}
 			</div>
-			<p class="mt-1 text-xs text-fg-muted text-pretty">
+			<p class="mt-1 max-w-2xl text-xs text-fg-muted text-pretty">
 				Connect Seerr, Overseerr, or Jellyseerr for standalone media requests and reported issues.
 			</p>
 		</div>
@@ -803,7 +803,7 @@
 									: 'seerr-api-key-help'}
 								class={cn(
 									'min-h-11 w-full rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
-									!envManaged && apiKey.length > 0 && 'pr-11 sm:pr-9',
+									!envManaged && apiKey.length > 0 && 'pr-12 sm:pr-9',
 									apiKeyError ? 'border-danger' : 'border-input-border'
 								)}
 							/>
@@ -813,7 +813,7 @@
 									aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
 									disabled={anyMutating}
 									onclick={() => (showApiKey = !showApiKey)}
-									class="absolute top-1/2 right-1 inline-flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none sm:h-7 sm:w-7"
+									class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none sm:right-1 sm:h-7 sm:w-7"
 								>
 									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
 										<span

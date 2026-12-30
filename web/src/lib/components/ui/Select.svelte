@@ -79,7 +79,7 @@
 		searchable?: boolean;
 		/** Placeholder & aria-label for the search input when `searchable` is true. */
 		searchPlaceholder?: string;
-		/** Raise mobile trigger height to 44px (min-h-11) for touch ergonomics while keeping compact desktop height. */
+		/** Raise mobile trigger and dropdown option height to 44px (min-h-11) for touch ergonomics while keeping compact desktop height. */
 		mobileTouchTarget?: boolean;
 		class?: string;
 		contentClass?: string;
@@ -361,6 +361,7 @@
 									class={cn(
 										'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
 										ITEM_SIZE_CLASSES[size],
+										mobileTouchTarget && 'min-h-11 sm:min-h-0',
 										mono && 'font-mono',
 										idx === activeIndex && 'bg-elevated',
 										selected && 'font-medium text-accent-hi'
@@ -455,6 +456,7 @@
 											class={cn(
 												'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-accent-hi',
 												ITEM_SIZE_CLASSES[size],
+												mobileTouchTarget && 'min-h-11 sm:min-h-0',
 												mono && 'font-mono'
 											)}
 										>

@@ -64,7 +64,9 @@
 	let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
 	let nameInputEl = $state<HTMLInputElement | null>(null);
 	let headerInputEl = $state<HTMLInputElement | null>(null);
+	let headerFieldEl = $state<HTMLDivElement | null>(null);
 	let topicsFieldsetEl = $state<HTMLFieldSetElement | null>(null);
+	let replaceUncopiedCheckboxEl = $state<HTMLInputElement | null>(null);
 
 	let submitting = $state(false);
 	let submitError = $state<string | null>(null);
@@ -72,6 +74,7 @@
 	let topicsError = $state<string | null>(null);
 	let authHeaderError = $state<string | null>(null);
 	let replaceUncopiedConfirmed = $state(false);
+	let replaceUncopiedError = $state<string | null>(null);
 	let wasOpen = false;
 	let skipReturnFocusOnClose = false;
 
@@ -145,6 +148,7 @@
 			topicsError = null;
 			authHeaderError = null;
 			replaceUncopiedConfirmed = false;
+			replaceUncopiedError = null;
 			confirmDiscardOpen = false;
 			submitting = false;
 			if (editingEndpoint) {
@@ -266,8 +270,9 @@
 						: null;
 		if (!target) return;
 		target.focus();
-		if (typeof target.scrollIntoView === 'function') {
-			target.scrollIntoView({ block: 'nearest' });
+		const scrollTarget = firstInvalid === 'header' ? (headerFieldEl ?? target) : target;
+		if (typeof scrollTarget.scrollIntoView === 'function') {
+			scrollTarget.scrollIntoView({ block: 'nearest' });
 		}
 	}
 
@@ -314,7 +319,16 @@
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		if (submitting || (isEdit && !isDirty)) return;
-		if (needsUncopiedReplaceConfirm && !replaceUncopiedConfirmed) return;
+		if (needsUncopiedReplaceConfirm && !replaceUncopiedConfirmed) {
+			replaceUncopiedError = `Confirm replacing the uncopied secret for “${uncopiedSecretWebhookName}” before creating another webhook.`;
+			await tick();
+			replaceUncopiedCheckboxEl?.focus();
+			if (replaceUncopiedCheckboxEl && typeof replaceUncopiedCheckboxEl.scrollIntoView === 'function') {
+				replaceUncopiedCheckboxEl.scrollIntoView({ block: 'nearest' });
+			}
+			return;
+		}
+		replaceUncopiedError = null;
 		confirmDiscardOpen = false;
 		submitError = null;
 		if (!validateForm()) return;
@@ -438,7 +452,7 @@
 		{#if needsUncopiedReplaceConfirm && uncopiedSecretWebhookName}
 			<div
 				transition:modalBanner={{ duration: 180, slideY: 0 }}
-				role="alert"
+				role="note"
 				class="flex flex-col gap-2 border-b border-border bg-warning-soft px-4 py-2.5 text-xs"
 			>
 				<div class="flex items-start gap-2 text-fg-secondary">
@@ -450,15 +464,30 @@
 						Creating another webhook replaces the secret banner and permanently clears it.
 					</p>
 				</div>
-				<label class="inline-flex cursor-pointer items-center gap-2 pl-6 font-heading font-semibold text-fg-primary">
+				<label
+					class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1 pl-6 font-heading font-semibold text-fg-primary sm:min-h-7 sm:py-0"
+				>
 					<Checkbox
+						bind:ref={replaceUncopiedCheckboxEl}
 						checked={replaceUncopiedConfirmed}
+						aria-invalid={replaceUncopiedError ? 'true' : undefined}
+						aria-describedby={replaceUncopiedError ? 'inbound-webhook-replace-uncopied-error' : undefined}
 						onCheckedChange={(next) => {
 							replaceUncopiedConfirmed = next;
+							if (next) replaceUncopiedError = null;
 						}}
 					/>
 					<span>Replace uncopied secret for “{uncopiedSecretWebhookName}”</span>
 				</label>
+				{#if replaceUncopiedError}
+					<p
+						id="inbound-webhook-replace-uncopied-error"
+						role="alert"
+						class="ml-6 rounded-md bg-danger-soft px-2.5 py-1.5 text-xs text-danger"
+					>
+						{replaceUncopiedError}
+					</p>
+				{/if}
 			</div>
 		{/if}
 		{#if submitError}
@@ -597,12 +626,20 @@
 						authMode = next;
 						authHeaderError = null;
 						if (next === 'header_token') {
-							void tick().then(() => {
-								if (headerInputEl && typeof headerInputEl.scrollIntoView === 'function') {
-									headerInputEl.scrollIntoView({
+							const scrollHeaderFieldIntoView = () => {
+								if (authMode !== 'header_token' || !headerFieldEl?.isConnected) return;
+								if (typeof headerFieldEl.scrollIntoView === 'function') {
+									headerFieldEl.scrollIntoView({
 										block: 'nearest',
 										behavior: prefersReducedMotion() ? 'auto' : 'smooth'
 									});
+								}
+							};
+							void tick().then(() => {
+								if (typeof requestAnimationFrame === 'function') {
+									requestAnimationFrame(scrollHeaderFieldIntoView);
+								} else {
+									scrollHeaderFieldIntoView();
 								}
 							});
 						}
@@ -632,7 +669,7 @@
 		{/if}
 
 		{#if authMode === 'header_token'}
-			<div class="flex flex-col gap-1">
+			<div bind:this={headerFieldEl} class="flex scroll-mb-6 flex-col gap-1">
 				<label for="inbound-webhook-header-name" class="font-heading text-xs font-semibold text-fg-primary">
 					Custom Header Name
 				</label>
@@ -708,9 +745,7 @@
 			type="submit"
 			variant="primary"
 			size="sm"
-			disabled={submitting ||
-				(isEdit && !isDirty) ||
-				(needsUncopiedReplaceConfirm && !replaceUncopiedConfirmed)}
+			disabled={submitting || (isEdit && !isDirty)}
 			class="min-h-11 sm:min-h-8"
 		>
 			{#if submitting}

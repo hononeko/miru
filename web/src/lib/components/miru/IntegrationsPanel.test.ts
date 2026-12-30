@@ -124,6 +124,10 @@ describe('IntegrationsPanel', () => {
 		render(IntegrationsPanel, { props: { onOpenTasks } });
 
 		expect(await screen.findByText('Not configured')).toBeTruthy();
+		expect(
+			screen.getByText(/Connect Seerr, Overseerr, or Jellyseerr for standalone media requests/i)
+				.className
+		).toContain('max-w-2xl');
 		expect(screen.queryByRole('button', { name: /Sync now/i })).toBeNull();
 		expect(screen.queryByRole('switch', { name: /Allow inline triage actions/i })).toBeNull();
 
@@ -145,6 +149,10 @@ describe('IntegrationsPanel', () => {
 		await fireEvent.input(keyInput, { target: { value: seerrApiKey } });
 
 		const revealBtn = screen.getByRole('button', { name: 'Show API key' });
+		expect(revealBtn.className).toContain('h-11');
+		expect(revealBtn.className).toContain('w-11');
+		expect(revealBtn.className).toContain('right-0');
+		expect(keyInput.className).toContain('pr-12');
 		await fireEvent.click(revealBtn);
 		expect(keyInput.type).toBe('text');
 		await fireEvent.click(screen.getByRole('button', { name: 'Hide API key' }));

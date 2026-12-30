@@ -14,12 +14,12 @@
 	import { cn } from '$lib/utils';
 	import {
 		composeInboundReceiverUrl,
-		formatCompactInboundReceiverUrl,
 		formatInboundAuthBadge,
 		formatInboundClassifierLabel,
 		formatInboundEventLabel,
 		formatInboundSourceLabel,
-		INBOUND_TOPIC_LABELS
+		INBOUND_TOPIC_LABELS,
+		splitCompactInboundReceiverUrl
 	} from './inboundWebhookCatalog';
 
 	type Props = {
@@ -47,7 +47,7 @@
 	}: Props = $props();
 
 	const fullReceiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
-	const compactMobileUrl = $derived(formatCompactInboundReceiverUrl(fullReceiverUrl));
+	const compactMobileUrlParts = $derived(splitCompactInboundReceiverUrl(fullReceiverUrl));
 
 	function handleCopyUrlSelection(event: ClipboardEvent) {
 		if (!event.clipboardData) return;
@@ -106,7 +106,13 @@
 				class="block min-w-0 flex-1 overflow-hidden font-mono text-xs text-fg-secondary"
 			>
 				<span class="sr-only select-all sm:not-sr-only sm:block sm:truncate">{fullReceiverUrl}</span>
-				<span aria-hidden="true" class="block truncate select-none sm:hidden">{compactMobileUrl}</span>
+				<span aria-hidden="true" class="inline-flex w-full min-w-0 items-center select-none sm:hidden">
+					{#if compactMobileUrlParts.tail}
+						<span class="min-w-0 truncate">{compactMobileUrlParts.prefix}</span><span class="shrink-0">{compactMobileUrlParts.tail}</span>
+					{:else}
+						<span class="min-w-0 truncate">{compactMobileUrlParts.prefix}</span>
+					{/if}
+				</span>
 			</code>
 			<Button
 				type="button"

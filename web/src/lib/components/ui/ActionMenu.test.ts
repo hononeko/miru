@@ -69,6 +69,8 @@ describe('ActionMenu', () => {
 		const menu = await waitFor(() => screen.getByRole('menu'));
 		const deleteItem = within(menu).getByRole('menuitem', { name: 'Delete' });
 		expect(deleteItem.className).toContain('text-danger');
+		expect(deleteItem.className).toContain('min-h-11');
+		expect(deleteItem.className).toContain('sm:min-h-0');
 
 		await fireEvent.click(deleteItem);
 		expect(onDelete).toHaveBeenCalledTimes(1);
@@ -104,6 +106,9 @@ describe('ConfirmDialog', () => {
 		});
 
 		const dialog = await waitFor(() => screen.getByRole('dialog', { name: "Delete 'bob'?" }));
+		const dragHandle = dialog.querySelector('[data-sheet-drag-handle]');
+		expect(dragHandle).not.toBeNull();
+		expect(dragHandle?.className).toContain('md:hidden');
 		const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
 		await waitFor(() => expect(document.activeElement).toBe(cancelBtn));
 

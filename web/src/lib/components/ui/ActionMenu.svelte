@@ -93,7 +93,7 @@
 					title={item.title}
 					onSelect={() => handleSelect(item)}
 					class={cn(
-						'flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-left font-heading text-xs font-medium outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50',
+						'flex min-h-11 w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2.5 text-left font-heading text-xs font-medium outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 sm:min-h-0 sm:py-2',
 						item.tone === 'danger'
 							? 'text-danger data-[highlighted]:bg-danger-soft'
 							: 'text-fg-primary data-[highlighted]:bg-elevated'

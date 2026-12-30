@@ -24,6 +24,8 @@ describe('Switch', () => {
 		expect(toggle.className).toContain('motion-reduce:transition-none');
 		expect(toggle.className).toContain('h-5');
 		expect(toggle.className).toContain('w-9');
+		expect(toggle.className).toContain('before:-inset-x-1.5');
+		expect(toggle.className).toContain('before:-inset-y-[13px]');
 
 		const thumb = toggle.querySelector('[data-switch-thumb]') as HTMLElement;
 		expect(thumb).toBeTruthy();

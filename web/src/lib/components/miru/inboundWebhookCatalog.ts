@@ -154,20 +154,30 @@ export function splitInboundReceiverUrl(fullUrl: string): { prefix: string; tail
 }
 
 /**
+ * Splits a composed receiver URL into a truncatable host/ellipsis prefix and a non-shrinking
+ * trailing `/{shortId}` segment so narrow phone viewports elide the hostname first and keep
+ * the unique endpoint identifier intact without double/triple ellipsis clipping.
+ */
+export function splitCompactInboundReceiverUrl(fullUrl: string): { prefix: string; tail: string } {
+	const { tail } = splitInboundReceiverUrl(fullUrl);
+	const rawId = tail.replace(/^\//, '');
+	if (!rawId) return { prefix: fullUrl, tail: '' };
+	const shortId = rawId.length > 16 ? `…${rawId.slice(-12)}` : rawId;
+	try {
+		const parsed = new URL(fullUrl);
+		return { prefix: `${parsed.host}/…`, tail: `/${shortId}` };
+	} catch {
+		return { prefix: '…', tail: `/${shortId}` };
+	}
+}
+
+/**
  * Formats a compact middle-truncated display string for narrow phone rows while keeping both
  * the host and the unique trailing endpoint identifier recognizable.
  */
 export function formatCompactInboundReceiverUrl(fullUrl: string): string {
-	const { tail } = splitInboundReceiverUrl(fullUrl);
-	const rawId = tail.replace(/^\//, '');
-	if (!rawId) return fullUrl;
-	const shortId = rawId.length > 16 ? `…${rawId.slice(-12)}` : rawId;
-	try {
-		const parsed = new URL(fullUrl);
-		return `${parsed.host}/…/${shortId}`;
-	} catch {
-		return `…/${shortId}`;
-	}
+	const { prefix, tail } = splitCompactInboundReceiverUrl(fullUrl);
+	return `${prefix}${tail}`;
 }
 
 export function formatInboundAuthBadge(
@@ -270,19 +280,50 @@ export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 	return KNOWN_OUTCOME_LABELS[key] ?? humanizeToken(outcomeCode);
 }
 
+export interface InboundAuthSetupCuePart {
+	readonly text: string;
+	readonly code?: boolean;
+}
+
+export function buildInboundAuthSetupCueParts(
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
+): ReadonlyArray<InboundAuthSetupCuePart> {
+	switch (endpoint.authMode) {
+		case 'bearer_token':
+			return [
+				{ text: 'Send header ' },
+				{ text: 'Authorization: Bearer <secret>', code: true },
+				{ text: ' (in Seerr’s Authorization Header field, paste ' },
+				{ text: 'Bearer <secret>', code: true },
+				{ text: ').' }
+			];
+		case 'header_token': {
+			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
+			return [
+				{ text: 'Send this secret in the ' },
+				{ text: headerName, code: true },
+				{ text: ' HTTP header on each incoming request.' }
+			];
+		}
+		case 'hmac_sha256':
+			return [
+				{ text: 'Sign ' },
+				{ text: '<unix-seconds>.<raw-body>', code: true },
+				{ text: ' with HMAC-SHA256 using this secret and send ' },
+				{ text: 'X-Miru-Timestamp', code: true },
+				{ text: ' plus ' },
+				{ text: 'X-Miru-Signature-256: sha256=<hex>', code: true },
+				{ text: '.' }
+			];
+	}
+}
+
 export function buildInboundAuthSetupCue(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
 ): string {
-	switch (endpoint.authMode) {
-		case 'bearer_token':
-			return 'Send header Authorization: Bearer <secret> (in Seerr’s Authorization Header field, paste “Bearer <secret>”).';
-		case 'header_token': {
-			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
-			return `Send this secret in the ${headerName} HTTP header on each incoming request.`;
-		}
-		case 'hmac_sha256':
-			return 'Sign "<unix-seconds>.<raw-body>" with HMAC-SHA256 using this secret and send X-Miru-Timestamp plus X-Miru-Signature-256: sha256=<hex>.';
-	}
+	return buildInboundAuthSetupCueParts(endpoint)
+		.map((part) => part.text)
+		.join('');
 }
 
 export function buildInboundAuthUsageHint(

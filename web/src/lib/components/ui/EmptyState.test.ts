@@ -15,13 +15,19 @@ describe('EmptyState', () => {
 		const panel = screen.getByTestId('empty-state');
 		expect(panel.className).toContain('border-dashed');
 		expect(panel.querySelector('svg')).not.toBeNull();
-		await fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+		const button = screen.getByRole('button', { name: 'Clear filters' });
+		expect(button.className).toContain('min-h-11');
+		expect(button.className).toContain('sm:min-h-8');
+		await fireEvent.click(button);
 		expect(onclick).toHaveBeenCalledOnce();
 	});
 
 	it('can send the user elsewhere with a link', () => {
 		render(EmptyState, { props: { title: 'No media users yet', action: { label: 'Go to Admin', href: '/admin' } } });
-		expect(screen.getByRole('link', { name: 'Go to Admin' }).getAttribute('href')).toBe('/admin');
+		const link = screen.getByRole('link', { name: 'Go to Admin' });
+		expect(link.getAttribute('href')).toBe('/admin');
+		expect(link.className).toContain('min-h-11');
+		expect(link.className).toContain('sm:min-h-8');
 	});
 
 	it('sits as a quiet line inside a card, without an action when there is no next step', () => {

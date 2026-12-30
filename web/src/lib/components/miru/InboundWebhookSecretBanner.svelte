@@ -14,7 +14,7 @@
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
-		buildInboundAuthSetupCue,
+		buildInboundAuthSetupCueParts,
 		buildInboundAuthUsageHint,
 		composeInboundReceiverUrl,
 		formatInboundAuthBadge
@@ -44,7 +44,7 @@
 	let keepOpenBtnEl = $state<HTMLButtonElement | null>(null);
 
 	const receiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
-	const setupCue = $derived(buildInboundAuthSetupCue(endpoint));
+	const setupCueParts = $derived(buildInboundAuthSetupCueParts(endpoint));
 	const usageHint = $derived(buildInboundAuthUsageHint(endpoint, secret, receiverUrl));
 	const bearerHeaderValue = $derived(`Bearer ${secret}`);
 	const arrivalAnnouncement = $derived(
@@ -153,7 +153,7 @@
 				</p>
 				<Tag tone="neutral">{formatInboundAuthBadge(endpoint)}</Tag>
 			</div>
-			<p class="mt-0.5 text-xs text-fg-secondary text-pretty">
+			<p class="mt-0.5 max-w-2xl text-xs text-fg-secondary text-pretty">
 				{mode === 'rotated'
 					? 'The previous secret is revoked immediately across all nodes.'
 					: 'This banner stays open until you dismiss it so you can copy values safely between tabs.'}
@@ -292,7 +292,11 @@
 					{/if}
 				</div>
 			</div>
-			<p class="text-xs text-fg-secondary text-pretty">{setupCue}</p>
+			<p class="max-w-2xl text-xs text-fg-secondary text-pretty">
+				{#each setupCueParts as part, idx (`${idx}:${part.code ? 'c' : 't'}`)}{#if part.code}<code
+						class="font-mono text-fg-primary">{part.text}</code
+					>{:else}{part.text}{/if}{/each}
+			</p>
 		</div>
 	</div>
 

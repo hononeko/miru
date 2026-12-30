@@ -8,12 +8,14 @@ import InboundWebhooksSection from './InboundWebhooksSection.svelte';
 import WebhooksPanel from './WebhooksPanel.svelte';
 import {
 	buildInboundAuthSetupCue,
+	buildInboundAuthSetupCueParts,
 	buildInboundAuthUsageHint,
 	composeInboundReceiverUrl,
 	formatCompactInboundReceiverUrl,
 	formatInboundAuthBadge,
 	formatInboundEventLabel,
 	formatInboundSourceLabel,
+	splitCompactInboundReceiverUrl,
 	splitInboundReceiverUrl,
 	validateInboundAuthHeaderName
 } from './inboundWebhookCatalog';
@@ -77,6 +79,22 @@ describe('inboundWebhookCatalog', () => {
 			prefix: 'https://miru.example.com/api/v1/webhooks/inbound',
 			tail: '/ep-42'
 		});
+		expect(splitCompactInboundReceiverUrl(full)).toEqual({
+			prefix: 'miru.example.com/…',
+			tail: '/ep-42'
+		});
+		expect(
+			splitCompactInboundReceiverUrl(
+				'https://miru.homelab.example.com/api/v1/webhooks/inbound/a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+			)
+		).toEqual({
+			prefix: 'miru.homelab.example.com/…',
+			tail: '/…ef1234567890'
+		});
+		expect(splitCompactInboundReceiverUrl('/api/v1/webhooks/inbound/ep-42')).toEqual({
+			prefix: '…',
+			tail: '/ep-42'
+		});
 		expect(formatCompactInboundReceiverUrl(full)).toBe('miru.example.com/…/ep-42');
 		expect(
 			formatCompactInboundReceiverUrl(
@@ -103,15 +121,31 @@ describe('inboundWebhookCatalog', () => {
 			'HMAC-SHA256'
 		);
 
-		expect(buildInboundAuthSetupCue({ authMode: 'bearer_token', authHeaderName: null })).toContain(
-			'Authorization: Bearer'
-		);
+		const bearerCue = buildInboundAuthSetupCue({ authMode: 'bearer_token', authHeaderName: null });
+		expect(bearerCue).toContain('Authorization: Bearer <secret>');
+		expect(bearerCue).not.toContain('“');
+		expect(bearerCue).not.toContain('”');
+		expect(
+			buildInboundAuthSetupCueParts({ authMode: 'bearer_token', authHeaderName: null })
+				.filter((part) => part.code)
+				.map((part) => part.text)
+		).toEqual(['Authorization: Bearer <secret>', 'Bearer <secret>']);
 		expect(
 			buildInboundAuthSetupCue({ authMode: 'header_token', authHeaderName: 'X-Hook-Secret' })
 		).toContain('X-Hook-Secret');
-		expect(buildInboundAuthSetupCue({ authMode: 'hmac_sha256', authHeaderName: null })).toContain(
-			'X-Miru-Signature-256'
-		);
+		expect(
+			buildInboundAuthSetupCueParts({ authMode: 'header_token', authHeaderName: 'X-Hook-Secret' })
+				.filter((part) => part.code)
+				.map((part) => part.text)
+		).toEqual(['X-Hook-Secret']);
+		const hmacCue = buildInboundAuthSetupCue({ authMode: 'hmac_sha256', authHeaderName: null });
+		expect(hmacCue).toContain('X-Miru-Signature-256');
+		expect(hmacCue).not.toContain('"');
+		expect(
+			buildInboundAuthSetupCueParts({ authMode: 'hmac_sha256', authHeaderName: null })
+				.filter((part) => part.code)
+				.map((part) => part.text)
+		).toEqual(['<unix-seconds>.<raw-body>', 'X-Miru-Timestamp', 'X-Miru-Signature-256: sha256=<hex>']);
 
 		const bearerHint = buildInboundAuthUsageHint(
 			{ authMode: 'bearer_token', authHeaderName: null },
@@ -216,6 +250,14 @@ describe('InboundWebhooksSection', () => {
 		expect(screen.getByText('Never received')).toBeTruthy();
 
 		const expectedUrl = `${window.location.origin}/api/v1/webhooks/inbound/inb-1`;
+		// Mobile URL row splits host/prefix and trailing ID into a two-part flex row so the ID stays unclipped
+		const mobileUrlRow = screen.getByTitle(expectedUrl).querySelector('span[aria-hidden="true"]');
+		expect(mobileUrlRow?.className).toContain('inline-flex');
+		expect(mobileUrlRow?.children).toHaveLength(2);
+		expect(mobileUrlRow?.children[0].className).toContain('truncate');
+		expect(mobileUrlRow?.children[1].className).toContain('shrink-0');
+		expect(mobileUrlRow?.children[1].textContent).toBe('/inb-1');
+
 		await fireEvent.click(screen.getByRole('button', { name: 'Copy URL for Seerr Nudge' }));
 		await waitFor(() => {
 			expect(writeText).toHaveBeenCalledWith(expectedUrl);
@@ -379,7 +421,9 @@ describe('InboundWebhooksSection', () => {
 
 		const authGroup = screen.getByRole('radiogroup', { name: 'Authentication mode' });
 		await fireEvent.click(within(authGroup).getByRole('radio', { name: 'Custom Header' }));
-		await fireEvent.input(screen.getByLabelText('Custom Header Name'), {
+		const headerInput = screen.getByLabelText('Custom Header Name');
+		expect(headerInput.parentElement?.className).toContain('scroll-mb-6');
+		await fireEvent.input(headerInput, {
 			target: { value: 'Authorization' }
 		});
 		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
@@ -430,8 +474,15 @@ describe('InboundWebhooksSection', () => {
 		expect(controlsId).toBeTruthy();
 		expect(document.getElementById(controlsId!)).not.toBeNull();
 
-		// Auth setup cue is visible directly beside the secret before expanding curl
-		expect(within(banner).getByText(/Send this secret in the X-Custom-Hook HTTP header/i)).toBeTruthy();
+		// Auth setup cue renders monospace <code> tokens without curly quotes directly beside the secret
+		const setupCueCodes = Array.from(banner.querySelectorAll('p code')).map((el) => el.textContent);
+		expect(setupCueCodes).toContain('X-Custom-Hook');
+		expect(within(banner).getByText(/Send this secret in the/i).closest('p')?.className).toContain(
+			'max-w-2xl'
+		);
+		expect(
+			within(banner).getByText(/This banner stays open until you dismiss it/i).className
+		).toContain('max-w-2xl');
 
 		// Expand curl snippet and copy secret -> Dismiss works immediately
 		await fireEvent.click(curlToggle);
@@ -685,7 +736,7 @@ describe('InboundWebhooksSection', () => {
 		);
 		await waitFor(() => screen.getByTestId('inbound-secret-banner'));
 
-		// Opening Create while secret is uncopied shows replace confirmation gate
+		// Opening Create while secret is uncopied shows a 44px mobile confirmation row and accessible submit validation
 		await fireEvent.click(screen.getByRole('button', { name: /Add Inbound Webhook/i }));
 		const createDialog = await waitFor(() =>
 			screen.getByRole('dialog', { name: 'Add Inbound Webhook' })
@@ -693,11 +744,36 @@ describe('InboundWebhooksSection', () => {
 		expect(
 			within(createDialog).getByText(/Uncopied secret for “Seerr Nudge” is still open\./i)
 		).toBeTruthy();
-		expect(
-			(within(createDialog).getByRole('button', { name: 'Create Webhook' }) as HTMLButtonElement)
-				.disabled
-		).toBe(true);
+		const replaceCheckbox = within(createDialog).getByRole('checkbox', {
+			name: /Replace uncopied secret for “Seerr Nudge”/i
+		}) as HTMLInputElement;
+		expect(replaceCheckbox.closest('label')?.className).toContain('min-h-11');
+
+		await fireEvent.input(within(createDialog).getByLabelText('Webhook Name'), {
+			target: { value: 'Second Hook' }
+		});
+		const createForm = createDialog.querySelector('form')!;
+		await fireEvent.submit(createForm);
+		await waitFor(() => {
+			expect(replaceCheckbox.getAttribute('aria-invalid')).toBe('true');
+			expect(document.activeElement).toBe(replaceCheckbox);
+			expect(
+				within(createDialog).getByText(
+					/Confirm replacing the uncopied secret for “Seerr Nudge” before creating another webhook\./i
+				)
+			).toBeTruthy();
+		});
+		await fireEvent.click(replaceCheckbox);
+		await waitFor(() => {
+			expect(replaceCheckbox.getAttribute('aria-invalid')).toBeNull();
+			expect(
+				within(createDialog).queryByText(
+					/Confirm replacing the uncopied secret for “Seerr Nudge” before creating another webhook\./i
+				)
+			).toBeNull();
+		});
 		await fireEvent.click(within(createDialog).getByRole('button', { name: 'Cancel' }));
+		await fireEvent.click(within(createDialog).getByRole('button', { name: 'Discard' }));
 
 		// Opening Rotate on Issues Bot while Seerr Nudge secret is uncopied warns explicitly
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Issues Bot' }));

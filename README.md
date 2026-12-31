@@ -55,7 +55,7 @@ Monitor multiple servers concurrently in one instance (`MIRU_MAX_MEDIA_SERVERS`,
 
 ## Quick Deployment
 
-Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) (`X.Y.Z`, `X.Y`, `X`, `latest`; port `8080`). For interactive manifests (SQLite, PostgreSQL, Docker CLI, Helm), see the [Setup Guide](https://hononeko.app/miru/guide/).
+Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) (`X.Y.Z`, `X.Y`, `X`, `latest`; port `8080`). For interactive manifests (SQLite, PostgreSQL, Docker CLI, Unraid, Helm), see the [Setup Guide](https://hononeko.app/miru/guide/).
 
 ### Docker Compose
 
@@ -72,6 +72,17 @@ Open <http://localhost:8080>, complete first-run setup, and connect servers unde
 
 > [!IMPORTANT]
 > **Upgrading from Miru 1.x to 2.0+?** Read [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) first for removed 1.x env vars, Helm values, and `/tautulli/<slug>/api/v2` routing changes.
+
+### Unraid (Community Apps)
+
+Install **Miru** from Unraid **Community Apps** (template repo: [`hononeko/unraid-templates`](https://github.com/hononeko/unraid-templates), tracking `ghcr.io/hononeko/miru:2` with `--user 99:100`):
+
+1. Create and own the host appdata folder before first start so Docker does not auto-create it as `root`:
+   ```sh
+   mkdir -p /mnt/user/appdata/miru && chown 99:100 /mnt/user/appdata/miru
+   ```
+2. **Bypass Unraid FUSE (`shfs`) for SQLite WAL:** enable **Exclusive Access** on your `appdata` share (Unraid 6.12+) or set **Data Path** to a direct cache pool path (for example `/mnt/cache/appdata/miru`).
+3. Generate and paste two 32+ character secrets (`openssl rand -base64 48`) into `MIRU_ENCRYPTION_KEY` and `AUTH_SESSION_SECRET`, then apply. Download `0600` SQLite backups directly from **Admin → Backups** (or configure encrypted off-site S3/R2/B2 backups).
 
 ### Kubernetes (Helm)
 

@@ -187,7 +187,9 @@ describe('PlaybackReportingImportPanel', () => {
 			});
 
 			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i);
+			await fireEvent.click(tzInput);
 			await fireEvent.input(tzInput, { target: { value: 'America/New_York' } });
+			await fireEvent.pointerUp(await screen.findByRole('option', { name: /^America\/New_York/ }));
 
 			await waitFor(() => {
 				expect(screen.getByText(/Options changed since this preview/i)).toBeTruthy();
@@ -255,11 +257,12 @@ describe('PlaybackReportingImportPanel', () => {
 		expect(resolveSecond).toBeTruthy();
 	});
 
-	it('validates IANA timezones inline before uploading and cancels active backend jobs cleanly', async () => {
+	it('keeps timezone selection constrained to valid IANA zones via combobox and cancels active backend jobs cleanly', async () => {
 		const originalCompressionStream = globalThis.CompressionStream;
 		Object.defineProperty(globalThis, 'CompressionStream', { value: undefined, configurable: true });
 		try {
 			const deleteCalls: string[] = [];
+			let submittedTimezone: string | null = null;
 			vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { signal?: AbortSignal }) => {
 				if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
 					return {
@@ -279,7 +282,10 @@ describe('PlaybackReportingImportPanel', () => {
 				throw new Error(`Unexpected GET ${path}`);
 			}) as never);
 
-			const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			vi.spyOn(api, 'POST').mockImplementation((async (
+				path: string,
+				opts?: { body?: { sourceTimezone?: string } }
+			) => {
 				if (path === '/api/v1/admin/imports/playback-reporting/uploads') {
 					return {
 						data: {
@@ -298,6 +304,7 @@ describe('PlaybackReportingImportPanel', () => {
 					};
 				}
 				if (path === '/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/run') {
+					submittedTimezone = opts?.body?.sourceTimezone ?? null;
 					return {
 						data: {
 							jobId: 'job-pr-cancel',
@@ -333,21 +340,24 @@ describe('PlaybackReportingImportPanel', () => {
 			const file = new File(['2025-01-01\tu1\ti1\tMovie\tDune\tDirectPlay\tWeb\tPC\t3600\n'], 'backup.tsv');
 			await fireEvent.change(fileInput, { target: { files: [file] } });
 
-			// Invalid IANA timezone displays inline alert and disables upload/import buttons
-			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i);
+			// Unmatched search shows empty status and snaps back on Escape so invalid strings cannot be submitted
+			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i) as HTMLInputElement;
+			await fireEvent.click(tzInput);
 			await fireEvent.input(tzInput, { target: { value: 'Mars/Phobos' } });
+			expect((await screen.findByRole('status')).textContent).toContain('No matching timezones');
+			await fireEvent.keyDown(tzInput, { key: 'Escape' });
 			await waitFor(() => {
-				expect(tzInput.getAttribute('aria-invalid')).toBe('true');
-				expect(screen.getByRole('alert').textContent).toContain('not a valid IANA timezone');
+				expect(tzInput.value).toBe('UTC (UTC+0)');
 			});
-			expect((screen.getByRole('button', { name: /Dry Run Preview/i }) as HTMLButtonElement).disabled).toBe(true);
-			expect((screen.getByRole('button', { name: /Run Import/i }) as HTMLButtonElement).disabled).toBe(true);
-			expect(postSpy).not.toHaveBeenCalled();
 
-			// Restore valid timezone, start import, wait until job polling begins, then cancel -> DELETEs both job AND staged upload
-			await fireEvent.input(tzInput, { target: { value: 'UTC' } });
+			// Select Europe/Berlin via combobox, start import, verify payload timezone, then cancel -> DELETEs job + staged upload
+			await fireEvent.click(tzInput);
+			await fireEvent.input(tzInput, { target: { value: 'Berlin' } });
+			await fireEvent.pointerUp(await screen.findByRole('option', { name: /^Europe\/Berlin/ }));
+
 			await fireEvent.click(screen.getByRole('button', { name: /Run Import/i }));
 			await waitFor(() => {
+				expect(submittedTimezone).toBe('Europe/Berlin');
 				expect(api.GET).toHaveBeenCalledWith(
 					'/api/v1/admin/imports/playback-reporting/jobs/{jobId}',
 					expect.anything()

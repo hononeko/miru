@@ -24,8 +24,10 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import TimezoneSelect from '$components/ui/TimezoneSelect.svelte';
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { formatBytes } from '$lib/format/numbers';
+	import { isValidIanaTimeZone } from '$lib/format/timezones';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
@@ -50,24 +52,6 @@
 	}
 
 	let { servers, onImportCompleted, onActivityChange }: Props = $props();
-
-	const CLI_IMPORT_COMMAND =
-		'miru import playback-reporting --file /path/to/playback_reporting.db --server <id> --timezone UTC';
-	const COMMON_TIMEZONES = [
-		'UTC',
-		'America/New_York',
-		'America/Chicago',
-		'America/Denver',
-		'America/Los_Angeles',
-		'America/Toronto',
-		'Europe/London',
-		'Europe/Berlin',
-		'Europe/Paris',
-		'Europe/Amsterdam',
-		'Asia/Tokyo',
-		'Asia/Singapore',
-		'Australia/Sydney'
-	];
 
 	const jobController = new AsyncImportController();
 	let selectedFile = $state<File | null>(null);
@@ -96,12 +80,9 @@
 	const timezoneValidationError = $derived.by((): string | null => {
 		const trimmed = sourceTimezone.trim();
 		if (!trimmed) return null;
-		try {
-			new Intl.DateTimeFormat(undefined, { timeZone: trimmed });
-			return null;
-		} catch {
-			return `“${trimmed}” is not a valid IANA timezone (e.g. UTC or America/New_York).`;
-		}
+		return isValidIanaTimeZone(trimmed)
+			? null
+			: `“${trimmed}” is not a valid IANA timezone (e.g. UTC or America/New_York).`;
 	});
 
 	const jellyfinServers = $derived(
@@ -142,18 +123,10 @@
 			(jellyfinServers.length <= 1 || Boolean(selectedServerId))
 	);
 
-	const timezoneOptions = $derived.by(() => {
-		const browserTz =
-			typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
-		const seen = new Set<string>();
-		const out: string[] = [];
-		for (const tz of [browserTz, ...COMMON_TIMEZONES]) {
-			if (tz && !seen.has(tz)) {
-				seen.add(tz);
-				out.push(tz);
-			}
-		}
-		return out;
+	const cliCommand = $derived.by(() => {
+		const tz = sourceTimezone.trim() || 'UTC';
+		const serverArg = selectedServerId || '<id>';
+		return `miru import playback-reporting --file /path/to/playback_reporting.db --server ${serverArg} --timezone ${tz}`;
 	});
 
 	const activeOptionsSummary = $derived.by(() => {
@@ -409,14 +382,14 @@
 </script>
 
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-2 border-b border-border px-4 py-3.5">
+	<div class="border-b border-border px-4 py-3.5">
 		<div class="flex items-center gap-2">
 			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
 				Import from Jellyfin Playback Reporting Plugin
 			</h2>
 		</div>
-		<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Upload a <span class="font-mono">playback_reporting.db</span> SQLite database or headerless
 			<span class="font-mono">PlaybackReportingBackup-*.tsv</span> backup (optionally
 			<span class="font-mono">.gz</span> compressed, up to 1 GiB). Safe to re-run — duplicate plays
@@ -450,42 +423,32 @@
 		</ImportFileDropzone>
 
 		<!-- Source timezone -->
-		<div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+		<div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
 			<div class="min-w-0">
 				<label for="playback-reporting-timezone" class="font-heading text-xs font-semibold text-fg-primary">
 					Jellyfin Server Timezone
 				</label>
-				<p id="playback-reporting-timezone-hint" class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+				<p id="playback-reporting-timezone-hint" class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Playback Reporting stores <span class="font-mono">DateCreated</span> as local start time with no offset. Specify the IANA timezone your Jellyfin server used.
 				</p>
 			</div>
-			<div class="flex w-full shrink-0 flex-col gap-1 sm:w-64">
-				<input
+			<div class="flex w-full shrink-0 flex-col gap-1 sm:w-72">
+				<TimezoneSelect
 					id="playback-reporting-timezone"
-					type="text"
-					list="playback-reporting-tz-list"
 					bind:value={sourceTimezone}
 					disabled={importSubmitting}
-					placeholder="UTC"
-					aria-invalid={timezoneValidationError ? 'true' : undefined}
-					aria-describedby={timezoneValidationError
+					invalid={timezoneValidationError !== null}
+					ariaDescribedby={timezoneValidationError
 						? 'playback-reporting-timezone-error'
 						: 'playback-reporting-timezone-hint'}
-					class={cn(
-						'min-h-11 w-full rounded-lg border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm',
-						timezoneValidationError ? 'border-danger' : 'border-input-border'
-					)}
+					size="md"
+					mobileTouchTarget
 				/>
 				{#if timezoneValidationError}
 					<p id="playback-reporting-timezone-error" role="alert" class="text-xs text-danger text-pretty">
 						{timezoneValidationError}
 					</p>
 				{/if}
-				<datalist id="playback-reporting-tz-list">
-					{#each timezoneOptions as tz (tz)}
-						<option value={tz}></option>
-					{/each}
-				</datalist>
 			</div>
 		</div>
 
@@ -571,7 +534,7 @@
 
 		<!-- Action bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="text-xs text-fg-muted text-pretty">
 				Run a dry-run preview first to verify timezone alignment, matched users, and sparse-play upgrades.
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
@@ -880,7 +843,7 @@
 		bind:open={tipsOpen}
 	>
 		<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
-			<ImportCliCommandTip command={CLI_IMPORT_COMMAND} copyLabel="Copy CLI command">
+			<ImportCliCommandTip command={cliCommand} copyLabel="Copy CLI command">
 				{#snippet description()}
 					Import directly on the Miru host (supports <span class="font-mono">.db</span>, <span class="font-mono">.tsv</span>, and <span class="font-mono">.gz</span> with no browser upload limit):
 				{/snippet}

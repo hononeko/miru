@@ -443,4 +443,203 @@ describe('LibraryBundlesPanel', () => {
 			(getSpy.mock.calls as unknown[][]).filter(([url]) => url === '/api/v1/admin/library-bundles/suggestions').length
 		).toBe(2);
 	});
+
+	it('omits the redundant empty state when suggestions exist with zero active bundles, shows member titles/counts, and guards concurrent quick-accepts', async () => {
+		let resolvePost!: (val: unknown) => void;
+		const suggestions: LibraryBundleSuggestionDto[] = [
+			{
+				suggestedName: 'Movies',
+				sectionType: 'movie',
+				sharedEntityCount: 198,
+				overlapPercent: 92,
+				members: [
+					{
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '1',
+						title: 'Movies 4K',
+						itemCount: 205,
+						totalSizeBytes: 2_000_000_000_000
+					},
+					{
+						serverId: 'srv-jf',
+						serverName: 'Home Jellyfin',
+						serverType: 'jellyfin',
+						sectionKey: 'jf-1',
+						title: 'Cinema Archive',
+						itemCount: 200,
+						totalSizeBytes: 2_000_000_000_000
+					}
+				]
+			},
+			{
+				suggestedName: 'Anime',
+				sectionType: 'show',
+				sharedEntityCount: 954,
+				overlapPercent: 34,
+				members: [
+					{
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '2',
+						title: 'Anime',
+						itemCount: 1000,
+						totalSizeBytes: 500_000_000_000
+					},
+					{
+						serverId: 'srv-jf',
+						serverName: 'Home Jellyfin',
+						serverType: 'jellyfin',
+						sectionKey: 'jf-2',
+						title: 'Anime Series',
+						itemCount: 980,
+						totalSizeBytes: 500_000_000_000
+					}
+				]
+			}
+		];
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({ data: { bundles: [] }, response: new Response(null, { status: 200 }) });
+			}
+			return Promise.resolve({ data: { suggestions }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation(
+			(() =>
+				new Promise((resolve) => {
+					resolvePost = resolve;
+				})) as never
+		);
+
+		render(LibraryBundlesPanel, {
+			servers: [makeServer('srv-plex', 'Home Plex', 'plex'), makeServer('srv-jf', 'Home Jellyfin', 'jellyfin')]
+		});
+
+		await screen.findByText('Detected overlapping libraries');
+		// No redundant centered EmptyState box below actionable suggestions
+		expect(screen.queryByText('No library bundles yet')).toBeNull();
+		expect(screen.getByText(/No active bundles yet/i)).toBeTruthy();
+
+		// Member library titles and item counts are visible directly on each suggestion row
+		expect(screen.getByText('Movies 4K')).toBeTruthy();
+		expect(screen.getByText('Cinema Archive')).toBeTruthy();
+		expect(screen.getByText('(205)')).toBeTruthy();
+		expect(screen.getByText('Anime Series')).toBeTruthy();
+
+		// High-confidence Bundle uses calm accent button while <80% stays outline
+		const bundleBtn = screen.getByRole('button', { name: 'Bundle' }) as HTMLButtonElement;
+		const reviewBtn = screen.getByRole('button', { name: 'Review & Bundle' }) as HTMLButtonElement;
+		expect(bundleBtn.className).toContain('bg-accent');
+		expect(reviewBtn.className).toContain('bg-transparent');
+
+		// Clicking Bundle disables sibling actions until POST settles (no concurrent duplicate writes)
+		await fireEvent.click(bundleBtn);
+		expect(postSpy).toHaveBeenCalledTimes(1);
+		expect(bundleBtn.disabled).toBe(true);
+		expect(reviewBtn.disabled).toBe(true);
+
+		resolvePost({
+			data: {
+				id: 'b-1',
+				name: 'Movies',
+				sectionType: 'movie',
+				activeMemberCount: 2,
+				degraded: false,
+				createdAtMs: 1_000,
+				updatedAtMs: 1_000,
+				members: suggestions[0].members.map((m) => ({ ...m, status: 'ACTIVE' as const }))
+			},
+			response: new Response(null, { status: 201 })
+		});
+		await screen.findByText(/Bundled 'Movies'/i);
+	});
+
+	it('keeps active bundles visible when suggestions fail to load and supports Retry + collapsing large suggestion lists', async () => {
+		let failSuggestions = true;
+		const manySuggestions: LibraryBundleSuggestionDto[] = Array.from({ length: 8 }, (_, idx) => ({
+			suggestedName: `Collection ${idx + 1}`,
+			sectionType: 'movie',
+			sharedEntityCount: 50 + idx,
+			overlapPercent: 60,
+			members: [
+				{
+					serverId: 'srv-jf-1',
+					serverName: 'Home Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: `a-${idx}`,
+					title: `Movies A${idx + 1}`,
+					itemCount: 100,
+					totalSizeBytes: 1_000_000
+				},
+				{
+					serverId: 'srv-jf-2',
+					serverName: 'Offsite Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: `b-${idx}`,
+					title: `Movies B${idx + 1}`,
+					itemCount: 100,
+					totalSizeBytes: 1_000_000
+				}
+			]
+		}));
+
+		const activeBundle: AdminLibraryBundleDto = {
+			id: 'b-active',
+			name: 'Documentaries',
+			sectionType: 'movie',
+			activeMemberCount: 2,
+			degraded: false,
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000,
+			members: manySuggestions[0].members.map((m) => ({ ...m, status: 'ACTIVE' as const }))
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({
+					data: { bundles: [activeBundle] },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (failSuggestions) {
+				return Promise.resolve({
+					error: { title: 'Unavailable', detail: 'Suggestions timed out', status: 503 },
+					response: new Response(null, { status: 503 })
+				});
+			}
+			return Promise.resolve({
+				data: { suggestions: manySuggestions },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibraryBundlesPanel, {
+			servers: [
+				makeServer('srv-jf-1', 'Home Jellyfin', 'jellyfin'),
+				makeServer('srv-jf-2', 'Offsite Jellyfin', 'jellyfin')
+			]
+		});
+
+		// Active bundle stays visible despite suggestions failing; Retry recovers suggestions
+		await screen.findByText('Documentaries');
+		expect(screen.getByRole('alert').textContent).toContain('Suggestions timed out');
+
+		failSuggestions = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await screen.findByText('Detected overlapping libraries');
+		expect(screen.getAllByTestId('bundle-suggestion-row')).toHaveLength(6);
+		// Duplicate server types render distinct server names rather than identical JELLYFIN tags
+		expect(screen.getAllByText('Home Jellyfin').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Offsite Jellyfin').length).toBeGreaterThan(0);
+
+		// Expand remaining suggestions and collapse back
+		await fireEvent.click(screen.getByRole('button', { name: /Show 2 more suggestions/i }));
+		expect(screen.getAllByTestId('bundle-suggestion-row')).toHaveLength(8);
+		await fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
+		expect(screen.getAllByTestId('bundle-suggestion-row')).toHaveLength(6);
+	});
 });

@@ -634,7 +634,7 @@
 		<!-- Collapsible Scope & Filters -->
 		<ImportCollapsibleSection
 			id="reconcile-scope-filters"
-			label={`Date range & tolerance${sinceDate || untilDate || toleranceSeconds !== 300 ? ' (customized)' : ''}`}
+			label={`Date range & tolerance${toleranceValidationError || dateRangeError ? ' (invalid)' : sinceDate || untilDate || toleranceSeconds !== 300 ? ' (customized)' : ''}`}
 			bind:open={filtersOpen}
 		>
 			<div class="grid grid-cols-1 gap-3 pt-3 sm:grid-cols-3">
@@ -698,14 +698,16 @@
 								min={1}
 								max={3600}
 								aria-invalid={toleranceValidationError ? 'true' : undefined}
-								aria-describedby={toleranceValidationError ? 'reconcile-tolerance-error' : 'reconcile-tolerance-hint'}
+								aria-describedby={filtersOpen && toleranceValidationError
+									? 'reconcile-tolerance-error'
+									: 'reconcile-tolerance-hint'}
 								bind:value={toleranceSeconds}
 								disabled={scanning || applying}
 								class={toleranceValidationError
 									? 'min-h-11 w-full rounded-lg border border-danger bg-canvas px-3 font-mono text-base text-fg-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm'
 									: 'min-h-11 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm'}
 							/>
-							{#if toleranceValidationError}
+							{#if filtersOpen && toleranceValidationError}
 								<p id="reconcile-tolerance-error" role="alert" class="text-xs text-danger">
 									{toleranceValidationError}
 								</p>
@@ -715,13 +717,32 @@
 								</p>
 							{/if}
 						</div>
-						{#if dateRangeError}
+						{#if filtersOpen && dateRangeError}
 							<p id="reconcile-date-range-error" role="alert" class="text-xs text-danger sm:col-span-3">
 								{dateRangeError}
 							</p>
 						{/if}
 					</div>
 		</ImportCollapsibleSection>
+
+		{#if !filtersOpen && (dateRangeError || toleranceValidationError)}
+			<div
+				role="alert"
+				class="flex flex-wrap items-center justify-between gap-2 bg-danger-soft px-4 py-2.5 text-xs text-danger"
+			>
+				<span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+					{dateRangeError ?? toleranceValidationError}
+				</span>
+				<Button
+					variant="outline"
+					size="sm"
+					onclick={() => (filtersOpen = true)}
+					class="min-h-11 shrink-0 sm:min-h-8"
+				>
+					Show filters
+				</Button>
+			</div>
+		{/if}
 
 		<!-- Scan Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">

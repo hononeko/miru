@@ -446,6 +446,8 @@ describe('LibraryBundlesPanel', () => {
 
 	it('omits the redundant empty state when suggestions exist with zero active bundles, shows member titles/counts, and guards concurrent quick-accepts', async () => {
 		let resolvePost!: (val: unknown) => void;
+		let resolveRefresh!: (val: unknown) => void;
+		let suggestionsGetCount = 0;
 		const suggestions: LibraryBundleSuggestionDto[] = [
 			{
 				suggestedName: 'Movies',
@@ -470,6 +472,32 @@ describe('LibraryBundlesPanel', () => {
 						title: 'Cinema Archive',
 						itemCount: 200,
 						totalSizeBytes: 2_000_000_000_000
+					}
+				]
+			},
+			{
+				suggestedName: 'TV Shows',
+				sectionType: 'show',
+				sharedEntityCount: 512,
+				overlapPercent: 88,
+				members: [
+					{
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sectionKey: '3',
+						title: 'TV Shows',
+						itemCount: 520,
+						totalSizeBytes: 3_000_000_000_000
+					},
+					{
+						serverId: 'srv-jf',
+						serverName: 'Home Jellyfin',
+						serverType: 'jellyfin',
+						sectionKey: 'jf-3',
+						title: 'Series',
+						itemCount: 515,
+						totalSizeBytes: 3_000_000_000_000
 					}
 				]
 			},
@@ -505,7 +533,13 @@ describe('LibraryBundlesPanel', () => {
 			if (url === '/api/v1/admin/library-bundles') {
 				return Promise.resolve({ data: { bundles: [] }, response: new Response(null, { status: 200 }) });
 			}
-			return Promise.resolve({ data: { suggestions }, response: new Response(null, { status: 200 }) });
+			suggestionsGetCount += 1;
+			if (suggestionsGetCount === 1) {
+				return Promise.resolve({ data: { suggestions }, response: new Response(null, { status: 200 }) });
+			}
+			return new Promise((resolve) => {
+				resolveRefresh = resolve;
+			});
 		}) as never);
 
 		const postSpy = vi.spyOn(api, 'POST').mockImplementation(
@@ -531,16 +565,16 @@ describe('LibraryBundlesPanel', () => {
 		expect(screen.getByText('Anime Series')).toBeTruthy();
 
 		// High-confidence Bundle uses calm accent button while <80% stays outline
-		const bundleBtn = screen.getByRole('button', { name: 'Bundle' }) as HTMLButtonElement;
+		const bundleBtns = screen.getAllByRole('button', { name: 'Bundle' }) as HTMLButtonElement[];
 		const reviewBtn = screen.getByRole('button', { name: 'Review & Bundle' }) as HTMLButtonElement;
-		expect(bundleBtn.className).toContain('bg-accent');
+		expect(bundleBtns[0].className).toContain('bg-accent');
 		expect(reviewBtn.className).toContain('bg-transparent');
 
-		// Clicking Bundle disables sibling actions until POST settles (no concurrent duplicate writes)
-		await fireEvent.click(bundleBtn);
+		// Clicking Bundle disables quick-accept buttons through POST AND post-write refresh (preserving Undo)
+		await fireEvent.click(bundleBtns[0]);
 		expect(postSpy).toHaveBeenCalledTimes(1);
-		expect(bundleBtn.disabled).toBe(true);
-		expect(reviewBtn.disabled).toBe(true);
+		expect(bundleBtns[0].disabled).toBe(true);
+		expect(bundleBtns[1].disabled).toBe(true);
 
 		resolvePost({
 			data: {
@@ -556,6 +590,17 @@ describe('LibraryBundlesPanel', () => {
 			response: new Response(null, { status: 201 })
 		});
 		await screen.findByText(/Bundled 'Movies'/i);
+		// Still disabled until the post-create suggestion refresh completes
+		expect(bundleBtns[0].disabled).toBe(true);
+		expect(bundleBtns[1].disabled).toBe(true);
+
+		resolveRefresh({
+			data: { suggestions: suggestions.slice(1) },
+			response: new Response(null, { status: 200 })
+		});
+		await waitFor(() => {
+			expect((screen.getByRole('button', { name: 'Bundle' }) as HTMLButtonElement).disabled).toBe(false);
+		});
 	});
 
 	it('keeps active bundles visible when suggestions fail to load and supports Retry + collapsing large suggestion lists', async () => {
@@ -641,5 +686,38 @@ describe('LibraryBundlesPanel', () => {
 		expect(screen.getAllByTestId('bundle-suggestion-row')).toHaveLength(8);
 		await fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
 		expect(screen.getAllByTestId('bundle-suggestion-row')).toHaveLength(6);
+
+		// A subsequent refresh failure after initial load still keeps active rows visible AND surfaces Retry
+		let failBundlesRefresh = true;
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				if (failBundlesRefresh) {
+					return Promise.resolve({
+						error: { title: 'Unavailable', detail: 'Bundle refresh failed', status: 503 },
+						response: new Response(null, { status: 503 })
+					});
+				}
+				return Promise.resolve({
+					data: { bundles: [activeBundle] },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { suggestions: manySuggestions },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		await invalidateMiruQueries(queryKeys.adminLibraryBundles());
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('Bundle refresh failed');
+		});
+		expect(screen.getByText('Documentaries')).toBeTruthy();
+
+		failBundlesRefresh = false;
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		await waitFor(() => {
+			expect(screen.queryByText('Bundle refresh failed')).toBeNull();
+		});
 	});
 });

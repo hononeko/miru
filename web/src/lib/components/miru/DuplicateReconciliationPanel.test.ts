@@ -628,4 +628,36 @@ describe('DuplicateReconciliationPanel', () => {
 		expect(targetId).toBe('reconcile-ambiguous-list');
 		expect(document.getElementById(targetId!)).not.toBeNull();
 	});
+
+	it('surfaces filter validation errors outside the collapsed Date range & tolerance section with a Show filters recovery action', async () => {
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		const filterToggle = screen.getByRole('button', { name: /Date range & tolerance/i });
+		await fireEvent.click(filterToggle);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
+
+		const toleranceInput = screen.getByLabelText('Match window (seconds)') as HTMLInputElement;
+		await fireEvent.input(toleranceInput, { target: { value: '9999' } });
+
+		// Collapse filters while invalid -> visible alert banner + Show filters button remain outside the collapsed section
+		await fireEvent.click(filterToggle);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(filterToggle.textContent).toContain('(invalid)');
+
+		const showFiltersBtn = screen.getByRole('button', { name: 'Show filters' });
+		expect(showFiltersBtn).toBeTruthy();
+		expect(
+			screen.getAllByRole('alert').some((el) => /between 1 and 3,600 seconds/i.test(el.textContent ?? ''))
+		).toBe(true);
+
+		await fireEvent.click(showFiltersBtn);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
+	});
 });

@@ -74,13 +74,14 @@
 		(bundlesQuery.loading && !bundlesQuery.hasLoaded) ||
 			(suggestionsQuery.loading && !suggestionsQuery.hasLoaded)
 	);
-	const bundlesLoadError = $derived(
+	const bundlesInitialLoadError = $derived(
 		bundlesQuery.error && !bundlesQuery.hasLoaded ? bundlesQuery.error : null
 	);
-	const suggestionsLoadError = $derived(
-		!bundlesLoadError && suggestionsQuery.error && !suggestionsQuery.hasLoaded
-			? suggestionsQuery.error
-			: null
+	const bundlesRefreshError = $derived(
+		bundlesQuery.error && bundlesQuery.hasLoaded ? bundlesQuery.error : null
+	);
+	const suggestionsError = $derived(
+		!bundlesInitialLoadError && suggestionsQuery.error ? suggestionsQuery.error : null
 	);
 	const mutationBusy = $derived(quickBundlingKey !== null || undoing);
 
@@ -148,7 +149,6 @@
 	}
 
 	function openReviewSuggestion(suggestion: LibraryBundleSuggestionDto) {
-		if (quickBundlingKey !== null) return;
 		editingBundle = null;
 		prefillSuggestion = suggestion;
 		modalOpen = true;
@@ -182,7 +182,6 @@
 			);
 			undoBundle = created;
 			notice = `Bundled '${created.name}' across ${formatCount(created.members.length, 'server', 'servers')}.`;
-			quickBundlingKey = null;
 			await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : 'Failed to create library bundle';
@@ -205,7 +204,6 @@
 			}
 			undoBundle = null;
 			notice = `Undid '${target.name}' bundle.`;
-			undoing = false;
 			await invalidateMiruQueries('libraries:', 'admin:bundles', 'admin:server-libraries:');
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : 'Failed to undo library bundle';
@@ -350,14 +348,14 @@
 				</div>
 			{/each}
 		</div>
-	{:else if bundlesLoadError}
+	{:else if bundlesInitialLoadError}
 		<div
 			role="alert"
 			class="flex flex-col gap-2.5 bg-danger-soft px-4 py-3 text-xs text-danger sm:flex-row sm:items-center sm:justify-between"
 		>
 			<div class="flex min-w-0 items-start gap-2">
 				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-				<span class="min-w-0 break-words [overflow-wrap:anywhere]">{bundlesLoadError}</span>
+				<span class="min-w-0 break-words [overflow-wrap:anywhere]">{bundlesInitialLoadError}</span>
 			</div>
 			<Button
 				variant="outline"
@@ -374,14 +372,39 @@
 			</Button>
 		</div>
 	{:else}
-		{#if suggestionsLoadError}
+		{#if bundlesRefreshError}
+			<div
+				role="alert"
+				class="flex flex-col gap-2 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 break-words [overflow-wrap:anywhere]">{bundlesRefreshError}</span>
+				</div>
+				<Button
+					variant="outline"
+					size="sm"
+					class="min-h-11 shrink-0 self-start md:min-h-0 sm:self-auto"
+					disabled={bundlesQuery.fetching}
+					onclick={() => void bundlesQuery.refetch()}
+				>
+					<RefreshCw
+						class={bundlesQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'}
+						aria-hidden="true"
+					/>
+					Retry
+				</Button>
+			</div>
+		{/if}
+
+		{#if suggestionsError}
 			<div
 				role="alert"
 				class="flex flex-col gap-2 border-b border-border bg-warning-soft/75 px-4 py-2.5 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between"
 			>
 				<div class="flex min-w-0 items-start gap-2">
 					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-					<span class="min-w-0 break-words [overflow-wrap:anywhere]">{suggestionsLoadError}</span>
+					<span class="min-w-0 break-words [overflow-wrap:anywhere]">{suggestionsError}</span>
 				</div>
 				<Button
 					variant="outline"
@@ -455,7 +478,7 @@
 												{member.title}
 											</span>
 											{#if itemCount > 0}
-												<span class="shrink-0 font-mono text-[11px] text-fg-muted tabular-nums">
+												<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
 													({itemCount.toLocaleString()})
 												</span>
 											{/if}
@@ -480,7 +503,6 @@
 										variant="outline"
 										size="sm"
 										class="min-h-11 md:min-h-0"
-										disabled={quickBundlingKey !== null}
 										onclick={() => openReviewSuggestion(suggestion)}
 									>
 										Review &amp; Bundle

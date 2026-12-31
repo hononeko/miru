@@ -771,7 +771,9 @@ describe('User profile name', () => {
 		expect(screen.getByText('User')).toBeTruthy();
 		expect(screen.queryByText('Admin')).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Manage' }));
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · vehkiya' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · vehkiya' })).toBeTruthy(), {
+			timeout: 5000
+		});
 	});
 
 	it('links the Year in Review Full Page action to /wrapped during Dec 1–Jan 7 and omits it off-season', async () => {

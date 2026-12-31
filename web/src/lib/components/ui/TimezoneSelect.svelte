@@ -346,7 +346,7 @@
 										{#if catalog.suggested.length > 0}
 											<BitsCombobox.Group>
 												<BitsCombobox.GroupHeading
-													class="px-2.5 pt-1.5 pb-1 font-heading text-[11px] font-semibold tracking-wider text-fg-muted uppercase"
+													class="px-2.5 pt-1.5 pb-1 font-heading text-xs font-semibold tracking-wider text-fg-muted uppercase"
 												>
 													Suggested
 												</BitsCombobox.GroupHeading>
@@ -358,7 +358,7 @@
 										{/if}
 										<BitsCombobox.Group>
 											<BitsCombobox.GroupHeading
-												class="px-2.5 pt-1 pb-1 font-heading text-[11px] font-semibold tracking-wider text-fg-muted uppercase"
+												class="px-2.5 pt-1 pb-1 font-heading text-xs font-semibold tracking-wider text-fg-muted uppercase"
 											>
 												All timezones
 											</BitsCombobox.GroupHeading>

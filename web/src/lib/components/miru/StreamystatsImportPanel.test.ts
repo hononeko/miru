@@ -181,7 +181,8 @@ describe('StreamystatsImportPanel', () => {
 
 		await waitFor(() => {
 			expect(screen.getByText('Dry-run preview')).toBeTruthy();
-			expect(screen.getByText('alice')).toBeTruthy();
+			expect(screen.getAllByText('alice').length).toBeGreaterThanOrEqual(2);
+			expect(screen.getAllByText('Would Upgrade').length).toBeGreaterThanOrEqual(2);
 		});
 	});
 

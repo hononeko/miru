@@ -122,4 +122,46 @@ describe('Select', () => {
 		const mobileSearch = await screen.findByRole('combobox', { name: 'Search timezone…' });
 		expect(document.activeElement).not.toBe(mobileSearch);
 	});
+
+	it('applies 44px mobile touch option heights when mobileTouchTarget is enabled in standard and searchable modes', async () => {
+		render(Select, {
+			props: {
+				ariaLabel: 'Endpoint filter',
+				size: 'sm',
+				mobileTouchTarget: true,
+				value: '',
+				options: [
+					{ value: '', label: 'All webhooks' },
+					{ value: 'inb-1', label: 'Seerr Nudge' }
+				]
+			}
+		});
+
+		await fireEvent.click(screen.getByLabelText('Endpoint filter'));
+		const standardOption = await screen.findByRole('option', { name: 'Seerr Nudge' });
+		expect(standardOption.className).toContain('min-h-11');
+		expect(standardOption.className).toContain('sm:min-h-0');
+
+		cleanup();
+		render(Select, {
+			props: {
+				ariaLabel: 'Searchable endpoint filter',
+				size: 'sm',
+				searchable: true,
+				mobileTouchTarget: true,
+				value: '',
+				options: [
+					{ value: '', label: 'All webhooks' },
+					{ value: 'inb-1', label: 'Seerr Nudge' }
+				]
+			}
+		});
+
+		await fireEvent.click(
+			screen.getByRole('button', { name: 'Searchable endpoint filter: All webhooks' })
+		);
+		const searchableOption = await screen.findByRole('option', { name: 'Seerr Nudge' });
+		expect(searchableOption.className).toContain('min-h-11');
+		expect(searchableOption.className).toContain('sm:min-h-0');
+	});
 });

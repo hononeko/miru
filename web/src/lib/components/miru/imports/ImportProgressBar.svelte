@@ -30,9 +30,9 @@
 	const fillBgClass = $derived(tone === 'danger' ? 'bg-danger' : 'bg-accent');
 </script>
 
-<div aria-live="polite" class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
+<div class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3">
 	<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-		<span class="font-medium text-fg-primary">
+		<span role="status" aria-live="polite" class="min-w-0 break-words font-medium text-fg-primary">
 			{@render status()}
 		</span>
 		{#if aside}

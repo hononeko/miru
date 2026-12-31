@@ -16,18 +16,22 @@
 	} from '$api/types';
 	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
 	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportFileDropzone from '$components/miru/imports/ImportFileDropzone.svelte';
 	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
 	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import TimezoneSelect from '$components/ui/TimezoneSelect.svelte';
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { formatBytes } from '$lib/format/numbers';
+	import { isValidIanaTimeZone } from '$lib/format/timezones';
 	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
+		cancelPlaybackReportingImportJob,
 		deleteStagedPlaybackReportingUpload,
 		pollPlaybackReportingImportJob,
 		startPlaybackReportingImportJob,
@@ -39,6 +43,7 @@
 		fetchServerSparseNativePlayCount,
 		type TautulliUploadProgress
 	} from '$lib/tautulliUpload';
+	import { cn } from '$lib/utils';
 
 	interface Props {
 		servers: ReadonlyArray<AdminServerStatusDto>;
@@ -48,27 +53,8 @@
 
 	let { servers, onImportCompleted, onActivityChange }: Props = $props();
 
-	const CLI_IMPORT_COMMAND =
-		'miru import playback-reporting --file /path/to/playback_reporting.db --server <id> --timezone UTC';
-	const COMMON_TIMEZONES = [
-		'UTC',
-		'America/New_York',
-		'America/Chicago',
-		'America/Denver',
-		'America/Los_Angeles',
-		'America/Toronto',
-		'Europe/London',
-		'Europe/Berlin',
-		'Europe/Paris',
-		'Europe/Amsterdam',
-		'Asia/Tokyo',
-		'Asia/Singapore',
-		'Australia/Sydney'
-	];
-
 	const jobController = new AsyncImportController();
 	let selectedFile = $state<File | null>(null);
-	let dropZoneActive = $state(false);
 	let selectedServerId = $state('');
 	let sourceTimezone = $state('UTC');
 	let upgradeSparsePlays = $state(true);
@@ -80,15 +66,24 @@
 	let stagedUploadId = $state<string | null>(null);
 	let stagedUploadFile = $state<File | null>(null);
 	let detectedFormat = $state<PlaybackReportingFormat | null>(null);
+	let cancelling = $state(false);
 	let uploadProgress = $state<TautulliUploadProgress | null>(null);
 	let jobProgress = $state<PlaybackReportingImportProgress | null>(null);
 	let importReport = $state.raw<PlaybackReportingImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 
-	const importSubmitting = $derived(jobController.submitting);
+	const importSubmitting = $derived(jobController.submitting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
+
+	const timezoneValidationError = $derived.by((): string | null => {
+		const trimmed = sourceTimezone.trim();
+		if (!trimmed) return null;
+		return isValidIanaTimeZone(trimmed)
+			? null
+			: `“${trimmed}” is not a valid IANA timezone (e.g. UTC or America/New_York).`;
+	});
 
 	const jellyfinServers = $derived(
 		servers.filter((srv) => srv.serverType.toLowerCase() === 'jellyfin' && Boolean(srv.id))
@@ -112,25 +107,26 @@
 			reportOptionsSignature !== currentOptionsSignature
 	);
 
+	const isZeroChangeDryRun = $derived(
+		importReport !== null &&
+			importReport.dryRun &&
+			!isReportStale &&
+			importReport.historyImported === 0 &&
+			(importReport.historyUpgraded ?? 0) === 0
+	);
+
 	const canRunImport = $derived(
 		selectedFile !== null &&
 			!fileInvalid &&
+			timezoneValidationError === null &&
 			!importSubmitting &&
 			(jellyfinServers.length <= 1 || Boolean(selectedServerId))
 	);
 
-	const timezoneOptions = $derived.by(() => {
-		const browserTz =
-			typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
-		const seen = new Set<string>();
-		const out: string[] = [];
-		for (const tz of [browserTz, ...COMMON_TIMEZONES]) {
-			if (tz && !seen.has(tz)) {
-				seen.add(tz);
-				out.push(tz);
-			}
-		}
-		return out;
+	const cliCommand = $derived.by(() => {
+		const tz = sourceTimezone.trim() || 'UTC';
+		const serverArg = selectedServerId || '<id>';
+		return `miru import playback-reporting --file /path/to/playback_reporting.db --server ${serverArg} --timezone ${tz}`;
 	});
 
 	const activeOptionsSummary = $derived.by(() => {
@@ -170,15 +166,16 @@
 		return matched ? formatDisambiguatedServerName(matched, servers) : serverId;
 	}
 
-	function clearStagedUpload(): Promise<void> {
-		const previousId = stagedUploadId;
-		stagedUploadId = null;
-		stagedUploadFile = null;
-		detectedFormat = null;
-		if (previousId) {
-			return deleteStagedPlaybackReportingUpload(previousId);
+	function clearStagedUpload(targetUploadId: string | null = stagedUploadId): Promise<void> {
+		if (!targetUploadId) {
+			return Promise.resolve();
 		}
-		return Promise.resolve();
+		if (stagedUploadId === targetUploadId) {
+			stagedUploadId = null;
+			stagedUploadFile = null;
+			detectedFormat = null;
+		}
+		return deleteStagedPlaybackReportingUpload(targetUploadId);
 	}
 
 	function applySelectedFile(nextFile: File | null) {
@@ -199,45 +196,30 @@
 		jobController.error = validationError;
 	}
 
-	function handleFileChange(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		applySelectedFile(input.files?.[0] ?? null);
-	}
-
-	function handleDragOver(e: DragEvent) {
-		if (importSubmitting) return;
-		e.preventDefault();
-		dropZoneActive = true;
-	}
-
-	function handleDragLeave(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-	}
-
-	function handleDrop(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-		if (importSubmitting) return;
-		const dropped = e.dataTransfer?.files?.[0] ?? null;
-		if (dropped) {
-			applySelectedFile(dropped);
-		}
-	}
-
 	async function cancelImport() {
+		if (cancelling) return;
+		const activeJobId = jobController.activeJobId;
+		const uploadIdToClear = stagedUploadId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = jobProgress?.historyImported ?? 0;
-		await clearStagedUpload();
-		jobController.abort();
-		jobController.cancelledNotice = wasDryRun
-			? 'Dry-run preview cancelled.'
-			: importedSoFar > 0
-				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-				: 'Upload and import cancelled.';
-		if (!wasDryRun && importedSoFar > 0) {
-			void sparseCountQuery.refetch();
-			await onImportCompleted?.();
+		cancelling = true;
+		try {
+			jobController.abort();
+			if (activeJobId) {
+				await cancelPlaybackReportingImportJob(activeJobId);
+			}
+			await clearStagedUpload(uploadIdToClear);
+			jobController.cancelledNotice = wasDryRun
+				? 'Dry-run preview cancelled.'
+				: importedSoFar > 0
+					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+					: 'Upload and import cancelled.';
+			if (!wasDryRun && importedSoFar > 0) {
+				void sparseCountQuery.refetch();
+				await onImportCompleted?.();
+			}
+		} finally {
+			cancelling = false;
 		}
 	}
 
@@ -298,7 +280,7 @@
 	}
 
 	async function runImport(dryRun: boolean) {
-		if (!selectedFile) return;
+		if (!selectedFile || timezoneValidationError) return;
 		const validationError = validatePlaybackReportingFile(selectedFile);
 		if (validationError) {
 			fileInvalid = true;
@@ -314,6 +296,11 @@
 		let stage: 'upload' | 'poll' = 'upload';
 		try {
 			const job = await startOrReuploadJob(selectedFile, dryRun, controller.signal);
+			if (controller.signal.aborted) {
+				void cancelPlaybackReportingImportJob(job.jobId);
+				return;
+			}
+			jobController.activeJobId = job.jobId;
 			stage = 'poll';
 			jobProgress = job.progress;
 			const completed = await pollPlaybackReportingImportJob({
@@ -395,14 +382,14 @@
 </script>
 
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-2 border-b border-border px-4 py-3.5">
+	<div class="border-b border-border px-4 py-3.5">
 		<div class="flex items-center gap-2">
 			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
 				Import from Jellyfin Playback Reporting Plugin
 			</h2>
 		</div>
-		<p class="text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Upload a <span class="font-mono">playback_reporting.db</span> SQLite database or headerless
 			<span class="font-mono">PlaybackReportingBackup-*.tsv</span> backup (optionally
 			<span class="font-mono">.gz</span> compressed, up to 1 GiB). Safe to re-run — duplicate plays
@@ -412,83 +399,56 @@
 
 	<div class="flex flex-col divide-y divide-border">
 		<!-- File dropzone -->
-		<div class="px-4 py-4">
-			<div
-				role="region"
-				aria-label="Playback Reporting file dropzone"
-				ondragover={handleDragOver}
-				ondragleave={handleDragLeave}
-				ondrop={handleDrop}
-				class={dropZoneActive
-					? 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-accent bg-accent-soft/45 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'
-					: 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-input-border bg-canvas/60 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'}
-			>
-				<div class="flex min-w-0 flex-1 items-center gap-3">
-					<label
-						class={importSubmitting
-							? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-							: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-					>
-						<Upload class="h-3.5 w-3.5 text-accent-hi" />
-						<span>Choose .db or .tsv File</span>
-						<input
-							type="file"
-							accept=".db,.sqlite,.sqlite3,.tsv,.gz"
-							disabled={importSubmitting}
-							onchange={handleFileChange}
-							class="sr-only"
-						/>
-					</label>
-					{#if selectedFile}
-						<div class="min-w-0 flex-1">
-							<p class="font-mono text-xs font-semibold text-fg-primary">
-								<MiddleTruncate text={selectedFile.name} />
-							</p>
-							<p class="text-xs text-fg-muted">
-								<span class="font-mono tabular-nums">{formatBytes(selectedFile.size)}</span>
-								{#if detectedFormat}
-									· Detected {detectedFormat}
-								{/if}
-								{#if stagedUploadId !== null && stagedUploadFile === selectedFile}
-									· Staged on server
-								{/if}
-							</p>
-						</div>
-					{:else}
-						<span class="text-xs text-fg-muted">
-							No file selected — choose or drop <span class="font-mono">playback_reporting.db</span> or
-							<span class="font-mono">PlaybackReportingBackup-*.tsv</span>
-						</span>
-					{/if}
-				</div>
-			</div>
-		</div>
+		<ImportFileDropzone
+			ariaLabel="Playback Reporting file dropzone"
+			accept=".db,.sqlite,.sqlite3,.tsv,.gz"
+			buttonLabel="Choose .db or .tsv File"
+			file={selectedFile}
+			invalid={fileInvalid}
+			disabled={importSubmitting}
+			onFileChange={applySelectedFile}
+		>
+			{#snippet emptyPrompt()}
+				No file selected — choose or drop <span class="font-mono">playback_reporting.db</span> or
+				<span class="font-mono">PlaybackReportingBackup-*.tsv</span>
+			{/snippet}
+			{#snippet fileMeta()}
+				{#if detectedFormat}
+					· Detected {detectedFormat}
+				{/if}
+				{#if stagedUploadId !== null && stagedUploadFile === selectedFile}
+					· Staged on server
+				{/if}
+			{/snippet}
+		</ImportFileDropzone>
 
 		<!-- Source timezone -->
-		<div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+		<div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
 			<div class="min-w-0">
 				<label for="playback-reporting-timezone" class="font-heading text-xs font-semibold text-fg-primary">
 					Jellyfin Server Timezone
 				</label>
-				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				<p id="playback-reporting-timezone-hint" class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Playback Reporting stores <span class="font-mono">DateCreated</span> as local start time with no offset. Specify the IANA timezone your Jellyfin server used.
 				</p>
 			</div>
-			<div class="w-full shrink-0 sm:w-64">
-				<input
+			<div class="flex w-full shrink-0 flex-col gap-1 sm:w-72">
+				<TimezoneSelect
 					id="playback-reporting-timezone"
-					type="text"
-					list="playback-reporting-tz-list"
 					bind:value={sourceTimezone}
 					disabled={importSubmitting}
-					placeholder="UTC"
-					class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
+					invalid={timezoneValidationError !== null}
+					ariaDescribedby={timezoneValidationError
+						? 'playback-reporting-timezone-error'
+						: 'playback-reporting-timezone-hint'}
+					size="md"
+					mobileTouchTarget
 				/>
-				<datalist id="playback-reporting-tz-list">
-					{#each timezoneOptions as tz (tz)}
-						<option value={tz}></option>
-					{/each}
-				</datalist>
+				{#if timezoneValidationError}
+					<p id="playback-reporting-timezone-error" role="alert" class="text-xs text-danger text-pretty">
+						{timezoneValidationError}
+					</p>
+				{/if}
 			</div>
 		</div>
 
@@ -508,6 +468,7 @@
 						id="playback-reporting-target-server"
 						options={targetServerOptions}
 						bind:value={selectedServerId}
+						mobileTouchTarget
 						disabled={importSubmitting}
 					/>
 				</div>
@@ -578,9 +539,15 @@
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button variant="outline" size="md" onclick={cancelImport}>
+					<Button
+						variant="outline"
+						size="md"
+						disabled={cancelling}
+						onclick={() => void cancelImport()}
+						class="min-h-11 sm:min-h-9"
+					>
 						<X class="h-3.5 w-3.5" />
-						Cancel
+						{cancelling ? 'Cancelling…' : 'Cancel'}
 					</Button>
 				{/if}
 				<Button
@@ -588,6 +555,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runImport(true)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
@@ -597,6 +565,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runImport(false)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<Upload class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
@@ -655,8 +624,8 @@
 					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
-					<StatusBadge tone="neutral">{importReport.format}</StatusBadge>
-					<span class="text-xs text-fg-secondary">
+					<Tag tone="neutral">{importReport.format}</Tag>
+					<span class="min-w-0 break-words text-xs text-fg-secondary">
 						Server: {resolveServerLabel(importReport.serverId)}
 					</span>
 					<span class="font-mono text-xs text-fg-muted">
@@ -666,7 +635,7 @@
 				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
 					<a
 						href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
-						class={buttonVariants({ variant: 'outline', size: 'sm' })}
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}
 					>
 						View History
 						<ArrowRight class="h-3.5 w-3.5" />
@@ -677,6 +646,10 @@
 			{#if isReportStale}
 				<div class="rounded-lg bg-warning-soft/65 px-3 py-2 text-xs text-fg-secondary">
 					Options changed since this preview — run <span class="font-medium text-fg-primary">Dry Run Preview</span> again to refresh counts.
+				</div>
+			{:else if isZeroChangeDryRun}
+				<div class="rounded-lg bg-elevated/55 px-3 py-2 text-xs text-fg-secondary">
+					No new plays to import — all <span class="font-mono font-semibold text-fg-primary tabular-nums">{importReport.historyRowsRead.toLocaleString()}</span> rows are already in Miru or skipped.
 				</div>
 			{/if}
 
@@ -750,48 +723,108 @@
 			</div>
 
 			{#if importReport.userSummaries && importReport.userSummaries.length > 0}
-				<div class="overflow-x-auto border-t border-border pt-3">
-					<table class="w-full min-w-[480px] text-left text-xs">
-						<thead>
-							<tr class="border-b border-border text-fg-muted">
-								<th class="pb-1.5 font-medium">User</th>
-								<th class="pb-1.5 font-medium">Source</th>
-								<th class="pb-1.5 text-right font-medium">Read</th>
-								<th class="pb-1.5 text-right font-medium">{importReport.dryRun ? 'Would Import' : 'Imported'}</th>
-								<th class="pb-1.5 text-right font-medium">{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}</th>
-								<th class="pb-1.5 text-right font-medium">Skipped</th>
-							</tr>
-						</thead>
-						<tbody class="divide-y divide-border/60">
-							{#each importReport.userSummaries as user (user.userId)}
-								<tr>
-									<td class="py-1.5 font-mono text-fg-primary">{user.username}</td>
-									<td class="py-1.5">
-										<StatusBadge tone={user.resolvedFromServer ? 'success' : 'warning'}>
-											{user.resolvedFromServer ? 'Matched' : 'Legacy ID'}
-										</StatusBadge>
-									</td>
-									<td class="py-1.5 text-right font-mono tabular-nums text-fg-secondary">
-										{(user.playsRead ?? 0).toLocaleString()}
-									</td>
-									<td class="py-1.5 text-right font-mono tabular-nums text-fg-primary">
-										{(user.playsImported ?? 0).toLocaleString()}
-									</td>
-									<td class="py-1.5 text-right font-mono tabular-nums text-accent-hi">
-										{(user.playsUpgraded ?? 0).toLocaleString()}
-									</td>
-									<td class="py-1.5 text-right font-mono tabular-nums text-fg-secondary">
-										{(
-											(user.playsSkippedExactDuplicate ?? 0) +
-											(user.playsSkippedSemanticDuplicate ?? 0) +
-											(user.playsSkippedShort ?? 0) +
-											(user.playsSkippedUnsupportedMedia ?? 0)
-										).toLocaleString()}
-									</td>
+				<div class="border-t border-border pt-3">
+					<p class="mb-2 font-heading text-xs font-semibold text-fg-primary">
+						Per-user breakdown
+					</p>
+					<div class="hidden max-h-80 overflow-auto overscroll-contain sm:block">
+						<table class="w-full text-left text-xs">
+							<caption class="sr-only">Per-user Playback Reporting import breakdown</caption>
+							<thead>
+								<tr class="border-b border-border text-fg-muted">
+									<th scope="col" class="pb-2 pr-3 font-medium">User</th>
+									<th scope="col" class="pb-2 pr-3 font-medium">Source</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">Read</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">{importReport.dryRun ? 'Would Import' : 'Imported'}</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}</th>
+									<th scope="col" class="pb-2 text-right font-medium">Skipped</th>
 								</tr>
-							{/each}
-						</tbody>
-					</table>
+							</thead>
+							<tbody class="divide-y divide-border/60">
+								{#each importReport.userSummaries as user (user.userId)}
+									{@const userSkipped =
+										(user.playsSkippedExactDuplicate ?? 0) +
+										(user.playsSkippedSemanticDuplicate ?? 0) +
+										(user.playsSkippedShort ?? 0) +
+										(user.playsSkippedUnsupportedMedia ?? 0)}
+									<tr>
+										<td class={cn(
+											'py-2 pr-3 break-words text-fg-primary [overflow-wrap:anywhere]',
+											user.resolvedFromServer ? 'font-medium' : 'font-mono'
+										)}>
+											{user.username}
+										</td>
+										<td class="py-2 pr-3">
+											<StatusBadge tone={user.resolvedFromServer ? 'success' : 'warning'}>
+												{user.resolvedFromServer ? 'Matched' : 'Legacy ID'}
+											</StatusBadge>
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-secondary">
+											{(user.playsRead ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
+											{(user.playsImported ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 pr-3 text-right font-mono tabular-nums text-accent-hi">
+											{(user.playsUpgraded ?? 0).toLocaleString()}
+										</td>
+										<td class="py-2 text-right font-mono tabular-nums text-fg-secondary">
+											{userSkipped.toLocaleString()}
+										</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+
+					<div class="flex max-h-96 flex-col gap-2 overflow-y-auto overscroll-contain sm:hidden">
+						{#each importReport.userSummaries as user (user.userId)}
+							{@const userSkipped =
+								(user.playsSkippedExactDuplicate ?? 0) +
+								(user.playsSkippedSemanticDuplicate ?? 0) +
+								(user.playsSkippedShort ?? 0) +
+								(user.playsSkippedUnsupportedMedia ?? 0)}
+							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class={cn(
+										'min-w-0 break-words text-fg-primary [overflow-wrap:anywhere]',
+										user.resolvedFromServer ? 'font-medium' : 'font-mono'
+									)}>
+										{user.username}
+									</span>
+									<StatusBadge tone={user.resolvedFromServer ? 'success' : 'warning'}>
+										{user.resolvedFromServer ? 'Matched' : 'Legacy ID'}
+									</StatusBadge>
+								</div>
+								<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-fg-muted">
+									<span>
+										Read:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{(user.playsRead ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										{importReport.dryRun ? 'Would import' : 'Imported'}:
+										<span class="font-mono font-semibold text-fg-primary tabular-nums">
+											{(user.playsImported ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										{importReport.dryRun ? 'Would upgrade' : 'Upgraded'}:
+										<span class="font-mono text-accent-hi tabular-nums">
+											{(user.playsUpgraded ?? 0).toLocaleString()}
+										</span>
+									</span>
+									<span>
+										Skipped:
+										<span class="font-mono text-fg-secondary tabular-nums">
+											{userSkipped.toLocaleString()}
+										</span>
+									</span>
+								</div>
+							</div>
+						{/each}
+					</div>
 				</div>
 			{/if}
 
@@ -810,7 +843,7 @@
 		bind:open={tipsOpen}
 	>
 		<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
-			<ImportCliCommandTip command={CLI_IMPORT_COMMAND} copyLabel="Copy CLI command">
+			<ImportCliCommandTip command={cliCommand} copyLabel="Copy CLI command">
 				{#snippet description()}
 					Import directly on the Miru host (supports <span class="font-mono">.db</span>, <span class="font-mono">.tsv</span>, and <span class="font-mono">.gz</span> with no browser upload limit):
 				{/snippet}

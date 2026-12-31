@@ -177,7 +177,7 @@ export async function executeChunkedUpload<TFinalize>({
 			uploadedBytes
 		};
 	} catch (err) {
-		await deleteSession(uploadId);
+		await deleteSession(uploadId).catch(() => {});
 		throw err;
 	}
 }

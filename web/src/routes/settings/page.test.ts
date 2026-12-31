@@ -288,7 +288,7 @@ describe('Settings page (/settings)', () => {
 		await fireEvent.click(within(display).getByLabelText('Timezone'));
 		const tzSearch = await screen.findByPlaceholderText(/Search city, region, or UTC offset/i);
 		await fireEvent.input(tzSearch, { target: { value: 'New_York' } });
-		await fireEvent.click(await screen.findByRole('option', { name: /^America\/New_York/ }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: /^America\/New_York/ }));
 		await fireEvent.click(within(display).getByRole('switch', { name: 'Relative timestamps' }));
 		expect(previewRow.textContent).not.toContain('ago');
 		await fireEvent.click(within(display).getByRole('radio', { name: '90d' }));
@@ -317,13 +317,13 @@ describe('Settings page (/settings)', () => {
 
 		// Switching Timezone to UTC reflects UTC in Preview; switching back to Auto sends timeZone: "" to clear server value back to null
 		await fireEvent.click(within(display).getByLabelText('Timezone'));
-		await fireEvent.click(await screen.findByRole('option', { name: /^UTC/i }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: /^UTC/i }));
 		await waitFor(() => {
 			expect(previewRow.textContent).toContain('UTC');
 		});
 
 		await fireEvent.click(within(display).getByLabelText('Timezone'));
-		await fireEvent.click(await screen.findByRole('option', { name: /^Auto/i }));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: /^Auto/i }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ timeZone: '' })

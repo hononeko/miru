@@ -14,7 +14,7 @@
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
-		buildInboundAuthSetupCue,
+		buildInboundAuthSetupCueParts,
 		buildInboundAuthUsageHint,
 		composeInboundReceiverUrl,
 		formatInboundAuthBadge
@@ -44,7 +44,7 @@
 	let keepOpenBtnEl = $state<HTMLButtonElement | null>(null);
 
 	const receiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
-	const setupCue = $derived(buildInboundAuthSetupCue(endpoint));
+	const setupCueParts = $derived(buildInboundAuthSetupCueParts(endpoint));
 	const usageHint = $derived(buildInboundAuthUsageHint(endpoint, secret, receiverUrl));
 	const bearerHeaderValue = $derived(`Bearer ${secret}`);
 	const arrivalAnnouncement = $derived(
@@ -143,7 +143,7 @@
 		{arrivalAnnouncement}
 	</span>
 
-	<div class="flex items-start justify-between gap-2">
+	<div class="flex items-start justify-between gap-2 sm:gap-6">
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-center gap-2">
 				<p class="font-heading text-xs font-semibold text-success text-pretty">
@@ -292,7 +292,11 @@
 					{/if}
 				</div>
 			</div>
-			<p class="text-xs text-fg-secondary text-pretty">{setupCue}</p>
+			<p class="text-xs text-fg-secondary text-pretty">
+				{#each setupCueParts as part, idx (`${idx}:${part.code ? 'c' : 't'}`)}{#if part.code}<code
+						class="font-mono text-fg-primary">{part.text}</code
+					>{:else}{part.text}{/if}{/each}
+			</p>
 		</div>
 	</div>
 
@@ -341,8 +345,8 @@
 					transition:modalBanner={{ duration: 180, slideY: 0 }}
 					class="flex flex-col gap-2"
 				>
-					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-						<p class="max-w-2xl text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
+					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+						<p class="text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
 						<Button
 							type="button"
 							variant="outline"

@@ -20,11 +20,12 @@
 	import MiruLogo from '$components/layout/MiruLogo.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
-	import Select, { type SelectOption } from '$components/ui/Select.svelte';
+	import Select from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import TimezoneSelect from '$components/ui/TimezoneSelect.svelte';
 	import {
 		DEFAULT_PALETTE,
 		PALETTE_BY_ID,
@@ -38,8 +39,6 @@
 	import { useMediaQuery } from '$lib/viewport';
 	import {
 		clearDismissedHighlightsWindowKey,
-		getSupportedTimeZones,
-		resolveBrowserTimeZone,
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
@@ -91,11 +90,6 @@
 		{ value: 'plays', label: 'Play count' },
 		{ value: 'duration', label: 'Watch time' }
 	];
-
-	const detectedBrowserTimeZone = resolveBrowserTimeZone();
-	const autoTimeZoneLabel = detectedBrowserTimeZone
-		? `Auto (Browser — ${detectedBrowserTimeZone})`
-		: 'Auto (Browser)';
 
 	const APPEARANCE_TOAST_KEY = 'settings:preferences:appearance';
 	const DISPLAY_TOAST_KEY = 'settings:preferences:display';
@@ -351,41 +345,6 @@
 			});
 		}
 	}
-
-	function formatTimeZoneOffset(tz: string): string | null {
-		try {
-			const parts = new Intl.DateTimeFormat('en-US', {
-				timeZone: tz,
-				timeZoneName: 'shortOffset'
-			}).formatToParts(new Date());
-			const raw = parts.find((p) => p.type === 'timeZoneName')?.value;
-			if (!raw) return null;
-			return raw.replace(/^GMT/, 'UTC');
-		} catch {
-			return null;
-		}
-	}
-
-	const timeZoneOptions = $derived(
-		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone])
-	);
-	const timeZoneSelectOptions = $derived.by<SelectOption<string>[]>(() => {
-		const pinned: SelectOption<string>[] = [{ value: '', label: autoTimeZoneLabel }];
-		const hasUtc = timeZoneOptions.includes('UTC');
-		if (hasUtc) {
-			pinned.push({ value: 'UTC', label: 'UTC (UTC+0)' });
-		}
-		const rest = timeZoneOptions
-			.filter((tz) => tz !== 'UTC')
-			.map((tz) => {
-				const offset = formatTimeZoneOffset(tz);
-				return {
-					value: tz,
-					label: offset ? `${tz} (${offset})` : tz
-				};
-			});
-		return [...pinned, ...rest];
-	});
 
 	const showInitialLoading = $derived(
 		preferencesStore.loading && preferencesStore.loadedAccountId === null
@@ -785,15 +744,12 @@
 					<label for="settings-timezone" class="font-heading text-xs font-semibold text-fg-primary">
 						Timezone
 					</label>
-					<Select
+					<TimezoneSelect
 						id="settings-timezone"
 						ariaLabel="Timezone"
 						size="md"
 						mobileTouchTarget
-						mono
-						searchable
-						searchPlaceholder="Search city, region, or UTC offset…"
-						options={timeZoneSelectOptions}
+						allowAuto
 						value={preferencesStore.prefs.timeZone ?? ''}
 						onchange={(next) => void updateDisplayPref({ timeZone: next || null })}
 					/>

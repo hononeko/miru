@@ -177,17 +177,19 @@ describe('PlaybackReportingImportPanel', () => {
 			await waitFor(() => {
 				expect(screen.getByText('Dry-run preview')).toBeTruthy();
 				expect(screen.getByText('TSV')).toBeTruthy();
-				expect(screen.getByText('alice')).toBeTruthy();
-				expect(screen.getByText('Matched')).toBeTruthy();
-				expect(screen.getByText('jellyfin-user-99998888')).toBeTruthy();
-				expect(screen.getByText('Legacy ID')).toBeTruthy();
+				expect(screen.getAllByText('alice').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('Matched').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('jellyfin-user-99998888').length).toBeGreaterThanOrEqual(2);
+				expect(screen.getAllByText('Legacy ID').length).toBeGreaterThanOrEqual(2);
 				expect(screen.getByText('Skipped Short')).toBeTruthy();
 				expect(screen.getByText('Unsupported Media')).toBeTruthy();
 				expect(screen.getAllByText('Would Upgrade').length).toBeGreaterThanOrEqual(2);
 			});
 
 			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i);
+			await fireEvent.click(tzInput);
 			await fireEvent.input(tzInput, { target: { value: 'America/New_York' } });
+			await fireEvent.pointerUp(await screen.findByRole('option', { name: /^America\/New_York/ }));
 
 			await waitFor(() => {
 				expect(screen.getByText(/Options changed since this preview/i)).toBeTruthy();
@@ -253,5 +255,124 @@ describe('PlaybackReportingImportPanel', () => {
 			expect(screen.queryByText(/basic server history rows/i)).toBeNull();
 		});
 		expect(resolveSecond).toBeTruthy();
+	});
+
+	it('keeps timezone selection constrained to valid IANA zones via combobox and cancels active backend jobs cleanly', async () => {
+		const originalCompressionStream = globalThis.CompressionStream;
+		Object.defineProperty(globalThis, 'CompressionStream', { value: undefined, configurable: true });
+		try {
+			const deleteCalls: string[] = [];
+			let submittedTimezone: string | null = null;
+			vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { signal?: AbortSignal }) => {
+				if (path === '/api/v1/admin/imports/servers/{serverRef}/sparse-count') {
+					return {
+						data: { serverId: 'srv-jf-1', sparseNativePlayCount: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/jobs/{jobId}') {
+					return new Promise((_resolve, reject) => {
+						opts?.signal?.addEventListener('abort', () => {
+							const err = new Error('Aborted');
+							err.name = 'AbortError';
+							reject(err);
+						});
+					});
+				}
+				throw new Error(`Unexpected GET ${path}`);
+			}) as never);
+
+			vi.spyOn(api, 'POST').mockImplementation((async (
+				path: string,
+				opts?: { body?: { sourceTimezone?: string } }
+			) => {
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads') {
+					return {
+						data: {
+							uploadId: 'up-pr-cancel',
+							maxChunkBytes: 8 * 1024 * 1024,
+							maxUncompressedBytes: 1024 * 1024 * 1024,
+							expiresAtMs: Date.now() + 60_000
+						},
+						response: new Response(null, { status: 201 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize') {
+					return {
+						data: { uploadId: 'up-pr-cancel', ready: true, uncompressedBytes: 64, format: 'TSV' },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (path === '/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/run') {
+					submittedTimezone = opts?.body?.sourceTimezone ?? null;
+					return {
+						data: {
+							jobId: 'job-pr-cancel',
+							uploadId: 'up-pr-cancel',
+							dryRun: false,
+							status: 'RUNNING',
+							progress: { phase: 'IMPORTING_HISTORY', rowsRead: 1, historyImported: 0 },
+							startedAtMs: 1_000
+						},
+						response: new Response(null, { status: 202 })
+					};
+				}
+				throw new Error(`Unexpected POST ${path}`);
+			}) as never);
+
+			vi.spyOn(api, 'DELETE').mockImplementation((async (path: string, opts?: { params?: { path?: Record<string, string> } }) => {
+				deleteCalls.push(`${path}:${opts?.params?.path?.jobId ?? opts?.params?.path?.uploadId}`);
+				return { response: new Response(null, { status: 204 }) };
+			}) as never);
+
+			vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+				new Response(JSON.stringify({ uploadId: 'up-pr-cancel', chunkIndex: 0, receivedBytes: 10 }), {
+					status: 200,
+					headers: { 'Content-Type': 'application/json' }
+				})
+			);
+
+			const { container } = render(PlaybackReportingImportPanel, {
+				props: { servers: [makeJellyfinServer()] }
+			});
+
+			const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+			const file = new File(['2025-01-01\tu1\ti1\tMovie\tDune\tDirectPlay\tWeb\tPC\t3600\n'], 'backup.tsv');
+			await fireEvent.change(fileInput, { target: { files: [file] } });
+
+			// Unmatched search shows empty status and snaps back on Escape so invalid strings cannot be submitted
+			const tzInput = screen.getByLabelText(/Jellyfin Server Timezone/i) as HTMLInputElement;
+			await fireEvent.click(tzInput);
+			await fireEvent.input(tzInput, { target: { value: 'Mars/Phobos' } });
+			expect((await screen.findByRole('status')).textContent).toContain('No matching timezones');
+			await fireEvent.keyDown(tzInput, { key: 'Escape' });
+			await waitFor(() => {
+				expect(tzInput.value).toBe('UTC (UTC+0)');
+			});
+
+			// Select Europe/Berlin via combobox, start import, verify payload timezone, then cancel -> DELETEs job + staged upload
+			await fireEvent.click(tzInput);
+			await fireEvent.input(tzInput, { target: { value: 'Berlin' } });
+			await fireEvent.pointerUp(await screen.findByRole('option', { name: /^Europe\/Berlin/ }));
+
+			await fireEvent.click(screen.getByRole('button', { name: /Run Import/i }));
+			await waitFor(() => {
+				expect(submittedTimezone).toBe('Europe/Berlin');
+				expect(api.GET).toHaveBeenCalledWith(
+					'/api/v1/admin/imports/playback-reporting/jobs/{jobId}',
+					expect.anything()
+				);
+			});
+			await fireEvent.click(screen.getByRole('button', { name: /^Cancel$/i }));
+			await waitFor(() => {
+				expect(deleteCalls).toContain('/api/v1/admin/imports/playback-reporting/jobs/{jobId}:job-pr-cancel');
+				expect(deleteCalls).toContain('/api/v1/admin/imports/playback-reporting/uploads/{uploadId}:up-pr-cancel');
+			});
+		} finally {
+			Object.defineProperty(globalThis, 'CompressionStream', {
+				value: originalCompressionStream,
+				configurable: true
+			});
+		}
 	});
 });

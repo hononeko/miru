@@ -563,4 +563,101 @@ describe('DuplicateReconciliationPanel', () => {
 		const removeBtn = screen.getByRole('button', { name: /remove 1 duplicate play/i }) as HTMLButtonElement;
 		expect(removeBtn.disabled).toBe(true);
 	});
+
+	it('keeps aria-controls target mounted for collapsed ambiguous overlaps and omits dead toggle when samples are empty', async () => {
+		const withSamples: ReconcilePreviewResponse = {
+			previewId: 'prev-ambig',
+			status: 'COMPLETED',
+			includeSameServer: false,
+			toleranceSeconds: 300,
+			progress: { viewersScanned: 1, viewersTotal: 1, playsScanned: 5, clustersFound: 0 },
+			summary: {
+				scannedPlays: 5,
+				duplicateClusterCount: 0,
+				playsToRemoveCount: 0,
+				watchDurationSecToRemove: 0,
+				ambiguousClusterCount: 1,
+				linkedMultiServerAccountCount: 1,
+				unlinkedMultiServerUserCount: 0,
+				serverBreakdown: [],
+				ambiguousSamples: [
+					{
+						plays: [
+							{
+								historyId: 'h-1',
+								serverId: 'srv-plex',
+								serverName: 'Home Plex',
+								serverType: 'plex',
+								userId: 'u-1',
+								username: 'alice',
+								title: 'Dune',
+								mediaType: 'movie',
+								startedAtMs: 1_700_000_000_000,
+								stoppedAtMs: 1_700_003_600_000,
+								watchedDurationSec: 3600,
+								completionPercent: 100,
+								provenanceTier: 'LIVE_MIRU',
+								hasStreamTelemetry: true,
+								richnessScore: 9
+							}
+						]
+					}
+				]
+			},
+			startedAtMs: 1_000,
+			finishedAtMs: 2_000
+		};
+
+		vi.spyOn(api, 'POST').mockResolvedValueOnce(okResult(withSamples, 202) as never);
+		vi.spyOn(api, 'GET').mockResolvedValueOnce(okResult(withSamples) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(okResult(undefined, 204) as never);
+
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /scan for duplicates/i }));
+		const toggle = await screen.findByRole('button', { name: /1 ambiguous overlap group/i });
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		const targetId = toggle.getAttribute('aria-controls');
+		expect(targetId).toBe('reconcile-ambiguous-list');
+		expect(document.getElementById(targetId!)).not.toBeNull();
+	});
+
+	it('surfaces filter validation errors outside the collapsed Date range & tolerance section with a Show filters recovery action', async () => {
+		render(DuplicateReconciliationPanel, {
+			props: {
+				servers: [
+					makeServer({ id: 'srv-plex', name: 'Home Plex' }),
+					makeServer({ id: 'srv-silo', name: 'Silo Home', serverType: 'silo' })
+				]
+			}
+		});
+
+		const filterToggle = screen.getByRole('button', { name: /Date range & tolerance/i });
+		await fireEvent.click(filterToggle);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
+
+		const toleranceInput = screen.getByLabelText('Match window (seconds)') as HTMLInputElement;
+		await fireEvent.input(toleranceInput, { target: { value: '9999' } });
+
+		// Collapse filters while invalid -> visible alert banner + Show filters button remain outside the collapsed section
+		await fireEvent.click(filterToggle);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(filterToggle.textContent).toContain('(invalid)');
+
+		const showFiltersBtn = screen.getByRole('button', { name: 'Show filters' });
+		expect(showFiltersBtn).toBeTruthy();
+		expect(
+			screen.getAllByRole('alert').some((el) => /between 1 and 3,600 seconds/i.test(el.textContent ?? ''))
+		).toBe(true);
+
+		await fireEvent.click(showFiltersBtn);
+		expect(filterToggle.getAttribute('aria-expanded')).toBe('true');
+	});
 });

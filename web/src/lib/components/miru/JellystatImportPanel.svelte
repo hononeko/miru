@@ -20,10 +20,10 @@
 	} from '$api/types';
 	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
 	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportFileDropzone from '$components/miru/imports/ImportFileDropzone.svelte';
 	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
 	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
@@ -57,7 +57,6 @@
 	const jobController = new AsyncImportController();
 
 	let selectedImportFile = $state<File | null>(null);
-	let dropZoneActive = $state(false);
 	let selectedImportServerId = $state<string>('');
 	let hasExplicitServerSelection = $state(false);
 	let upgradeSparsePlays = $state(true);
@@ -71,10 +70,11 @@
 	let importFileInvalid = $state(false);
 	let stagedUploadId = $state<string | null>(null);
 	let stagedUploadFile = $state<File | null>(null);
+	let cancelling = $state(false);
 	let uploadProgress = $state<JellystatUploadProgress | null>(null);
 	let importJobProgress = $state<JellystatImportProgress | null>(null);
 
-	const importSubmitting = $derived(jobController.submitting);
+	const importSubmitting = $derived(jobController.submitting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
@@ -187,15 +187,16 @@
 		);
 	}
 
-	function clearStagedUpload(): Promise<void> {
-		const previousId = stagedUploadId;
-		stagedUploadId = null;
-		stagedUploadFile = null;
-		detectedFormat = null;
-		if (previousId) {
-			return deleteStagedJellystatUpload(previousId);
+	function clearStagedUpload(targetUploadId: string | null = stagedUploadId): Promise<void> {
+		if (!targetUploadId) {
+			return Promise.resolve();
 		}
-		return Promise.resolve();
+		if (stagedUploadId === targetUploadId) {
+			stagedUploadId = null;
+			stagedUploadFile = null;
+			detectedFormat = null;
+		}
+		return deleteStagedJellystatUpload(targetUploadId);
 	}
 
 	function applySelectedFile(nextFile: File | null) {
@@ -216,49 +217,30 @@
 		jobController.error = validationError;
 	}
 
-	function handleImportFileChange(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		applySelectedFile(input.files?.[0] ?? null);
-	}
-
-	function handleDropzoneDragOver(e: DragEvent) {
-		if (importSubmitting) return;
-		e.preventDefault();
-		dropZoneActive = true;
-	}
-
-	function handleDropzoneDragLeave(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-	}
-
-	function handleDropzoneDrop(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-		if (importSubmitting) return;
-		const dropped = e.dataTransfer?.files?.[0] ?? null;
-		if (dropped) {
-			applySelectedFile(dropped);
-		}
-	}
-
 	async function cancelJellystatImport() {
+		if (cancelling) return;
 		const activeJobId = jobController.activeJobId;
+		const uploadIdToClear = stagedUploadId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
-		if (activeJobId) {
-			await cancelJellystatImportJob(activeJobId);
-		}
-		await clearStagedUpload();
-		jobController.abort();
-		jobController.cancelledNotice = wasDryRun
-			? 'Dry-run preview cancelled.'
-			: importedSoFar > 0
-				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-				: 'Upload and import cancelled.';
-		if (!wasDryRun && importedSoFar > 0) {
-			void sparseCountQuery.refetch();
-			await onImportCompleted?.();
+		cancelling = true;
+		try {
+			jobController.abort();
+			if (activeJobId) {
+				await cancelJellystatImportJob(activeJobId);
+			}
+			await clearStagedUpload(uploadIdToClear);
+			jobController.cancelledNotice = wasDryRun
+				? 'Dry-run preview cancelled.'
+				: importedSoFar > 0
+					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
+					: 'Upload and import cancelled.';
+			if (!wasDryRun && importedSoFar > 0) {
+				void sparseCountQuery.refetch();
+				await onImportCompleted?.();
+			}
+		} finally {
+			cancelling = false;
 		}
 	}
 
@@ -469,7 +451,7 @@
 
 <!-- Import from Jellystat -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-2 border-b border-border px-4 py-3.5">
+	<div class="border-b border-border px-4 py-3.5">
 		<div class="flex items-center gap-2">
 			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
@@ -479,60 +461,31 @@
 				<Tag tone="neutral">{formatLabel(detectedFormat)}</Tag>
 			{/if}
 		</div>
-		<p class="text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Upload a Jellystat backup (<span class="font-mono">.jsonl</span>, legacy <span class="font-mono">.json</span>, or <span class="font-mono">.gz</span>, up to 1 GiB) to import users and rich Jellyfin playback history including codecs, transcoding info, and clients. Safe to re-run — duplicate plays are skipped automatically.
 		</p>
 	</div>
 
 	<div class="flex flex-col divide-y divide-border">
 		<!-- File Dropzone -->
-		<div class="px-4 py-4">
-			<div
-				role="region"
-				aria-label="Jellystat backup file dropzone"
-				ondragover={handleDropzoneDragOver}
-				ondragleave={handleDropzoneDragLeave}
-				ondrop={handleDropzoneDrop}
-				class={dropZoneActive
-					? 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-accent bg-accent-soft/45 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'
-					: 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-input-border bg-canvas/60 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'}
-			>
-				<div class="flex min-w-0 flex-1 items-center gap-3">
-					<label
-						class={importSubmitting
-							? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-							: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-					>
-						<Upload class="h-3.5 w-3.5 text-accent-hi" />
-						<span>Choose Backup File</span>
-						<input
-							type="file"
-							accept=".jsonl,.json,.gz"
-							disabled={importSubmitting}
-							onchange={handleImportFileChange}
-							class="sr-only"
-						/>
-					</label>
-					{#if selectedImportFile}
-						<div class="min-w-0 flex-1">
-							<p class="font-mono text-xs font-semibold text-fg-primary">
-								<MiddleTruncate text={selectedImportFile.name} />
-							</p>
-							<p class="text-xs text-fg-muted">
-								<span class="font-mono tabular-nums">{formatBytes(selectedImportFile.size)}</span>
-								{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
-									· Staged on server{#if detectedFormat} ({formatLabel(detectedFormat)}){/if}
-								{/if}
-							</p>
-						</div>
-					{:else}
-						<span class="text-xs text-fg-muted">
-							No backup selected — click to choose or drop a <span class="font-mono">.jsonl</span>, <span class="font-mono">.json</span>, or <span class="font-mono">.gz</span> file here
-						</span>
-					{/if}
-				</div>
-			</div>
-		</div>
+		<ImportFileDropzone
+			ariaLabel="Jellystat backup file dropzone"
+			accept=".jsonl,.json,.gz"
+			buttonLabel="Choose Backup File"
+			file={selectedImportFile}
+			invalid={importFileInvalid}
+			disabled={importSubmitting}
+			onFileChange={applySelectedFile}
+		>
+			{#snippet emptyPrompt()}
+				No backup selected — click to choose or drop a <span class="font-mono">.jsonl</span>, <span class="font-mono">.json</span>, or <span class="font-mono">.gz</span> file here
+			{/snippet}
+			{#snippet fileMeta()}
+				{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+					· Staged on server{#if detectedFormat} ({formatLabel(detectedFormat)}){/if}
+				{/if}
+			{/snippet}
+		</ImportFileDropzone>
 
 		<!-- Target Jellyfin Server or offline-placeholder notice -->
 		{#if jellyfinImportServers.length > 1}
@@ -553,6 +506,7 @@
 						onchange={() => {
 							hasExplicitServerSelection = true;
 						}}
+						mobileTouchTarget
 						disabled={importSubmitting}
 					/>
 				</div>
@@ -624,9 +578,15 @@
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button variant="outline" size="md" onclick={cancelJellystatImport}>
+					<Button
+						variant="outline"
+						size="md"
+						disabled={cancelling}
+						onclick={() => void cancelJellystatImport()}
+						class="min-h-11 sm:min-h-9"
+					>
 						<X class="h-3.5 w-3.5" />
-						Cancel
+						{cancelling ? 'Cancelling…' : 'Cancel'}
 					</Button>
 				{/if}
 				<Button
@@ -634,6 +594,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runJellystatImport(true)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
@@ -643,6 +604,7 @@
 					size="md"
 					disabled={!canRunImport}
 					onclick={() => void runJellystatImport(false)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<Upload class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === false ? 'Importing…' : 'Run Import'}
@@ -703,7 +665,7 @@
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
 					<Tag tone="neutral">{formatLabel(importReport.detectedFormat)}</Tag>
-					<span class="text-xs text-fg-secondary">
+					<span class="min-w-0 break-words text-xs text-fg-secondary">
 						Server: {resolveImportReportServerLabel(importReport.serverId)}
 					</span>
 					<span class="text-xs text-fg-muted">
@@ -713,7 +675,7 @@
 				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
 					<a
 						href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
-						class={buttonVariants({ variant: 'outline', size: 'sm' })}
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}
 					>
 						View History
 						<ArrowRight class="h-3.5 w-3.5" />
@@ -805,26 +767,27 @@
 					<p class="mb-2 font-heading text-xs font-semibold text-fg-primary">
 						Per-user breakdown
 					</p>
-					<div class="hidden overflow-x-auto sm:block">
+					<div class="hidden max-h-80 overflow-auto overscroll-contain sm:block">
 						<table class="w-full text-left text-xs">
+							<caption class="sr-only">Per-user Jellystat import breakdown</caption>
 							<thead>
 								<tr class="border-b border-border text-fg-muted">
-									<th class="pb-2 pr-3 font-medium">User</th>
-									<th class="pb-2 pr-3 text-right font-medium">
+									<th scope="col" class="pb-2 pr-3 font-medium">User</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">
 										{importReport.dryRun ? 'Would Import' : 'Imported'}
 									</th>
-									<th class="pb-2 pr-3 text-right font-medium">
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">
 										{importReport.dryRun ? 'Would Upgrade' : 'Upgraded'}
 									</th>
-									<th class="pb-2 pr-3 text-right font-medium">Already Imported</th>
-									<th class="pb-2 pr-3 text-right font-medium">Matched Existing</th>
-									<th class="pb-2 text-right font-medium">Skipped</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">Already Imported</th>
+									<th scope="col" class="pb-2 pr-3 text-right font-medium">Matched Existing</th>
+									<th scope="col" class="pb-2 text-right font-medium">Skipped</th>
 								</tr>
 							</thead>
 							<tbody class="divide-y divide-border/60">
 								{#each reportUsers as user (user.userId)}
 									<tr>
-										<td class="py-2 pr-3 font-medium text-fg-primary">{user.username}</td>
+										<td class="py-2 pr-3 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</td>
 										<td class="py-2 pr-3 text-right font-mono tabular-nums text-fg-primary">
 											{user.playsImported.toLocaleString()}
 										</td>
@@ -845,10 +808,10 @@
 							</tbody>
 						</table>
 					</div>
-					<div class="flex flex-col gap-2 sm:hidden">
+					<div class="flex max-h-96 flex-col gap-2 overflow-y-auto overscroll-contain sm:hidden">
 						{#each reportUsers as user (user.userId)}
 							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/55 p-3 text-xs">
-								<span class="font-medium text-fg-primary">{user.username}</span>
+								<span class="min-w-0 break-words font-medium text-fg-primary [overflow-wrap:anywhere]">{user.username}</span>
 								<div class="grid grid-cols-2 gap-x-4 gap-y-1 text-fg-muted">
 									<span>
 										{importReport.dryRun ? 'Would import' : 'Imported'}:

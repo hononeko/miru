@@ -3,7 +3,9 @@
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Layers from '@lucide/svelte/icons/layers';
 	import Plus from '@lucide/svelte/icons/plus';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminLibraryBundleDto,
@@ -26,6 +28,8 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { formatCount, pluralize } from '$lib/format/numbers';
 
+	const MAX_INITIAL_SUGGESTIONS = 6;
+
 	type Props = {
 		servers: AdminServerStatusDto[];
 		highlighted?: boolean;
@@ -38,6 +42,7 @@
 	let actionError = $state<string | null>(null);
 	let quickBundlingKey = $state<string | null>(null);
 	let undoing = $state(false);
+	let showAllSuggestions = $state(false);
 
 	let modalOpen = $state(false);
 	let editingBundle = $state.raw<AdminLibraryBundleDto | null>(null);
@@ -55,7 +60,7 @@
 
 	const suggestionsQuery = createMiruQuery<LibraryBundleSuggestionDto[]>(() => ({
 		key: queryKeys.adminLibraryBundleSuggestions(),
-		fallbackError: 'Failed to load library bundles',
+		fallbackError: 'Failed to check for overlapping library suggestions',
 		fetcher: (signal) =>
 			api
 				.GET('/api/v1/admin/library-bundles/suggestions', { signal })
@@ -69,14 +74,53 @@
 		(bundlesQuery.loading && !bundlesQuery.hasLoaded) ||
 			(suggestionsQuery.loading && !suggestionsQuery.hasLoaded)
 	);
-	const loadError = $derived(bundlesQuery.error ?? suggestionsQuery.error);
+	const bundlesInitialLoadError = $derived(
+		bundlesQuery.error && !bundlesQuery.hasLoaded ? bundlesQuery.error : null
+	);
+	const bundlesRefreshError = $derived(
+		bundlesQuery.error && bundlesQuery.hasLoaded ? bundlesQuery.error : null
+	);
+	const suggestionsError = $derived(
+		!bundlesInitialLoadError && suggestionsQuery.error ? suggestionsQuery.error : null
+	);
+	const mutationBusy = $derived(quickBundlingKey !== null || undoing);
 
-	const canCreate = $derived(
-		servers.filter((s) => Boolean(s.id) && s.capabilities?.supportsLibraries !== false).length >= 2
+	const libraryCapableServers = $derived(
+		servers.filter((s) => Boolean(s.id) && s.capabilities?.supportsLibraries !== false)
+	);
+	const canCreate = $derived(libraryCapableServers.length >= 2);
+
+	const hasDuplicateServerType = $derived.by(() => {
+		const counts = new Map<string, number>();
+		for (const srv of libraryCapableServers) {
+			const type = srv.serverType.trim().toLowerCase();
+			if (!type) continue;
+			const next = (counts.get(type) ?? 0) + 1;
+			if (next > 1) return true;
+			counts.set(type, next);
+		}
+		return false;
+	});
+
+	const visibleSuggestions = $derived(
+		showAllSuggestions ? suggestions : suggestions.slice(0, MAX_INITIAL_SUGGESTIONS)
+	);
+	const hiddenSuggestionCount = $derived(
+		Math.max(0, suggestions.length - visibleSuggestions.length)
 	);
 
 	function suggestionKey(s: LibraryBundleSuggestionDto): string {
 		return `${s.sectionType}:${s.members.map((m) => `${m.serverId}:${m.sectionKey}`).join('|')}`;
+	}
+
+	function formatOverlapPercent(raw: number): number {
+		if (!Number.isFinite(raw)) return 0;
+		return Math.max(0, Math.min(100, Math.round(raw)));
+	}
+
+	function safeCount(raw: number | null | undefined): number {
+		if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0;
+		return Math.round(raw);
 	}
 
 	function memberStatusNote(status: AdminLibraryBundleDto['members'][number]['status']): string | null {
@@ -110,7 +154,15 @@
 		modalOpen = true;
 	}
 
+	async function retryLoad() {
+		await Promise.all([
+			bundlesQuery.error ? bundlesQuery.refetch() : Promise.resolve(),
+			suggestionsQuery.error ? suggestionsQuery.refetch() : Promise.resolve()
+		]);
+	}
+
 	async function quickAcceptSuggestion(suggestion: LibraryBundleSuggestionDto) {
+		if (mutationBusy) return;
 		const key = suggestionKey(suggestion);
 		quickBundlingKey = key;
 		actionError = null;
@@ -195,7 +247,7 @@
 	data-testid="library-bundles-panel"
 	class="overflow-hidden rounded-xl border {highlighted ? 'border-accent/60' : 'border-border'} bg-surface shadow-xs dark:shadow-none"
 >
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-center gap-2">
 				<Layers class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
@@ -211,7 +263,7 @@
 		<Button
 			variant="outline"
 			size="sm"
-			class="min-h-11 self-start shrink-0 md:min-h-0"
+			class="min-h-11 shrink-0 self-start md:min-h-0"
 			disabled={!canCreate}
 			onclick={openCreateModal}
 			title={canCreate ? undefined : 'Connect at least two media servers to bundle libraries'}
@@ -227,8 +279,8 @@
 			role="status"
 			class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 		>
-			<span class="min-w-0 break-words">{notice}</span>
-			<div class="flex shrink-0 items-center gap-2">
+			<span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{notice}</span>
+			<div class="flex shrink-0 flex-wrap items-center gap-2">
 				{#if undoBundle}
 					<Button
 						variant="outline"
@@ -247,6 +299,17 @@
 						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 					</a>
 				{/if}
+				<button
+					type="button"
+					aria-label="Dismiss notice"
+					onclick={() => {
+						notice = null;
+						undoBundle = null;
+					}}
+					class="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring md:min-h-7 md:min-w-7"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
 			</div>
 		</div>
 	{/if}
@@ -255,9 +318,17 @@
 		<div
 			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="alert"
-			class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+			class="flex items-start justify-between gap-2 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 		>
-			{actionError}
+			<span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{actionError}</span>
+			<button
+				type="button"
+				aria-label="Dismiss error"
+				onclick={() => (actionError = null)}
+				class="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger/80 transition-colors hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring md:min-h-7 md:min-w-7"
+			>
+				<X class="h-3.5 w-3.5" aria-hidden="true" />
+			</button>
 		</div>
 	{/if}
 
@@ -265,59 +336,164 @@
 		<div role="status" aria-busy="true" class="flex flex-col divide-y divide-border">
 			<span class="sr-only">Loading library bundles…</span>
 			{#each [0, 1] as idx (idx)}
-				<div class="flex items-center justify-between px-4 py-3.5">
-					<Skeleton class="h-4 w-40" />
-					<Skeleton rounded="md" class="h-7 w-20" />
+				<div class="flex items-center justify-between gap-4 px-4 py-3.5">
+					<div class="flex min-w-0 flex-1 flex-col gap-2">
+						<Skeleton class="h-4 w-44" />
+						<div class="flex items-center gap-2">
+							<Skeleton rounded="md" tone="muted" class="h-5 w-20" />
+							<Skeleton rounded="md" tone="muted" class="h-5 w-20" />
+						</div>
+					</div>
+					<Skeleton rounded="md" class="h-8 w-24 shrink-0" />
 				</div>
 			{/each}
 		</div>
-	{:else if loadError}
-		<div role="alert" class="bg-danger-soft px-4 py-3 text-xs text-danger">
-			{loadError}
+	{:else if bundlesInitialLoadError}
+		<div
+			role="alert"
+			class="flex flex-col gap-2.5 bg-danger-soft px-4 py-3 text-xs text-danger sm:flex-row sm:items-center sm:justify-between"
+		>
+			<div class="flex min-w-0 items-start gap-2">
+				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span class="min-w-0 break-words [overflow-wrap:anywhere]">{bundlesInitialLoadError}</span>
+			</div>
+			<Button
+				variant="outline"
+				size="sm"
+				class="min-h-11 shrink-0 self-start md:min-h-0 sm:self-auto"
+				disabled={bundlesQuery.fetching || suggestionsQuery.fetching}
+				onclick={() => void retryLoad()}
+			>
+				<RefreshCw
+					class={bundlesQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'}
+					aria-hidden="true"
+				/>
+				Retry
+			</Button>
 		</div>
 	{:else}
-		{#if suggestions.length > 0}
-			<div class="border-b border-border bg-elevated/40 px-4 py-3">
-				<div class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
-					<Sparkles class="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-					<span>Detected overlapping libraries</span>
+		{#if bundlesRefreshError}
+			<div
+				role="alert"
+				class="flex flex-col gap-2 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 break-words [overflow-wrap:anywhere]">{bundlesRefreshError}</span>
 				</div>
-				<div class="mt-2 divide-y divide-border">
-					{#each suggestions as suggestion (suggestionKey(suggestion))}
+				<Button
+					variant="outline"
+					size="sm"
+					class="min-h-11 shrink-0 self-start md:min-h-0 sm:self-auto"
+					disabled={bundlesQuery.fetching}
+					onclick={() => void bundlesQuery.refetch()}
+				>
+					<RefreshCw
+						class={bundlesQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'}
+						aria-hidden="true"
+					/>
+					Retry
+				</Button>
+			</div>
+		{/if}
+
+		{#if suggestionsError}
+			<div
+				role="alert"
+				class="flex flex-col gap-2 border-b border-border bg-warning-soft/75 px-4 py-2.5 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+					<span class="min-w-0 break-words [overflow-wrap:anywhere]">{suggestionsError}</span>
+				</div>
+				<Button
+					variant="outline"
+					size="sm"
+					class="min-h-11 shrink-0 self-start md:min-h-0 sm:self-auto"
+					disabled={suggestionsQuery.fetching}
+					onclick={() => void suggestionsQuery.refetch()}
+				>
+					<RefreshCw
+						class={suggestionsQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'}
+						aria-hidden="true"
+					/>
+					Retry
+				</Button>
+			</div>
+		{/if}
+
+		{#if suggestions.length > 0}
+			<div class={bundles.length > 0 ? 'border-b border-border' : ''}>
+				<div class="border-b border-border bg-elevated/35 px-4 py-2.5">
+					<div class="flex flex-wrap items-center gap-2">
+						<Sparkles class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
+						<h3 class="font-heading text-xs font-semibold text-fg-primary">
+							Detected overlapping libraries
+						</h3>
+						<Tag tone="neutral" mono>{suggestions.length}</Tag>
+					</div>
+					{#if bundles.length === 0}
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							No active bundles yet — libraries stay tracked independently until you bundle a match below or create one manually.
+						</p>
+					{/if}
+				</div>
+
+				<div class="divide-y divide-border">
+					{#each visibleSuggestions as suggestion (suggestionKey(suggestion))}
 						{@const key = suggestionKey(suggestion)}
-						{@const highConfidence = suggestion.overlapPercent >= 80}
+						{@const overlapPct = formatOverlapPercent(suggestion.overlapPercent)}
+						{@const sharedCount = safeCount(suggestion.sharedEntityCount)}
+						{@const highConfidence = overlapPct >= 80}
+						{@const Icon = sectionIcon(suggestion.sectionType)}
 						<div
 							data-testid="bundle-suggestion-row"
-							class="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0"
+							class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
 						>
 							<div class="min-w-0 flex-1">
-								<div class="flex flex-wrap items-center gap-2">
-									<span class="font-heading text-sm font-semibold text-fg-primary">
-										{suggestion.suggestedName}
+								<div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+									<span class="inline-flex min-w-0 items-start gap-2">
+										<Icon class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+										<span class="min-w-0 break-words font-heading text-sm font-semibold text-fg-primary [overflow-wrap:anywhere]">
+											{suggestion.suggestedName}
+										</span>
 									</span>
 									<span class="font-mono text-xs text-fg-muted tabular-nums">
-										{suggestion.overlapPercent.toFixed(0)}% overlap · {suggestion.sharedEntityCount.toLocaleString()} shared {pluralize(suggestion.sharedEntityCount, 'item', 'items')}
+										{overlapPct}% overlap · {sharedCount.toLocaleString()} shared {pluralize(sharedCount, 'item', 'items')}
 									</span>
 								</div>
-								<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+								<div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
 									{#each suggestion.members as member (`${member.serverId}:${member.sectionKey}`)}
-										<ServerBadge
-											serverId={member.serverId}
-											serverName={member.serverName}
-											serverType={member.serverType}
-											compact
-										/>
+										{@const itemCount = safeCount(member.itemCount)}
+										<span class="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs">
+											<ServerBadge
+												serverId={member.serverId}
+												serverName={member.serverName}
+												serverType={member.serverType}
+												compact={!hasDuplicateServerType}
+												omitRedundantType={hasDuplicateServerType}
+												class={hasDuplicateServerType ? 'max-w-full' : 'shrink-0'}
+											/>
+											<span class="min-w-0 break-words text-fg-secondary [overflow-wrap:anywhere]">
+												{member.title}
+											</span>
+											{#if itemCount > 0}
+												<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+													({itemCount.toLocaleString()})
+												</span>
+											{/if}
+										</span>
 									{/each}
 								</div>
 							</div>
 
-							<div class="flex shrink-0 items-center gap-2">
+							<div class="flex shrink-0 items-center gap-2 self-start sm:self-center">
 								{#if highConfidence}
 									<Button
-										variant="outline"
+										variant="accent"
 										size="sm"
 										class="min-h-11 md:min-h-0"
-										disabled={quickBundlingKey === key}
+										disabled={mutationBusy}
 										onclick={() => quickAcceptSuggestion(suggestion)}
 									>
 										{quickBundlingKey === key ? 'Bundling…' : 'Bundle'}
@@ -336,31 +512,57 @@
 						</div>
 					{/each}
 				</div>
+
+				{#if hiddenSuggestionCount > 0 || (showAllSuggestions && suggestions.length > MAX_INITIAL_SUGGESTIONS)}
+					<div class="border-t border-border bg-elevated/20 px-4 py-2">
+						<Button
+							variant="ghost"
+							size="sm"
+							class="min-h-11 md:min-h-0"
+							onclick={() => (showAllSuggestions = !showAllSuggestions)}
+						>
+							{#if hiddenSuggestionCount > 0}
+								Show {hiddenSuggestionCount} more {pluralize(hiddenSuggestionCount, 'suggestion', 'suggestions')}
+							{:else}
+								Show fewer
+							{/if}
+						</Button>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
 		{#if bundles.length === 0}
-			<div class="p-4">
-				<EmptyState
-					compact
-					title="No library bundles yet"
-					description={canCreate
-						? 'Libraries stay tracked independently until you combine overlapping ones across servers.'
-						: 'Connect at least two media servers to bundle overlapping libraries.'}
-				/>
-			</div>
+			{#if suggestions.length === 0}
+				<div class="p-4">
+					<EmptyState
+						compact
+						title="No library bundles yet"
+						description={canCreate
+							? 'Libraries stay tracked independently until you combine overlapping ones across servers.'
+							: 'Connect at least two media servers to bundle overlapping libraries.'}
+					/>
+				</div>
+			{/if}
 		{:else}
+			{#if suggestions.length > 0}
+				<div class="border-b border-border bg-elevated/25 px-4 py-2">
+					<h3 class="font-heading text-xs font-semibold text-fg-secondary">
+						Active bundles
+					</h3>
+				</div>
+			{/if}
 			<div class="divide-y divide-border">
 				{#each bundles as bundle (bundle.id)}
 					{@const Icon = sectionIcon(bundle.sectionType)}
 					<div
 						data-testid="admin-bundle-row"
-						class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+						class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
 					>
 						<div class="min-w-0 flex-1">
-							<div class="flex flex-wrap items-center gap-2">
-								<Icon class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
-								<span class="font-heading text-sm font-semibold text-fg-primary">
+							<div class="flex flex-wrap items-start gap-2">
+								<Icon class="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+								<span class="min-w-0 break-words font-heading text-sm font-semibold text-fg-primary [overflow-wrap:anywhere]">
 									{bundle.name}
 								</span>
 								{#if bundle.degraded}
@@ -372,26 +574,30 @@
 									</Tag>
 								{/if}
 							</div>
-							<div class="mt-1.5 flex flex-wrap items-center gap-2">
+							<div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
 								{#each bundle.members as member (`${member.serverId}:${member.sectionKey}`)}
 									{@const statusNote = memberStatusNote(member.status)}
-									<span class="inline-flex items-center gap-1 text-xs {statusNote ? 'opacity-65' : ''}">
+									<span class="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs {statusNote ? 'opacity-65' : ''}">
 										<ServerBadge
 											serverId={member.serverId}
 											serverName={member.serverName}
 											serverType={member.serverType}
-											compact
+											compact={!hasDuplicateServerType}
+											omitRedundantType={hasDuplicateServerType}
+											class={hasDuplicateServerType ? 'max-w-full' : 'shrink-0'}
 										/>
-										<span class="text-fg-secondary">{member.title}</span>
+										<span class="min-w-0 break-words text-fg-secondary [overflow-wrap:anywhere]">
+											{member.title}
+										</span>
 										{#if statusNote}
-											<span class="text-fg-muted">({statusNote})</span>
+											<span class="shrink-0 text-fg-muted">({statusNote})</span>
 										{/if}
 									</span>
 								{/each}
 							</div>
 						</div>
 
-						<div class="flex shrink-0 items-center gap-2">
+						<div class="flex shrink-0 items-center gap-2 self-start sm:self-center">
 							<Button
 								variant="outline"
 								size="sm"

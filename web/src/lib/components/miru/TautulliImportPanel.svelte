@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import Globe from '@lucide/svelte/icons/globe';
 	import Info from '@lucide/svelte/icons/info';
@@ -20,15 +22,16 @@
 	} from '$api/types';
 	import ImportCliCommandTip from '$components/miru/imports/ImportCliCommandTip.svelte';
 	import ImportCollapsibleSection from '$components/miru/imports/ImportCollapsibleSection.svelte';
+	import ImportFileDropzone from '$components/miru/imports/ImportFileDropzone.svelte';
 	import ImportProgressBar from '$components/miru/imports/ImportProgressBar.svelte';
 	import ImportWarningsSection from '$components/miru/imports/ImportWarningsSection.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import MiddleTruncate from '$components/ui/MiddleTruncate.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
+	import { cn } from '$lib/utils';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
@@ -61,9 +64,9 @@
 	let importMode = $state<TautulliImportMode>('sqlite');
 	let tautulliBaseUrl = $state('');
 	let tautulliApiKey = $state('');
+	let showApiKey = $state(false);
 
 	let selectedImportFile = $state<File | null>(null);
-	let dropZoneActive = $state(false);
 	let selectedImportServerId = $state<string>('');
 	let upgradeSparsePlays = $state(true);
 	let deduplicateExistingPlays = $state(true);
@@ -77,10 +80,11 @@
 	let importFileInvalid = $state(false);
 	let stagedUploadId = $state<string | null>(null);
 	let stagedUploadFile = $state<File | null>(null);
+	let cancelling = $state(false);
 	let uploadProgress = $state<TautulliUploadProgress | null>(null);
 	let importJobProgress = $state<TautulliImportProgress | null>(null);
 
-	const importSubmitting = $derived(jobController.submitting);
+	const importSubmitting = $derived(jobController.submitting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
 	const importError = $derived(jobController.error);
 	const cancelledNotice = $derived(jobController.cancelledNotice);
@@ -199,20 +203,21 @@
 		return formatDisambiguatedServerName(matched, servers);
 	}
 
-	function clearStagedUpload(): Promise<void> {
-		const previousId = stagedUploadId;
-		stagedUploadId = null;
-		stagedUploadFile = null;
-		if (previousId) {
-			return deleteStagedTautulliUpload(previousId);
+	function clearStagedUpload(targetUploadId: string | null = stagedUploadId): Promise<void> {
+		if (!targetUploadId) {
+			return Promise.resolve();
 		}
-		return Promise.resolve();
+		if (stagedUploadId === targetUploadId) {
+			stagedUploadId = null;
+			stagedUploadFile = null;
+		}
+		return deleteStagedTautulliUpload(targetUploadId);
 	}
 
 	function applySelectedFile(nextFile: File | null) {
 		if (importSubmitting) return;
 		if (nextFile !== stagedUploadFile) {
-			clearStagedUpload();
+			void clearStagedUpload();
 		}
 		if (nextFile !== selectedImportFile) {
 			importReport = null;
@@ -227,36 +232,11 @@
 		jobController.error = validationError;
 	}
 
-	function handleImportFileChange(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		applySelectedFile(input.files?.[0] ?? null);
-	}
-
-	function handleDropzoneDragOver(e: DragEvent) {
-		if (importSubmitting) return;
-		e.preventDefault();
-		dropZoneActive = true;
-	}
-
-	function handleDropzoneDragLeave(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-	}
-
-	function handleDropzoneDrop(e: DragEvent) {
-		e.preventDefault();
-		dropZoneActive = false;
-		if (importSubmitting) return;
-		const dropped = e.dataTransfer?.files?.[0] ?? null;
-		if (dropped) {
-			applySelectedFile(dropped);
-		}
-	}
-
 	function switchImportMode(nextMode: TautulliImportMode) {
 		if (importSubmitting || nextMode === importMode) return;
 		if (importMode === 'api') {
 			tautulliApiKey = '';
+			showApiKey = false;
 		} else {
 			void clearStagedUpload();
 		}
@@ -269,36 +249,34 @@
 	}
 
 	async function cancelTautulliImport() {
-		const apiJobId = jobController.activeJobId;
+		if (cancelling) return;
+		const activeJobId = jobController.activeJobId;
+		const uploadIdToClear = stagedUploadId;
 		const wasDryRun = jobController.activeRunDryRun === true;
 		const importedSoFar = importJobProgress?.historyImported ?? 0;
 		const modeAtCancel = importMode;
-		if (modeAtCancel === 'api') {
-			if (apiJobId) {
-				await cancelTautulliImportJob(apiJobId);
-			}
+		cancelling = true;
+		try {
 			jobController.abort();
+			if (activeJobId) {
+				await cancelTautulliImportJob(activeJobId);
+			}
+			if (modeAtCancel === 'sqlite') {
+				await clearStagedUpload(uploadIdToClear);
+			}
 			jobController.cancelledNotice = wasDryRun
 				? 'Dry-run preview cancelled.'
 				: importedSoFar > 0
 					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-					: 'Import cancelled. Re-running skips any plays already saved.';
+					: modeAtCancel === 'api'
+						? 'Import cancelled. Re-running skips any plays already saved.'
+						: 'Upload and import cancelled.';
 			if (!wasDryRun && importedSoFar > 0) {
 				sparseCountRefreshNonce += 1;
 				await onImportCompleted?.();
 			}
-			return;
-		}
-		await clearStagedUpload();
-		jobController.abort();
-		jobController.cancelledNotice = wasDryRun
-			? 'Dry-run preview cancelled.'
-			: importedSoFar > 0
-				? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
-				: 'Upload and import cancelled.';
-		if (!wasDryRun && importedSoFar > 0) {
-			sparseCountRefreshNonce += 1;
-			await onImportCompleted?.();
+		} finally {
+			cancelling = false;
 		}
 	}
 
@@ -448,6 +426,11 @@
 		let stage: 'upload' | 'poll' = 'upload';
 		try {
 			const job = await startOrReuploadJob(selectedImportFile, dryRun, controller.signal);
+			if (controller.signal.aborted) {
+				void cancelTautulliImportJob(job.jobId);
+				return;
+			}
+			jobController.activeJobId = job.jobId;
 			stage = 'poll';
 			importJobProgress = job.progress;
 			const completed = await pollTautulliImportJob({
@@ -546,6 +529,7 @@
 
 	onDestroy(() => {
 		tautulliApiKey = '';
+		showApiKey = false;
 		if (!importSubmitting) {
 			void clearStagedUpload();
 		}
@@ -554,8 +538,8 @@
 
 <!-- Import from Tautulli -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-		<div class="min-w-0">
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+		<div class="min-w-0 flex-1">
 			<div class="flex items-center gap-2">
 				{#if importMode === 'api'}
 					<Globe class="h-4 w-4 shrink-0 text-fg-secondary" />
@@ -593,7 +577,7 @@
 				<div class="flex items-start gap-2 rounded-lg bg-elevated/55 px-3 py-2.5 text-xs text-fg-secondary">
 					<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
 					<p class="text-pretty">
-						Tautulli's HTTP API imports users, timestamps, durations, completion, players, and basic transcode decisions, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless stream history is desired.
+						Tautulli’s HTTP API imports users, timestamps, durations, completion, players, and basic transcode decisions, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless stream history is desired.
 					</p>
 				</div>
 
@@ -609,7 +593,7 @@
 							placeholder="http://tautulli:8181"
 							bind:value={tautulliBaseUrl}
 							disabled={importSubmitting}
-							class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
+							class="min-h-11 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm"
 						/>
 						<p class="text-xs text-fg-muted">
 							Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tautulli</span>).
@@ -620,16 +604,39 @@
 						<label for="tautulli-api-key" class="font-heading text-xs font-semibold text-fg-primary">
 							Tautulli API Key
 						</label>
-						<input
-							id="tautulli-api-key"
-							type="password"
-							required
-							autocomplete="off"
-							placeholder="Paste your Tautulli API key"
-							bind:value={tautulliApiKey}
-							disabled={importSubmitting}
-							class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:text-sm"
-						/>
+						<div class="relative">
+							<input
+								id="tautulli-api-key"
+								type={showApiKey ? 'text' : 'password'}
+								required
+								autocomplete="off"
+								placeholder="Paste your Tautulli API key"
+								bind:value={tautulliApiKey}
+								oninput={() => {
+									if (!tautulliApiKey) showApiKey = false;
+								}}
+								disabled={importSubmitting}
+								class={cn(
+									'min-h-11 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:h-9 sm:min-h-9 sm:text-sm',
+									tautulliApiKey.length > 0 && 'pr-12 sm:pr-9'
+								)}
+							/>
+							{#if tautulliApiKey.length > 0}
+								<button
+									type="button"
+									aria-label={showApiKey ? 'Hide Tautulli API key' : 'Show Tautulli API key'}
+									disabled={importSubmitting}
+									onclick={() => (showApiKey = !showApiKey)}
+									class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none sm:right-1 sm:h-7 sm:w-7"
+								>
+									{#if showApiKey}
+										<EyeOff class="h-3.5 w-3.5" aria-hidden="true" />
+									{:else}
+										<Eye class="h-3.5 w-3.5" aria-hidden="true" />
+									{/if}
+								</button>
+							{/if}
+						</div>
 						<p class="text-xs text-fg-muted">
 							Found in Tautulli under <span class="font-medium text-fg-secondary">Settings → Web Interface → API Key</span>. Never saved by Miru.
 						</p>
@@ -638,53 +645,24 @@
 				<button type="submit" class="sr-only" tabindex="-1">Preview Tautulli API import</button>
 			</form>
 		{:else}
-			<div class="px-4 py-4">
-				<div
-					role="region"
-					aria-label="Tautulli database file dropzone"
-					ondragover={handleDropzoneDragOver}
-					ondragleave={handleDropzoneDragLeave}
-					ondrop={handleDropzoneDrop}
-					class={dropZoneActive
-						? 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-accent bg-accent-soft/45 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'
-						: 'flex flex-col items-start justify-between gap-3 rounded-lg border border-dashed border-input-border bg-canvas/60 px-3.5 py-3 transition-colors sm:flex-row sm:items-center'}
-				>
-					<div class="flex min-w-0 flex-1 items-center gap-3">
-						<label
-							class={importSubmitting
-								? 'inline-flex h-9 shrink-0 cursor-not-allowed items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary opacity-50'
-								: 'inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-accent focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring'}
-						>
-							<Upload class="h-3.5 w-3.5 text-accent-hi" />
-							<span>Choose .db File</span>
-							<input
-								type="file"
-								accept=".db,.sqlite,.sqlite3,.gz"
-								disabled={importSubmitting}
-								onchange={handleImportFileChange}
-								class="sr-only"
-							/>
-						</label>
-						{#if selectedImportFile}
-							<div class="min-w-0 flex-1">
-								<p class="font-mono text-xs font-semibold text-fg-primary">
-									<MiddleTruncate text={selectedImportFile.name} />
-								</p>
-								<p class="text-xs text-fg-muted">
-									<span class="font-mono tabular-nums">{formatBytes(selectedImportFile.size)}</span>
-									{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
-										· Staged on server
-									{/if}
-								</p>
-							</div>
-						{:else}
-							<span class="text-xs text-fg-muted">
-								No database file selected — click to choose or drop <span class="font-mono">tautulli.db</span> here
-							</span>
-						{/if}
-					</div>
-				</div>
-			</div>
+			<ImportFileDropzone
+				ariaLabel="Tautulli database file dropzone"
+				accept=".db,.sqlite,.sqlite3,.gz"
+				buttonLabel="Choose .db File"
+				file={selectedImportFile}
+				invalid={importFileInvalid}
+				disabled={importSubmitting}
+				onFileChange={applySelectedFile}
+			>
+				{#snippet emptyPrompt()}
+					No database file selected — click to choose or drop <span class="font-mono">tautulli.db</span> here
+				{/snippet}
+				{#snippet fileMeta()}
+					{#if stagedUploadId !== null && stagedUploadFile === selectedImportFile}
+						· Staged on server
+					{/if}
+				{/snippet}
+			</ImportFileDropzone>
 		{/if}
 
 		<!-- Target Plex Server or offline-placeholder notice -->
@@ -703,6 +681,7 @@
 						id="tautulli-target-server"
 						options={importTargetServerOptions}
 						bind:value={selectedImportServerId}
+						mobileTouchTarget
 						disabled={importSubmitting}
 					/>
 				</div>
@@ -778,9 +757,15 @@
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
 				{#if importSubmitting}
-					<Button variant="outline" size="md" onclick={cancelTautulliImport}>
+					<Button
+						variant="outline"
+						size="md"
+						disabled={cancelling}
+						onclick={() => void cancelTautulliImport()}
+						class="min-h-11 sm:min-h-9"
+					>
 						<X class="h-3.5 w-3.5" />
-						Cancel
+						{cancelling ? 'Cancelling…' : 'Cancel'}
 					</Button>
 				{/if}
 				<Button
@@ -788,6 +773,7 @@
 					size="md"
 					disabled={!canRunCurrentMode}
 					onclick={() => runCurrentImport(true)}
+					class="min-h-11 sm:min-h-9"
 				>
 					<FileSpreadsheet class="h-3.5 w-3.5" />
 					{importSubmitting && activeRunDryRun === true ? 'Previewing…' : 'Dry Run Preview'}
@@ -797,6 +783,7 @@
 					size="md"
 					disabled={!canRunCurrentMode}
 					onclick={() => runCurrentImport(false)}
+					class="min-h-11 sm:min-h-9"
 				>
 					{#if importMode === 'api'}
 						<Globe class="h-3.5 w-3.5" />
@@ -859,7 +846,7 @@
 					<StatusBadge tone={importReport.dryRun ? 'accent' : 'success'}>
 						{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 					</StatusBadge>
-					<span class="text-xs text-fg-secondary">
+					<span class="min-w-0 break-words text-xs text-fg-secondary">
 						Server: {resolveImportReportServerLabel(importReport.serverId)}
 					</span>
 					<span class="text-xs text-fg-muted">
@@ -869,7 +856,7 @@
 				{#if !importReport.dryRun && (importReport.historyImported > 0 || (importReport.historyUpgraded ?? 0) > 0)}
 					<a
 						href={`/history?serverId=${encodeURIComponent(importReport.serverId)}`}
-						class={buttonVariants({ variant: 'outline', size: 'sm' })}
+						class={buttonVariants({ variant: 'outline', size: 'sm', class: 'min-h-11 sm:min-h-8' })}
 					>
 						View History
 						<ArrowRight class="h-3.5 w-3.5" />

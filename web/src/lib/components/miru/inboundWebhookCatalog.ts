@@ -11,11 +11,17 @@ export interface InboundTopicOption {
 	readonly description: string;
 }
 
+export interface InboundAuthSetupCuePart {
+	readonly text: string;
+	readonly code?: boolean;
+}
+
 export interface InboundAuthModeOption {
 	readonly value: InboundWebhookAuthMode;
 	readonly label: string;
 	readonly shortLabel: string;
 	readonly hint: string;
+	readonly hintParts: ReadonlyArray<InboundAuthSetupCuePart>;
 }
 
 export const INBOUND_TOPIC_OPTIONS: ReadonlyArray<InboundTopicOption> = [
@@ -41,19 +47,40 @@ export const INBOUND_AUTH_MODE_OPTIONS: ReadonlyArray<InboundAuthModeOption> = [
 		value: 'bearer_token',
 		label: 'Bearer Token',
 		shortLabel: 'Bearer',
-		hint: 'Send Authorization: Bearer <secret> on each request. Stored as a one-way SHA-256 hash.'
+		hint: 'Send Authorization: Bearer <secret> on each request. Stored as a one-way SHA-256 hash.',
+		hintParts: [
+			{ text: 'Send ' },
+			{ text: 'Authorization: Bearer <secret>', code: true },
+			{ text: ' on each request. Stored as a one-way SHA-256 hash.' }
+		]
 	},
 	{
 		value: 'header_token',
 		label: 'Custom Header',
 		shortLabel: 'Custom Header',
-		hint: 'Send the secret in a dedicated HTTP header such as X-Webhook-Token. Stored as a one-way SHA-256 hash.'
+		hint: 'Send the secret in a dedicated HTTP header such as X-Webhook-Token. Stored as a one-way SHA-256 hash.',
+		hintParts: [
+			{ text: 'Send the secret in a dedicated HTTP header such as ' },
+			{ text: 'X-Webhook-Token', code: true },
+			{ text: '. Stored as a one-way SHA-256 hash.' }
+		]
 	},
 	{
 		value: 'hmac_sha256',
 		label: 'HMAC-SHA256',
 		shortLabel: 'HMAC-SHA256',
-		hint: 'Signs "<unix-seconds>.<raw-body>" using X-Miru-Timestamp and X-Miru-Signature-256. Requires MIRU_ENCRYPTION_KEY.'
+		hint: 'Signs "<unix-seconds>.<raw-body>" using X-Miru-Timestamp and X-Miru-Signature-256. Requires MIRU_ENCRYPTION_KEY.',
+		hintParts: [
+			{ text: 'Signs ' },
+			{ text: '<unix-seconds>.<raw-body>', code: true },
+			{ text: ' using ' },
+			{ text: 'X-Miru-Timestamp', code: true },
+			{ text: ' and ' },
+			{ text: 'X-Miru-Signature-256', code: true },
+			{ text: '. Requires ' },
+			{ text: 'MIRU_ENCRYPTION_KEY', code: true },
+			{ text: '.' }
+		]
 	}
 ];
 
@@ -278,11 +305,6 @@ export function formatInboundReceiptStatusTone(
 export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 	const key = outcomeCode.trim().toLowerCase();
 	return KNOWN_OUTCOME_LABELS[key] ?? humanizeToken(outcomeCode);
-}
-
-export interface InboundAuthSetupCuePart {
-	readonly text: string;
-	readonly code?: boolean;
 }
 
 export function buildInboundAuthSetupCueParts(

@@ -35,8 +35,8 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-1.5">
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<p class="min-w-0 max-w-2xl text-fg-secondary text-pretty">
+	<div class="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+		<p class="min-w-0 flex-1 text-fg-secondary text-pretty">
 			{@render description()}
 		</p>
 		<Button

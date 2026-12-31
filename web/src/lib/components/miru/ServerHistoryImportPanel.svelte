@@ -469,7 +469,7 @@
 				Import from Media Server
 			</h2>
 		</div>
-		<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Backfill watch history directly from a connected Plex, Silo, or Jellyfin server. Duplicate plays already in Miru are skipped automatically.
 		</p>
 	</div>
@@ -698,7 +698,7 @@
 										</button>
 									{/if}
 								</div>
-								<p class="max-w-2xl text-fg-secondary text-pretty">
+								<p class="text-fg-secondary text-pretty">
 									{#if preflight.serverType?.toLowerCase() === 'silo'}
 										Silo sub-profiles don’t carry an email address for automatic linking — link matching profiles before importing to avoid duplicates.
 									{:else}
@@ -873,7 +873,7 @@
 
 			<!-- Action bar -->
 			<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-				<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+				<p class="text-xs text-fg-muted text-pretty">
 					{#if preflight && preflight.excludedSectionCount > 0}
 						Active streams and
 						<span class="font-mono tabular-nums">{preflight.excludedSectionCount}</span>

@@ -477,12 +477,12 @@ describe('InboundWebhooksSection', () => {
 		// Auth setup cue renders monospace <code> tokens without curly quotes directly beside the secret
 		const setupCueCodes = Array.from(banner.querySelectorAll('p code')).map((el) => el.textContent);
 		expect(setupCueCodes).toContain('X-Custom-Hook');
-		expect(within(banner).getByText(/Send this secret in the/i).closest('p')?.className).toContain(
+		expect(within(banner).getByText(/Send this secret in the/i).closest('p')?.className).not.toContain(
 			'max-w-2xl'
 		);
 		expect(
 			within(banner).getByText(/This banner stays open until you dismiss it/i).className
-		).toContain('max-w-2xl');
+		).not.toContain('max-w-2xl');
 
 		// Expand curl snippet and copy secret -> Dismiss works immediately
 		await fireEvent.click(curlToggle);

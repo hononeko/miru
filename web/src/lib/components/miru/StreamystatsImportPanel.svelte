@@ -469,7 +469,7 @@
 					Import from Streamystats
 				</h2>
 			</div>
-			<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 				Upload a Streamystats <span class="font-mono">streamystats-backup-*.json</span> (or <span class="font-mono">.json.gz</span>) export from <span class="font-mono">/api/export/[serverId]</span>. Streamed in bounded memory — safe for 500+ MiB exports and safe to re-run.
 			</p>
 		</div>
@@ -668,7 +668,7 @@
 
 		<!-- Action bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="text-xs text-fg-muted text-pretty">
 				Run a dry-run preview first to verify server matching, inferred skips, and per-user counts.
 			</p>
 			<div class="flex flex-wrap items-center gap-2">

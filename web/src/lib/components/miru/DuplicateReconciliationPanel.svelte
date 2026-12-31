@@ -582,7 +582,7 @@
 				Duplicate History Reconciliation
 			</h2>
 		</div>
-		<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Scan watch history for overlapping duplicate plays across servers or imports, review every Keep vs. Remove pair, and permanently remove selected duplicates while keeping all analytics rollups in sync.
 		</p>
 	</div>
@@ -595,7 +595,7 @@
 					<label for="reconcile-preferred-server" class="font-heading text-xs font-semibold text-fg-primary">
 						Preferred Server
 					</label>
-					<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 						Breaks ties between rich plays. Full stream telemetry always wins over sparse native imports.
 					</p>
 				</div>
@@ -615,7 +615,7 @@
 					<label for="reconcile-include-same-server" class="font-heading text-xs font-semibold text-fg-primary">
 						Include same-server overlaps
 					</label>
-					<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 						Match overlaps from different sources on the same server (for example, live tracking plus an import); same-source sessions and different devices are skipped.
 					</p>
 				</div>
@@ -725,7 +725,7 @@
 
 		<!-- Scan Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="text-xs text-fg-muted text-pretty">
 				Read-only preview runs first — nothing is deleted until you confirm.
 			</p>
 			<div class="flex flex-wrap items-center gap-2">
@@ -919,7 +919,7 @@
 
 			{#if showSingleServerSuggestion}
 				<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-accent-soft/45 px-3 py-2.5 text-xs text-fg-secondary">
-					<p class="max-w-2xl text-pretty">
+					<p class="text-pretty">
 						No multi-server accounts are linked yet, so cross-server scan checked 0 cross-server pairs. Enable same-server overlaps to check duplicates within a server.
 					</p>
 					<Button
@@ -1166,7 +1166,7 @@
 
 					<!-- Apply Bar -->
 					<div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-						<p class="max-w-2xl text-xs text-fg-muted">
+						<p class="text-xs text-fg-muted">
 							{#if isPreviewStale}
 								Scan options changed — run a fresh scan before removing duplicates.
 							{:else if pairsLoading}
@@ -1226,7 +1226,7 @@
 							</span>
 						</div>
 					{/if}
-					<p class="mt-1 max-w-2xl text-fg-secondary text-pretty">
+					<p class="mt-1 text-fg-secondary text-pretty">
 						Chained 3+ overlapping plays are never auto-deleted so back-to-back rewatches stay safe.
 					</p>
 					{#if summary.ambiguousSamples.length > 0}

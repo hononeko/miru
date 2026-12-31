@@ -520,7 +520,7 @@
 					if (nameError && name.trim()) nameError = null;
 				}}
 				class={cn(
-					'min-h-11 rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9',
+					'min-h-11 rounded-lg border bg-canvas px-3 py-2 text-base text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9 sm:text-sm',
 					nameError ? 'border-danger' : 'border-input-border'
 				)}
 			/>
@@ -650,7 +650,9 @@
 					surface="canvas"
 				/>
 				<p id="inbound-webhook-auth-hint" class="text-xs text-fg-muted text-pretty">
-					{selectedAuthModeInfo.hint}
+					{#each selectedAuthModeInfo.hintParts as part, idx (`${idx}:${part.code ? 'c' : 't'}`)}{#if part.code}<code
+							class="font-mono text-fg-primary">{part.text}</code
+						>{:else}{part.text}{/if}{/each}
 				</p>
 				{#if !encryptionKeyConfigured}
 					<div
@@ -689,7 +691,7 @@
 						if (authHeaderError) authHeaderError = validateInboundAuthHeaderName(authHeaderName);
 					}}
 					class={cn(
-						'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9',
+						'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9 sm:text-sm',
 						authHeaderError ? 'border-danger' : 'border-input-border'
 					)}
 				/>

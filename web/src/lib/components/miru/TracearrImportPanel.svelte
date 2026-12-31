@@ -441,7 +441,7 @@
 				Import from Tracearr
 			</h2>
 		</div>
-		<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Connect to a Tracearr instance to import Plex and Jellyfin playback history for movies, episodes, and music. Safe to re-run — duplicate plays are skipped automatically.
 		</p>
 	</div>

@@ -336,7 +336,7 @@
 			</button>
 		</div>
 
-		<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="text-xs text-fg-muted text-pretty">
 			Recommended order: import third-party history (Tautulli, Jellystat, Tracearr, Playback Reporting, or Streamystats) first for full telemetry, backfill missing plays from Media Server, then run Deduplicate.
 		</p>
 	</div>

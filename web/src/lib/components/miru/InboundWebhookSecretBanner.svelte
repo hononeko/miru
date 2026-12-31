@@ -143,7 +143,7 @@
 		{arrivalAnnouncement}
 	</span>
 
-	<div class="flex items-start justify-between gap-2">
+	<div class="flex items-start justify-between gap-2 sm:gap-6">
 		<div class="min-w-0 flex-1">
 			<div class="flex flex-wrap items-center gap-2">
 				<p class="font-heading text-xs font-semibold text-success text-pretty">
@@ -153,7 +153,7 @@
 				</p>
 				<Tag tone="neutral">{formatInboundAuthBadge(endpoint)}</Tag>
 			</div>
-			<p class="mt-0.5 max-w-2xl text-xs text-fg-secondary text-pretty">
+			<p class="mt-0.5 text-xs text-fg-secondary text-pretty">
 				{mode === 'rotated'
 					? 'The previous secret is revoked immediately across all nodes.'
 					: 'This banner stays open until you dismiss it so you can copy values safely between tabs.'}
@@ -292,7 +292,7 @@
 					{/if}
 				</div>
 			</div>
-			<p class="max-w-2xl text-xs text-fg-secondary text-pretty">
+			<p class="text-xs text-fg-secondary text-pretty">
 				{#each setupCueParts as part, idx (`${idx}:${part.code ? 'c' : 't'}`)}{#if part.code}<code
 						class="font-mono text-fg-primary">{part.text}</code
 					>{:else}{part.text}{/if}{/each}
@@ -345,8 +345,8 @@
 					transition:modalBanner={{ duration: 180, slideY: 0 }}
 					class="flex flex-col gap-2"
 				>
-					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-						<p class="max-w-2xl text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
+					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+						<p class="text-xs text-fg-secondary text-pretty">{usageHint.summary}</p>
 						<Button
 							type="button"
 							variant="outline"

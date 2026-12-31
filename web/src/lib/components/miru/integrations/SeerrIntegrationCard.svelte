@@ -497,7 +497,7 @@
 					<Skeleton inline rounded="full" class="h-5 w-24" />
 				{/if}
 			</div>
-			<p class="mt-1 max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 				Connect Seerr, Overseerr, or Jellyseerr for standalone media requests and reported issues.
 			</p>
 		</div>
@@ -802,7 +802,7 @@
 									? 'seerr-api-key-error seerr-api-key-help'
 									: 'seerr-api-key-help'}
 								class={cn(
-									'min-h-11 w-full rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
+									'min-h-11 w-full rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0 sm:text-xs',
 									!envManaged && apiKey.length > 0 && 'pr-12 sm:pr-9',
 									apiKeyError ? 'border-danger' : 'border-input-border'
 								)}
@@ -887,7 +887,7 @@
 								{externalUrlError}
 							</p>
 						{/if}
-						<p id="seerr-external-url-help" class="max-w-2xl text-xs text-fg-muted text-pretty">
+						<p id="seerr-external-url-help" class="text-xs text-fg-muted text-pretty">
 							Browser-reachable Seerr URL for “Open in Seerr” links. Leave blank to hide Seerr links and keep internal Base URLs private.
 						</p>
 					</div>
@@ -934,12 +934,12 @@
 			</div>
 
 			{#if config?.configured && onOpenInboundWebhooks}
-				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
+				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
 					<div class="min-w-0">
 						<p class="font-heading text-xs font-semibold text-fg-primary">
 							Instant sync via Inbound Webhooks
 						</p>
-						<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
 						</p>
 					</div>

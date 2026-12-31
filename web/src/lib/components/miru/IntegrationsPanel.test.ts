@@ -127,7 +127,7 @@ describe('IntegrationsPanel', () => {
 		expect(
 			screen.getByText(/Connect Seerr, Overseerr, or Jellyseerr for standalone media requests/i)
 				.className
-		).toContain('max-w-2xl');
+		).not.toContain('max-w-2xl');
 		expect(screen.queryByRole('button', { name: /Sync now/i })).toBeNull();
 		expect(screen.queryByRole('switch', { name: /Allow inline triage actions/i })).toBeNull();
 

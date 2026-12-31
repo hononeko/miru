@@ -538,8 +538,8 @@
 
 <!-- Import from Tautulli -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-		<div class="min-w-0">
+	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+		<div class="min-w-0 flex-1">
 			<div class="flex items-center gap-2">
 				{#if importMode === 'api'}
 					<Globe class="h-4 w-4 shrink-0 text-fg-secondary" />
@@ -550,7 +550,7 @@
 					Import from Tautulli
 				</h2>
 			</div>
-			<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 				{#if importMode === 'api'}
 					Connect directly to a running Tautulli instance via its HTTP API to import users and watch history with no file upload. Safe to re-run — duplicate plays are skipped automatically.
 				{:else}
@@ -576,7 +576,7 @@
 			<form onsubmit={handleApiFormSubmit} class="flex flex-col gap-3.5 px-4 py-4">
 				<div class="flex items-start gap-2 rounded-lg bg-elevated/55 px-3 py-2.5 text-xs text-fg-secondary">
 					<Info class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
-					<p class="max-w-2xl text-pretty">
+					<p class="text-pretty">
 						Tautulli’s HTTP API imports users, timestamps, durations, completion, players, and basic transcode decisions, but omits detailed codec, resolution, subtitle, and hardware-transcode metadata. Use <span class="font-semibold text-fg-primary">SQLite File</span> upload when lossless stream history is desired.
 					</p>
 				</div>
@@ -748,7 +748,7 @@
 
 		<!-- Standardized Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="text-xs text-fg-muted text-pretty">
 				{#if importMode === 'api'}
 					Press Enter in either field for a dry-run preview. Duplicate runs are idempotent.
 				{:else}

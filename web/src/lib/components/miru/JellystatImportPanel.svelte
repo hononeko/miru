@@ -451,7 +451,7 @@
 
 <!-- Import from Jellystat -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-2 border-b border-border px-4 py-3.5">
+	<div class="border-b border-border px-4 py-3.5">
 		<div class="flex items-center gap-2">
 			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
 			<h2 class="font-heading text-sm font-semibold text-fg-primary">
@@ -461,7 +461,7 @@
 				<Tag tone="neutral">{formatLabel(detectedFormat)}</Tag>
 			{/if}
 		</div>
-		<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 			Upload a Jellystat backup (<span class="font-mono">.jsonl</span>, legacy <span class="font-mono">.json</span>, or <span class="font-mono">.gz</span>, up to 1 GiB) to import users and rich Jellyfin playback history including codecs, transcoding info, and clients. Safe to re-run — duplicate plays are skipped automatically.
 		</p>
 	</div>
@@ -573,7 +573,7 @@
 
 		<!-- Action Bar -->
 		<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-			<p class="max-w-2xl text-xs text-fg-muted text-pretty">
+			<p class="text-xs text-fg-muted text-pretty">
 				Run a dry-run preview first to inspect counts and user mappings without writing to Miru.
 			</p>
 			<div class="flex flex-wrap items-center gap-2">

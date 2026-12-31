@@ -389,7 +389,7 @@
 
 <div class="flex flex-col gap-5">
 	<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
 			<div class="min-w-0 flex-1">
 				<div class="flex items-center gap-2">
 					<ArrowDownLeft class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
@@ -398,7 +398,7 @@
 						<Tag tone="neutral" mono>{endpoints.length}</Tag>
 					{/if}
 				</div>
-				<p class="mt-0.5 max-w-2xl text-xs text-fg-muted text-pretty">
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 					Accept authenticated push webhooks from Seerr or external automations to trigger immediate syncs instead of waiting for scheduled polls.
 				</p>
 			</div>

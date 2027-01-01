@@ -12,8 +12,11 @@ import org.flywaydb.core.Flyway
 import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.slf4j.LoggerFactory
+import java.nio.channels.FileChannel
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import app.hononeko.miru.persistence.port.DatabaseDialect
 import app.hononeko.miru.persistence.port.DatabaseTelemetry
 import app.hononeko.miru.persistence.port.DatabaseTelemetryListener
@@ -186,7 +189,16 @@ object DatabaseFactory {
         return try {
             val dialect =
                 when (config) {
-                    is DatabaseConfig.Sqlite -> DatabaseDialect.SQLITE
+                    is DatabaseConfig.Sqlite -> {
+                        if (config.path.isNotBlank()) {
+                            when (val preflight = ensureSqlitePathWritable(config.path)) {
+                                is Either.Left -> return preflight
+                                is Either.Right -> Unit
+                            }
+                        }
+                        DatabaseDialect.SQLITE
+                    }
+
                     is DatabaseConfig.Postgres -> DatabaseDialect.POSTGRES
                 }
 
@@ -379,6 +391,148 @@ object DatabaseFactory {
         }
 
     internal fun isInMemorySqlite(path: String): Boolean = DatabaseConfig.Sqlite.isInMemoryPath(path)
+
+    internal fun ensureSqlitePathWritable(path: String): Either<MiruError.PersistenceError, Unit> {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty() || isInMemorySqlite(trimmed) || trimmed.lowercase().startsWith("file:")) {
+            return Either.Right(Unit)
+        }
+
+        val dbPath = Path.of(trimmed).toAbsolutePath().normalize()
+        val parent = dbPath.parent
+        if (parent != null) {
+            when (val parentResult = ensureSqliteDirectoryWritable(parent, dbPath)) {
+                is Either.Left -> return parentResult
+                is Either.Right -> Unit
+            }
+        }
+
+        if (!Files.exists(dbPath)) {
+            return Either.Right(Unit)
+        }
+        if (Files.isDirectory(dbPath)) {
+            return Either.Left(
+                MiruError.PersistenceError(
+                    operation = "database_migrate",
+                    message =
+                        "SQLite database path '$dbPath' is a directory, not a file. " +
+                            "Mount a writable parent directory (for example '/data') instead of bind-mounting a file path.",
+                ),
+            )
+        }
+
+        val filesToCheck =
+            listOf(dbPath, Path.of("$dbPath-wal"), Path.of("$dbPath-shm"))
+                .filter { Files.exists(it) && !Files.isDirectory(it) }
+        for (file in filesToCheck) {
+            when (val fileResult = verifySqliteFileReadWrite(file, parent)) {
+                is Either.Left -> return fileResult
+                is Either.Right -> Unit
+            }
+        }
+
+        return Either.Right(Unit)
+    }
+
+    private fun ensureSqliteDirectoryWritable(
+        parent: Path,
+        dbPath: Path,
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (!Files.exists(parent)) {
+            val createResult = Either.catch { Files.createDirectories(parent) }
+            if (createResult is Either.Left) {
+                val targetPath = findNearestExistingPath(parent) ?: parent
+                val message =
+                    if (Files.exists(targetPath) && !Files.isDirectory(targetPath)) {
+                        "SQLite parent path '$targetPath' is not a directory (database path: '$dbPath')."
+                    } else {
+                        buildUnwritableDirectoryMessage(targetPath, dbPath, createResult.value)
+                    }
+                return Either.Left(
+                    MiruError.PersistenceError(
+                        operation = "database_migrate",
+                        message = message,
+                        cause = createResult.value,
+                    ),
+                )
+            }
+        }
+
+        if (!Files.isDirectory(parent)) {
+            return Either.Left(
+                MiruError.PersistenceError(
+                    operation = "database_migrate",
+                    message = "SQLite parent path '$parent' is not a directory (database path: '$dbPath').",
+                ),
+            )
+        }
+
+        return Either
+            .catch {
+                var probe: Path? = null
+                try {
+                    probe = Files.createTempFile(parent, ".miru-write-check-", ".tmp")
+                } finally {
+                    probe?.let { Files.deleteIfExists(it) }
+                }
+            }.mapLeft { ex ->
+                MiruError.PersistenceError(
+                    operation = "database_migrate",
+                    message = buildUnwritableDirectoryMessage(parent, dbPath, ex),
+                    cause = ex,
+                )
+            }
+    }
+
+    private fun verifySqliteFileReadWrite(
+        file: Path,
+        parent: Path?,
+    ): Either<MiruError.PersistenceError, Unit> =
+        Either
+            .catch {
+                FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE).use {}
+            }.mapLeft { ex ->
+                MiruError.PersistenceError(
+                    operation = "database_migrate",
+                    message = buildUnwritableFileMessage(file, parent, ex),
+                    cause = ex,
+                )
+            }
+
+    private tailrec fun findNearestExistingPath(path: Path): Path? {
+        if (Files.exists(path)) return path
+        val parent = path.parent ?: return null
+        return findNearestExistingPath(parent)
+    }
+
+    private fun buildUnwritableDirectoryMessage(
+        directory: Path,
+        dbPath: Path,
+        cause: Throwable,
+    ): String {
+        val reason = formatFileSystemError(cause)
+        return "SQLite data directory '$directory' is not writable by the current user (database path: '$dbPath', reason: $reason). " +
+            "Ensure the host directory is mounted read-write and owned by the Miru container user " +
+            "(for example: 'chown -R 10001:10001 $directory', or 'chown -R 99:100 $directory' on Unraid)."
+    }
+
+    private fun buildUnwritableFileMessage(
+        file: Path,
+        parent: Path?,
+        cause: Throwable,
+    ): String {
+        val reason = formatFileSystemError(cause)
+        val chownTarget = parent ?: file
+        return "SQLite database file '$file' is not readable and writable by the current user (reason: $reason). " +
+            "Fix ownership or permissions so the Miru container user can read and write it " +
+            "(for example: 'chown -R 10001:10001 $chownTarget', or 'chown -R 99:100 $chownTarget' on Unraid)."
+    }
+
+    private fun formatFileSystemError(cause: Throwable): String =
+        when (cause) {
+            is FileSystemException -> cause.reason?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+            else -> cause.message?.takeIf { it.isNotBlank() } ?: cause.javaClass.simpleName
+        }
 
     private fun ensureSqliteParentDirectory(path: String) {
         val trimmed = path.trim()

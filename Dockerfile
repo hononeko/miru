@@ -128,11 +128,14 @@ LABEL org.opencontainers.image.title="miru" \
 
 # G1PeriodicGCSystemLoadThreshold=0.0 disables the host-wide getloadavg() gate so idle Miru containers
 # still uncommit heap after 30s of GC inactivity even when other workloads are active on the host.
+# InitialHeapSize=32m + ErgoHeapSizeLimit=512m keep hosts without a --memory limit (e.g. Unraid) at a
+# 32 MiB initial heap, 1 MiB G1 regions, and a 512 MiB ergonomic max heap while still honoring smaller
+# cgroup limits via MaxRAMPercentage=50.0 (e.g. 256 MiB max heap under --memory=512m).
 ENV JAVA_HOME=/opt/java/openjdk \
     PATH="/opt/java/openjdk/bin:${PATH}" \
     MALLOC_ARENA_MAX=2 \
     MALLOC_TRIM_THRESHOLD_=65536 \
-    JDK_JAVA_OPTIONS="-XX:+UseCompactObjectHeaders -XX:+UseG1GC -XX:InitialRAMPercentage=10.0 -XX:MaxRAMPercentage=50.0 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:G1PeriodicGCInterval=30000 -XX:-G1PeriodicGCInvokesConcurrent -XX:G1PeriodicGCSystemLoadThreshold=0.0 -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=48m -XX:+ExitOnOutOfMemoryError" \
+    JDK_JAVA_OPTIONS="-XX:+UseCompactObjectHeaders -XX:+UseG1GC -XX:InitialHeapSize=32m -XX:MaxRAMPercentage=50.0 -XX:ErgoHeapSizeLimit=512m -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=25 -XX:G1PeriodicGCInterval=30000 -XX:-G1PeriodicGCInvokesConcurrent -XX:G1PeriodicGCSystemLoadThreshold=0.0 -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=48m -XX:+ExitOnOutOfMemoryError" \
     SQLITE_PATH="/data/miru.db" \
     STATIC_WEB_DIR="/opt/miru/static" \
     MIRU_BUILD_VERSION="${VERSION}"

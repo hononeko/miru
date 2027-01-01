@@ -61,8 +61,11 @@ import app.hononeko.miru.service.ReportedIssueQueryService
 import app.hononeko.miru.service.ReportedIssueSyncService
 import app.hononeko.miru.service.ReportedIssueTriageService
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -280,6 +283,7 @@ class IssueTrackerAndTriageRoutesTest :
                         repository = inboundRepo,
                         triggerSink = { TriggerSubmissionResult.ACCEPTED },
                         classifiers = listOf(GenericInboundWebhookClassifier()),
+                        encryptionKey = TestCredentials.encryptionKey(),
                     )
                 val createdEndpoint =
                     inboundService
@@ -525,6 +529,72 @@ class IssueTrackerAndTriageRoutesTest :
                         .post("/api/v1/webhooks/inbound/$endpointId/issue-tracker/test") {
                             header(HttpHeaders.Authorization, "Bearer $endpointToken")
                         }.status shouldBe HttpStatusCode.OK
+
+                    // 3. CSRF exemption & HMAC canonical request-target binding on issue-tracker routes
+                    leadershipState.setLeader(true)
+                    val hmacEndpoint =
+                        inboundService
+                            .createEndpoint(
+                                principal = adminSetup.principal,
+                                command =
+                                    CreateInboundWebhookCommand(
+                                        name = "Silo HMAC Tracker",
+                                        classifierKey = "generic",
+                                        authMode = InboundWebhookAuthMode.HMAC_SHA256,
+                                        hmacScheme = InboundWebhookHmacScheme.MIRU_V1,
+                                        allowedTopics = listOf(InboundWebhookTopic.REPORTED_ISSUES),
+                                        sourceType = "silo",
+                                        sourceInstanceId = serverId,
+                                        receiverBaseUrl = "https://miru.example.com",
+                                    ),
+                            ).shouldBeRight()
+                    val hmacId = hmacEndpoint.endpoint.id
+                    val hmacSecret = hmacEndpoint.secret
+                    val nowSec = (System.currentTimeMillis() / 1_000L).toString()
+
+                    fun signTarget(
+                        method: String,
+                        uri: String,
+                        body: String,
+                    ): String {
+                        val mac = Mac.getInstance("HmacSHA256")
+                        mac.init(SecretKeySpec(hmacSecret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+                        mac.update("$nowSec.$method $uri.".toByteArray(Charsets.UTF_8))
+                        val bytes = mac.doFinal(body.toByteArray(Charsets.UTF_8))
+                        return "sha256=" + bytes.joinToString("") { "%02x".format(it) }
+                    }
+
+                    val hmacTestUri = "/api/v1/webhooks/inbound/$hmacId/issue-tracker/test"
+                    // Cross-origin Origin header must NOT trigger CSRF 403 on issue-tracker HMAC routes
+                    client
+                        .post(hmacTestUri) {
+                            header(HttpHeaders.Origin, "https://silo.external.example")
+                            header("X-Miru-Timestamp", nowSec)
+                            header("X-Miru-Signature-256", signTarget("POST", hmacTestUri, ""))
+                        }.status shouldBe HttpStatusCode.OK
+
+                    // Signature for POST /test (empty body) must NOT be replayable against GET /issues/{id}/messages
+                    val replayMessagesUri =
+                        "/api/v1/webhooks/inbound/$hmacId/issue-tracker/issues/$trackedExternalId/messages?cursor=0&limit=10"
+                    client
+                        .get(replayMessagesUri) {
+                            header("X-Miru-Timestamp", nowSec)
+                            header("X-Miru-Signature-256", signTarget("POST", hmacTestUri, ""))
+                        }.status shouldBe HttpStatusCode.Unauthorized
+                    // Properly target-bound GET /issues/{id}/messages succeeds
+                    client
+                        .get(replayMessagesUri) {
+                            header("X-Miru-Timestamp", nowSec)
+                            header("X-Miru-Signature-256", signTarget("GET", replayMessagesUri, ""))
+                        }.status shouldBe HttpStatusCode.OK
+
+                    // Non-JSON Content-Type with non-empty body on /resolve returns 415
+                    client
+                        .post("/api/v1/admin/issues/rest-issue-1/resolve") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Text.Plain)
+                            setBody("""{"note":"bad"}""")
+                        }.status shouldBe HttpStatusCode.UnsupportedMediaType
                 }
             } finally {
                 handle.close()

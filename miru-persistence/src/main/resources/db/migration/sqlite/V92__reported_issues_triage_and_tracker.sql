@@ -14,13 +14,10 @@ ALTER TABLE reported_issues_cache
 ALTER TABLE reported_issues_cache
     ADD COLUMN tracker_managed INTEGER NOT NULL DEFAULT 0;
 
-CREATE INDEX IF NOT EXISTS idx_reported_issues_cache_filing_ref
-    ON reported_issues_cache(source_type, source_instance_id, filing_ref)
-    WHERE filing_ref IS NOT NULL;
-
 CREATE TABLE IF NOT EXISTS reported_issue_tracker_filings (
     source_type TEXT NOT NULL,
     source_instance_id TEXT NOT NULL,
+    server_id TEXT REFERENCES media_servers(id) ON DELETE CASCADE,
     filing_ref TEXT NOT NULL,
     issue_id TEXT REFERENCES reported_issues_cache(id) ON DELETE SET NULL,
     silo_issue_id TEXT,
@@ -33,6 +30,10 @@ CREATE TABLE IF NOT EXISTS reported_issue_tracker_filings (
 CREATE INDEX IF NOT EXISTS idx_reported_issue_tracker_filings_issue
     ON reported_issue_tracker_filings(issue_id)
     WHERE issue_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reported_issue_tracker_filings_server
+    ON reported_issue_tracker_filings(server_id)
+    WHERE server_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS reported_issue_tracker_messages (
     cursor_id INTEGER PRIMARY KEY AUTOINCREMENT,

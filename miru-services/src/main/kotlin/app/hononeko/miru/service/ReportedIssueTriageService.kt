@@ -24,6 +24,7 @@ import java.util.UUID
 
 private const val MAX_ISSUE_NOTE_LENGTH = 2_000
 private const val MAX_ISSUE_REPLY_LENGTH = 2_000
+private const val MAX_AUTHOR_LABEL_LENGTH = 200
 
 internal val TRACKER_MANAGED_ISSUE_DECISIONS: Set<CanonicalIssueDecisionKind> =
     setOf(
@@ -63,9 +64,11 @@ internal fun mergeTrackerMessagesIntoActivity(
 ): List<CanonicalIssueActivity> {
     if (trackerMessages.isEmpty()) return existingActivity
     val existingIds = existingActivity.mapTo(HashSet(existingActivity.size)) { it.id }
+    val sortMetaById = HashMap<String, Pair<Long, Long>>(trackerMessages.size)
     val additions =
         trackerMessages.mapNotNull { msg ->
             val idKey = msg.siloMessageId ?: msg.externalMessageId
+            sortMetaById[msg.externalMessageId] = (msg.siloSeq ?: Long.MAX_VALUE) to msg.cursorId
             if (idKey in existingIds || msg.externalMessageId in existingIds) {
                 null
             } else {
@@ -82,7 +85,10 @@ internal fun mergeTrackerMessagesIntoActivity(
         }
     if (additions.isEmpty()) return existingActivity
     return (existingActivity + additions).sortedWith(
-        compareBy<CanonicalIssueActivity> { it.createdAtMs }.thenBy { it.id },
+        compareBy<CanonicalIssueActivity> { it.createdAtMs }
+            .thenBy { sortMetaById[it.id]?.first ?: Long.MAX_VALUE }
+            .thenBy { sortMetaById[it.id]?.second ?: Long.MAX_VALUE }
+            .thenBy { it.id },
     )
 }
 
@@ -158,7 +164,7 @@ class ReportedIssueTriageService(
             )
         }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "CyclomaticComplexMethod")
     suspend fun applyDecision(
         principal: MiruPrincipal,
         issueId: String,
@@ -176,7 +182,9 @@ class ReportedIssueTriageService(
             val existing =
                 reportedIssueRepository.findById(inputs.issueId).bind()
                     ?: raise(MiruError.NotFound("Reported issue", inputs.issueId))
-            val provider = sourceRegistry.findSource(existing.sourceType, existing.sourceInstanceId).bind()
+            val provider =
+                sourceRegistry.findSource(existing.sourceType, existing.sourceInstanceId).bind()
+                    ?: raise(MiruError.Conflict("Issue source '${existing.sourceType}' is not currently configured"))
             val existingStatus =
                 reportedIssueRepository.findSourceStatus(existing.sourceType, existing.sourceInstanceId).bind()
             val sourceSettings =
@@ -185,27 +193,28 @@ class ReportedIssueTriageService(
                 } else {
                     null
                 }
-            if (provider != null) {
-                val isSourceEnabled =
-                    if (provider.source.serverId != null) {
-                        sourceSettings?.enabled != false && provider.isEnabled
-                    } else {
-                        provider.isEnabled
-                    }
-                ensure(isSourceEnabled) {
-                    MiruError.Conflict(
-                        "Reported issues are disabled for '${provider.source.displayName}' in Admin -> Integrations",
-                    )
+            val isSourceEnabled =
+                if (provider.source.serverId != null) {
+                    sourceSettings?.enabled != false && provider.isEnabled
+                } else {
+                    provider.isEnabled
                 }
-            } else {
-                ensure(existing.trackerManaged) {
-                    MiruError.Conflict("Issue source '${existing.sourceType}' is not currently configured")
-                }
+            ensure(isSourceEnabled) {
+                MiruError.Conflict(
+                    "Reported issues are disabled for '${provider.source.displayName}' in Admin -> Integrations",
+                )
+            }
+            val upstreamDisabled =
+                existingStatus != null &&
+                    (existingStatus.accessMode == CanonicalAccessMode.DISABLED || !existingStatus.reportingEnabled)
+            ensure(!upstreamDisabled) {
+                MiruError.Conflict(
+                    "Reported issues are currently disabled on '${provider.source.displayName}'.",
+                )
             }
 
             val restCanWrite =
-                provider != null &&
-                    kind in provider.capabilities.supportedDecisions &&
+                kind in provider.capabilities.supportedDecisions &&
                     existingStatus?.accessMode != CanonicalAccessMode.COUNTS_ONLY &&
                     existingStatus?.accessMode != CanonicalAccessMode.READ_ONLY &&
                     existingStatus?.accessMode != CanonicalAccessMode.DISABLED
@@ -215,15 +224,19 @@ class ReportedIssueTriageService(
                     (!restCanWrite || (kind == CanonicalIssueDecisionKind.REPLY && !reporterVisible))
 
             if (!useTrackerLocalWrite) {
-                val activeProvider =
-                    provider ?: raise(MiruError.Conflict("Issue source '${existing.sourceType}' is not currently configured"))
-                ensure(kind in activeProvider.capabilities.supportedDecisions) {
+                ensure(kind in provider.capabilities.supportedDecisions) {
                     MiruError.Conflict(
-                        "Issue source '${activeProvider.source.displayName}' does not support '${kind.wireValue}'",
+                        "Issue source '${provider.source.displayName}' does not support '${kind.wireValue}'",
+                    )
+                }
+                ensure(restCanWrite) {
+                    MiruError.Conflict(
+                        "Issue source '${provider.source.displayName}' is currently read-only or counts-only; " +
+                            "switch to an unscoped admin API key in Admin -> Servers.",
                     )
                 }
                 ensure(
-                    kind in computeAllowedDecisionsForIssue(existing.status, activeProvider.capabilities.supportedDecisions),
+                    kind in computeAllowedDecisionsForIssue(existing.status, provider.capabilities.supportedDecisions),
                 ) {
                     MiruError.Conflict(
                         "Action '${kind.wireValue}' is not allowed for a '${existing.status.wireValue}' issue",
@@ -239,7 +252,7 @@ class ReportedIssueTriageService(
                 applyViaRestProvider(
                     principal = principal,
                     existing = existing,
-                    provider = activeProvider,
+                    provider = provider,
                     kind = kind,
                     validatedNote = inputs.note,
                     validatedMessage = inputs.message,
@@ -263,7 +276,7 @@ class ReportedIssueTriageService(
             }
         }
 
-    @Suppress("LongParameterList")
+    @Suppress("LongParameterList", "CyclomaticComplexMethod")
     private suspend fun applyViaRestProvider(
         principal: MiruPrincipal,
         existing: ReportedIssueCacheRecord,
@@ -309,79 +322,151 @@ class ReportedIssueTriageService(
                 when (val result = provider.applyDecision(decision)) {
                     is Either.Right -> result.value
                     is Either.Left -> {
-                        handleUpstreamAuthFailure(provider, result.value).bind()
-                        raise(result.value)
+                        val err = result.value
+                        handleUpstreamAuthFailure(provider, err).bind()
+                        if (existing.trackerManaged &&
+                            err is MiruError.UpstreamAuthError &&
+                            err.reason == UpstreamAuthReason.INSUFFICIENT_SCOPE
+                        ) {
+                            // Gracefully fall back to native issue_tracker.v1 outbound state when a key is
+                            // downgraded to read-only while managing a tracker-linked issue.
+                            return@either applyViaTrackerManagedState(
+                                principal = principal,
+                                existing = existing,
+                                kind = kind,
+                                validatedNote = validatedNote,
+                                validatedMessage = validatedMessage,
+                                reporterVisible = true,
+                            ).bind()
+                        }
+                        if (err is MiruError.Conflict) {
+                            refreshSingleIssueCacheBestEffort(existing, provider)
+                        }
+                        raise(err)
                     }
                 }
 
             val nowMs = clock()
-            val updatedRecord =
-                when (outcome) {
-                    is CanonicalIssueDecisionOutcome.Updated -> {
-                        val updated = outcome.issue
-                        val statusEntry =
-                            if (existing.status != updated.status) {
-                                CanonicalIssueActivity(
-                                    id = "local-status-${idGenerator()}",
-                                    kind = "status_change",
-                                    audience = "reporter",
-                                    authorRole = "admin",
-                                    authorName = principal.displayName?.takeIf(String::isNotBlank) ?: principal.username,
-                                    body = validatedNote.orEmpty(),
-                                    statusFrom = existing.status.wireValue,
-                                    statusTo = updated.status.wireValue,
-                                    createdAtMs = nowMs,
-                                )
-                            } else {
-                                null
-                            }
-                        val nextActivity =
-                            if (statusEntry != null) existing.detail.activity + statusEntry else existing.detail.activity
-                        existing.copy(
-                            revision = updated.revision ?: existing.revision,
-                            status = updated.status,
-                            resolutionNote =
-                                if (updated.status == CanonicalIssueStatus.OPEN) {
-                                    null
-                                } else {
-                                    updated.resolutionNote ?: validatedNote ?: existing.resolutionNote
-                                },
-                            resolvedAtMs =
-                                if (updated.status == CanonicalIssueStatus.OPEN) {
-                                    null
-                                } else {
-                                    updated.resolvedAtMs ?: existing.resolvedAtMs ?: nowMs
-                                },
-                            updatedAtMs = maxOf(existing.updatedAtMs, updated.updatedAtMs, nowMs),
-                            syncedAtMs = nowMs,
-                            detail = existing.detail.copy(activity = nextActivity),
-                        )
-                    }
-                    is CanonicalIssueDecisionOutcome.Replied -> {
-                        val created = outcome.activity
-                        val dedupedActivity =
-                            if (existing.detail.activity.any { it.id == created.id }) {
-                                existing.detail.activity
-                            } else {
-                                existing.detail.activity + created
-                            }
-                        existing.copy(
-                            updatedAtMs = maxOf(existing.updatedAtMs, created.createdAtMs, nowMs),
-                            syncedAtMs = nowMs,
-                            detail = existing.detail.copy(activity = dedupedActivity),
-                        )
-                    }
-                }
+            val latest = reportedIssueRepository.findById(existing.id).bind() ?: existing
+            val persisted =
+                persistRestDecisionOutcome(
+                    principal = principal,
+                    latest = latest,
+                    outcome = outcome,
+                    validatedNote = validatedNote,
+                    nowMs = nowMs,
+                ).bind()
 
-            val persisted = reportedIssueRepository.upsertOne(updatedRecord).bind()
             adjustStatusCountsAndRestore(
                 provider = provider,
-                previousStatus = existing.status,
+                previousStatus = latest.status,
                 nextStatus = persisted.status,
                 nowMs = nowMs,
             ).bind()
             onMutationCompleted()
             queryService.getIssueDetail(principal, persisted.id).bind()
+        }
+
+    private suspend fun persistRestDecisionOutcome(
+        principal: MiruPrincipal,
+        latest: ReportedIssueCacheRecord,
+        outcome: CanonicalIssueDecisionOutcome,
+        validatedNote: String?,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord> =
+        either {
+            val authorLabel = resolveAuthorLabel(principal)
+            when (outcome) {
+                is CanonicalIssueDecisionOutcome.Updated -> {
+                    val updated = outcome.issue
+                    val statusEntry =
+                        if (latest.status != updated.status) {
+                            CanonicalIssueActivity(
+                                id = "local-status-${idGenerator()}",
+                                kind = "status_change",
+                                audience = "reporter",
+                                authorRole = "admin",
+                                authorName = authorLabel,
+                                body = validatedNote.orEmpty(),
+                                statusFrom = latest.status.wireValue,
+                                statusTo = updated.status.wireValue,
+                                createdAtMs = nowMs,
+                            )
+                        } else {
+                            null
+                        }
+                    val nextActivity =
+                        if (statusEntry != null) latest.detail.activity + statusEntry else latest.detail.activity
+                    val updatedRecord =
+                        latest.copy(
+                            revision = updated.revision ?: latest.revision,
+                            status = updated.status,
+                            resolutionNote =
+                                if (updated.status == CanonicalIssueStatus.OPEN) {
+                                    null
+                                } else {
+                                    updated.resolutionNote ?: validatedNote ?: latest.resolutionNote
+                                },
+                            resolvedAtMs =
+                                if (updated.status == CanonicalIssueStatus.OPEN) {
+                                    null
+                                } else {
+                                    updated.resolvedAtMs ?: latest.resolvedAtMs ?: nowMs
+                                },
+                            updatedAtMs = maxOf(latest.updatedAtMs, updated.updatedAtMs, nowMs),
+                            syncedAtMs = nowMs,
+                            detail = latest.detail.copy(activity = nextActivity),
+                        )
+                    reportedIssueRepository.upsertOne(updatedRecord).bind()
+                }
+                is CanonicalIssueDecisionOutcome.Replied -> {
+                    val created = outcome.activity
+                    if (latest.trackerManaged) {
+                        // Record siloMessageId in tracker messages so any subsequent PostMessage echo
+                        // deduplicates cleanly without creating a duplicate activity entry.
+                        reportedIssueRepository
+                            .insertOrGetTrackerMessage(
+                                ReportedIssueTrackerMessageRecord(
+                                    externalMessageId = idGenerator(),
+                                    issueId = latest.id,
+                                    sourceType = latest.sourceType,
+                                    sourceInstanceId = latest.sourceInstanceId,
+                                    direction = ReportedIssueTrackerMessageDirection.INBOUND,
+                                    siloMessageId = created.id.takeIf(String::isNotBlank),
+                                    authorRole = "admin",
+                                    authorLabel = created.authorName?.take(MAX_AUTHOR_LABEL_LENGTH) ?: authorLabel,
+                                    body = created.body,
+                                    reporterVisible = true,
+                                    createdAtMs = created.createdAtMs.takeIf { it > 0L } ?: nowMs,
+                                ),
+                            ).map {}
+                            .bind()
+                        reportedIssueRepository
+                            .touchIssueUpdatedAt(
+                                issueId = latest.id,
+                                updatedAtMs = maxOf(created.createdAtMs, nowMs),
+                                syncedAtMs = nowMs,
+                            ).map {}
+                            .bind()
+                        latest
+                    } else {
+                        val dedupedActivity =
+                            if (latest.detail.activity.any { it.id == created.id }) {
+                                latest.detail.activity
+                            } else {
+                                latest.detail.activity + created
+                            }
+                        reportedIssueRepository
+                            .upsertOne(
+                                latest.copy(
+                                    updatedAtMs = maxOf(latest.updatedAtMs, created.createdAtMs, nowMs),
+                                    syncedAtMs = nowMs,
+                                    detail = latest.detail.copy(activity = dedupedActivity),
+                                ),
+                            ).bind()
+                    }
+                }
+            }
         }
 
     @Suppress("LongParameterList")
@@ -395,80 +480,151 @@ class ReportedIssueTriageService(
     ): Either<MiruError, ReportedIssueDetailResult> =
         either {
             val nowMs = clock()
-            val authorLabel = principal.displayName?.takeIf(String::isNotBlank) ?: principal.username
-            val updatedRecord =
+            val authorLabel = resolveAuthorLabel(principal)
+            if (kind == CanonicalIssueDecisionKind.REPLY) {
+                reportedIssueRepository
+                    .insertTrackerMessage(
+                        ReportedIssueTrackerMessageRecord(
+                            externalMessageId = idGenerator(),
+                            issueId = existing.id,
+                            sourceType = existing.sourceType,
+                            sourceInstanceId = existing.sourceInstanceId,
+                            direction = ReportedIssueTrackerMessageDirection.OUTBOUND,
+                            siloMessageId = null,
+                            authorRole = "admin",
+                            authorLabel = authorLabel,
+                            body = validatedMessage.orEmpty(),
+                            reporterVisible = reporterVisible,
+                            createdAtMs = nowMs,
+                        ),
+                    ).map {}
+                    .bind()
+                reportedIssueRepository
+                    .touchIssueUpdatedAt(
+                        issueId = existing.id,
+                        updatedAtMs = nowMs,
+                        syncedAtMs = nowMs,
+                    ).map {}
+                    .bind()
+                onMutationCompleted()
+                return@either queryService.getIssueDetail(principal, existing.id).bind()
+            }
+
+            val latest = reportedIssueRepository.findById(existing.id).bind() ?: existing
+            val nextStatus =
                 when (kind) {
-                    CanonicalIssueDecisionKind.RESOLVE,
-                    CanonicalIssueDecisionKind.DISMISS,
-                    CanonicalIssueDecisionKind.REOPEN,
-                    -> {
-                        val nextStatus =
-                            when (kind) {
-                                CanonicalIssueDecisionKind.RESOLVE -> CanonicalIssueStatus.RESOLVED
-                                CanonicalIssueDecisionKind.DISMISS -> CanonicalIssueStatus.DISMISSED
-                                CanonicalIssueDecisionKind.REOPEN -> CanonicalIssueStatus.OPEN
-                                CanonicalIssueDecisionKind.REPLY -> existing.status
-                            }
-                        val statusEntry =
-                            CanonicalIssueActivity(
-                                id = "tracker-status-${idGenerator()}",
-                                kind = "status_change",
-                                audience = "reporter",
-                                authorRole = "admin",
-                                authorName = authorLabel,
-                                body = validatedNote.orEmpty(),
-                                statusFrom = existing.status.wireValue,
-                                statusTo = nextStatus.wireValue,
-                                createdAtMs = nowMs,
-                            )
-                        existing.copy(
-                            status = nextStatus,
-                            resolutionNote =
-                                if (nextStatus == CanonicalIssueStatus.OPEN) {
-                                    null
-                                } else {
-                                    validatedNote ?: existing.resolutionNote
-                                },
-                            resolvedAtMs =
-                                if (nextStatus == CanonicalIssueStatus.OPEN) {
-                                    null
-                                } else {
-                                    existing.resolvedAtMs ?: nowMs
-                                },
-                            updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
-                            syncedAtMs = nowMs,
-                            detail = existing.detail.copy(activity = existing.detail.activity + statusEntry),
-                        )
-                    }
-                    CanonicalIssueDecisionKind.REPLY -> {
-                        val externalMessageId = idGenerator()
-                        reportedIssueRepository
-                            .insertTrackerMessage(
-                                ReportedIssueTrackerMessageRecord(
-                                    externalMessageId = externalMessageId,
-                                    issueId = existing.id,
-                                    sourceType = existing.sourceType,
-                                    sourceInstanceId = existing.sourceInstanceId,
-                                    direction = ReportedIssueTrackerMessageDirection.OUTBOUND,
-                                    siloMessageId = null,
-                                    authorRole = "admin",
-                                    authorLabel = authorLabel,
-                                    body = validatedMessage.orEmpty(),
-                                    reporterVisible = reporterVisible,
-                                    createdAtMs = nowMs,
-                                ),
-                            ).map {}
-                            .bind()
-                        existing.copy(
-                            updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
-                            syncedAtMs = nowMs,
-                        )
-                    }
+                    CanonicalIssueDecisionKind.RESOLVE -> CanonicalIssueStatus.RESOLVED
+                    CanonicalIssueDecisionKind.DISMISS -> CanonicalIssueStatus.DISMISSED
+                    CanonicalIssueDecisionKind.REOPEN -> CanonicalIssueStatus.OPEN
+                    CanonicalIssueDecisionKind.REPLY -> latest.status
                 }
+            val statusEntry =
+                CanonicalIssueActivity(
+                    id = "tracker-status-${idGenerator()}",
+                    kind = "status_change",
+                    audience = "reporter",
+                    authorRole = "admin",
+                    authorName = authorLabel,
+                    body = validatedNote.orEmpty(),
+                    statusFrom = latest.status.wireValue,
+                    statusTo = nextStatus.wireValue,
+                    createdAtMs = nowMs,
+                )
+            val updatedRecord =
+                latest.copy(
+                    status = nextStatus,
+                    resolutionNote =
+                        if (nextStatus == CanonicalIssueStatus.OPEN) {
+                            null
+                        } else {
+                            validatedNote ?: latest.resolutionNote
+                        },
+                    resolvedAtMs =
+                        if (nextStatus == CanonicalIssueStatus.OPEN) {
+                            null
+                        } else {
+                            latest.resolvedAtMs ?: nowMs
+                        },
+                    updatedAtMs = maxOf(latest.updatedAtMs, nowMs),
+                    syncedAtMs = nowMs,
+                    detail = latest.detail.copy(activity = latest.detail.activity + statusEntry),
+                )
 
             val persisted = reportedIssueRepository.upsertOne(updatedRecord).bind()
+            adjustTrackerSourceCounts(
+                sourceType = persisted.sourceType,
+                sourceInstanceId = persisted.sourceInstanceId,
+                previousStatus = latest.status,
+                nextStatus = persisted.status,
+            ).bind()
             onMutationCompleted()
             queryService.getIssueDetail(principal, persisted.id).bind()
+        }
+
+    private suspend fun refreshSingleIssueCacheBestEffort(
+        existing: ReportedIssueCacheRecord,
+        provider: CanonicalIssueProvider,
+    ) {
+        val freshDetail = provider.fetchIssueDetail(existing.externalIssueId).getOrNull() ?: return
+        val freshIssue = freshDetail.issue
+        val nowMs = clock()
+        reportedIssueRepository.upsertOne(
+            existing.copy(
+                revision = freshIssue.revision ?: existing.revision,
+                status = freshIssue.status,
+                resolutionNote =
+                    if (freshIssue.status == CanonicalIssueStatus.OPEN) {
+                        freshIssue.resolutionNote
+                    } else {
+                        freshIssue.resolutionNote ?: existing.resolutionNote
+                    },
+                resolvedAtMs = freshIssue.resolvedAtMs,
+                updatedAtMs = maxOf(existing.updatedAtMs, freshIssue.updatedAtMs),
+                syncedAtMs = nowMs,
+                detail =
+                    existing.detail.copy(
+                        detailFetched = true,
+                        reports = freshDetail.reports.ifEmpty { existing.detail.reports },
+                        activity = freshDetail.activity.ifEmpty { existing.detail.activity },
+                        files = freshDetail.files.ifEmpty { existing.detail.files },
+                        folderPaths = freshDetail.folderPaths.ifEmpty { existing.detail.folderPaths },
+                    ),
+            ),
+        )
+    }
+
+    private suspend fun adjustTrackerSourceCounts(
+        sourceType: String,
+        sourceInstanceId: String,
+        previousStatus: CanonicalIssueStatus,
+        nextStatus: CanonicalIssueStatus,
+    ): Either<MiruError.PersistenceError, Unit> =
+        either {
+            if (previousStatus == nextStatus) return@either
+            val existing = reportedIssueRepository.findSourceStatus(sourceType, sourceInstanceId).bind() ?: return@either
+            if (existing.accessMode == CanonicalAccessMode.COUNTS_ONLY) return@either
+            var open = existing.openCount
+            var resolved = existing.resolvedCount
+            var dismissed = existing.dismissedCount
+            when (previousStatus) {
+                CanonicalIssueStatus.OPEN -> open = open?.let { (it - 1).coerceAtLeast(0) }
+                CanonicalIssueStatus.RESOLVED -> resolved = resolved?.let { (it - 1).coerceAtLeast(0) }
+                CanonicalIssueStatus.DISMISSED -> dismissed = dismissed?.let { (it - 1).coerceAtLeast(0) }
+            }
+            when (nextStatus) {
+                CanonicalIssueStatus.OPEN -> open = open?.let { it + 1 }
+                CanonicalIssueStatus.RESOLVED -> resolved = resolved?.let { it + 1 }
+                CanonicalIssueStatus.DISMISSED -> dismissed = dismissed?.let { it + 1 }
+            }
+            reportedIssueRepository
+                .upsertSourceStatus(
+                    existing.copy(
+                        openCount = open,
+                        resolvedCount = resolved,
+                        dismissedCount = dismissed,
+                    ),
+                ).map {}
+                .bind()
         }
 
     private suspend fun handleUpstreamAuthFailure(
@@ -555,4 +711,9 @@ class ReportedIssueTriageService(
                 ).map {}
                 .bind()
         }
+
+    private fun resolveAuthorLabel(principal: MiruPrincipal): String =
+        (principal.displayName?.takeIf(String::isNotBlank) ?: principal.username)
+            .trim()
+            .take(MAX_AUTHOR_LABEL_LENGTH)
 }

@@ -570,4 +570,48 @@ describe('Issues page', () => {
 			{ timeout: 1_500 }
 		);
 	});
+
+	it('renders page-level READ_ONLY callout and resolves open row issues in one click', async () => {
+		const item = makeItem({
+			allowedDecisions: ['resolve', 'dismiss', 'reply']
+		});
+		const list: ReportedIssueListResponse = {
+			items: [item],
+			totalCount: 1,
+			page: 1,
+			pageSize: 25,
+			counts: { openCount: 1, resolvedCount: 0, dismissedCount: 0, totalCount: 1 },
+			sources: [makeSource({ accessMode: 'READ_ONLY', effectiveDecisions: [] })],
+			unconfiguredSources: []
+		};
+		const resolvedDetail = makeDetail(makeItem({ status: 'resolved', allowedDecisions: ['reopen', 'reply'] }));
+
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: list,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+			data: resolvedDetail,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IssuesPage);
+
+		const readOnlyCallout = await screen.findByTestId('issues-readonly-callout');
+		expect(readOnlyCallout.textContent).toContain('read-only for issue triage');
+
+		const resolveBtn = screen.getByRole('button', { name: 'Resolve' });
+		await fireEvent.click(resolveBtn);
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/issues/{id}/resolve',
+				expect.objectContaining({
+					params: { path: { id: item.id } }
+				})
+			);
+		});
+	});
 });

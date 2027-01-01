@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.leadership.LeadershipState
@@ -133,7 +134,7 @@ class InboundWebhookService(
                     encryptedSecret = material.encryptedSecret,
                     secretPrefix = material.secretPrefix,
                     externalWebhookId = command.externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
-                    receiverBaseUrl = command.receiverBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = validateOptionalReceiverBaseUrl(command.receiverBaseUrl).bind(),
                     enabled = command.enabled,
                     createdAtMs = nowMs,
                     updatedAtMs = nowMs,
@@ -289,7 +290,7 @@ class InboundWebhookService(
                 existing.copy(
                     allowedTopics = validatedTopics,
                     externalWebhookId = externalWebhookId.trim().takeIf { it.isNotEmpty() },
-                    receiverBaseUrl = receiverBaseUrl.trim().trimEnd('/').takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = validateOptionalReceiverBaseUrl(receiverBaseUrl).bind(),
                     enabled = true,
                     updatedAtMs = nowMs,
                 )
@@ -357,7 +358,7 @@ class InboundWebhookService(
                     encryptedSecret = material.encryptedSecret,
                     secretPrefix = material.secretPrefix,
                     externalWebhookId = command.externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
-                    receiverBaseUrl = command.receiverBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = validateOptionalReceiverBaseUrl(command.receiverBaseUrl).bind(),
                     enabled = command.enabled,
                     createdAtMs = nowMs,
                     updatedAtMs = nowMs,
@@ -429,6 +430,7 @@ class InboundWebhookService(
         endpointId: String,
         rawHeaders: Map<String, List<String>>,
         rawBody: ByteArray,
+        hmacRequestTarget: String? = null,
     ): Either<MiruError, VerifiedInboundWebhook> =
         either {
             val receivedAtMs = clock()
@@ -474,7 +476,7 @@ class InboundWebhookService(
             }
 
             val classifierTag = resolveClassifierTag(endpoint.classifierKey)
-            credentialVerifier.verify(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag).onLeft { failure ->
+            credentialVerifier.verify(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag, hmacRequestTarget).onLeft { failure ->
                 receiptRecorder.recordFailureThrottled(
                     endpoint = endpoint,
                     receivedAtMs = receivedAtMs,
@@ -717,3 +719,15 @@ class InboundWebhookService(
         const val UNIFORM_UNAUTHORIZED_MESSAGE: String = "Invalid webhook credentials"
     }
 }
+
+private fun validateOptionalReceiverBaseUrl(raw: String?): Either<MiruError.ValidationError, String?> =
+    either {
+        val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return@either null
+        CanonicalExternalUrl.normalizeBaseUrl(trimmed)
+            ?: raise(
+                MiruError.ValidationError(
+                    message = "receiverBaseUrl must be a valid http(s) URL",
+                    fieldErrors = mapOf("receiverBaseUrl" to "must be a valid http(s) URL"),
+                ),
+            )
+    }

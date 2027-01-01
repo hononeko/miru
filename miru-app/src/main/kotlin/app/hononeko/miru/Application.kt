@@ -1012,7 +1012,6 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             issueTrackerRoutes(
                 inboundWebhookService = inboundService,
                 issueTrackerReceiverService = trackerReceiver,
-                rateLimiter = rateLimiter,
                 trustProxyHeaders = config.server.trustProxyHeaders,
                 leadershipState = leadershipState,
             )

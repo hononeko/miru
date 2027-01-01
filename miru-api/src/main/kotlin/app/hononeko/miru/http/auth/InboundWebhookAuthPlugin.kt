@@ -14,7 +14,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.createRouteScopedPlugin
 import io.ktor.server.application.isHandled
+import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.uri
 import io.ktor.server.routing.Route
 import io.ktor.util.AttributeKey
 import io.ktor.utils.io.ByteReadChannel
@@ -41,6 +43,7 @@ private class InboundWebhookAuthPluginConfig {
     var trustProxyHeaders: Boolean = false
     var maxBodyBytes: Long = InboundWebhookService.MAX_RAW_BODY_BYTES
     var endpointIdParam: String = "endpointId"
+    var bindRequestTargetToHmac: Boolean = false
 }
 
 private val InboundWebhookAuthPlugin =
@@ -53,6 +56,7 @@ private val InboundWebhookAuthPlugin =
         val trustProxyHeaders = pluginConfig.trustProxyHeaders
         val maxBodyBytes = pluginConfig.maxBodyBytes
         val endpointIdParam = pluginConfig.endpointIdParam
+        val bindRequestTargetToHmac = pluginConfig.bindRequestTargetToHmac
 
         onCall { call ->
             if (call.isHandled) {
@@ -116,8 +120,20 @@ private val InboundWebhookAuthPlugin =
 
             // 4. Constant-time credential / raw-byte HMAC verification (uniform 401 on any auth failure).
             val rawHeaders = extractRawHeaders(call)
+            val hmacRequestTarget =
+                if (bindRequestTargetToHmac) {
+                    "${call.request.httpMethod.value.uppercase(Locale.ROOT)} ${call.request.uri}"
+                } else {
+                    null
+                }
             val verified =
-                service.authenticate(endpointId = endpointId, rawHeaders = rawHeaders, rawBody = rawBody).fold(
+                service
+                    .authenticate(
+                        endpointId = endpointId,
+                        rawHeaders = rawHeaders,
+                        rawBody = rawBody,
+                        hmacRequestTarget = hmacRequestTarget,
+                    ).fold(
                     ifLeft = { err ->
                         if (err is MiruError.Unauthorized) {
                             rateLimiter.recordPreAuthFailure(clientIp)
@@ -148,12 +164,14 @@ private val InboundWebhookAuthPlugin =
  * bounded raw-byte reading (`413`), constant-time credential verification (`401`), and post-auth
  * per-endpoint rate limiting (`429`) before invoking the leaf handler.
  */
+@Suppress("LongParameterList")
 fun Route.inboundWebhookApi(
     inboundWebhookService: InboundWebhookService,
     rateLimiter: InboundWebhookRateLimiter,
     trustProxyHeaders: Boolean = false,
     maxBodyBytes: Long = InboundWebhookService.MAX_RAW_BODY_BYTES,
     endpointIdParam: String = "endpointId",
+    bindRequestTargetToHmac: Boolean = false,
     build: Route.() -> Unit,
 ): Route {
     val policy = RouteAuthPolicy(access = AuthAccess.INBOUND_WEBHOOK)
@@ -165,6 +183,7 @@ fun Route.inboundWebhookApi(
         this.trustProxyHeaders = trustProxyHeaders
         this.maxBodyBytes = maxBodyBytes
         this.endpointIdParam = endpointIdParam
+        this.bindRequestTargetToHmac = bindRequestTargetToHmac
     }
     policyRoute.build()
     return policyRoute

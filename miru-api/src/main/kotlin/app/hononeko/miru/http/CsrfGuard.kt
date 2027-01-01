@@ -57,12 +57,13 @@ internal fun shouldEnforceCsrf(call: ApplicationCall): Boolean {
 }
 
 private fun isInboundWebhookIngressPath(segments: List<String>): Boolean =
-    segments.size == 5 &&
+    segments.size >= 5 &&
         segments[0] == "api" &&
         segments[1] == "v1" &&
         segments[2] == "webhooks" &&
         segments[3] == "inbound" &&
-        segments[4].isNotEmpty()
+        segments[4].isNotEmpty() &&
+        (segments.size == 5 || segments[5] == "issue-tracker")
 
 internal fun isAllowedCsrfRequest(
     call: ApplicationCall,

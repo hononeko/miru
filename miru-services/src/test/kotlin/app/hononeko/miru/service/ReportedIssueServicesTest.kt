@@ -41,8 +41,11 @@ import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingState
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
+import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
+import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -141,6 +144,7 @@ internal class InMemoryReportedIssueRepository(
                 .filter {
                     it.sourceType.equals(normType, ignoreCase = true) &&
                         it.sourceInstanceId == sourceInstanceId &&
+                        !it.trackerManaged &&
                         it.externalIssueId !in activeExternalIds
                 }.map { it.id }
         toRemove.forEach { records.remove(it) }
@@ -204,13 +208,16 @@ internal class InMemoryReportedIssueRepository(
         input: ReportedIssueMediaLookupInput,
     ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> {
         val activeSources = input.activeSources
+        val trackerOnlySources = input.trackerOnlySources
         return records.values
             .filter { issue ->
+                val key = issue.sourceType.lowercase(Locale.ROOT) to issue.sourceInstanceId
+                val inScope =
+                    (activeSources == null && trackerOnlySources.isEmpty()) ||
+                        (activeSources != null && key in activeSources) ||
+                        (key in trackerOnlySources && issue.trackerManaged)
                 (input.includeNonOpen || issue.status == CanonicalIssueStatus.OPEN) &&
-                    (
-                        activeSources == null ||
-                            (issue.sourceType.lowercase(Locale.ROOT) to issue.sourceInstanceId) in activeSources
-                    ) &&
+                    inScope &&
                     (
                         (input.liveTmdbId != null && issue.tmdbId == input.liveTmdbId) ||
                             (input.rootRatingKey != null && issue.sourceContentId == input.rootRatingKey)
@@ -260,6 +267,140 @@ internal class InMemoryReportedIssueRepository(
         return normalized.right()
     }
 
+    override suspend fun fileTrackerIssue(
+        filing: ReportedIssueTrackerFilingRecord,
+        candidateIssue: ReportedIssueCacheRecord,
+    ): Either<MiruError.PersistenceError, TrackerFilingAttemptResult> {
+        val normType = filing.sourceType.trim().lowercase(Locale.ROOT)
+        val key = Triple(normType, filing.sourceInstanceId, filing.filingRef)
+        val existingFiling = filings[key]
+        if (existingFiling != null) {
+            if (existingFiling.state == ReportedIssueTrackerFilingState.SETTLED) {
+                return TrackerFilingAttemptResult.Settled(existingFiling).right()
+            }
+            val linked =
+                existingFiling.issueId?.let { records[it] }
+                    ?: records.values.firstOrNull {
+                        it.sourceType == normType &&
+                            it.sourceInstanceId == filing.sourceInstanceId &&
+                            (it.filingRef == filing.filingRef || it.externalIssueId == candidateIssue.externalIssueId)
+                    }
+            if (linked != null) {
+                return TrackerFilingAttemptResult.Existing(linked, existingFiling.copy(issueId = linked.id)).right()
+            }
+        }
+        val existingByExt =
+            records.values.firstOrNull {
+                it.sourceType == normType &&
+                    it.sourceInstanceId == filing.sourceInstanceId &&
+                    it.externalIssueId == candidateIssue.externalIssueId
+            }
+        if (existingByExt != null) {
+            val updated =
+                existingByExt.copy(
+                    filingRef = existingByExt.filingRef ?: filing.filingRef,
+                    trackerManaged = true,
+                    syncedAtMs = candidateIssue.syncedAtMs,
+                )
+            records[updated.id] = updated
+            val savedFiling =
+                filing.copy(
+                    sourceType = normType,
+                    issueId = updated.id,
+                    state = ReportedIssueTrackerFilingState.FILED,
+                    settledAtMs = null,
+                )
+            filings[key] = savedFiling
+            return TrackerFilingAttemptResult.Existing(updated, savedFiling).right()
+        }
+        val saved = upsertOne(candidateIssue.copy(sourceType = normType)).fold({ return Either.Left(it) }, { it })
+        val savedFiling =
+            filing.copy(
+                sourceType = normType,
+                issueId = saved.id,
+                state = ReportedIssueTrackerFilingState.FILED,
+                settledAtMs = null,
+            )
+        filings[key] = savedFiling
+        return TrackerFilingAttemptResult.Created(saved, savedFiling).right()
+    }
+
+    override suspend fun settleOrFindTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        serverId: String?,
+        filingRef: String,
+        siloIssueId: String?,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, TrackerFindAttemptResult> {
+        val normType = sourceType.trim().lowercase(Locale.ROOT)
+        val key = Triple(normType, sourceInstanceId, filingRef)
+        val existingFiling = filings[key]
+        if (existingFiling != null) {
+            if (existingFiling.state == ReportedIssueTrackerFilingState.SETTLED) {
+                return TrackerFindAttemptResult.NotFound(existingFiling).right()
+            }
+            val found =
+                existingFiling.issueId?.let { records[it] }
+                    ?: records.values.firstOrNull {
+                        it.sourceType == normType && it.sourceInstanceId == sourceInstanceId && it.filingRef == filingRef
+                    }
+            return if (found != null) {
+                TrackerFindAttemptResult.Found(found, existingFiling.copy(issueId = found.id)).right()
+            } else {
+                TrackerFindAttemptResult.NotFound(existingFiling).right()
+            }
+        }
+        val byRef =
+            records.values.firstOrNull {
+                it.sourceType == normType && it.sourceInstanceId == sourceInstanceId && it.filingRef == filingRef
+            }
+        if (byRef != null) {
+            val filed =
+                ReportedIssueTrackerFilingRecord(
+                    sourceType = normType,
+                    sourceInstanceId = sourceInstanceId,
+                    serverId = serverId,
+                    filingRef = filingRef,
+                    issueId = byRef.id,
+                    siloIssueId = byRef.externalIssueId,
+                    state = ReportedIssueTrackerFilingState.FILED,
+                    settledAtMs = null,
+                    createdAtMs = nowMs,
+                )
+            filings[key] = filed
+            return TrackerFindAttemptResult.Found(byRef, filed).right()
+        }
+        val settled =
+            ReportedIssueTrackerFilingRecord(
+                sourceType = normType,
+                sourceInstanceId = sourceInstanceId,
+                serverId = serverId,
+                filingRef = filingRef,
+                issueId = null,
+                siloIssueId = siloIssueId,
+                state = ReportedIssueTrackerFilingState.SETTLED,
+                settledAtMs = nowMs,
+                createdAtMs = nowMs,
+            )
+        filings[key] = settled
+        return TrackerFindAttemptResult.NotFound(settled).right()
+    }
+
+    override suspend fun touchIssueUpdatedAt(
+        issueId: String,
+        updatedAtMs: Long,
+        syncedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        val existing = records[issueId] ?: return false.right()
+        records[issueId] =
+            existing.copy(
+                updatedAtMs = maxOf(existing.updatedAtMs, updatedAtMs),
+                syncedAtMs = syncedAtMs,
+            )
+        return true.right()
+    }
+
     override suspend fun applyTrackerStatusGeneration(
         sourceType: String,
         sourceInstanceId: String,
@@ -273,15 +414,30 @@ internal class InMemoryReportedIssueRepository(
         val existing =
             records[issueId]?.takeIf { it.sourceType == normType && it.sourceInstanceId == sourceInstanceId }
                 ?: return null.right()
-        val shouldApply = generation > existing.statusGeneration || (generation == 0L && existing.statusGeneration == 0L)
+        val hasLocalAdminMutation =
+            existing.detail.activity.any { it.kind == "status_change" && it.authorRole == "admin" }
+        val shouldApply =
+            generation > existing.statusGeneration ||
+                (generation == 0L && existing.statusGeneration == 0L && !hasLocalAdminMutation)
         if (!shouldApply) return existing.right()
+        val effectiveStatus =
+            if (status == CanonicalIssueStatus.RESOLVED && existing.status == CanonicalIssueStatus.DISMISSED) {
+                CanonicalIssueStatus.DISMISSED
+            } else {
+                status
+            }
         val updated =
             existing.copy(
-                status = status,
+                status = effectiveStatus,
                 statusGeneration = maxOf(existing.statusGeneration, generation),
                 updatedAtMs = maxOf(existing.updatedAtMs, updatedAtMs),
+                resolutionNote = if (effectiveStatus == CanonicalIssueStatus.OPEN) null else existing.resolutionNote,
                 resolvedAtMs =
-                    if (status == CanonicalIssueStatus.OPEN) null else (resolvedAtMs ?: existing.resolvedAtMs ?: updatedAtMs),
+                    if (effectiveStatus == CanonicalIssueStatus.OPEN) {
+                        null
+                    } else {
+                        resolvedAtMs ?: existing.resolvedAtMs ?: updatedAtMs
+                    },
                 syncedAtMs = updatedAtMs,
                 trackerManaged = true,
             )
@@ -302,6 +458,22 @@ internal class InMemoryReportedIssueRepository(
         trackerMessages += assigned
         return assigned.right()
     }
+
+    override suspend fun insertOrGetTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, Pair<ReportedIssueTrackerMessageRecord, Boolean>> {
+        val siloId = message.siloMessageId?.trim()?.takeIf(String::isNotEmpty)
+        if (siloId != null) {
+            val existing = trackerMessages.firstOrNull { it.issueId == message.issueId && it.siloMessageId == siloId }
+            if (existing != null) return (existing to false).right()
+        }
+        val assigned = message.copy(cursorId = nextCursor++)
+        trackerMessages += assigned
+        return (assigned to true).right()
+    }
+
+    override suspend fun getMaxTrackerMessageCursorId(): Either<MiruError.PersistenceError, Long?> =
+        trackerMessages.maxOfOrNull { it.cursorId }.right()
 
     override suspend fun findTrackerMessagesAfterCursor(
         issueId: String,

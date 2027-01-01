@@ -162,6 +162,7 @@ enum class ReportedIssueTrackerFilingState(
 data class ReportedIssueTrackerFilingRecord(
     val sourceType: String,
     val sourceInstanceId: String,
+    val serverId: String? = null,
     val filingRef: String,
     val issueId: String? = null,
     val siloIssueId: String? = null,
@@ -169,6 +170,40 @@ data class ReportedIssueTrackerFilingRecord(
     val settledAtMs: Long? = null,
     val createdAtMs: Long,
 )
+
+/**
+ * Atomic outcome of attempting to file a tracker issue under a `(sourceType, sourceInstanceId, filingRef)`
+ * settlement fence.
+ */
+sealed interface TrackerFilingAttemptResult {
+    data class Created(
+        val issue: ReportedIssueCacheRecord,
+        val filing: ReportedIssueTrackerFilingRecord,
+    ) : TrackerFilingAttemptResult
+
+    data class Existing(
+        val issue: ReportedIssueCacheRecord,
+        val filing: ReportedIssueTrackerFilingRecord,
+    ) : TrackerFilingAttemptResult
+
+    data class Settled(
+        val filing: ReportedIssueTrackerFilingRecord,
+    ) : TrackerFilingAttemptResult
+}
+
+/**
+ * Atomic outcome of `FindIssue(filingRef, siloIssueId)` checking or establishing a `SETTLED` fence.
+ */
+sealed interface TrackerFindAttemptResult {
+    data class Found(
+        val issue: ReportedIssueCacheRecord,
+        val filing: ReportedIssueTrackerFilingRecord,
+    ) : TrackerFindAttemptResult
+
+    data class NotFound(
+        val filing: ReportedIssueTrackerFilingRecord,
+    ) : TrackerFindAttemptResult
+}
 
 /**
  * Direction of a relayed comment row in `reported_issue_tracker_messages`.
@@ -294,6 +329,7 @@ data class ReportedIssueMediaLookupInput(
     val showTitleFallback: String? = null,
     val limit: Int = DEFAULT_LIMIT,
     val activeSources: Set<Pair<String, String>>? = null,
+    val trackerOnlySources: Set<Pair<String, String>> = emptySet(),
     val includeNonOpen: Boolean = false,
 ) {
     companion object {

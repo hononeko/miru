@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalActorRef
+import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.canonical.CanonicalMediaType
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
@@ -19,6 +20,8 @@ import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingState
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
+import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
+import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -32,13 +35,21 @@ import arrow.core.raise.ensure
 import java.util.Locale
 import java.util.UUID
 
-private const val MAX_FILING_REF_LENGTH = 64
+private const val MAX_FILING_REF_LENGTH = 128
 private const val MAX_SILO_ISSUE_ID_LENGTH = 128
 private const val MAX_TRACKER_BATCH_IDS = 100
 private const val MAX_TRACKER_MESSAGE_BODY = 2_000
 private const val MAX_TRACKER_MESSAGES_PAGE = 100
 private const val DEFAULT_TRACKER_MESSAGES_PAGE = 50
 private const val MAX_TRACKER_NOTE_LENGTH = 2_000
+private const val MAX_TRACKER_TITLE_LENGTH = 300
+private const val MAX_TRACKER_AUTHOR_LABEL_LENGTH = 200
+private const val MAX_TRACKER_EMAIL_LENGTH = 320
+private const val MAX_TRACKER_VERSION_LABEL_LENGTH = 200
+private const val MAX_TRACKER_SESSION_ID_LENGTH = 128
+private const val MAX_TRACKER_EXTERNAL_IDS_COUNT = 20
+private const val MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH = 128
+private val VALID_TRACKER_AUTHOR_ROLES = setOf("admin", "reporter", "system")
 
 /**
  * Authenticated, least-privilege receiver service implementing `silo-plugin-sdk`'s
@@ -48,8 +59,8 @@ private const val MAX_TRACKER_NOTE_LENGTH = 2_000
  *
  * Reconciles cleanly with native REST polling by `(sourceType, sourceInstanceId, externalIssueId)`
  * so zero duplicate rows are created in `reported_issues_cache`, enforces monotonic
- * `status_generation` ordering, fences settled `filing_ref`s against late creates, and provides
- * cursor-based comment relay with `silo_message_id` deduplication and echo-loop prevention.
+ * `status_generation` ordering, fences settled `filing_ref`s atomically against late creates, and
+ * provides cursor-based comment relay with `silo_message_id` deduplication and echo-loop prevention.
  */
 @Suppress("TooManyFunctions")
 class IssueTrackerReceiverService(
@@ -93,26 +104,18 @@ class IssueTrackerReceiverService(
             val scope = resolveBoundScope(verified).bind()
             val siloIssueId = validateSiloIssueId(input.siloIssueId).bind()
             val filingRef = resolveFilingRef(input.filingRef, siloIssueId).bind()
+            validateCreateInputBounds(input).bind()
 
-            // 1. Check filing_ref idempotency & settlement fence first.
-            checkExistingFiling(scope, filingRef).bind()?.let { return@either it }
-
-            // 2. Reconcile against any existing REST-synced or prior row by (sourceType, sourceInstanceId, siloIssueId).
-            val existingByExternal =
-                reportedIssueRepository
-                    .findByExternalKey(scope.sourceType, scope.sourceInstanceId, siloIssueId)
-                    .bind()
             val nowMs = clock()
             val mediaType = CanonicalMediaType.parse(input.targetKind)
             val extIds = extractTrackerExternalIds(input)
             val resolvedEntityId =
                 resolveMediaEntityId(mediaType, extIds.tmdbId, extIds.tvdbId, extIds.imdbId).bind()
-                    ?: existingByExternal?.mediaEntityId
             val actorContext = buildActorContext().bind()
             val reporterActor = buildTrackerReporterActor(input.reporter)
             val (resolvedUserId, resolvedAccountId) = actorContext.lookup.resolve(reporterActor, scope.serverId)
 
-            val recordToPersist =
+            val candidateRecord =
                 buildTrackerIssueCacheRecord(
                     scope = scope,
                     siloIssueId = siloIssueId,
@@ -120,48 +123,67 @@ class IssueTrackerReceiverService(
                     input = input,
                     mediaType = mediaType,
                     extIds = extIds,
-                    existingByExternal = existingByExternal,
                     resolvedEntityId = resolvedEntityId,
                     resolvedUserId = resolvedUserId,
                     resolvedAccountId = resolvedAccountId,
                     reporterActor = reporterActor,
                     nowMs = nowMs,
                 )
-
-            val persisted = reportedIssueRepository.upsertOne(recordToPersist).bind()
-            reportedIssueRepository
-                .upsertTrackerFiling(
-                    ReportedIssueTrackerFilingRecord(
-                        sourceType = scope.sourceType,
-                        sourceInstanceId = scope.sourceInstanceId,
-                        filingRef = filingRef,
-                        issueId = persisted.id,
-                        siloIssueId = siloIssueId,
-                        state = ReportedIssueTrackerFilingState.FILED,
-                        settledAtMs = null,
-                        createdAtMs = nowMs,
-                    ),
-                ).map {}
-                .bind()
-            ensureSourceStatusPresent(scope, nowMs).bind()
-
-            if (existingByExternal == null && persisted.status == CanonicalIssueStatus.OPEN) {
-                dispatchReportedIssueNotifications(
-                    newlyReported = listOf(DeduplicatedReportedIssue(primary = persisted)),
-                    sourceDisplayNames = mapOf((scope.sourceType to scope.sourceInstanceId) to scope.sourceDisplayName),
-                    actorContext = actorContext,
-                    nowMs = nowMs,
-                    userNotificationEmitter = userNotificationEmitter,
-                    webhookEmitter = webhookEmitter,
+            val filingRecord =
+                ReportedIssueTrackerFilingRecord(
+                    sourceType = scope.sourceType,
+                    sourceInstanceId = scope.sourceInstanceId,
+                    serverId = scope.serverId,
+                    filingRef = filingRef,
+                    issueId = null,
+                    siloIssueId = siloIssueId,
+                    state = ReportedIssueTrackerFilingState.FILED,
+                    settledAtMs = null,
+                    createdAtMs = nowMs,
                 )
-            }
 
-            IssueTrackerCreateResult(
-                outcome = if (existingByExternal != null) "found" else "created",
-                externalId = persisted.id,
-                externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, persisted.id),
-                status = toTrackerWireStatus(persisted.status),
-            )
+            when (val attempt = reportedIssueRepository.fileTrackerIssue(filingRecord, candidateRecord).bind()) {
+                is TrackerFilingAttemptResult.Settled ->
+                    IssueTrackerCreateResult(
+                        outcome = "held",
+                        message = "Filing reference '$filingRef' was already settled by FindIssue.",
+                        nothingFiled = true,
+                    )
+
+                is TrackerFilingAttemptResult.Existing ->
+                    IssueTrackerCreateResult(
+                        outcome = "found",
+                        externalId = attempt.issue.id,
+                        externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, attempt.issue.id),
+                        status = toTrackerWireStatus(attempt.issue.status),
+                    )
+
+                is TrackerFilingAttemptResult.Created -> {
+                    val persisted = attempt.issue
+                    ensureSourceStatusAndAdjustCounts(
+                        scope = scope,
+                        previousStatus = null,
+                        nextStatus = persisted.status,
+                        nowMs = nowMs,
+                    ).bind()
+                    if (persisted.status == CanonicalIssueStatus.OPEN) {
+                        dispatchReportedIssueNotifications(
+                            newlyReported = listOf(DeduplicatedReportedIssue(primary = persisted)),
+                            sourceDisplayNames = mapOf((scope.sourceType to scope.sourceInstanceId) to scope.sourceDisplayName),
+                            actorContext = actorContext,
+                            nowMs = nowMs,
+                            userNotificationEmitter = userNotificationEmitter,
+                            webhookEmitter = webhookEmitter,
+                        )
+                    }
+                    IssueTrackerCreateResult(
+                        outcome = "created",
+                        externalId = persisted.id,
+                        externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, persisted.id),
+                        status = toTrackerWireStatus(persisted.status),
+                    )
+                }
+            }
         }
 
     private data class ExtractedTrackerExternalIds(
@@ -169,36 +191,6 @@ class IssueTrackerReceiverService(
         val tvdbId: Long?,
         val imdbId: String?,
     )
-
-    private suspend fun checkExistingFiling(
-        scope: BoundTrackerScope,
-        filingRef: String,
-    ): Either<MiruError, IssueTrackerCreateResult?> =
-        either {
-            val existingFiling =
-                reportedIssueRepository
-                    .findTrackerFiling(scope.sourceType, scope.sourceInstanceId, filingRef)
-                    .bind()
-                    ?: return@either null
-            if (existingFiling.state == ReportedIssueTrackerFilingState.SETTLED) {
-                return@either IssueTrackerCreateResult(
-                    outcome = "held",
-                    message = "Filing reference '$filingRef' was already settled by FindIssue.",
-                    nothingFiled = true,
-                )
-            }
-            val linked =
-                existingFiling.issueId?.let { reportedIssueRepository.findById(it).bind() }
-                    ?: reportedIssueRepository.findByFilingRef(scope.sourceType, scope.sourceInstanceId, filingRef).bind()
-            linked?.let {
-                IssueTrackerCreateResult(
-                    outcome = "found",
-                    externalId = it.id,
-                    externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, it.id),
-                    status = toTrackerWireStatus(it.status),
-                )
-            }
-        }
 
     private fun extractTrackerExternalIds(input: IssueTrackerCreateInput): ExtractedTrackerExternalIds {
         val tmdbId =
@@ -216,8 +208,8 @@ class IssueTrackerReceiverService(
     private fun buildTrackerReporterActor(reporter: IssueTrackerReporterInput?): CanonicalActorRef? =
         reporter?.let { r ->
             CanonicalActorRef(
-                displayName = r.displayName?.trim()?.takeIf(String::isNotEmpty),
-                email = r.email?.trim()?.takeIf(String::isNotEmpty),
+                displayName = r.displayName?.trim()?.take(MAX_TRACKER_AUTHOR_LABEL_LENGTH)?.takeIf(String::isNotEmpty),
+                email = r.email?.trim()?.take(MAX_TRACKER_EMAIL_LENGTH)?.takeIf(String::isNotEmpty),
             )
         }
 
@@ -229,7 +221,6 @@ class IssueTrackerReceiverService(
         input: IssueTrackerCreateInput,
         mediaType: CanonicalMediaType,
         extIds: ExtractedTrackerExternalIds,
-        existingByExternal: ReportedIssueCacheRecord?,
         resolvedEntityId: Long?,
         resolvedUserId: String?,
         resolvedAccountId: String?,
@@ -237,62 +228,62 @@ class IssueTrackerReceiverService(
         nowMs: Long,
     ): ReportedIssueCacheRecord {
         val createdMs = input.createdAtMs?.takeIf { it > 0L } ?: nowMs
+        val cleanMessage = input.message.trim()
         val version = buildCanonicalVersion(input.versionLabel, input.version)
         val initialReport =
             buildInitialReport(
                 siloIssueId = siloIssueId,
                 reporterActor = reporterActor,
-                message = input.message,
+                message = cleanMessage,
                 positionMs = input.positionMs,
                 playbackSessionId = input.playbackSessionId,
                 createdMs = createdMs,
             )
-        val mergedDetail =
-            mergeTrackerCreateDetail(
-                existing = existingByExternal?.detail,
+        val detail =
+            ReportedIssueDetailPayload(
+                detailFetched = true,
                 version = version,
-                initialReport = initialReport,
+                reports = listOfNotNull(initialReport),
             )
         return ReportedIssueCacheRecord(
-            id = existingByExternal?.id ?: idGenerator(),
+            id = idGenerator(),
             sourceType = scope.sourceType,
             sourceInstanceId = scope.sourceInstanceId,
             serverId = scope.serverId,
             externalIssueId = siloIssueId,
-            revision = existingByExternal?.revision,
-            status = existingByExternal?.status ?: CanonicalIssueStatus.OPEN,
+            revision = null,
+            status = CanonicalIssueStatus.OPEN,
             category = CanonicalIssueCategory.parse(input.category),
             mediaType = mediaType,
-            title = input.title?.trim()?.takeIf(String::isNotEmpty) ?: existingByExternal?.title,
-            episodeTitle = input.episodeTitle?.trim()?.takeIf(String::isNotEmpty) ?: existingByExternal?.episodeTitle,
-            year = input.year?.takeIf { it > 0 } ?: existingByExternal?.year,
-            seasonNumber = input.seasonNumber?.takeIf { it >= 0 } ?: existingByExternal?.seasonNumber,
-            episodeNumber = input.episodeNumber?.takeIf { it >= 0 } ?: existingByExternal?.episodeNumber,
-            tmdbId = extIds.tmdbId ?: existingByExternal?.tmdbId,
-            tvdbId = extIds.tvdbId ?: existingByExternal?.tvdbId,
-            imdbId = extIds.imdbId ?: existingByExternal?.imdbId,
-            sourceContentId = existingByExternal?.sourceContentId,
-            sourceSeriesId = existingByExternal?.sourceSeriesId,
+            title = input.title?.trim()?.takeIf(String::isNotEmpty),
+            episodeTitle = input.episodeTitle?.trim()?.takeIf(String::isNotEmpty),
+            year = input.year?.takeIf { it > 0 },
+            seasonNumber = input.seasonNumber?.takeIf { it >= 0 },
+            episodeNumber = input.episodeNumber?.takeIf { it >= 0 },
+            tmdbId = extIds.tmdbId,
+            tvdbId = extIds.tvdbId,
+            imdbId = extIds.imdbId,
+            sourceContentId = null,
+            sourceSeriesId = null,
             mediaEntityId = resolvedEntityId,
-            miruUserId = resolvedUserId ?: existingByExternal?.miruUserId,
-            miruAccountId = resolvedAccountId ?: existingByExternal?.miruAccountId,
-            reporterDisplayName = reporterActor?.displayName ?: existingByExternal?.reporterDisplayName,
-            reportCount = maxOf(1, existingByExternal?.reportCount ?: 1),
-            summaryText = input.message.trim().takeIf(String::isNotEmpty) ?: existingByExternal?.summaryText,
-            resolutionNote = existingByExternal?.resolutionNote,
-            mirroredProviderHint = existingByExternal?.mirroredProviderHint,
-            mirroredExternalId = existingByExternal?.mirroredExternalId,
-            mirroredExternalUrl = existingByExternal?.mirroredExternalUrl,
-            playbackSessionId =
-                input.playbackSessionId?.trim()?.takeIf(String::isNotEmpty) ?: existingByExternal?.playbackSessionId,
-            detail = mergedDetail,
-            reportedAtMs = existingByExternal?.reportedAtMs ?: createdMs,
-            updatedAtMs = maxOf(existingByExternal?.updatedAtMs ?: 0L, createdMs, nowMs),
-            resolvedAtMs = existingByExternal?.resolvedAtMs,
-            firstSeenAtMs = existingByExternal?.firstSeenAtMs ?: nowMs,
+            miruUserId = resolvedUserId,
+            miruAccountId = resolvedAccountId,
+            reporterDisplayName = reporterActor?.displayName,
+            reportCount = 1,
+            summaryText = cleanMessage.takeIf(String::isNotEmpty),
+            resolutionNote = null,
+            mirroredProviderHint = null,
+            mirroredExternalId = null,
+            mirroredExternalUrl = null,
+            playbackSessionId = input.playbackSessionId?.trim()?.takeIf(String::isNotEmpty),
+            detail = detail,
+            reportedAtMs = createdMs,
+            updatedAtMs = maxOf(createdMs, nowMs),
+            resolvedAtMs = null,
+            firstSeenAtMs = nowMs,
             syncedAtMs = nowMs,
             filingRef = filingRef,
-            statusGeneration = existingByExternal?.statusGeneration ?: 0L,
+            statusGeneration = 0L,
             trackerManaged = true,
         )
     }
@@ -306,54 +297,28 @@ class IssueTrackerReceiverService(
             val siloIssueId = validateSiloIssueId(input.siloIssueId).bind()
             val filingRef = resolveFilingRef(input.filingRef, siloIssueId).bind()
 
-            val existingFiling =
-                reportedIssueRepository
-                    .findTrackerFiling(scope.sourceType, scope.sourceInstanceId, filingRef)
-                    .bind()
-            if (existingFiling != null && existingFiling.state == ReportedIssueTrackerFilingState.FILED) {
-                val found =
-                    existingFiling.issueId?.let { reportedIssueRepository.findById(it).bind() }
-                        ?: reportedIssueRepository.findByFilingRef(scope.sourceType, scope.sourceInstanceId, filingRef).bind()
-                if (found != null) {
-                    return@either IssueTrackerFindResult(
+            when (
+                val result =
+                    reportedIssueRepository
+                        .settleOrFindTrackerFiling(
+                            sourceType = scope.sourceType,
+                            sourceInstanceId = scope.sourceInstanceId,
+                            serverId = scope.serverId,
+                            filingRef = filingRef,
+                            siloIssueId = siloIssueId,
+                            nowMs = clock(),
+                        ).bind()
+            ) {
+                is TrackerFindAttemptResult.Found ->
+                    IssueTrackerFindResult(
                         outcome = "found",
-                        externalId = found.id,
-                        externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, found.id),
-                        status = toTrackerWireStatus(found.status),
+                        externalId = result.issue.id,
+                        externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, result.issue.id),
+                        status = toTrackerWireStatus(result.issue.status),
                     )
-                }
+                is TrackerFindAttemptResult.NotFound ->
+                    IssueTrackerFindResult(outcome = "not_found")
             }
-
-            val byFilingOrExternal =
-                reportedIssueRepository.findByFilingRef(scope.sourceType, scope.sourceInstanceId, filingRef).bind()
-                    ?: reportedIssueRepository.findByExternalKey(scope.sourceType, scope.sourceInstanceId, siloIssueId).bind()
-            if (byFilingOrExternal != null && byFilingOrExternal.trackerManaged) {
-                return@either IssueTrackerFindResult(
-                    outcome = "found",
-                    externalId = byFilingOrExternal.id,
-                    externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, byFilingOrExternal.id),
-                    status = toTrackerWireStatus(byFilingOrExternal.status),
-                )
-            }
-
-            // Record settled fence so a late-arriving CreateIssue for this filing_ref never resurrects it.
-            val nowMs = clock()
-            reportedIssueRepository
-                .upsertTrackerFiling(
-                    ReportedIssueTrackerFilingRecord(
-                        sourceType = scope.sourceType,
-                        sourceInstanceId = scope.sourceInstanceId,
-                        filingRef = filingRef,
-                        issueId = null,
-                        siloIssueId = siloIssueId,
-                        state = ReportedIssueTrackerFilingState.SETTLED,
-                        settledAtMs = nowMs,
-                        createdAtMs = existingFiling?.createdAtMs ?: nowMs,
-                    ),
-                ).map {}
-                .bind()
-
-            IssueTrackerFindResult(outcome = "not_found")
         }
 
     suspend fun getIssues(
@@ -427,6 +392,13 @@ class IssueTrackerReceiverService(
                     fieldErrors = mapOf("generation" to "must be non-negative"),
                 )
             }
+            val before =
+                reportedIssueRepository
+                    .findByIdsForSource(scope.sourceType, scope.sourceInstanceId, listOf(normalizedId))
+                    .bind()
+                    .firstOrNull()
+                    ?: return@either IssueTrackerSetStatusResult(outcome = "missing")
+
             val nowMs = clock()
             val updated =
                 reportedIssueRepository
@@ -440,6 +412,15 @@ class IssueTrackerReceiverService(
                         resolvedAtMs = if (parsedStatus == CanonicalIssueStatus.OPEN) null else nowMs,
                     ).bind()
                     ?: return@either IssueTrackerSetStatusResult(outcome = "missing")
+
+            if (before.status != updated.status) {
+                ensureSourceStatusAndAdjustCounts(
+                    scope = scope,
+                    previousStatus = before.status,
+                    nextStatus = updated.status,
+                    nowMs = nowMs,
+                ).bind()
+            }
 
             IssueTrackerSetStatusResult(
                 outcome = "done",
@@ -476,24 +457,30 @@ class IssueTrackerReceiverService(
                     message = "Message body must be between 1 and $MAX_TRACKER_MESSAGE_BODY characters.",
                 )
             }
-
-            // Idempotency check on (issue_id, silo_message_id).
-            val existingMsg = reportedIssueRepository.findTrackerMessageBySiloId(issue.id, siloMessageId).bind()
-            if (existingMsg != null) {
+            val rawAuthorRole = input.authorRole.trim().lowercase(Locale.ROOT)
+            val authorRole =
+                when {
+                    rawAuthorRole.isEmpty() -> "reporter"
+                    rawAuthorRole in VALID_TRACKER_AUTHOR_ROLES -> rawAuthorRole
+                    else ->
+                        return@either IssueTrackerPostMessageResult(
+                            outcome = "rejected",
+                            message = "authorRole must be one of 'admin', 'reporter', or 'system'.",
+                        )
+                }
+            val rawAuthorLabel = input.authorDisplayName?.trim()?.takeIf(String::isNotEmpty)
+            if (rawAuthorLabel != null && rawAuthorLabel.length > MAX_TRACKER_AUTHOR_LABEL_LENGTH) {
                 return@either IssueTrackerPostMessageResult(
-                    outcome = "found",
-                    externalMessageId = existingMsg.externalMessageId,
+                    outcome = "rejected",
+                    message = "authorDisplayName must be at most $MAX_TRACKER_AUTHOR_LABEL_LENGTH characters.",
                 )
             }
 
             val nowMs = clock()
             val createdAtMs = input.createdAtMs?.takeIf { it > 0L } ?: nowMs
-            val authorRole =
-                if (input.authorRole.trim().equals("admin", ignoreCase = true)) "admin" else "reporter"
-            val authorLabel = input.authorDisplayName?.trim()?.takeIf(String::isNotEmpty)
-            val inserted =
+            val (persistedMsg, wasInserted) =
                 reportedIssueRepository
-                    .insertTrackerMessage(
+                    .insertOrGetTrackerMessage(
                         ReportedIssueTrackerMessageRecord(
                             externalMessageId = idGenerator(),
                             issueId = issue.id,
@@ -503,23 +490,31 @@ class IssueTrackerReceiverService(
                             siloMessageId = siloMessageId,
                             siloSeq = input.seq.takeIf { it > 0L },
                             authorRole = authorRole,
-                            authorLabel = authorLabel,
+                            authorLabel = rawAuthorLabel,
                             body = body,
                             reporterVisible = true,
                             createdAtMs = createdAtMs,
                         ),
                     ).bind()
 
-            val updatedIssue =
-                issue.copy(
-                    updatedAtMs = maxOf(issue.updatedAtMs, createdAtMs, nowMs),
-                    syncedAtMs = nowMs,
+            if (!wasInserted) {
+                return@either IssueTrackerPostMessageResult(
+                    outcome = "found",
+                    externalMessageId = persistedMsg.externalMessageId,
                 )
-            reportedIssueRepository.upsertOne(updatedIssue).map {}.bind()
+            }
+
+            reportedIssueRepository
+                .touchIssueUpdatedAt(
+                    issueId = issue.id,
+                    updatedAtMs = maxOf(createdAtMs, nowMs),
+                    syncedAtMs = nowMs,
+                ).map {}
+                .bind()
 
             IssueTrackerPostMessageResult(
                 outcome = "posted",
-                externalMessageId = inserted.externalMessageId,
+                externalMessageId = persistedMsg.externalMessageId,
             )
         }
 
@@ -531,6 +526,12 @@ class IssueTrackerReceiverService(
     ): Either<MiruError, IssueTrackerGetMessagesResult> =
         either {
             val scope = resolveBoundScope(verified).bind()
+            ensure(limit in 1..MAX_TRACKER_MESSAGES_PAGE) {
+                MiruError.ValidationError(
+                    message = "limit must be between 1 and $MAX_TRACKER_MESSAGES_PAGE",
+                    fieldErrors = mapOf("limit" to "must be between 1 and $MAX_TRACKER_MESSAGES_PAGE"),
+                )
+            }
             val normalizedId = externalId.trim()
             val issue =
                 reportedIssueRepository
@@ -552,7 +553,17 @@ class IssueTrackerReceiverService(
                         )
                 }
 
-            val safeLimit = limit.coerceIn(1, MAX_TRACKER_MESSAGES_PAGE)
+            if (afterCursorId > 0L) {
+                val maxCursorId = reportedIssueRepository.getMaxTrackerMessageCursorId().bind() ?: 0L
+                if (afterCursorId > maxCursorId) {
+                    return@either IssueTrackerGetMessagesResult(
+                        outcome = "cursor_expired",
+                        resumeCursor = "0",
+                        message = "Cursor '$afterCursorId' is ahead of stored message history; resume from cursor 0.",
+                    )
+                }
+            }
+
             // Return only Miru-authored OUTBOUND messages so Silo never receives its own relayed
             // PostMessage comments back as echoes.
             val rows =
@@ -560,7 +571,7 @@ class IssueTrackerReceiverService(
                     .findTrackerMessagesAfterCursor(
                         issueId = issue.id,
                         afterCursorId = afterCursorId,
-                        limit = safeLimit,
+                        limit = limit,
                         direction = ReportedIssueTrackerMessageDirection.OUTBOUND,
                     ).bind()
             val nextCursor = (rows.lastOrNull()?.cursorId ?: afterCursorId).toString()
@@ -606,18 +617,37 @@ class IssueTrackerReceiverService(
                             "Inbound webhook endpoint '${endpoint.name}' must be bound to a specific media server instance.",
                         ),
                     )
-            val server = mediaServerRepository.findById(sourceInstanceId).bind()
+            val server =
+                mediaServerRepository.findById(sourceInstanceId).bind()
+                    ?: raise(
+                        MiruError.Forbidden(
+                            "Bound media server '$sourceInstanceId' for endpoint '${endpoint.name}' no longer exists.",
+                        ),
+                    )
+            ensure(server.serverType.equals(sourceType, ignoreCase = true)) {
+                MiruError.Forbidden(
+                    "Inbound webhook endpoint '${endpoint.name}' sourceType '$sourceType' does not match bound server type.",
+                )
+            }
+            val settings = reportedIssueRepository.findSourceSettings(sourceType, sourceInstanceId).bind()
+            ensure(settings?.enabled != false) {
+                MiruError.Forbidden(
+                    "Reported issues are disabled for '${server.name}' in Admin -> Integrations.",
+                )
+            }
             BoundTrackerScope(
                 sourceType = sourceType,
                 sourceInstanceId = sourceInstanceId,
-                serverId = server?.id,
-                sourceDisplayName = server?.name ?: sourceType.replaceFirstChar { it.uppercaseChar() },
-                receiverBaseUrl = endpoint.receiverBaseUrl?.trim()?.trimEnd('/')?.takeIf(String::isNotEmpty),
+                serverId = server.id,
+                sourceDisplayName = server.name,
+                receiverBaseUrl = CanonicalExternalUrl.normalizeBaseUrl(endpoint.receiverBaseUrl),
             )
         }
 
-    private suspend fun ensureSourceStatusPresent(
+    private suspend fun ensureSourceStatusAndAdjustCounts(
         scope: BoundTrackerScope,
+        previousStatus: CanonicalIssueStatus?,
+        nextStatus: CanonicalIssueStatus,
         nowMs: Long,
     ): Either<MiruError.PersistenceError, Unit> =
         either {
@@ -632,11 +662,41 @@ class IssueTrackerReceiverService(
                             reportingEnabled = true,
                             accessMode = CanonicalAccessMode.FULL,
                             effectiveDecisions = TRACKER_MANAGED_ISSUE_DECISIONS,
+                            openCount = if (nextStatus == CanonicalIssueStatus.OPEN) 1 else 0,
+                            resolvedCount = if (nextStatus == CanonicalIssueStatus.RESOLVED) 1 else 0,
+                            dismissedCount = if (nextStatus == CanonicalIssueStatus.DISMISSED) 1 else 0,
                             lastSyncedAtMs = nowMs,
                         ),
                     ).map {}
                     .bind()
+                return@either
             }
+            if (existing.accessMode == CanonicalAccessMode.COUNTS_ONLY || previousStatus == nextStatus) {
+                return@either
+            }
+            var open = existing.openCount
+            var resolved = existing.resolvedCount
+            var dismissed = existing.dismissedCount
+            when (previousStatus) {
+                CanonicalIssueStatus.OPEN -> open = open?.let { (it - 1).coerceAtLeast(0) }
+                CanonicalIssueStatus.RESOLVED -> resolved = resolved?.let { (it - 1).coerceAtLeast(0) }
+                CanonicalIssueStatus.DISMISSED -> dismissed = dismissed?.let { (it - 1).coerceAtLeast(0) }
+                null -> Unit
+            }
+            when (nextStatus) {
+                CanonicalIssueStatus.OPEN -> open = open?.let { it + 1 }
+                CanonicalIssueStatus.RESOLVED -> resolved = resolved?.let { it + 1 }
+                CanonicalIssueStatus.DISMISSED -> dismissed = dismissed?.let { it + 1 }
+            }
+            reportedIssueRepository
+                .upsertSourceStatus(
+                    existing.copy(
+                        openCount = open,
+                        resolvedCount = resolved,
+                        dismissedCount = dismissed,
+                    ),
+                ).map {}
+                .bind()
         }
 
     private suspend fun resolveMediaEntityId(
@@ -700,6 +760,58 @@ class IssueTrackerReceiverService(
             candidate
         }
 
+    @Suppress("CyclomaticComplexMethod")
+    private fun validateCreateInputBounds(input: IssueTrackerCreateInput): Either<MiruError.ValidationError, Unit> =
+        either {
+            ensure(input.message.trim().length <= MAX_TRACKER_MESSAGE_BODY) {
+                MiruError.ValidationError(
+                    message = "message must be at most $MAX_TRACKER_MESSAGE_BODY characters",
+                    fieldErrors = mapOf("message" to "must be at most $MAX_TRACKER_MESSAGE_BODY characters"),
+                )
+            }
+            ensure((input.title?.trim()?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH) {
+                MiruError.ValidationError(
+                    message = "title must be at most $MAX_TRACKER_TITLE_LENGTH characters",
+                    fieldErrors = mapOf("title" to "must be at most $MAX_TRACKER_TITLE_LENGTH characters"),
+                )
+            }
+            ensure((input.episodeTitle?.trim()?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH) {
+                MiruError.ValidationError(
+                    message = "episodeTitle must be at most $MAX_TRACKER_TITLE_LENGTH characters",
+                    fieldErrors = mapOf("episodeTitle" to "must be at most $MAX_TRACKER_TITLE_LENGTH characters"),
+                )
+            }
+            ensure((input.versionLabel?.trim()?.length ?: 0) <= MAX_TRACKER_VERSION_LABEL_LENGTH) {
+                MiruError.ValidationError(
+                    message = "versionLabel must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH characters",
+                    fieldErrors = mapOf("versionLabel" to "must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH characters"),
+                )
+            }
+            ensure((input.playbackSessionId?.trim()?.length ?: 0) <= MAX_TRACKER_SESSION_ID_LENGTH) {
+                MiruError.ValidationError(
+                    message = "playbackSessionId must be at most $MAX_TRACKER_SESSION_ID_LENGTH characters",
+                    fieldErrors = mapOf("playbackSessionId" to "must be at most $MAX_TRACKER_SESSION_ID_LENGTH characters"),
+                )
+            }
+            ensure(input.ids.size <= MAX_TRACKER_EXTERNAL_IDS_COUNT && input.episodeIds.size <= MAX_TRACKER_EXTERNAL_IDS_COUNT) {
+                MiruError.ValidationError(
+                    message = "ids maps must contain at most $MAX_TRACKER_EXTERNAL_IDS_COUNT entries",
+                    fieldErrors = mapOf("ids" to "must contain at most $MAX_TRACKER_EXTERNAL_IDS_COUNT entries"),
+                )
+            }
+            val allExternalEntries = input.ids.entries.asSequence() + input.episodeIds.entries.asSequence()
+            ensure(
+                allExternalEntries.all { (k, v) ->
+                    k.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH && v.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH
+                },
+            ) {
+                MiruError.ValidationError(
+                    message = "external id entries must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH characters",
+                    fieldErrors = mapOf("ids" to "keys and values must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH characters"),
+                )
+            }
+        }
+
     private fun buildCanonicalVersion(
         versionLabel: String?,
         version: IssueTrackerVersionInput?,
@@ -712,9 +824,9 @@ class IssueTrackerReceiverService(
             }
         return CanonicalIssueVersion(
             label = label,
-            edition = version?.edition?.trim()?.takeIf(String::isNotEmpty),
-            resolution = version?.resolution?.trim()?.takeIf(String::isNotEmpty),
-            videoCodec = version?.videoCodec?.trim()?.takeIf(String::isNotEmpty),
+            edition = version?.edition?.trim()?.take(MAX_TRACKER_VERSION_LABEL_LENGTH)?.takeIf(String::isNotEmpty),
+            resolution = version?.resolution?.trim()?.take(MAX_TRACKER_VERSION_LABEL_LENGTH)?.takeIf(String::isNotEmpty),
+            videoCodec = version?.videoCodec?.trim()?.take(MAX_TRACKER_VERSION_LABEL_LENGTH)?.takeIf(String::isNotEmpty),
             hdr = hdr,
         )
     }
@@ -742,29 +854,13 @@ class IssueTrackerReceiverService(
         )
     }
 
-    private fun mergeTrackerCreateDetail(
-        existing: ReportedIssueDetailPayload?,
-        version: CanonicalIssueVersion?,
-        initialReport: CanonicalIssueReport?,
-    ): ReportedIssueDetailPayload {
-        val base = existing ?: ReportedIssueDetailPayload.EMPTY
-        val reports =
-            if (base.reports.isNotEmpty() || initialReport == null) {
-                base.reports
-            } else {
-                listOf(initialReport)
-            }
-        return base.copy(
-            detailFetched = true,
-            version = version ?: base.version,
-            reports = reports,
-        )
-    }
-
     private fun buildIssueExternalUrl(
         receiverBaseUrl: String?,
         issueId: String,
-    ): String? = receiverBaseUrl?.let { "$it/issues?issue=$issueId" }
+    ): String? {
+        val safeBase = CanonicalExternalUrl.normalizeBaseUrl(receiverBaseUrl) ?: return null
+        return "$safeBase/issues?issue=${CanonicalExternalUrl.encodeComponent(issueId)}"
+    }
 
     private fun toTrackerWireStatus(status: CanonicalIssueStatus): String =
         if (status == CanonicalIssueStatus.OPEN) "open" else "resolved"

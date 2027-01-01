@@ -91,6 +91,16 @@ internal class SiloKeyScopeState(
         }
     }
 
+    fun markAllowed(capability: SiloScopeCapability) {
+        val expiresAtMs = clockMs() + ttlMs
+        stateRef.updateAndGet { current ->
+            ScopeState(
+                entries = current.entries + (capability to ScopeEntry(allowed = true, expiresAtMs = expiresAtMs)),
+                generation = current.generation + 1L,
+            )
+        }
+    }
+
     fun clear() {
         stateRef.updateAndGet { current ->
             ScopeState(entries = emptyMap(), generation = current.generation + 1L)

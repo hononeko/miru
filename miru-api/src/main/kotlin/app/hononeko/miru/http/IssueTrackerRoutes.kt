@@ -20,6 +20,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 
 private const val ISSUE_TRACKER_MAX_BODY_BYTES = 64L * 1024L
+private const val ISSUE_TRACKER_POST_AUTH_PER_MINUTE = 600
 private const val ISSUE_TRACKER_LEADER_ONLY_DETAIL =
     "Native issue tracker writes are only accepted by the active leader instance."
 
@@ -31,7 +32,8 @@ private const val ISSUE_TRACKER_LEADER_ONLY_DETAIL =
 fun Route.issueTrackerRoutes(
     inboundWebhookService: InboundWebhookService,
     issueTrackerReceiverService: IssueTrackerReceiverService,
-    rateLimiter: InboundWebhookRateLimiter = InboundWebhookRateLimiter(),
+    rateLimiter: InboundWebhookRateLimiter =
+        InboundWebhookRateLimiter(postAuthMaxRequestsPerEndpoint = ISSUE_TRACKER_POST_AUTH_PER_MINUTE),
     trustProxyHeaders: Boolean = false,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -41,6 +43,7 @@ fun Route.issueTrackerRoutes(
             rateLimiter = rateLimiter,
             trustProxyHeaders = trustProxyHeaders,
             maxBodyBytes = ISSUE_TRACKER_MAX_BODY_BYTES,
+            bindRequestTargetToHmac = true,
         ) {
             requireFeatureFlag(MiruFeature.REPORTED_ISSUES) {
                 routeBodyLimit(maxBytes = Long.MAX_VALUE) {

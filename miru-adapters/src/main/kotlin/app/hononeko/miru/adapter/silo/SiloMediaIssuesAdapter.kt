@@ -136,9 +136,9 @@ internal class SiloMediaIssuesAdapter(
         either {
             val validId = CanonicalInputValidation.validateExternalId(externalIssueId, "externalIssueId").bind()
             val encodedId = CanonicalExternalUrl.encodeComponent(validId)
-            val detail =
+            val response =
                 sharedHttp
-                    .executeJson<SiloAdminIssueDetailDto>(
+                    .executeRequest(
                         url = "$baseUrl/api/v2/admin/issues/$encodedId",
                         method = HttpMethod.Get,
                         operation = "fetch reported issue detail",
@@ -148,15 +148,25 @@ internal class SiloMediaIssuesAdapter(
                     ) {
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
+            val headerEtag = response.headers[HttpHeaders.ETag]?.trim()?.takeIf(String::isNotEmpty)
+            val bodyText = sharedHttp.readBodyText(response, "fetch reported issue detail").bind()
+            val detail = sharedHttp.decodeJson<SiloAdminIssueDetailDto>(bodyText, "fetch reported issue detail").bind()
 
-            detail.toCanonicalIssueDetail()
-                ?: raise(
-                    MiruError.UpstreamUnavailable(
-                        provider = SiloMediaServerAdapter.PROVIDER_NAME,
-                        message = "Silo returned an invalid reported issue detail payload for '$validId'",
-                        reason = UpstreamFailureReason.INVALID_RESPONSE,
-                    ),
-                )
+            val mapped =
+                detail.toCanonicalIssueDetail()
+                    ?: raise(
+                        MiruError.UpstreamUnavailable(
+                            provider = SiloMediaServerAdapter.PROVIDER_NAME,
+                            message = "Silo returned an invalid reported issue detail payload for '$validId'",
+                            reason = UpstreamFailureReason.INVALID_RESPONSE,
+                        ),
+                    )
+            val effectiveRevision = headerEtag ?: mapped.issue.revision
+            if (effectiveRevision != mapped.issue.revision) {
+                mapped.copy(issue = mapped.issue.copy(revision = effectiveRevision))
+            } else {
+                mapped
+            }
         }
 
     override fun buildDeepLinkUrl(externalIssueId: String?): String? {
@@ -226,9 +236,9 @@ internal class SiloMediaIssuesAdapter(
                         ),
                     )
             val encodedId = CanonicalExternalUrl.encodeComponent(validId)
-            val updated =
+            val response =
                 sharedHttp
-                    .executeJson<SiloAdminIssueDto>(
+                    .executeRequest(
                         url = "$baseUrl/api/v2/admin/issues/$encodedId",
                         method = HttpMethod.Patch,
                         operation = "${kind.wireValue} reported issue",
@@ -241,6 +251,9 @@ internal class SiloMediaIssuesAdapter(
                         contentType(ContentType.Application.Json)
                         setBody(SiloAdminIssueUpdateBodyDto(status = targetStatus, note = note))
                     }.bind()
+            val headerEtag = response.headers[HttpHeaders.ETag]?.trim()?.takeIf(String::isNotEmpty)
+            val bodyText = sharedHttp.readBodyText(response, "${kind.wireValue} reported issue").bind()
+            val updated = sharedHttp.decodeJson<SiloAdminIssueDto>(bodyText, "${kind.wireValue} reported issue").bind()
             val mapped =
                 updated.toCanonicalIssue()
                     ?: raise(
@@ -250,7 +263,11 @@ internal class SiloMediaIssuesAdapter(
                             reason = UpstreamFailureReason.INVALID_RESPONSE,
                         ),
                     )
-            CanonicalIssueDecisionOutcome.Updated(mapped)
+            keyScopeState.markAllowed(SiloScopeCapability.ISSUES_WRITE)
+            val effectiveRevision = headerEtag ?: mapped.revision
+            CanonicalIssueDecisionOutcome.Updated(
+                if (effectiveRevision != mapped.revision) mapped.copy(revision = effectiveRevision) else mapped,
+            )
         }
 
     private suspend fun applyReply(
@@ -299,6 +316,7 @@ internal class SiloMediaIssuesAdapter(
                             reason = UpstreamFailureReason.INVALID_RESPONSE,
                         ),
                     )
+            keyScopeState.markAllowed(SiloScopeCapability.ISSUES_WRITE)
             CanonicalIssueDecisionOutcome.Replied(mapped)
         }
 

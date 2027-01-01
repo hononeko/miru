@@ -417,9 +417,17 @@ class ReportedIssueQueryService(
             val statusByKey =
                 statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val baseUrls = buildSourceExternalBaseUrls(providers)
+            val countsOnlyKeys =
+                statuses
+                    .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
+                    .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            if (targetKey in countsOnlyKeys && !target.trackerManaged) {
+                raise(MiruError.NotFound("Reported issue", normalizedId))
+            }
             val allRecords =
                 reportedIssueRepository.findAll().bind().filter { rec ->
-                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
+                    key in activeKeys && (rec.trackerManaged || key !in countsOnlyKeys)
                 }
             val entry =
                 ReportedIssueDeduplicator
@@ -604,12 +612,18 @@ class ReportedIssueQueryService(
                 .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
                 .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
         val fullActiveKeys = activeKeys - countsOnlyKeys
-        if (fullActiveKeys.isEmpty()) return null
+        val trackerOnlyKeys = activeKeys.intersect(countsOnlyKeys)
+        if (fullActiveKeys.isEmpty() && trackerOnlyKeys.isEmpty()) return null
 
         val rawIssues =
             reportedIssueRepository
-                .findOpenIssuesForMedia(input.copy(activeSources = fullActiveKeys, includeNonOpen = true))
-                .getOrNull()
+                .findOpenIssuesForMedia(
+                    input.copy(
+                        activeSources = fullActiveKeys,
+                        trackerOnlySources = trackerOnlyKeys,
+                        includeNonOpen = true,
+                    ),
+                ).getOrNull()
                 .orEmpty()
         if (rawIssues.isEmpty()) return null
 
@@ -983,14 +997,28 @@ private fun computeAggregateCounts(
             CanonicalIssueStatus.DISMISSED -> dismissedCount += 1
         }
     }
-    val cachedSourceKeys =
-        allRawRecords.mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val cachedCountsBySource = HashMap<Pair<String, String>, IntArray>()
+    for (record in allRawRecords) {
+        val key = record.sourceType.lowercase(Locale.ROOT) to record.sourceInstanceId
+        val buckets = cachedCountsBySource.getOrPut(key) { IntArray(3) }
+        when (record.status) {
+            CanonicalIssueStatus.OPEN -> buckets[0] += 1
+            CanonicalIssueStatus.RESOLVED -> buckets[1] += 1
+            CanonicalIssueStatus.DISMISSED -> buckets[2] += 1
+        }
+    }
     for (status in statuses) {
         val key = status.sourceType.lowercase(Locale.ROOT) to status.sourceInstanceId
-        if (status.accessMode == CanonicalAccessMode.COUNTS_ONLY && status.reportingEnabled && key !in cachedSourceKeys) {
-            openCount += (status.openCount ?: 0).coerceAtLeast(0)
-            resolvedCount += (status.resolvedCount ?: 0).coerceAtLeast(0)
-            dismissedCount += (status.dismissedCount ?: 0).coerceAtLeast(0)
+        if (status.accessMode == CanonicalAccessMode.COUNTS_ONLY && status.reportingEnabled) {
+            val cached = cachedCountsBySource[key]
+            val cachedOpen = cached?.get(0) ?: 0
+            val cachedResolved = cached?.get(1) ?: 0
+            val cachedDismissed = cached?.get(2) ?: 0
+            // Add only the uncached delta so pre-existing COUNTS_ONLY issues are never dropped
+            // when a subset of tracker-managed issues also exists in the cache.
+            openCount += ((status.openCount ?: 0) - cachedOpen).coerceAtLeast(0)
+            resolvedCount += ((status.resolvedCount ?: 0) - cachedResolved).coerceAtLeast(0)
+            dismissedCount += ((status.dismissedCount ?: 0) - cachedDismissed).coerceAtLeast(0)
         }
     }
     return ReportedIssueCounts(

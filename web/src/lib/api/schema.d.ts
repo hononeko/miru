@@ -18238,6 +18238,15 @@ export interface operations {
                     "application/json": components["schemas"]["ReportedIssueDetailResponse"];
                 };
             };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Authentication required */
             401: {
                 headers: {
@@ -18491,6 +18500,15 @@ export interface operations {
                     "application/json": components["schemas"]["FindTrackerIssueResponseDto"];
                 };
             };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Endpoint credential or signature invalid */
             401: {
                 headers: {
@@ -18658,6 +18676,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetTrackerMessagesResponseDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Endpoint credential or signature invalid */

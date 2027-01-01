@@ -14,9 +14,11 @@ import app.hononeko.miru.service.ReportedIssueSyncService
 import app.hononeko.miru.service.ReportedIssueTriageService
 import arrow.core.Either
 import arrow.core.raise.either
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
@@ -165,6 +167,9 @@ private suspend fun ApplicationCall.handleIssueStatusDecision(
                 if (rawText.isEmpty()) {
                     ReportedIssueActionRequest()
                 } else {
+                    if (!request.contentType().match(ContentType.Application.Json)) {
+                        raise(MiruError.UnsupportedMediaType("Content-Type must be application/json"))
+                    }
                     Either
                         .catch { MiruJson.decodeFromString<ReportedIssueActionRequest>(rawText) }
                         .mapLeft { MiruError.ValidationError("Invalid request body") }
@@ -197,6 +202,9 @@ private suspend fun ApplicationCall.handleIssueReopenDecision(
                 if (rawText.isEmpty()) {
                     ReportedIssueReopenRequest()
                 } else {
+                    if (!request.contentType().match(ContentType.Application.Json)) {
+                        raise(MiruError.UnsupportedMediaType("Content-Type must be application/json"))
+                    }
                     Either
                         .catch { MiruJson.decodeFromString<ReportedIssueReopenRequest>(rawText) }
                         .mapLeft { MiruError.ValidationError("Invalid request body") }

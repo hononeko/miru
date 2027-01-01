@@ -56,6 +56,44 @@ describe('IssueActionControls', () => {
 		});
 	});
 
+	it('submits Resolve in 1 click when quickResolve is enabled', async () => {
+		const onDecision = vi.fn().mockResolvedValue({ ok: true });
+		render(IssueActionControls, {
+			props: {
+				item: makeIssue(),
+				compact: true,
+				quickResolve: true,
+				onDecision
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+		expect(onDecision).toHaveBeenCalledWith('resolve');
+		expect(screen.queryByPlaceholderText(/Describe what was fixed/i)).toBeNull();
+	});
+
+	it('closes the Resolve popover immediately on 409 conflict so parent banner is visible', async () => {
+		const onDecision = vi
+			.fn()
+			.mockResolvedValue({ ok: false, error: 'ETag mismatch', conflict: true });
+		const onPopoverOpenChange = vi.fn();
+		render(IssueActionControls, {
+			props: {
+				item: makeIssue(),
+				onDecision,
+				onPopoverOpenChange
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+		expect(await screen.findByPlaceholderText(/Describe what was fixed/i)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: /Confirm resolve/i }));
+
+		await waitFor(() => {
+			expect(onPopoverOpenChange).toHaveBeenLastCalledWith(false);
+		});
+	});
+
 	it('renders Reopen for resolved issues', async () => {
 		const onDecision = vi.fn().mockResolvedValue({ ok: true });
 		render(IssueActionControls, {
@@ -81,5 +119,19 @@ describe('IssueActionControls', () => {
 		expect(screen.getByTestId('issue-readonly-notice').textContent).toContain(
 			'unscoped admin API key'
 		);
+	});
+
+	it('renders unavailable notice explaining disabled actions in non-compact mode', () => {
+		render(IssueActionControls, {
+			props: {
+				item: makeIssue({ sourceAccessMode: 'UNAVAILABLE' }),
+				onDecision: vi.fn()
+			}
+		});
+
+		expect(screen.getByTestId('issue-unavailable-notice').textContent).toContain(
+			"couldn't be reached"
+		);
+		expect(screen.getByRole('button', { name: 'Resolve' })).toHaveProperty('disabled', true);
 	});
 });

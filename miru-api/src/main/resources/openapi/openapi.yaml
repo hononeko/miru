@@ -7796,6 +7796,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
           content:
@@ -7999,6 +8005,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/FindTrackerIssueResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Endpoint credential or signature invalid
           content:
@@ -8208,6 +8220,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/GetTrackerMessagesResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Endpoint credential or signature invalid
           content:

@@ -747,6 +747,7 @@ object ReportedIssueSourceSettingsTable : Table("reported_issue_source_settings"
 object ReportedIssueTrackerFilingsTable : Table("reported_issue_tracker_filings") {
     val sourceType = text("source_type")
     val sourceInstanceId = text("source_instance_id")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
     val filingRef = text("filing_ref")
     val issueId = text("issue_id").references(ReportedIssuesCacheTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
     val siloIssueId = text("silo_issue_id").nullable()

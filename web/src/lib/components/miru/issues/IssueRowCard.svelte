@@ -16,10 +16,13 @@
 		formatIssueEpisodeLabel,
 		formatIssueMediaTypeLabel,
 		formatIssueStatus,
+		hasIssueDecision,
 		isTvIssueMediaType,
 		issueReporterHref,
 		type IssueDecisionResult
 	} from './issueHelpers';
+
+	const POPOVER_DISMISS_GUARD_MS = 250;
 
 	type StatusActionKind = 'resolve' | 'dismiss' | 'reopen';
 
@@ -46,6 +49,7 @@
 	}: Props = $props();
 
 	let actionPopoverOpen = $state(false);
+	let lastPopoverClosedAt = 0;
 
 	const status = $derived(formatIssueStatus(item.status));
 	const categoryLabel = $derived(formatIssueCategoryLabel(item.category));
@@ -54,9 +58,17 @@
 	const isTv = $derived(isTvIssueMediaType(item.mediaType));
 	const reporterHref = $derived(issueReporterHref(item));
 	const showSourceTag = $derived(showSource || item.mirroredSources.length > 0);
+	const hasRowActions = $derived(
+		Boolean(
+			onDecision &&
+				(hasIssueDecision(item, 'resolve') ||
+					hasIssueDecision(item, 'dismiss') ||
+					hasIssueDecision(item, 'reopen'))
+		)
+	);
 
 	function handleBodyClick(event: MouseEvent) {
-		if (actionPopoverOpen) return;
+		if (actionPopoverOpen || Date.now() - lastPopoverClosedAt < POPOVER_DISMISS_GUARD_MS) return;
 		const target = event.target instanceof Element ? event.target : null;
 		if (target?.closest('a, button, input, select, textarea, [role="button"]')) return;
 		if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) return;
@@ -187,14 +199,23 @@
 	</div>
 
 	<!-- Inline triage & Details button: full-width footer on mobile, bottom-right on md+ -->
-	<div class="col-span-2 row-start-4 -mt-1 flex flex-wrap items-center justify-end gap-1.5 md:col-span-1 md:col-start-3 md:row-start-2 md:mt-0 md:self-end md:justify-self-end">
+	<div
+		class={cn(
+			'col-span-2 row-start-4 flex flex-wrap items-center justify-between gap-2 md:col-span-1 md:col-start-3 md:row-start-2 md:mt-0 md:justify-end md:self-end md:justify-self-end md:border-t-0 md:pt-0',
+			hasRowActions ? 'mt-1 border-t border-border/60 pt-2.5' : '-mt-1'
+		)}
+	>
 		{#if onDecision}
 			<IssueActionControls
 				{item}
 				{busyAction}
 				compact
+				quickResolve
 				onDecision={(kind, note) => onDecision(item, kind, note)}
 				onPopoverOpenChange={(open) => {
+					if (actionPopoverOpen && !open) {
+						lastPopoverClosedAt = Date.now();
+					}
 					actionPopoverOpen = open;
 				}}
 			/>
@@ -203,7 +224,10 @@
 			type="button"
 			onclick={() => onSelect(item)}
 			title={`View issue details for ${item.title}`}
-			class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-2 font-sans text-xs font-medium text-fg-muted transition-[background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-colors motion-reduce:active:scale-100 md:min-h-8"
+			class={cn(
+				'ml-auto inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg px-2 font-sans text-xs font-medium text-fg-muted transition-[background-color,color,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring motion-reduce:transition-colors motion-reduce:active:scale-100 md:ml-0 md:min-h-8',
+				!hasRowActions && '-my-1.5 md:my-0'
+			)}
 		>
 			<span>Details</span>
 			<ChevronRight aria-hidden="true" class="h-3.5 w-3.5 text-fg-muted" />

@@ -11,6 +11,8 @@ import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
+import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
+import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
 import arrow.core.Either
 
 /**
@@ -150,11 +152,63 @@ interface ReportedIssueRepository {
     ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord> = Either.Right(filing)
 
     /**
+     * Atomically checks the `(sourceType, sourceInstanceId, filingRef)` fence and either:
+     * - returns [TrackerFilingAttemptResult.Settled] when already fenced as `SETTLED` (never clobbering it),
+     * - returns [TrackerFilingAttemptResult.Existing] when already filed or matching [candidateIssue]'s external key, or
+     * - inserts [candidateIssue] and claims the filing as `FILED`, returning [TrackerFilingAttemptResult.Created].
+     */
+    suspend fun fileTrackerIssue(
+        filing: ReportedIssueTrackerFilingRecord,
+        candidateIssue: ReportedIssueCacheRecord,
+    ): Either<MiruError.PersistenceError, TrackerFilingAttemptResult> =
+        Either.Right(TrackerFilingAttemptResult.Created(candidateIssue, filing.copy(issueId = candidateIssue.id)))
+
+    /**
+     * Atomically resolves [filingRef] (or matching tracker-managed [siloIssueId]) or records a
+     * `SETTLED` fence if absent. Never returns `Found` when [filingRef] is already `SETTLED`.
+     */
+    @Suppress("LongParameterList")
+    suspend fun settleOrFindTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        serverId: String?,
+        filingRef: String,
+        siloIssueId: String?,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, TrackerFindAttemptResult> =
+        Either.Right(
+            TrackerFindAttemptResult.NotFound(
+                ReportedIssueTrackerFilingRecord(
+                    sourceType = sourceType,
+                    sourceInstanceId = sourceInstanceId,
+                    serverId = serverId,
+                    filingRef = filingRef,
+                    siloIssueId = siloIssueId,
+                    state = app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingState.SETTLED,
+                    settledAtMs = nowMs,
+                    createdAtMs = nowMs,
+                ),
+            ),
+        )
+
+    /**
+     * Targeted timestamp bump for `PostMessage` / reply paths so concurrent status/generation
+     * updates on `reported_issues_cache` are never overwritten by a stale full-row snapshot.
+     */
+    suspend fun touchIssueUpdatedAt(
+        issueId: String,
+        updatedAtMs: Long,
+        syncedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(true)
+
+    /**
      * Atomically applies a tracker status change only when [generation] is strictly greater than
-     * the persisted `status_generation` (or when `generation == 0` and no generation was accepted yet).
+     * the persisted `status_generation` (or when `generation == 0`, no generation was accepted yet,
+     * and no local admin status mutation has occurred).
      * Returns the resulting persisted record (unchanged if [generation] is stale/already accepted),
      * or `null` when no issue with [issueId] exists for `(sourceType, sourceInstanceId)`.
      */
+    @Suppress("LongParameterList")
     suspend fun applyTrackerStatusGeneration(
         sourceType: String,
         sourceInstanceId: String,
@@ -173,6 +227,17 @@ interface ReportedIssueRepository {
     suspend fun insertTrackerMessage(
         message: ReportedIssueTrackerMessageRecord,
     ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord> = Either.Right(message)
+
+    /**
+     * Atomically inserts [message], returning `(persisted, true)` on insert or `(existing, false)`
+     * when a concurrent delivery already inserted the same `(issueId, siloMessageId)`.
+     */
+    suspend fun insertOrGetTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, Pair<ReportedIssueTrackerMessageRecord, Boolean>> =
+        insertTrackerMessage(message).map { it to true }
+
+    suspend fun getMaxTrackerMessageCursorId(): Either<MiruError.PersistenceError, Long?> = Either.Right(null)
 
     suspend fun findTrackerMessagesAfterCursor(
         issueId: String,

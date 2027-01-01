@@ -4,6 +4,7 @@
 	import History from '@lucide/svelte/icons/history';
 	import Library from '@lucide/svelte/icons/library';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import Lock from '@lucide/svelte/icons/lock';
 	import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import Send from '@lucide/svelte/icons/send';
@@ -18,11 +19,11 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { formatClockMs } from '$lib/format/datetime';
@@ -57,6 +58,11 @@
 		type IssueDecisionResult
 	} from './issueHelpers';
 
+	const MAX_REPLY_LENGTH = 2000;
+	const REPLY_COUNTER_THRESHOLD = 1600;
+
+	type ReplyMode = 'internal' | 'reporter';
+
 	type Props = {
 		issueId: string | null;
 		fallbackItem?: ReportedIssueItemDto | null;
@@ -73,28 +79,39 @@
 		onIssueUpdated
 	}: Props = $props();
 
-	let localDetailOverride = $state.raw<ReportedIssueDetailResponse | null>(null);
+	const uid = $props.id();
+	const replyTextareaId = `${uid}-reply-textarea`;
+
+	let nestedPopoverOpen = $state(false);
 	let busyStatusAction = $state<'resolve' | 'dismiss' | 'reopen' | null>(null);
-	let statusConflictError = $state<string | null>(null);
+	let statusError = $state<{ message: string; conflict: boolean } | null>(null);
 	let replyMessage = $state('');
 	let replyTargetReportId = $state('all');
-	let replyReporterVisible = $state(true);
+	let replyMode = $state<ReplyMode>('internal');
 	let replySubmitting = $state(false);
 	let replyError = $state<string | null>(null);
+	let discardPromptOpen = $state(false);
+	let trackedIssueId = $state<string | null>(null);
 
 	$effect(() => {
-		const _currentId = issueId;
-		localDetailOverride = null;
-		busyStatusAction = null;
-		statusConflictError = null;
-		replyMessage = '';
-		replyTargetReportId = 'all';
-		replyReporterVisible = true;
-		replySubmitting = false;
-		replyError = null;
+		const currentId = issueId;
+		if (trackedIssueId !== currentId) {
+			trackedIssueId = currentId;
+			nestedPopoverOpen = false;
+			busyStatusAction = null;
+			statusError = null;
+			replyMessage = '';
+			replyTargetReportId = 'all';
+			replyMode = 'internal';
+			replySubmitting = false;
+			replyError = null;
+			discardPromptOpen = false;
+		}
 	});
 
 	const open = $derived(issueId !== null);
+	const isMutating = $derived(replySubmitting || busyStatusAction !== null);
+	const hasUnsavedReply = $derived(replyMessage.trim().length > 0);
 
 	const detailQuery = createMiruQuery<ReportedIssueDetailResponse>(() => {
 		const id = issueId;
@@ -102,6 +119,7 @@
 			key: id ? queryKeys.adminIssueDetail(id) : null,
 			enabled: id !== null,
 			cache: false,
+			keepPreviousData: false,
 			fallbackError: "Couldn't load issue details.",
 			fetcher: (signal) =>
 				api
@@ -113,15 +131,22 @@
 		};
 	});
 
-	const detail = $derived(localDetailOverride ?? detailQuery.data);
-	const item = $derived(detail?.item ?? fallbackItem ?? null);
+	const detail = $derived(
+		issueId !== null && detailQuery.data?.item.id === issueId ? detailQuery.data : null
+	);
+	const item = $derived(detail?.item ?? (fallbackItem?.id === issueId ? fallbackItem : null));
 	const canReply = $derived(hasIssueDecision(item, 'reply'));
+	const isInternalReplyMode = $derived(Boolean(item?.supportsInternalNotes && replyMode === 'internal'));
 	const hasStatusAction = $derived(
 		hasIssueDecision(item, 'resolve') ||
 			hasIssueDecision(item, 'dismiss') ||
 			hasIssueDecision(item, 'reopen') ||
-			item?.sourceAccessMode === 'READ_ONLY'
+			(item?.sourceAccessMode === 'READ_ONLY' && item.status === 'open')
 	);
+	const replyModeOptions: ReadonlyArray<SegmentOption<ReplyMode>> = [
+		{ value: 'internal', label: 'Internal note', icon: Lock },
+		{ value: 'reporter', label: 'Reporter reply', icon: MessageSquarePlus }
+	];
 	const reportTargetOptions = $derived.by((): ReadonlyArray<SelectOption<string>> => {
 		const reports = detail?.reports ?? [];
 		if (reports.length <= 1) return [];
@@ -134,6 +159,23 @@
 		];
 	});
 
+	function handleBeforeClose(): boolean {
+		if (isMutating) return false;
+		if (hasUnsavedReply && !discardPromptOpen) {
+			discardPromptOpen = true;
+			return false;
+		}
+		discardPromptOpen = false;
+		return true;
+	}
+
+	function confirmDiscardAndClose() {
+		replyMessage = '';
+		replyError = null;
+		discardPromptOpen = false;
+		onClose();
+	}
+
 	async function handleStatusDecision(
 		kind: 'resolve' | 'dismiss' | 'reopen',
 		note?: string
@@ -142,7 +184,7 @@
 			return { ok: false, error: 'Issue is unavailable.' };
 		}
 		busyStatusAction = kind;
-		statusConflictError = null;
+		statusError = null;
 		try {
 			let updated: ReportedIssueDetailResponse;
 			if (kind === 'resolve') {
@@ -167,9 +209,12 @@
 					})
 					.then(unwrap);
 			}
-			localDetailOverride = updated;
-			onIssueUpdated?.(updated);
-			invalidateMiruQueries('admin:issues');
+			detailQuery.setData(updated);
+			if (onIssueUpdated) {
+				onIssueUpdated(updated);
+			} else {
+				void invalidateMiruQueries('admin:issues');
+			}
 			const toastTitle =
 				kind === 'resolve'
 					? 'Issue resolved'
@@ -189,8 +234,9 @@
 				err instanceof MiruApiError
 					? err.detail
 					: `Couldn't ${kind} this issue. Please try again.`;
-			if (conflict) {
-				statusConflictError = msg;
+			// Always show conflicts and direct (non-popover) Reopen failures in the inline banner.
+			if (conflict || kind === 'reopen') {
+				statusError = { message: msg, conflict };
 			}
 			return { ok: false, error: msg, conflict };
 		} finally {
@@ -208,28 +254,29 @@
 		replySubmitting = true;
 		replyError = null;
 		try {
-			const targetReport =
-				replyReporterVisible && replyTargetReportId !== 'all' ? replyTargetReportId : null;
+			const isInternal = Boolean(item.supportsInternalNotes && replyMode === 'internal');
+			const targetReport = !isInternal && replyTargetReportId !== 'all' ? replyTargetReportId : null;
 			const updated = await api
 				.POST('/api/v1/admin/issues/{id}/replies', {
 					params: { path: { id: item.id } },
 					body: {
 						message: trimmed,
 						targetReportId: targetReport,
-						reporterVisible: item.supportsInternalNotes ? replyReporterVisible : true
+						reporterVisible: !isInternal
 					}
 				})
 				.then(unwrap);
-			localDetailOverride = updated;
+			detailQuery.setData(updated);
 			replyMessage = '';
 			replyTargetReportId = 'all';
-			onIssueUpdated?.(updated);
-			invalidateMiruQueries('admin:issues');
+			discardPromptOpen = false;
+			if (onIssueUpdated) {
+				onIssueUpdated(updated);
+			} else {
+				void invalidateMiruQueries('admin:issues');
+			}
 			toastsStore.push({
-				title:
-					item.supportsInternalNotes && !replyReporterVisible
-						? 'Internal note added'
-						: 'Reply sent',
+				title: isInternal ? 'Internal note saved' : 'Reply sent',
 				tone: 'success',
 				variant: 'compact',
 				dedupeKey: `admin:issues:reply:${item.id}`
@@ -243,10 +290,10 @@
 	}
 
 	async function refreshIssueDetail() {
-		statusConflictError = null;
-		localDetailOverride = null;
+		statusError = null;
 		await detailQuery.refetch();
 	}
+
 	const status = $derived(item ? formatIssueStatus(item.status) : null);
 	const categoryLabel = $derived(item ? formatIssueCategoryLabel(item.category) : null);
 	const episodeLabel = $derived(item ? formatIssueEpisodeLabel(item) : null);
@@ -280,6 +327,9 @@
 		}
 		return result;
 	});
+
+	const hasLinks = $derived(canOpenMedia || safeExternalLinks.length > 0);
+	const hasActionsBox = $derived(hasStatusAction || statusError !== null || hasLinks);
 
 	const historyHref = $derived.by(() => {
 		if (!item) return '/history';
@@ -315,6 +365,9 @@
 
 <Sheet
 	{open}
+	busy={isMutating}
+	ignoreOutsideAndEscape={nestedPopoverOpen}
+	onBeforeClose={handleBeforeClose}
 	{onCloseAutoFocus}
 	onOpenChange={(next) => {
 		if (!next) onClose();
@@ -325,6 +378,38 @@
 		: 'Issue details, diagnostics, and correlated playback'}
 	contentClass="md:max-w-[560px]"
 >
+	{#snippet banner()}
+		{#if discardPromptOpen}
+			<div
+				role="alert"
+				data-testid="issue-discard-reply-banner"
+				class="flex flex-wrap items-center justify-between gap-2 border-b border-warning/45 bg-warning-soft/70 px-5 py-2.5 text-xs text-fg-primary"
+			>
+				<span class="font-medium">Discard your unsaved {isInternalReplyMode ? 'note' : 'reply'}?</span>
+				<div class="flex items-center gap-1.5">
+					<Button
+						variant="ghost"
+						size="sm"
+						class="min-h-11 sm:min-h-7"
+						onclick={() => {
+							discardPromptOpen = false;
+						}}
+					>
+						Keep editing
+					</Button>
+					<Button
+						variant="destructive"
+						size="sm"
+						class="min-h-11 sm:min-h-7"
+						onclick={confirmDiscardAndClose}
+					>
+						Discard
+					</Button>
+				</div>
+			</div>
+		{/if}
+	{/snippet}
+
 	{#if detailQuery.loading && !item}
 		<div role="status" aria-busy="true" class="flex flex-col gap-4">
 			<span class="sr-only">Loading issue details…</span>
@@ -346,7 +431,7 @@
 		>
 			<p>{detailQuery.error}</p>
 			<div class="flex justify-end">
-				<Button variant="outline" size="sm" onclick={() => void detailQuery.refetch()}>
+				<Button variant="outline" size="sm" class="min-h-11 sm:min-h-8" onclick={() => void detailQuery.refetch()}>
 					<RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
 					Try again
 				</Button>
@@ -402,17 +487,6 @@
 						{/if}
 					</div>
 
-					{#if canOpenMedia}
-						<button
-							type="button"
-							onclick={openInLibrary}
-							data-testid="issue-detail-media-link"
-							class="w-fit max-w-full cursor-pointer rounded-sm text-left font-heading text-sm font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							{item.title}
-						</button>
-					{/if}
-
 					<dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
 						<dt class="text-fg-muted">Reporter</dt>
 						<dd class="min-w-0 truncate text-fg-primary">
@@ -420,7 +494,7 @@
 								<a
 									href={reporterHref}
 									onclick={onClose}
-									class="font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									class="-my-2 inline-flex min-h-11 items-center py-2 font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 								>
 									{item.reporterDisplayName}
 								</a>
@@ -457,7 +531,7 @@
 			</div>
 
 			<!-- Actions & Source Deep-Links -->
-			{#if hasStatusAction || canOpenMedia || safeExternalLinks.length > 0}
+			{#if hasActionsBox}
 				<div class="flex flex-col gap-2.5 rounded-2xl border border-border bg-elevated/50 p-3">
 					{#if hasStatusAction}
 						<IssueActionControls
@@ -465,35 +539,51 @@
 							busyAction={busyStatusAction}
 							popoverAlign="start"
 							onDecision={handleStatusDecision}
+							onPopoverOpenChange={(isOpen) => {
+								nestedPopoverOpen = isOpen;
+							}}
 						/>
 					{/if}
 
-					{#if statusConflictError}
+					{#if statusError}
 						<div
 							role="alert"
-							data-testid="issue-conflict-banner"
-							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/45 bg-warning-soft/60 px-3 py-2 text-xs text-fg-primary"
+							data-testid={statusError.conflict ? 'issue-conflict-banner' : 'issue-status-error-banner'}
+							class={cn(
+								'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
+								statusError.conflict
+									? 'border-warning/45 bg-warning-soft/60 text-fg-primary'
+									: 'border-danger/45 bg-danger-soft text-danger'
+							)}
 						>
-							<span class="min-w-0 flex-1 text-pretty">{statusConflictError}</span>
-							<Button
-								variant="outline"
-								size="sm"
-								class="min-h-9 bg-surface sm:min-h-7"
-								onclick={() => void refreshIssueDetail()}
-							>
-								<RotateCw class="h-3 w-3" aria-hidden="true" />
-								Refresh
-							</Button>
+							<span class="min-w-0 flex-1 text-pretty">{statusError.message}</span>
+							{#if statusError.conflict}
+								<Button
+									variant="outline"
+									size="sm"
+									class="min-h-11 bg-surface sm:min-h-7"
+									onclick={() => void refreshIssueDetail()}
+								>
+									<RotateCw class="h-3 w-3" aria-hidden="true" />
+									Refresh
+								</Button>
+							{/if}
 						</div>
 					{/if}
 
-					{#if canOpenMedia || safeExternalLinks.length > 0}
-						<div class="flex flex-wrap items-center gap-2">
+					{#if hasLinks}
+						<div
+							class={cn(
+								'flex flex-wrap items-center gap-2',
+								(hasStatusAction || statusError !== null) && 'border-t border-border/60 pt-2.5'
+							)}
+						>
 							{#if canOpenMedia}
 								<Button
 									variant="outline"
 									size="sm"
 									class="min-h-11 bg-surface sm:min-h-8"
+									data-testid="issue-detail-media-link"
 									onclick={openInLibrary}
 								>
 									<Library class="h-3.5 w-3.5" aria-hidden="true" />
@@ -548,7 +638,7 @@
 					class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger-soft/60 px-3.5 py-2.5 text-xs text-danger"
 				>
 					<span>{detailQuery.error}</span>
-					<Button variant="outline" size="sm" onclick={() => void detailQuery.refetch()}>
+					<Button variant="outline" size="sm" class="min-h-11 sm:min-h-7" onclick={() => void detailQuery.refetch()}>
 						<RotateCw class="h-3 w-3" aria-hidden="true" />
 						Retry
 					</Button>
@@ -619,8 +709,8 @@
 											<Timestamp at={entry.createdAtMs} class="text-fg-muted" />
 										</div>
 										{#if entry.statusFrom && entry.statusTo}
-											<p class="font-mono text-fg-muted">
-												{entry.statusFrom} → {entry.statusTo}
+											<p class="text-fg-muted">
+												{formatIssueStatus(entry.statusFrom).label} → {formatIssueStatus(entry.statusTo).label}
 											</p>
 										{/if}
 										{#if entry.body}
@@ -636,68 +726,82 @@
 						{#if canReply}
 							<form
 								data-testid="issue-reply-form"
-								class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated/45 p-3"
+								class={cn(
+									'flex flex-col gap-2.5 rounded-xl border p-3 transition-colors duration-150 motion-reduce:transition-none',
+									isInternalReplyMode
+										? 'border-warning/40 bg-warning-soft/35'
+										: 'border-border bg-elevated/45'
+								)}
 								onsubmit={(e) => {
 									e.preventDefault();
 									void handleReplySubmit();
 								}}
 							>
-								<div class="flex items-center justify-between gap-2">
+								<div class="flex flex-wrap items-center justify-between gap-2">
 									<label
-										for="issue-reply-textarea"
+										for={replyTextareaId}
 										class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary"
 									>
-										<MessageSquarePlus class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
-										<span>
-											{item.supportsInternalNotes && !replyReporterVisible
-												? 'Add internal note'
-												: 'Reply to reporter'}
-										</span>
+										{#if isInternalReplyMode}
+											<Lock class="h-3.5 w-3.5 text-warning" aria-hidden="true" />
+											<span>Add internal note</span>
+										{:else}
+											<MessageSquarePlus class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+											<span>Reply to reporter</span>
+										{/if}
 									</label>
 									{#if item.supportsInternalNotes}
-										<div class="flex items-center gap-2 text-xs text-fg-secondary">
-											<span id="issue-reply-visible-label">Visible to reporter</span>
-											<Switch
-												bind:checked={replyReporterVisible}
-												disabled={replySubmitting}
-												aria-labelledby="issue-reply-visible-label"
-											/>
-										</div>
+										<SegmentedControl
+											options={replyModeOptions}
+											value={replyMode}
+											onchange={(next) => {
+												replyMode = next;
+												replyError = null;
+											}}
+											label="Reply visibility"
+											surface="canvas"
+											mobileTouchTarget
+											testId="issue-reply-mode-control"
+										/>
 									{/if}
 								</div>
 
-								{#if reportTargetOptions.length > 0 && replyReporterVisible}
+								{#if reportTargetOptions.length > 0 && !isInternalReplyMode}
 									<div class="flex items-center gap-2 text-xs">
-										<span class="shrink-0 font-heading font-medium text-fg-secondary">Audience</span>
+										<span class="shrink-0 font-heading font-medium text-fg-secondary">Recipient</span>
 										<Select
 											options={reportTargetOptions}
 											value={replyTargetReportId}
 											onchange={(next) => {
 												replyTargetReportId = next;
 											}}
-											ariaLabel="Reply recipient"
+											ariaLabel="Recipient"
 											size="sm"
 											surface="canvas"
+											mobileTouchTarget
 										/>
 									</div>
 								{/if}
 
 								<textarea
-									id="issue-reply-textarea"
-									rows="2"
+									id={replyTextareaId}
+									rows="3"
 									bind:value={replyMessage}
-									maxlength="2000"
+									maxlength={MAX_REPLY_LENGTH}
 									disabled={replySubmitting}
+									oninput={() => {
+										replyError = null;
+									}}
 									onkeydown={(e) => {
 										if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
 											e.preventDefault();
 											void handleReplySubmit();
 										}
 									}}
-									placeholder={item.supportsInternalNotes && !replyReporterVisible
+									placeholder={isInternalReplyMode
 										? 'Write an admin-only note for this issue…'
 										: 'Write a reply to the reporter…'}
-									class="w-full resize-none rounded-md border border-input-border bg-canvas px-2.5 py-2 text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-60"
+									class="w-full resize-y rounded-md border border-input-border bg-canvas px-2.5 py-2 text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-60 sm:text-xs"
 								></textarea>
 
 								{#if replyError}
@@ -706,27 +810,40 @@
 									</p>
 								{/if}
 
-								<div class="flex items-center justify-between gap-2">
-									<span class="text-xs text-fg-muted">
-										{item.supportsInternalNotes && !replyReporterVisible
-											? 'Admins only'
-											: `Sent via ${item.sourceDisplayName}`}
-									</span>
-									<Button
-										type="submit"
-										variant="primary"
-										size="sm"
-										class="min-h-11 sm:min-h-8"
-										disabled={replySubmitting || replyMessage.trim().length === 0}
-									>
-										{#if replySubmitting}
-											<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-											<span>Sending…</span>
-										{:else}
-											<Send class="h-3.5 w-3.5" aria-hidden="true" />
-											<span>{item.supportsInternalNotes && !replyReporterVisible ? 'Save note' : 'Send reply'}</span>
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-center gap-2 text-xs text-fg-muted">
+										<span>
+											{isInternalReplyMode
+												? 'Admins only — not sent to reporter'
+												: `Sent via ${item.sourceDisplayName}`}
+										</span>
+										{#if replyMessage.length >= REPLY_COUNTER_THRESHOLD}
+											<span class="font-mono tabular-nums text-fg-secondary">
+												{replyMessage.length}/{MAX_REPLY_LENGTH}
+											</span>
 										{/if}
-									</Button>
+									</div>
+									<div class="flex items-center gap-2">
+										<span class="hidden text-xs text-fg-muted sm:inline" aria-hidden="true">⌘↵</span>
+										<Button
+											type="submit"
+											variant="primary"
+											size="sm"
+											class="min-h-11 sm:min-h-8"
+											disabled={replySubmitting || replyMessage.trim().length === 0}
+										>
+											{#if replySubmitting}
+												<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+												<span>Sending…</span>
+											{:else if isInternalReplyMode}
+												<Lock class="h-3.5 w-3.5" aria-hidden="true" />
+												<span>Save internal note</span>
+											{:else}
+												<Send class="h-3.5 w-3.5" aria-hidden="true" />
+												<span>Send reply</span>
+											{/if}
+										</Button>
+									</div>
 								</div>
 							</form>
 						{/if}
@@ -751,7 +868,7 @@
 							<a
 								href={historyHref}
 								onclick={onClose}
-								class="inline-flex min-h-9 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+								class="inline-flex min-h-11 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
 							>
 								<History class="h-3 w-3" aria-hidden="true" />
 								<span>View in History</span>
@@ -800,22 +917,15 @@
 											<span aria-hidden="true" class="text-fg-muted">·</span>
 											<span class="font-mono">{audioCodec}</span>
 										{/if}
-										{#if playerLabel !== '—'}
-											<span aria-hidden="true" class="text-fg-muted">·</span>
-											<span class="truncate">{playerLabel}</span>
-										{/if}
 									</div>
 									<div class="flex flex-wrap items-center justify-between gap-2 text-fg-muted">
-										<span class="font-mono tabular-nums">
-											{Math.round(play.completionPercent)}% watched
-										</span>
+										<span class="min-w-0 truncate">{playerLabel}</span>
 										<a
 											href={playHistoryHref(play)}
 											onclick={onClose}
-											class="inline-flex min-h-9 items-center gap-1 rounded-sm font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-6"
+											class="inline-flex min-h-11 shrink-0 items-center font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 										>
-											<span>History</span>
-											<History class="h-3 w-3" aria-hidden="true" />
+											History
 										</a>
 									</div>
 								</li>

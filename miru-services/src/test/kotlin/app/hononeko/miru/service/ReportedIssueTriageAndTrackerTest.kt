@@ -25,6 +25,7 @@ import app.hononeko.miru.issues.CanonicalMediaIssueDetail
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
+import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -536,5 +537,222 @@ class ReportedIssueTriageAndTrackerTest :
             val badCursor = receiver.getMessages(verified, externalId, cursor = "not-a-number", limit = 10).shouldBeRight()
             badCursor.outcome shouldBe "cursor_expired"
             badCursor.resumeCursor shouldBe "0"
+
+            val aheadCursor = receiver.getMessages(verified, externalId, cursor = "999999", limit = 10).shouldBeRight()
+            aheadCursor.outcome shouldBe "cursor_expired"
+            aheadCursor.resumeCursor shouldBe "0"
+
+            // Out-of-range limit returns 400 ValidationError
+            receiver
+                .getMessages(verified, externalId, cursor = "0", limit = 500)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Reject authorDisplayName > 200 chars & unknown authorRole
+            receiver
+                .postMessage(
+                    verified,
+                    externalId,
+                    IssueTrackerPostMessageInput(
+                        siloMessageId = "silo-msg-long-author",
+                        authorRole = "reporter",
+                        authorDisplayName = "x".repeat(201),
+                        body = "Hi",
+                    ),
+                ).shouldBeRight()
+                .outcome shouldBe "rejected"
+            receiver
+                .postMessage(
+                    verified,
+                    externalId,
+                    IssueTrackerPostMessageInput(
+                        siloMessageId = "silo-msg-bad-role",
+                        authorRole = "bot",
+                        body = "Hi",
+                    ),
+                ).shouldBeRight()
+                .outcome shouldBe "rejected"
+
+            // COUNTS_ONLY coexistence: findOpenIssuesForMedia returns tracker-managed issues,
+            // getSummary reconciles counts with max delta, and getIssueDetail hides stale non-tracker rows
+            repo.upsertOne(
+                ReportedIssueCacheRecord(
+                    id = "stale-rest-only-issue",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    serverId = "srv-silo-1",
+                    externalIssueId = "silo-iss-stale",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.VIDEO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Stale Movie",
+                    tmdbId = 329865L,
+                    reportedAtMs = 40_000L,
+                    updatedAtMs = 40_000L,
+                    firstSeenAtMs = 40_000L,
+                    syncedAtMs = 40_000L,
+                    trackerManaged = false,
+                ),
+            )
+            // Reopen tracked issue so it appears in findOpenIssuesForMedia
+            receiver
+                .setIssueStatus(verified, externalId, IssueTrackerSetStatusInput(status = "open", generation = 5L))
+                .shouldBeRight()
+            repo.upsertSourceStatus(
+                ReportedIssueSourceStatusRecord(
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    serverId = "srv-silo-1",
+                    reportingEnabled = true,
+                    accessMode = CanonicalAccessMode.COUNTS_ONLY,
+                    openCount = 10,
+                    resolvedCount = 3,
+                    dismissedCount = 1,
+                ),
+            )
+            val mediaContext =
+                queryService
+                    .findOpenIssuesForMedia(
+                        TRIAGE_ADMIN,
+                        ReportedIssueMediaLookupInput(
+                            mediaType = CanonicalMediaType.MOVIE,
+                            itemRatingKey = "movie-arrival",
+                            liveTmdbId = 329865L,
+                        ),
+                    ).shouldNotBeNull()
+            mediaContext.openCount shouldBe 1
+            mediaContext.items.map { it.id } shouldContainExactly listOf(externalId)
+
+            val summary = queryService.getSummary(TRIAGE_ADMIN).shouldBeRight()
+            summary.counts.openCount shouldBe 10
+            summary.counts.resolvedCount shouldBe 3
+
+            queryService
+                .getIssueDetail(TRIAGE_ADMIN, "stale-rest-only-issue")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+
+            // Bound scope rejects deleted server or mismatched server type
+            coEvery { serverRepo.findById("deleted-srv") } returns null.right()
+            receiver
+                .testConnection(verifiedTrackerWebhook(serverId = "deleted-srv"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            receiver
+                .testConnection(verifiedTrackerWebhook(sourceType = "plex"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+        }
+
+        test("ReportedIssueTriageService falls back to tracker state on live 403 and refreshes cache on 409 conflict") {
+            val repo = InMemoryReportedIssueRepository()
+            val (serverRepo, userRepo, accountRepo) = buildMocks()
+            val source = CanonicalSourceRef("silo", "srv-silo-1", "Home Silo", "srv-silo-1")
+            var detailRefreshed = false
+            val provider =
+                object : CanonicalIssueProvider {
+                    override val source: CanonicalSourceRef = source
+                    override val capabilities: CanonicalIssueCapabilities =
+                        CanonicalIssueCapabilities(
+                            supportsDetail = true,
+                            supportedDecisions =
+                                setOf(
+                                    CanonicalIssueDecisionKind.RESOLVE,
+                                    CanonicalIssueDecisionKind.REOPEN,
+                                    CanonicalIssueDecisionKind.DISMISS,
+                                    CanonicalIssueDecisionKind.REPLY,
+                                ),
+                        )
+                    var nextDecisionError: MiruError = MiruError.Conflict("stale etag")
+
+                    override suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus> =
+                        CanonicalIssueSourceStatus(true, CanonicalAccessMode.FULL, capabilities.supportedDecisions).right()
+
+                    override suspend fun fetchIssuesPage(
+                        cursor: String?,
+                        pageSize: Int,
+                    ): Either<MiruError, CanonicalPage<CanonicalMediaIssue>> =
+                        CanonicalPage<CanonicalMediaIssue>(emptyList(), null).right()
+
+                    override suspend fun fetchIssueDetail(externalIssueId: String): Either<MiruError, CanonicalMediaIssueDetail> {
+                        detailRefreshed = true
+                        return CanonicalMediaIssueDetail(
+                            issue =
+                                CanonicalMediaIssue(
+                                    externalId = externalIssueId,
+                                    revision = "etag-fresh",
+                                    status = CanonicalIssueStatus.OPEN,
+                                    category = CanonicalIssueCategory.AUDIO,
+                                    target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Dune"),
+                                    createdAtMs = 10_000L,
+                                    updatedAtMs = 15_000L,
+                                ),
+                        ).right()
+                    }
+
+                    override fun buildDeepLinkUrl(externalIssueId: String?): String? = null
+
+                    override suspend fun applyDecision(
+                        decision: CanonicalIssueDecision,
+                    ): Either<MiruError, CanonicalIssueDecisionOutcome> = nextDecisionError.left()
+                }
+            repo.upsertSourceStatus(
+                ReportedIssueSourceStatusRecord(
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    serverId = "srv-silo-1",
+                    reportingEnabled = true,
+                    accessMode = CanonicalAccessMode.FULL,
+                    effectiveDecisions = provider.capabilities.supportedDecisions,
+                    openCount = 1,
+                ),
+            )
+            repo.upsertOne(
+                ReportedIssueCacheRecord(
+                    id = "tracked-fallback-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    serverId = "srv-silo-1",
+                    externalIssueId = "ext-fb-1",
+                    revision = "etag-stale",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Dune",
+                    reportedAtMs = 10_000L,
+                    updatedAtMs = 10_000L,
+                    firstSeenAtMs = 10_000L,
+                    syncedAtMs = 10_000L,
+                    trackerManaged = true,
+                ),
+            )
+            val registry = registryOf(provider)
+            val queryService = ReportedIssueQueryService(registry, repo, serverRepo, userRepo, accountRepo)
+            val triageService = ReportedIssueTriageService(registry, repo, queryService, clock = { 20_000L })
+
+            // 409 Conflict refreshes cached revision from upstream detail
+            triageService
+                .applyDecision(TRIAGE_ADMIN, "tracked-fallback-1", CanonicalIssueDecisionKind.RESOLVE)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            detailRefreshed shouldBe true
+            repo.findById("tracked-fallback-1").shouldBeRight().shouldNotBeNull().revision shouldBe "etag-fresh"
+
+            // Live 403 INSUFFICIENT_SCOPE degrades source to READ_ONLY AND falls back to tracker-managed state
+            provider.nextDecisionError =
+                MiruError.UpstreamAuthError(
+                    provider = "silo",
+                    message = "Forbidden",
+                    reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
+                    httpStatusCode = 403,
+                )
+            val resolvedFallback =
+                triageService
+                    .applyDecision(TRIAGE_ADMIN, "tracked-fallback-1", CanonicalIssueDecisionKind.RESOLVE, note = "Fixed locally")
+                    .shouldBeRight()
+            resolvedFallback.item.status shouldBe CanonicalIssueStatus.RESOLVED
+            resolvedFallback.item.resolutionNote shouldBe "Fixed locally"
+            repo.findSourceStatus("silo", "srv-silo-1").shouldBeRight().shouldNotBeNull().accessMode shouldBe
+                CanonicalAccessMode.READ_ONLY
         }
     })

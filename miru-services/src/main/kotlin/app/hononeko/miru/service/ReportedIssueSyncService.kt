@@ -440,6 +440,7 @@ class ReportedIssueSyncService(
                     records = records,
                     syncedAtMs = syncedAtMs,
                     clearBaselineRequired = sourceSettings?.baselineRequired == true,
+                    skipPrune = pagesFetched >= maxPages,
                 ).bind()
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
@@ -470,12 +471,14 @@ class ReportedIssueSyncService(
             )
         }
 
+    @Suppress("LongParameterList")
     private suspend fun persistSyncedSource(
         provider: CanonicalIssueProvider,
         status: CanonicalIssueSourceStatus,
         records: List<ReportedIssueCacheRecord>,
         syncedAtMs: Long,
         clearBaselineRequired: Boolean = false,
+        skipPrune: Boolean = false,
     ): Either<MiruError, Int> =
         either {
             val source = provider.source
@@ -500,12 +503,16 @@ class ReportedIssueSyncService(
                         reportedIssueRepository.upsertBatch(records).map {}.bind()
                     }
                     val pruned =
-                        reportedIssueRepository
-                            .pruneNotInForSource(
-                                sourceType = source.providerType,
-                                sourceInstanceId = source.instanceId,
-                                activeExternalIds = activeExternalIds,
-                            ).bind()
+                        if (skipPrune) {
+                            0
+                        } else {
+                            reportedIssueRepository
+                                .pruneNotInForSource(
+                                    sourceType = source.providerType,
+                                    sourceInstanceId = source.instanceId,
+                                    activeExternalIds = activeExternalIds,
+                                ).bind()
+                        }
                     reportedIssueRepository.upsertSourceStatus(statusRecord).map {}.bind()
                     if (clearBaselineRequired) {
                         reportedIssueRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
@@ -860,7 +867,7 @@ internal fun toReportedIssueCacheRecord(
         playbackSessionId = extractedPlaybackSessionId,
         detail = effectiveDetail,
         reportedAtMs = issue.createdAtMs,
-        updatedAtMs = issue.updatedAtMs,
+        updatedAtMs = maxOf(issue.updatedAtMs, existingRecord?.updatedAtMs ?: 0L),
         resolvedAtMs = issue.resolvedAtMs,
         firstSeenAtMs = existingRecord?.firstSeenAtMs ?: syncedAtMs,
         syncedAtMs = syncedAtMs,
@@ -904,11 +911,20 @@ private fun buildEffectiveIssueDetail(
             mirrorRefs = if (mirrorRef != null) listOf(mirrorRef) else prev.mirrorRefs,
         )
     }
+    val existingLocalTrackerActivity =
+        existingRecord
+            ?.detail
+            ?.activity
+            ?.filter { it.id.startsWith("tracker-status-") }
+            .orEmpty()
+    val fetchedIds = fetchedDetail.activity.mapTo(HashSet(fetchedDetail.activity.size)) { it.id }
+    val preservedActivity =
+        fetchedDetail.activity + existingLocalTrackerActivity.filter { it.id !in fetchedIds }
     return ReportedIssueDetailPayload(
         detailFetched = true,
         version = issue.version ?: existingRecord?.detail?.version,
         reports = fetchedDetail.reports,
-        activity = fetchedDetail.activity,
+        activity = preservedActivity,
         files = fetchedDetail.files,
         folderPaths = fetchedDetail.folderPaths,
         mirrorRefs = listOfNotNull(mirrorRef),

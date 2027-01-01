@@ -107,11 +107,11 @@ test.describe('Notification policy, personal preferences & push device managemen
 			await expect(adminPage.getByRole('heading', { name: 'Web Push Delivery (VAPID)' })).toBeVisible();
 			await expect(adminPage.getByRole('heading', { name: 'Issuance Policy by Event' })).toBeVisible();
 
-			// Keyboard navigation on Admin tabs (Notifications -> ArrowRight -> Webhooks -> ArrowLeft -> Notifications).
+			// Keyboard navigation on Admin tabs (Notifications -> ArrowRight -> Tasks -> ArrowLeft -> Notifications).
 			const adminNotificationsTab = adminPage.getByRole('tab', { name: 'Notifications' });
 			await adminNotificationsTab.focus();
 			await adminPage.keyboard.press('ArrowRight');
-			await expect(adminPage.getByRole('tab', { name: 'Webhooks' })).toHaveAttribute('aria-selected', 'true');
+			await expect(adminPage.getByRole('tab', { name: 'Tasks' })).toHaveAttribute('aria-selected', 'true');
 			await adminPage.keyboard.press('ArrowLeft');
 			await expect(adminNotificationsTab).toHaveAttribute('aria-selected', 'true');
 

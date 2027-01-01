@@ -284,6 +284,9 @@ class DelegatingMediaServerAdapter(
             }
         }
 
+    override val webhookAutoConfig: ServerWebhookAutoConfigCapability?
+        get() = delegateRef.get()?.webhookAutoConfig
+
     private inner class DelegatingCanonicalRequestProvider(
         override val source: CanonicalSourceRef,
     ) : CanonicalRequestProvider {

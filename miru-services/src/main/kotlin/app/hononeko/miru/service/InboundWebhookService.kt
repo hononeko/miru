@@ -111,10 +111,12 @@ class InboundWebhookService(
             val (sourceType, sourceInstanceId) =
                 validateInboundSourceBinding(command.sourceType, command.sourceInstanceId).bind()
             val allowedTopics = validateInboundAllowedTopics(command.allowedTopics).bind()
+            val hmacScheme = validateInboundHmacSchemeForMode(command.authMode, command.hmacScheme).bind()
             val normalizedHeaderName = validateInboundAuthHeaderForMode(command.authMode, command.authHeaderName).bind()
+            val customSecret = validateInboundCustomSecret(command.authMode, command.signingSecret).bind()
 
             val endpointId = idGenerator()
-            val material = credentialVerifier.generateMaterial(command.authMode, endpointId).bind()
+            val material = credentialVerifier.generateMaterial(command.authMode, endpointId, customSecret).bind()
             val nowMs = clock()
             val record =
                 InboundWebhookEndpointRecord(
@@ -125,10 +127,13 @@ class InboundWebhookService(
                     sourceInstanceId = sourceInstanceId,
                     allowedTopics = allowedTopics,
                     authMode = command.authMode,
+                    hmacScheme = hmacScheme,
                     authHeaderName = normalizedHeaderName,
                     secretHash = material.secretHash,
                     encryptedSecret = material.encryptedSecret,
                     secretPrefix = material.secretPrefix,
+                    externalWebhookId = command.externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = command.receiverBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
                     enabled = command.enabled,
                     createdAtMs = nowMs,
                     updatedAtMs = nowMs,
@@ -198,14 +203,16 @@ class InboundWebhookService(
     suspend fun rotateSecret(
         principal: MiruPrincipal,
         id: String,
+        customSecret: String? = null,
     ): Either<MiruError, RotatedInboundWebhookSecretResult> =
         either {
             principal.requireAdmin().bind()
             val existing =
                 repository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = id))
+            val validatedCustomSecret = validateInboundCustomSecret(existing.authMode, customSecret).bind()
 
-            val material = credentialVerifier.generateMaterial(existing.authMode, existing.id).bind()
+            val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, validatedCustomSecret).bind()
             val rotated =
                 repository
                     .rotateSecret(
@@ -227,6 +234,146 @@ class InboundWebhookService(
             RotatedInboundWebhookSecretResult(endpoint = rotated.toItem(), secret = material.rawSecret)
         }
 
+    val isEncryptionKeyConfigured: Boolean
+        get() = credentialVerifier.isEncryptionKeyConfigured
+
+    fun generateEndpointId(): String = idGenerator()
+
+    suspend fun findEndpointsBySource(
+        principal: MiruPrincipal,
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, List<InboundWebhookEndpointItem>> =
+        either {
+            principal.requireAdmin().bind()
+            findEndpointsBySourceInternal(sourceType, sourceInstanceId).bind()
+        }
+
+    /** Internal lookup used by server lifecycle hooks without a user principal. */
+    suspend fun findEndpointsBySourceInternal(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, List<InboundWebhookEndpointItem>> =
+        either {
+            repository
+                .findBySource(sourceType.trim().lowercase(Locale.ROOT), sourceInstanceId.trim())
+                .bind()
+                .map { it.toItem() }
+        }
+
+    /**
+     * Updates an existing managed inbound webhook endpoint's topics, upstream channel metadata,
+     * registered base URL, and signing secret in place so its [endpointId] and receipt history
+     * remain intact.
+     */
+    @Suppress("LongParameterList")
+    suspend fun replaceManagedEndpointConfigAndSecret(
+        principal: MiruPrincipal,
+        endpointId: String,
+        allowedTopics: List<InboundWebhookTopic>,
+        signingSecret: String,
+        externalWebhookId: String,
+        receiverBaseUrl: String,
+    ): Either<MiruError, InboundWebhookEndpointItem> =
+        either {
+            principal.requireAdmin().bind()
+            val existing =
+                repository.findById(endpointId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+            val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
+            val validatedSecret = validateInboundCustomSecret(existing.authMode, signingSecret).bind()
+            val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, validatedSecret).bind()
+            val nowMs = clock()
+
+            val updatedRecord =
+                existing.copy(
+                    allowedTopics = validatedTopics,
+                    externalWebhookId = externalWebhookId.trim().takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = receiverBaseUrl.trim().trimEnd('/').takeIf { it.isNotEmpty() },
+                    enabled = true,
+                    updatedAtMs = nowMs,
+                )
+            val changed = repository.update(updatedRecord).bind()
+            ensure(changed) { MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId) }
+            val rotated =
+                repository
+                    .rotateSecret(
+                        id = existing.id,
+                        secretHash = material.secretHash,
+                        encryptedSecret = material.encryptedSecret,
+                        secretPrefix = material.secretPrefix,
+                        updatedAtMs = nowMs,
+                    ).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+
+            logger.info(
+                "Reconfigured managed inbound webhook endpoint {} {} {} {}",
+                kv("event", "inbound_webhook_reconfigured"),
+                kv("actor", principal.username),
+                kv("endpointId", rotated.id),
+                kv("externalWebhookId", rotated.externalWebhookId),
+            )
+            rotated.toItem()
+        }
+
+    /**
+     * Persists an inbound webhook endpoint using a caller-reserved [endpointId] (used by upstream
+     * auto-configuration flows that must register the receiver URL upstream before storing the
+     * upstream-generated signing secret).
+     */
+    suspend fun createManagedEndpointWithId(
+        principal: MiruPrincipal,
+        endpointId: String,
+        command: CreateInboundWebhookCommand,
+    ): Either<MiruError, InboundWebhookEndpointItem> =
+        either {
+            principal.requireAdmin().bind()
+            ensure(isValidInboundEndpointId(endpointId)) {
+                MiruError.ValidationError("Invalid reserved inbound webhook endpoint ID")
+            }
+            val name = validateInboundEndpointName(command.name).bind()
+            val classifierKey = validateInboundClassifierKey(command.classifierKey, classifiersByKey.keys).bind()
+            val (sourceType, sourceInstanceId) =
+                validateInboundSourceBinding(command.sourceType, command.sourceInstanceId).bind()
+            val allowedTopics = validateInboundAllowedTopics(command.allowedTopics).bind()
+            val hmacScheme = validateInboundHmacSchemeForMode(command.authMode, command.hmacScheme).bind()
+            val normalizedHeaderName = validateInboundAuthHeaderForMode(command.authMode, command.authHeaderName).bind()
+            val customSecret = validateInboundCustomSecret(command.authMode, command.signingSecret).bind()
+
+            val material = credentialVerifier.generateMaterial(command.authMode, endpointId, customSecret).bind()
+            val nowMs = clock()
+            val record =
+                InboundWebhookEndpointRecord(
+                    id = endpointId,
+                    name = name,
+                    classifierKey = classifierKey,
+                    sourceType = sourceType,
+                    sourceInstanceId = sourceInstanceId,
+                    allowedTopics = allowedTopics,
+                    authMode = command.authMode,
+                    hmacScheme = hmacScheme,
+                    authHeaderName = normalizedHeaderName,
+                    secretHash = material.secretHash,
+                    encryptedSecret = material.encryptedSecret,
+                    secretPrefix = material.secretPrefix,
+                    externalWebhookId = command.externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = command.receiverBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() },
+                    enabled = command.enabled,
+                    createdAtMs = nowMs,
+                    updatedAtMs = nowMs,
+                )
+            val saved = repository.insert(record).bind()
+            logger.info(
+                "Created managed inbound webhook endpoint {} {} {} {} {}",
+                kv("event", "inbound_webhook_created"),
+                kv("actor", principal.username),
+                kv("endpointId", saved.id),
+                kv("authMode", saved.authMode.wireValue),
+                kv("classifier", saved.classifierKey),
+            )
+            saved.toItem()
+        }
+
     suspend fun deleteEndpoint(
         principal: MiruPrincipal,
         id: String,
@@ -242,6 +389,30 @@ class InboundWebhookService(
                 kv("actor", principal.username),
                 kv("endpointId", id),
             )
+        }
+
+    /** Removes a single inbound webhook endpoint during server lifecycle teardown without a user principal. */
+    suspend fun deleteEndpointInternal(id: String): Either<MiruError, Boolean> =
+        either {
+            val deleted = repository.deleteById(id).bind()
+            if (deleted) {
+                receiptRecorder.evict(id)
+            }
+            deleted
+        }
+
+    /** Removes all inbound webhook endpoints bound to a deleted media server or integration source. */
+    suspend fun deleteEndpointsBySource(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, Int> =
+        either {
+            val normalizedType = sourceType.trim().lowercase(Locale.ROOT)
+            val normalizedId = sourceInstanceId.trim()
+            val existing = repository.findBySource(normalizedType, normalizedId).bind()
+            val deleted = repository.deleteBySource(normalizedType, normalizedId).bind()
+            existing.forEach { receiptRecorder.evict(it.id) }
+            deleted
         }
 
     // ---- Inbound Verification & Dispatch ----
@@ -526,9 +697,12 @@ class InboundWebhookService(
             sourceInstanceId = sourceInstanceId,
             allowedTopics = allowedTopics.sortedBy { it.wireValue },
             authMode = authMode,
+            hmacScheme = hmacScheme,
             authHeaderName = authHeaderName,
             secretPrefix = secretPrefix,
             hasSecret = true,
+            externalWebhookId = externalWebhookId,
+            receiverBaseUrl = receiverBaseUrl,
             enabled = enabled,
             receiverPath = "$INBOUND_RECEIVER_PATH_PREFIX$id",
             lastReceivedAtMs = lastReceivedAtMs,

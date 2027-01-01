@@ -62,9 +62,19 @@
 		servers?: ReadonlyArray<ScopeableServer>;
 		direction?: WebhookDirection;
 		onDirectionChange?: (direction: WebhookDirection) => void;
+		onOpenIntegrations?: () => void;
+		pendingInboundPresetClassifier?: string | null;
+		onConsumedInboundPreset?: () => void;
 	};
 
-	let { servers: propServers, direction: propDirection, onDirectionChange }: Props = $props();
+	let {
+		servers: propServers,
+		direction: propDirection,
+		onDirectionChange,
+		onOpenIntegrations,
+		pendingInboundPresetClassifier = null,
+		onConsumedInboundPreset
+	}: Props = $props();
 
 	const DELIVERY_PAGE_SIZE = 20;
 	const MAX_VISIBLE_TARGET_EVENTS = 3;
@@ -1127,7 +1137,13 @@
 		{#if inboundMounted}
 			{#if inboundWebhooksSection.Component}
 				{@const InboundWebhooksSection = inboundWebhooksSection.Component}
-				<InboundWebhooksSection active={activeDirection === 'inbound'} />
+				<InboundWebhooksSection
+					active={activeDirection === 'inbound'}
+					servers={availableServers}
+					{onOpenIntegrations}
+					pendingPresetClassifier={pendingInboundPresetClassifier}
+					onConsumedPreset={onConsumedInboundPreset}
+				/>
 			{:else if inboundWebhooksSection.error}
 				<LazyLoadFallback
 					variant="panel"

@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookHeaders
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 
 /** Non-secret admin view of a persisted inbound webhook endpoint. */
@@ -14,9 +15,12 @@ data class InboundWebhookEndpointItem(
     val sourceInstanceId: String? = null,
     val allowedTopics: List<InboundWebhookTopic>,
     val authMode: InboundWebhookAuthMode,
+    val hmacScheme: InboundWebhookHmacScheme = InboundWebhookHmacScheme.MIRU_V1,
     val authHeaderName: String? = null,
     val secretPrefix: String,
     val hasSecret: Boolean = true,
+    val externalWebhookId: String? = null,
+    val receiverBaseUrl: String? = null,
     val enabled: Boolean,
     val receiverPath: String,
     val lastReceivedAtMs: Long? = null,
@@ -38,9 +42,19 @@ data class CreateInboundWebhookCommand(
     val sourceInstanceId: String? = null,
     val allowedTopics: List<InboundWebhookTopic>,
     val authMode: InboundWebhookAuthMode,
+    val hmacScheme: InboundWebhookHmacScheme = InboundWebhookHmacScheme.MIRU_V1,
     val authHeaderName: String? = null,
+    val signingSecret: String? = null,
+    val externalWebhookId: String? = null,
+    val receiverBaseUrl: String? = null,
     val enabled: Boolean = true,
-)
+) {
+    override fun toString(): String =
+        "CreateInboundWebhookCommand(name=$name, classifierKey=$classifierKey, sourceType=$sourceType, " +
+            "sourceInstanceId=$sourceInstanceId, allowedTopics=$allowedTopics, authMode=$authMode, " +
+            "hmacScheme=$hmacScheme, authHeaderName=$authHeaderName, hasSigningSecret=${signingSecret != null}, " +
+            "externalWebhookId=$externalWebhookId, receiverBaseUrl=$receiverBaseUrl, enabled=$enabled)"
+}
 
 data class UpdateInboundWebhookCommand(
     val name: String? = null,

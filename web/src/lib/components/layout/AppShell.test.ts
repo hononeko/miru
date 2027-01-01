@@ -902,10 +902,10 @@ describe('AppShell mobile Manage sheet', () => {
 		const shortcuts = within(dialog).getByTestId('manage-sheet-admin-shortcuts');
 		expect(within(shortcuts).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
 			'/admin#servers',
+			'/admin#webhooks',
 			'/admin#api-keys',
 			'/admin#guardrails',
 			'/admin#notifications',
-			'/admin#webhooks',
 			'/admin#tasks',
 			'/admin#backups',
 			'/admin#import'
@@ -954,11 +954,11 @@ describe('AppShell mobile Manage sheet', () => {
 		const shortcuts = within(dialog).getByTestId('manage-sheet-admin-shortcuts');
 		expect(within(shortcuts).getAllByRole('link').map((el) => el.getAttribute('href'))).toEqual([
 			'/admin#servers',
+			'/admin#integrations',
+			'/admin#webhooks',
 			'/admin#api-keys',
 			'/admin#guardrails',
 			'/admin#notifications',
-			'/admin#webhooks',
-			'/admin#integrations',
 			'/admin#tasks',
 			'/admin#backups',
 			'/admin#import'

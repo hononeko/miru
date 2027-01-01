@@ -426,7 +426,9 @@
 			<div class={bundles.length > 0 ? 'border-b border-border' : ''}>
 				<div class="border-b border-border bg-elevated/35 px-4 py-2.5">
 					<div class="flex flex-wrap items-center gap-2">
-						<Sparkles class="h-3.5 w-3.5 shrink-0 text-accent-hi" aria-hidden="true" />
+						<span class="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+							<Sparkles class="h-3.5 w-3.5 text-accent-hi" />
+						</span>
 						<h3 class="font-heading text-xs font-semibold text-fg-primary">
 							Detected overlapping libraries
 						</h3>

@@ -8,7 +8,11 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { modalBanner } from '$lib/motion';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import SeerrIntegrationCard, { type SeerrCardState } from './integrations/SeerrIntegrationCard.svelte';
@@ -17,7 +21,9 @@
 	interface Props {
 		onOpenTasks?: () => void;
 		onOpenServers?: () => void;
-		onOpenInboundWebhooks?: () => void;
+		onEditServer?: (serverId: string, focusField?: 'externalUrl') => void;
+		onReconnectServer?: (serverId: string) => void;
+		onOpenInboundWebhooks?: (options?: { presetClassifier?: string }) => void;
 		seerrIntegrationEnabled?: boolean;
 		showMediaServerIntegrations?: boolean;
 	}
@@ -25,6 +31,8 @@
 	let {
 		onOpenTasks,
 		onOpenServers,
+		onEditServer,
+		onReconnectServer,
 		onOpenInboundWebhooks,
 		seerrIntegrationEnabled = true,
 		showMediaServerIntegrations = false
@@ -37,10 +45,6 @@
 		busy: false,
 		configured: undefined
 	});
-	const showStripInboundWebhookLink = $derived(
-		Boolean(onOpenInboundWebhooks) &&
-			(!seerrIntegrationEnabled || seerrState.configured === false)
-	);
 
 	const serverIntegrationsQuery = createMiruQuery<ServerIntegrationsConfigResponse>(() => ({
 		key: showMediaServerIntegrations ? queryKeys.adminServerIntegrations() : null,
@@ -51,6 +55,14 @@
 	}));
 
 	const serverSources = $derived(serverIntegrationsQuery.data?.servers ?? []);
+	const hasAutoConfigWebhookCard = $derived(
+		serverSources.some((src) => src.supportsInboundWebhookAutoConfig)
+	);
+	const showStripInboundWebhookLink = $derived(
+		Boolean(onOpenInboundWebhooks) &&
+			!hasAutoConfigWebhookCard &&
+			(!seerrIntegrationEnabled || seerrState.configured === false)
+	);
 	const serversLoading = $derived(showMediaServerIntegrations && serverIntegrationsQuery.loading);
 	const serversRefreshing = $derived(
 		showMediaServerIntegrations && serverIntegrationsQuery.refreshing
@@ -84,6 +96,7 @@
 		const tasks: Promise<unknown>[] = [];
 		if (showMediaServerIntegrations) {
 			tasks.push(serverIntegrationsQuery.refetch());
+			tasks.push(invalidateMiruQueries('admin:integrations:servers:inbound-webhook:'));
 		}
 		if (seerrIntegrationEnabled && seerrCardRef) {
 			tasks.push(seerrCardRef.refetch());
@@ -101,7 +114,7 @@
 					Choose which features each integration syncs. Turning one off pauses sync and hides its items without deleting cached records.
 				</p>
 				{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks || showStripInboundWebhookLink}
-					<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:mt-1.5 sm:gap-y-1">
+					<div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs sm:mt-1.5 sm:gap-y-1">
 						{#if capabilitiesStore.mediaRequestsEnabled}
 							<a
 								href="/requests"
@@ -111,9 +124,6 @@
 							</a>
 						{/if}
 						{#if capabilitiesStore.reportedIssuesEnabled}
-							{#if capabilitiesStore.mediaRequestsEnabled}
-								<span aria-hidden="true" class="text-fg-muted">·</span>
-							{/if}
 							<a
 								href="/issues"
 								class="inline-flex min-h-11 min-w-11 items-center justify-center whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0 sm:min-w-0 sm:justify-start"
@@ -122,9 +132,6 @@
 							</a>
 						{/if}
 						{#if onOpenTasks}
-							{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled}
-								<span aria-hidden="true" class="text-fg-muted">·</span>
-							{/if}
 							<button
 								type="button"
 								onclick={onOpenTasks}
@@ -134,12 +141,9 @@
 							</button>
 						{/if}
 						{#if showStripInboundWebhookLink}
-							{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks}
-								<span aria-hidden="true" class="text-fg-muted">·</span>
-							{/if}
 							<button
 								type="button"
-								onclick={onOpenInboundWebhooks}
+								onclick={() => onOpenInboundWebhooks?.()}
 								class="inline-flex min-h-11 cursor-pointer items-center text-left whitespace-nowrap font-heading font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-0"
 							>
 								Instant sync via Inbound Webhooks
@@ -221,6 +225,9 @@
 						source={src}
 						refreshing={serversRefreshing}
 						{onOpenServers}
+						{onEditServer}
+						{onReconnectServer}
+						{onOpenInboundWebhooks}
 						onUpdated={handleServerUpdated}
 					/>
 				{/each}
@@ -241,7 +248,7 @@
 		{#if seerrIntegrationEnabled}
 			<SeerrIntegrationCard
 				bind:this={seerrCardRef}
-				{onOpenInboundWebhooks}
+				onOpenInboundWebhooks={onOpenInboundWebhooks ? () => onOpenInboundWebhooks() : undefined}
 				onStateChange={(state) => (seerrState = state)}
 			/>
 		{/if}

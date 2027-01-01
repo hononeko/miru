@@ -2012,6 +2012,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get inbound webhook auto-configuration status and linked endpoint for a media server (admin only) */
+        get: operations["getServerInboundWebhookStatus"];
+        /** Reconfigure an auto-configured inbound webhook channel (base URL and topics) in place on a supported media server (admin only, leader only, rate-limited) */
+        put: operations["reconfigureServerInboundWebhook"];
+        post?: never;
+        /** Remove the inbound webhook endpoint (and best-effort delete the remote channel) for a media server (admin only, leader only) */
+        delete: operations["removeServerInboundWebhook"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Auto-configure an outbound webhook channel on a supported media server (e.g. Silo) pointing to Miru (admin only, leader only, rate-limited) */
+        post: operations["autoConfigureServerInboundWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger a synchronous test webhook delivery from a media server to Miru (admin only, leader only, rate-limited) */
+        post: operations["testServerInboundWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate the signing secret on both the media server and Miru atomically (admin only, leader only) */
+        post: operations["rotateServerInboundWebhookSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/integrations/seerr/test": {
         parameters: {
             query?: never;
@@ -7254,10 +7324,15 @@ export interface components {
          */
         InboundWebhookAuthMode: "bearer_token" | "header_token" | "hmac_sha256";
         /**
+         * @description Wire signature format enforced for hmac_sha256 inbound webhook endpoints.
+         * @enum {string}
+         */
+        InboundWebhookHmacScheme: "miru_v1" | "silo_v1";
+        /**
          * @description Coarse domain topic an inbound webhook endpoint is permitted to nudge.
          * @enum {string}
          */
-        InboundWebhookTopic: "media_requests" | "reported_issues";
+        InboundWebhookTopic: "media_requests" | "reported_issues" | "library_catalog";
         InboundWebhookEndpointDto: {
             id: string;
             name: string;
@@ -7266,9 +7341,14 @@ export interface components {
             sourceInstanceId?: string | null;
             allowedTopics: components["schemas"]["InboundWebhookTopic"][];
             authMode: components["schemas"]["InboundWebhookAuthMode"];
+            /** @default miru_v1 */
+            hmacScheme: components["schemas"]["InboundWebhookHmacScheme"];
             authHeaderName?: string | null;
             secretPrefix: string;
             hasSecret: boolean;
+            externalWebhookId?: string | null;
+            /** @description Registered HTTPS base URL used when auto-configuring the upstream server channel (displayed instead of window.location.origin when set). */
+            receiverBaseUrl?: string | null;
             enabled: boolean;
             /** @description Relative receiver path (/api/v1/webhooks/inbound/{id}) composed client-side with window.location.origin. */
             receiverPath: string;
@@ -7293,7 +7373,11 @@ export interface components {
             sourceInstanceId?: string | null;
             allowedTopics: components["schemas"]["InboundWebhookTopic"][];
             authMode: components["schemas"]["InboundWebhookAuthMode"];
+            /** @default miru_v1 */
+            hmacScheme: components["schemas"]["InboundWebhookHmacScheme"];
             authHeaderName?: string | null;
+            /** @description Optional sender-generated HMAC signing secret (for hmac_sha256 manual setup, e.g. Silo server channels). */
+            signingSecret?: string | null;
             /** @default true */
             enabled: boolean;
         };
@@ -7807,6 +7891,8 @@ export interface components {
             updatedAtMs?: number | null;
             /** @default false */
             usesManagedRealtimeKey: boolean;
+            /** @default false */
+            supportsInboundWebhookAutoConfig: boolean;
         };
         ServerIntegrationsConfigResponse: {
             servers: components["schemas"]["ServerIntegrationConfigDto"][];
@@ -7815,6 +7901,48 @@ export interface components {
             requestsEnabled?: boolean | null;
             issuesEnabled?: boolean | null;
             showExternalUrlToViewers?: boolean | null;
+        };
+        RemoteWebhookTestResultDto: {
+            ok: boolean;
+            httpStatus?: number | null;
+            /** Format: int64 */
+            durationMs?: number | null;
+            message?: string | null;
+        };
+        ServerInboundWebhookStatusResponse: {
+            sourceType: string;
+            sourceInstanceId: string;
+            supportsAutoConfig: boolean;
+            requiresHttpsUrl: boolean;
+            encryptionKeyConfigured: boolean;
+            /**
+             * @description True when Miru observed a read-only/scoped upstream key that cannot manage server webhook channels (independent of paused toggles).
+             * @default false
+             */
+            scopedReadOnlyKey: boolean;
+            classifierKey: string;
+            endpoint?: components["schemas"]["InboundWebhookEndpointDto"];
+            managedRemotely: boolean;
+        };
+        AutoConfigureServerInboundWebhookRequest: {
+            miruBaseUrl: string;
+            /** @default false */
+            includeLibraryCatalog: boolean;
+            /** @default true */
+            sendTest: boolean;
+        };
+        AutoConfigureServerInboundWebhookResponse: {
+            endpoint: components["schemas"]["InboundWebhookEndpointDto"];
+            testResult?: components["schemas"]["RemoteWebhookTestResultDto"];
+            testError?: string | null;
+        };
+        TestServerInboundWebhookResponse: {
+            endpoint: components["schemas"]["InboundWebhookEndpointDto"];
+            testResult: components["schemas"]["RemoteWebhookTestResultDto"];
+        };
+        RemoveServerInboundWebhookResponse: {
+            removed: boolean;
+            remoteCleanupWarning?: string | null;
         };
         TestSeerrConnectionRequest: {
             baseUrl?: string | null;
@@ -16773,6 +16901,464 @@ export interface operations {
             };
             /** @description Media server integration source not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getServerInboundWebhookStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server inbound webhook status */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerInboundWebhookStatusResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    reconfigureServerInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoConfigureServerInboundWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description Server inbound webhook reconfigured */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoConfigureServerInboundWebhookResponse"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or existing inbound webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream server rejected or failed request */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    removeServerInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Inbound webhook removed */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoveServerInboundWebhookResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or inbound webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    autoConfigureServerInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoConfigureServerInboundWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description Inbound webhook auto-configured */
+            201: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoConfigureServerInboundWebhookResponse"];
+                };
+            };
+            /** @description Invalid URL, missing MIRU_ENCRYPTION_KEY, or upstream validation failure */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Inbound webhook already configured for this media server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server rejected or failed channel creation */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    testServerInboundWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Test webhook delivery diagnostic result */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestServerInboundWebhookResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or managed inbound webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server test call failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    rotateServerInboundWebhookSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated inbound webhook endpoint with rotated secret */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboundWebhookEndpointDto"];
+                };
+            };
+            /** @description Encryption key missing or rotation rejected */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or managed inbound webhook not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server secret rotation failed */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

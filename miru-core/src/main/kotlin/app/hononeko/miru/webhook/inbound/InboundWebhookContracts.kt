@@ -30,6 +30,27 @@ enum class InboundWebhookAuthMode(
     }
 }
 
+/** Wire signature scheme enforced when [InboundWebhookAuthMode.HMAC_SHA256] is selected. */
+@Serializable
+enum class InboundWebhookHmacScheme(
+    val wireValue: String,
+) {
+    /** Miru default: `X-Miru-Timestamp` + `X-Miru-Signature-256: sha256=<64-hex>` over `"$ts." + rawBody`. */
+    @SerialName("miru_v1")
+    MIRU_V1("miru_v1"),
+
+    /** Silo generic webhook / server channel: `X-Silo-Signature: t=<ts>,v1=<64-hex>` over `"$ts." + rawBody`. */
+    @SerialName("silo_v1")
+    SILO_V1("silo_v1"),
+    ;
+
+    companion object {
+        private val byWireValue: Map<String, InboundWebhookHmacScheme> = entries.associateBy { it.wireValue }
+
+        fun fromWireValue(raw: String): InboundWebhookHmacScheme? = byWireValue[raw.trim().lowercase(Locale.ROOT)]
+    }
+}
+
 /**
  * Coarse domain topic that an inbound webhook endpoint is permitted to nudge.
  * Domain handlers register against these topics in `:miru-app` composition.
@@ -43,6 +64,9 @@ enum class InboundWebhookTopic(
 
     @SerialName("reported_issues")
     REPORTED_ISSUES("reported_issues"),
+
+    @SerialName("library_catalog")
+    LIBRARY_CATALOG("library_catalog"),
     ;
 
     companion object {
@@ -81,6 +105,7 @@ class InboundWebhookHeaders private constructor(
                 "proxy-authorization",
                 "x-api-key",
                 "x-miru-signature-256",
+                "x-silo-signature",
             )
 
         fun fromSanitized(

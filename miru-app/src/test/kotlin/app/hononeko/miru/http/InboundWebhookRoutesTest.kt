@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.auth.service.AuthService
@@ -15,6 +16,9 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.auth.SESSION_COOKIE_NAME
 import app.hononeko.miru.leadership.MutableLeadershipState
+import app.hononeko.miru.library.LibrarySyncMode
+import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.library.LibrarySyncTrigger
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.ExposedTransactionRunner
@@ -39,6 +43,7 @@ import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestSyncSummary
 import app.hononeko.miru.service.ReportedIssueSyncService
 import app.hononeko.miru.service.ReportedIssueSyncSummary
+import app.hononeko.miru.service.ServerInboundWebhookService
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -601,17 +606,23 @@ class InboundWebhookRoutesTest :
                         events += "relay:stop"
                     }
                 }
+            val dbForLifecycle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
+            val inboundService =
+                InboundWebhookService(
+                    repository = ExposedInboundWebhookRepository(dbForLifecycle),
+                    triggerSink = coordinator,
+                    triggerRelayBus = relayBus,
+                )
             val components =
                 InboundWebhookRuntimeComponents(
                     coordinator = coordinator,
                     rateLimiter = InboundWebhookRateLimiter(),
-                    service =
-                        InboundWebhookService(
-                            repository = ExposedInboundWebhookRepository(
-                                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight(),
-                            ),
-                            triggerSink = coordinator,
-                            triggerRelayBus = relayBus,
+                    service = inboundService,
+                    serverInboundWebhookService =
+                        ServerInboundWebhookService(
+                            mediaServerRepository = mockk(relaxed = true),
+                            adapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
+                            inboundWebhookService = inboundService,
                         ),
                     triggerRelayBus = relayBus,
                     unregisterRelayListener = {},
@@ -625,19 +636,30 @@ class InboundWebhookRoutesTest :
             components.toCloseable().close()
         }
 
-        test("createInboundWebhookRuntimeComponents wires both topic handlers to syncAllAfterActive") {
+        test(
+            "createInboundWebhookRuntimeComponents wires topic handlers to syncAllAfterActive, " +
+                "syncSourceAfterActive, and librarySyncTrigger",
+        ) {
             val requestsCalled = CompletableDeferred<Boolean>()
+            val targetedRequestCalled = CompletableDeferred<Pair<String, String>>()
             val issuesCalled = CompletableDeferred<Boolean>()
+            val targetedIssueCalled = CompletableDeferred<Pair<String, String>>()
+            val catalogServerCalled = CompletableDeferred<String?>()
             val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
             val persistenceRuntime =
                 mockk<PersistenceRuntime> {
                     every { inboundWebhookRepository } returns ExposedInboundWebhookRepository(db)
+                    every { mediaServerRepository } returns mockk(relaxed = true)
                 }
             val requestSync =
                 mockk<MediaRequestSyncService> {
                     coEvery { syncAllAfterActive(any()) } coAnswers {
                         val predicate = firstArg<() -> Boolean>()
                         requestsCalled.complete(predicate())
+                        MediaRequestSyncSummary().right()
+                    }
+                    coEvery { syncSourceAfterActive(any(), any(), any()) } coAnswers {
+                        targetedRequestCalled.complete(firstArg<String>() to secondArg<String>())
                         MediaRequestSyncSummary().right()
                     }
                 }
@@ -648,6 +670,33 @@ class InboundWebhookRoutesTest :
                         issuesCalled.complete(predicate())
                         ReportedIssueSyncSummary().right()
                     }
+                    coEvery { syncSourceAfterActive(any(), any(), any()) } coAnswers {
+                        targetedIssueCalled.complete(firstArg<String>() to secondArg<String>())
+                        ReportedIssueSyncSummary().right()
+                    }
+                }
+            val librarySyncTrigger =
+                object : LibrarySyncTrigger {
+                    private val summary =
+                        LibrarySyncSummary(
+                            mode = LibrarySyncMode.FAST,
+                            syncedSections = 1,
+                            totalItemsSynced = 0,
+                            snapshotsCreated = 0,
+                            prunedItems = 0,
+                            syncedAtMs = 1L,
+                        )
+
+                    override suspend fun triggerSync(
+                        deep: Boolean,
+                        sectionKey: String?,
+                    ) = summary.right()
+
+                    override suspend fun triggerSync(
+                        deep: Boolean,
+                        sectionKey: String?,
+                        serverId: String?,
+                    ) = summary.also { catalogServerCalled.complete(serverId) }.right()
                 }
             val cleanup = StartupCleanupStack()
             val appConfig =
@@ -661,6 +710,8 @@ class InboundWebhookRoutesTest :
                 createInboundWebhookRuntimeComponents(
                     appConfig = appConfig,
                     persistenceRuntime = persistenceRuntime,
+                    adapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
+                    librarySyncTrigger = librarySyncTrigger,
                     mediaRequestSyncService = requestSync,
                     reportedIssueSyncService = issueSync,
                     leadershipState = MutableLeadershipState(initialLeader = true),
@@ -680,15 +731,45 @@ class InboundWebhookRoutesTest :
                 ) shouldBe TriggerSubmissionResult.ACCEPTED
                 components.coordinator.submit(
                     InboundWebhookTrigger(
+                        endpointId = "ep-req-silo",
+                        topic = InboundWebhookTopic.MEDIA_REQUESTS,
+                        sourceType = "silo",
+                        sourceInstanceId = "silo-1",
+                        receivedAtMs = 2L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
                         endpointId = "ep-iss",
                         topic = InboundWebhookTopic.REPORTED_ISSUES,
-                        receivedAtMs = 2L,
+                        receivedAtMs = 3L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
+                        endpointId = "ep-iss-silo",
+                        topic = InboundWebhookTopic.REPORTED_ISSUES,
+                        sourceType = "silo",
+                        sourceInstanceId = "silo-1",
+                        receivedAtMs = 4L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
+                        endpointId = "ep-cat-silo",
+                        topic = InboundWebhookTopic.LIBRARY_CATALOG,
+                        sourceType = "silo",
+                        sourceInstanceId = "silo-1",
+                        receivedAtMs = 5L,
                     ),
                 ) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 withTimeout(10.seconds) {
                     requestsCalled.await() shouldBe true
+                    targetedRequestCalled.await() shouldBe ("silo" to "silo-1")
                     issuesCalled.await() shouldBe true
+                    targetedIssueCalled.await() shouldBe ("silo" to "silo-1")
+                    catalogServerCalled.await() shouldBe "silo-1"
                 }
             } finally {
                 lifecycle.stop()

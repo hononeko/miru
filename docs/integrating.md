@@ -323,3 +323,11 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
 | `get_user_watch_time_stats` (`1d`/`7d`/`30d`/`all`) | `GET /api/v1/users/{id}/stats?range=1d\|7d\|30d\|90d\|365d\|all` |
 | `get_server_info` / `get_tautulli_info` | `GET /api/v1/servers`, `GET /api/v1/admin/servers`, `GET /healthz`, `GET /api/v1/system/capabilities` |
 | `pms_image_proxy` | `GET /api/v1/media/{ratingKey}/thumb` & `GET /api/v1/media/{ratingKey}/art` |
+
+---
+
+## Inbound Webhooks (Push Nudges)
+
+External services and connected media servers can push lightweight authenticated wakeups to `POST /api/v1/webhooks/inbound/{endpointId}` to trigger targeted `media_requests`, `reported_issues`, or `library_catalog` syncs immediately (see [Webhooks Guide](webhooks.md#inbound-webhooks-push-nudges-into-miru)).
+
+- **Silo:** Supports one-click auto-configuration from **Admin → Integrations → Silo** (or `POST /api/v1/admin/integrations/servers/silo/{serverId}/inbound-webhook/auto-configure`), which registers a generic Server Notification Channel on Silo, verifies Stripe-style `X-Silo-Signature` HMAC headers (`hmacScheme = silo_v1`), and classifies `request.*`, `issue.*`, `content.added`/`catalog.*`/`scan.completed`, and `"test": true` pings automatically.

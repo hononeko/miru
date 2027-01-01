@@ -554,10 +554,10 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		expect(screen.queryByRole('tab', { name: 'Accounts' })).toBeNull();
 		expect(screen.getAllByRole('tab').map((t) => t.textContent?.trim())).toEqual([
 			'Servers',
+			'Webhooks',
 			'API Keys',
 			'Guardrails',
 			'Notifications',
-			'Webhooks',
 			'Tasks',
 			'Backups',
 			'Import'
@@ -586,7 +586,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			await waitFor(() => expect(screen.getByRole('heading', { name: 'Stream Guardrails' })).toBeTruthy());
 			expect(screen.getByRole('tab', { name: 'Guardrails' }).getAttribute('aria-selected')).toBe('true');
 
-			// ArrowRight moves to Notifications and then Webhooks, updating hash
+			// ArrowRight moves to Notifications and then Tasks, updating hash
 			await fireEvent.keyDown(screen.getByRole('tab', { name: 'Guardrails' }), { key: 'ArrowRight' });
 			await waitFor(() => {
 				expect(screen.getByRole('tab', { name: 'Notifications' }).getAttribute('aria-selected')).toBe('true');
@@ -594,8 +594,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			});
 			await fireEvent.keyDown(screen.getByRole('tab', { name: 'Notifications' }), { key: 'ArrowRight' });
 			await waitFor(() => {
-				expect(screen.getByRole('tab', { name: 'Webhooks' }).getAttribute('aria-selected')).toBe('true');
-				expect(window.location.hash).toBe('#webhooks');
+				expect(screen.getByRole('tab', { name: 'Tasks' }).getAttribute('aria-selected')).toBe('true');
+				expect(window.location.hash).toBe('#tasks');
 			});
 
 			// hashchange event syncs active section

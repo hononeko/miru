@@ -1,15 +1,18 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ServerIntegrationConfigDto } from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import ServerInboundWebhookSection from './ServerInboundWebhookSection.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import Tooltip from '$components/ui/Tooltip.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatCount } from '$lib/format/numbers';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
@@ -21,10 +24,21 @@
 		source: ServerIntegrationConfigDto;
 		refreshing?: boolean;
 		onOpenServers?: () => void;
+		onEditServer?: (serverId: string, focusField?: 'externalUrl') => void;
+		onReconnectServer?: (serverId: string) => void;
+		onOpenInboundWebhooks?: (options?: { presetClassifier?: string }) => void;
 		onUpdated: (updated: ServerIntegrationConfigDto) => void;
 	}
 
-	let { source, refreshing = false, onOpenServers, onUpdated }: Props = $props();
+	let {
+		source,
+		refreshing = false,
+		onOpenServers,
+		onEditServer,
+		onReconnectServer,
+		onOpenInboundWebhooks,
+		onUpdated
+	}: Props = $props();
 
 	const badgePulses = createBadgePulseTracker();
 	const key = $derived(`${source.sourceType}:${source.sourceInstanceId}`);
@@ -117,6 +131,11 @@
 		}
 		return { tone: 'success', label: 'Active' };
 	});
+
+	const syncPaused = $derived(
+		!(showRequestsToggle && displayedRequestsEnabled) &&
+			!(showIssuesToggle && displayedIssuesEnabled)
+	);
 
 	const showReadOnlyKeyScopeCallout = $derived(
 		(showRequestsToggle &&
@@ -268,19 +287,45 @@
 				</Tag>
 			{/if}
 			{#if source.usesManagedRealtimeKey}
-				<span
-					class="inline-flex"
-					title="Uses your admin key for requests and issues, and an auto-managed admin:monitor:read key for WebSocket updates."
+				<Tooltip
+					side="top"
+					align="start"
+					class="max-w-[min(20rem,calc(100vw-1.5rem))]"
 				>
-					<Tag tone="neutral">Auto realtime key</Tag>
+					{#snippet trigger({ props })}
+						<button
+							type="button"
+							{...props}
+							aria-label="About automatic realtime key"
+							class="inline-flex cursor-pointer items-center gap-1 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<Tag tone="neutral">
+								<span>Auto realtime key</span>
+								<Info class="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+							</Tag>
+						</button>
+					{/snippet}
+					<p class="text-pretty">
+						Miru uses your admin key for requests, issues, and webhooks, and automatically manages a
+						scoped <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+						key for live WebSocket playback updates.
+					</p>
+				</Tooltip>
+			{/if}
+		</div>
+		<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-fg-muted">
+			{#if anyVisibleToggle}
+				<span>Changes save automatically</span>
+			{/if}
+			{#if latestSyncedAtMs != null}
+				{#if anyVisibleToggle}
+					<span aria-hidden="true">·</span>
+				{/if}
+				<span>
+					Last synced <Timestamp at={latestSyncedAtMs} />
 				</span>
 			{/if}
 		</div>
-		{#if latestSyncedAtMs != null}
-			<span class="text-xs text-fg-muted">
-				Last synced <Timestamp at={latestSyncedAtMs} />
-			</span>
-		{/if}
 	</div>
 
 	<div class="flex flex-col gap-3.5 p-4 sm:p-5">
@@ -289,18 +334,19 @@
 				<div class="flex min-w-0 flex-1 items-start gap-2.5">
 					<KeyRound class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 					<p class="leading-relaxed text-pretty">
-						Connected with a scoped read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key in Servers to unlock full issue lists and inline request approvals — Miru automatically manages a temporary scoped key for realtime WebSocket updates.
+						Connected with a scoped read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key to unlock full issue lists, inline request approvals, and one-click webhook auto-configuration — Miru automatically manages a temporary scoped key for realtime WebSocket updates.
 					</p>
 				</div>
-				{#if onOpenServers}
+				{#if onReconnectServer || onOpenServers}
 					<Button
 						type="button"
 						variant="outline"
 						size="sm"
-						onclick={onOpenServers}
+						onclick={() =>
+							onReconnectServer ? onReconnectServer(source.serverId) : onOpenServers?.()}
 						class="ml-6 min-h-11 shrink-0 self-start bg-surface sm:ml-0 sm:min-h-8 sm:self-auto"
 					>
-						Open Servers
+						{onReconnectServer ? 'Switch API Key' : 'Open Servers'}
 					</Button>
 				{/if}
 			</div>
@@ -321,38 +367,101 @@
 		{#if anyVisibleToggle}
 			<div class="flex flex-col gap-2.5">
 				{#if showRequestsToggle}
-					<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
-						<div class="min-w-0">
-							<label
-								for={`srv-requests-${key}`}
-								id={`srv-requests-label-${key}`}
-								class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
-							>
-								Enable requests
-							</label>
-							<p id={`srv-requests-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
-								Sync and show media requests from {source.displayName}.
-								{#if !envTriageEnabled}
-									<span class="mt-1 block text-fg-secondary">
-										Inline triage is disabled via <code class="font-mono">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code> (view-only).
-									</span>
-								{/if}
-							</p>
+					<div class="flex flex-col gap-2 rounded-lg bg-elevated/60 px-3.5 py-3">
+						<div class="flex items-center justify-between gap-3">
+							<div class="min-w-0">
+								<label
+									for={`srv-requests-${key}`}
+									id={`srv-requests-label-${key}`}
+									class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+								>
+									Enable requests
+								</label>
+								<p id={`srv-requests-desc-${key}`} class="mt-0.5 text-xs text-fg-muted text-pretty">
+									Sync and show media requests from {source.displayName}.
+									{#if !envTriageEnabled}
+										<span class="mt-1 block text-fg-secondary">
+											Inline triage is disabled via <code class="font-mono">MEDIA_REQUESTS_ALLOW_TRIAGE=false</code> (view-only).
+										</span>
+									{/if}
+								</p>
+							</div>
+							<Switch
+								id={`srv-requests-${key}`}
+								checked={displayedRequestsEnabled}
+								onCheckedChange={(v) =>
+									persistPatch(
+										'requests',
+										{ requestsEnabled: v },
+										v
+											? `${source.displayName} requests enabled`
+											: `${source.displayName} requests paused`
+									)}
+								aria-labelledby={`srv-requests-label-${key}`}
+								aria-describedby={`srv-requests-desc-${key}`}
+							/>
 						</div>
-						<Switch
-							id={`srv-requests-${key}`}
-							checked={displayedRequestsEnabled}
-							onCheckedChange={(v) =>
-								persistPatch(
-									'requests',
-									{ requestsEnabled: v },
-									v
-										? `${source.displayName} requests enabled`
-										: `${source.displayName} requests paused`
-								)}
-							aria-labelledby={`srv-requests-label-${key}`}
-							aria-describedby={`srv-requests-desc-${key}`}
-						/>
+
+						<div class="flex flex-col gap-2 border-t border-border/70 pt-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+							<div class="min-w-0 flex-1">
+								<label
+									for={`srv-viewer-links-${key}`}
+									id={`srv-viewer-links-label-${key}`}
+									class={cn(
+										'block font-heading text-xs font-semibold',
+										source.hasExternalUrl && displayedRequestsEnabled
+											? 'cursor-pointer text-fg-primary'
+											: 'text-fg-secondary'
+									)}
+								>
+									Show “Open in {source.displayName}” links to non-admin viewers
+								</label>
+								<p
+									id={`srv-viewer-links-desc-${key}`}
+									class="mt-0.5 text-xs text-fg-muted text-pretty"
+								>
+									Show external links on a viewer’s own requests in Media Details.
+									{#if source.hasExternalUrl && source.externalUrl}
+										<span class="mt-0.5 block">
+											Links to <code class="font-mono text-fg-secondary break-all">{source.externalUrl}</code>
+										</span>
+									{:else if !source.hasExternalUrl}
+										<span> Set a browser-reachable External URL for {source.displayName} to enable.</span>
+									{:else if !displayedRequestsEnabled}
+										<span> Enable requests above to show external links.</span>
+									{/if}
+								</p>
+							</div>
+							<div class="flex shrink-0 items-center gap-2">
+								{#if !source.hasExternalUrl && (onEditServer || onOpenServers)}
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onclick={() =>
+											onEditServer
+												? onEditServer(source.serverId, 'externalUrl')
+												: onOpenServers?.()}
+										class="min-h-11 bg-surface sm:min-h-8"
+									>
+										{onEditServer ? 'Set External URL' : 'Open Servers'}
+									</Button>
+								{/if}
+								<Switch
+									id={`srv-viewer-links-${key}`}
+									checked={displayedShowExternalUrlToViewers}
+									disabled={!source.hasExternalUrl || !displayedRequestsEnabled}
+									onCheckedChange={(v) =>
+										persistPatch(
+											'viewer-links',
+											{ showExternalUrlToViewers: v },
+											v ? 'Viewer links enabled' : 'Viewer links hidden'
+										)}
+									aria-labelledby={`srv-viewer-links-label-${key}`}
+									aria-describedby={`srv-viewer-links-desc-${key}`}
+								/>
+							</div>
+						</div>
 					</div>
 				{/if}
 
@@ -386,63 +495,6 @@
 						/>
 					</div>
 				{/if}
-
-				{#if showRequestsToggle}
-					<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
-						<div class="min-w-0">
-							<label
-								for={`srv-viewer-links-${key}`}
-								id={`srv-viewer-links-label-${key}`}
-								class={cn(
-									'block font-heading text-xs font-semibold',
-									source.hasExternalUrl && displayedRequestsEnabled
-										? 'cursor-pointer text-fg-primary'
-										: 'text-fg-secondary'
-								)}
-							>
-								Show “Open in {source.displayName}” links to non-admin viewers
-							</label>
-							<p
-								id={`srv-viewer-links-desc-${key}`}
-								class="mt-0.5 text-xs text-fg-muted text-pretty"
-							>
-								Show external links on a viewer’s own requests in Media Details.
-								{#if !source.hasExternalUrl}
-									<span>
-										{' '}Set an External URL for {source.displayName} in
-										{#if onOpenServers}
-											<button
-												type="button"
-												onclick={onOpenServers}
-												class="inline cursor-pointer text-left font-heading font-semibold text-accent-hi underline underline-offset-2 hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-											>
-												Servers
-											</button>
-										{:else}
-											Servers
-										{/if}
-										to enable.
-									</span>
-								{:else if !displayedRequestsEnabled}
-									<span> Enable requests above to show external links.</span>
-								{/if}
-							</p>
-						</div>
-						<Switch
-							id={`srv-viewer-links-${key}`}
-							checked={displayedShowExternalUrlToViewers}
-							disabled={!source.hasExternalUrl || !displayedRequestsEnabled}
-							onCheckedChange={(v) =>
-								persistPatch(
-									'viewer-links',
-									{ showExternalUrlToViewers: v },
-									v ? 'Viewer links enabled' : 'Viewer links hidden'
-								)}
-							aria-labelledby={`srv-viewer-links-label-${key}`}
-							aria-describedby={`srv-viewer-links-desc-${key}`}
-						/>
-					</div>
-				{/if}
 			</div>
 		{:else}
 			<div
@@ -451,6 +503,18 @@
 			>
 				Media requests and reported issues are both disabled in your deployment configuration (<code class="font-mono text-fg-secondary">ENABLE_MEDIA_REQUESTS=false</code>, <code class="font-mono text-fg-secondary">ENABLE_REPORTED_ISSUES=false</code>).
 			</div>
+		{/if}
+
+		{#if source.supportsInboundWebhookAutoConfig}
+			<ServerInboundWebhookSection
+				{source}
+				isScopedReadOnlyKey={showReadOnlyKeyScopeCallout}
+				parentShowsScopedKeyCallout={showReadOnlyKeyScopeCallout}
+				{syncPaused}
+				{onOpenServers}
+				onReconnectServer={onReconnectServer ? () => onReconnectServer(source.serverId) : undefined}
+				{onOpenInboundWebhooks}
+			/>
 		{/if}
 	</div>
 </section>

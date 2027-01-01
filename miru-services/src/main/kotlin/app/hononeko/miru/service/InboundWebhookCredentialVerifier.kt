@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
 import arrow.core.Either
@@ -29,6 +30,8 @@ private const val HMAC_REPLAY_WINDOW_SECONDS = 300L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val AUTH_HEADER_TIMESTAMP = "x-miru-timestamp"
 private const val AUTH_HEADER_SIGNATURE = "x-miru-signature-256"
+private const val SILO_HEADER_TIMESTAMP = "x-silo-timestamp"
+private const val SILO_HEADER_SIGNATURE = "x-silo-signature"
 
 private val TIMESTAMP_REGEX = Regex("^[0-9]{1,12}$")
 private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
@@ -66,9 +69,10 @@ internal class InboundWebhookCredentialVerifier(
     fun generateMaterial(
         authMode: InboundWebhookAuthMode,
         endpointId: String,
+        customSecret: String? = null,
     ): Either<MiruError, GeneratedInboundCredentialMaterial> =
         either {
-            val rawSecret = "$SECRET_PREFIX_TAG${TokenCrypto.generateToken(SECRET_TOKEN_BYTES)}"
+            val rawSecret = customSecret ?: "$SECRET_PREFIX_TAG${TokenCrypto.generateToken(SECRET_TOKEN_BYTES)}"
             val secretPrefix = rawSecret.take(SECRET_PREFIX_LENGTH)
             when (authMode) {
                 InboundWebhookAuthMode.BEARER_TOKEN,
@@ -123,7 +127,14 @@ internal class InboundWebhookCredentialVerifier(
         when (endpoint.authMode) {
             InboundWebhookAuthMode.BEARER_TOKEN -> verifyBearerToken(endpoint, rawHeaders)
             InboundWebhookAuthMode.HEADER_TOKEN -> verifyHeaderToken(endpoint, rawHeaders)
-            InboundWebhookAuthMode.HMAC_SHA256 -> verifyHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag)
+            InboundWebhookAuthMode.HMAC_SHA256 ->
+                when (endpoint.hmacScheme) {
+                    InboundWebhookHmacScheme.MIRU_V1 ->
+                        verifyMiruHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag)
+
+                    InboundWebhookHmacScheme.SILO_V1 ->
+                        verifySiloHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag)
+                }
         }
 
     private fun verifyBearerToken(
@@ -199,7 +210,7 @@ internal class InboundWebhookCredentialVerifier(
         )
     }
 
-    private fun verifyHmacSha256(
+    private fun verifyMiruHmacSha256(
         endpoint: InboundWebhookEndpointRecord,
         rawHeaders: Map<String, List<String>>,
         rawBody: ByteArray,
@@ -236,10 +247,88 @@ internal class InboundWebhookCredentialVerifier(
                 "X-Miru-Signature-256 must use the 'sha256=<64-hex>' format.",
             )
 
+        return verifyDecryptedRawBodyHmac(
+            endpoint = endpoint,
+            encryptedSecret = encrypted,
+            tsText = tsText,
+            rawBody = rawBody,
+            providedBytes = providedBytes,
+            classifierTag = classifierTag,
+        )
+    }
+
+    private fun verifySiloHmacSha256(
+        endpoint: InboundWebhookEndpointRecord,
+        rawHeaders: Map<String, List<String>>,
+        rawBody: ByteArray,
+        receivedAtMs: Long,
+        classifierTag: String,
+    ): Either<InboundAuthVerificationFailure, Unit> {
+        val encrypted =
+            endpoint.encryptedSecret ?: return unauthorizedFailure(
+                "invalid_credentials",
+                "HMAC signing secret configuration is missing.",
+            )
+        val sigValues = getHeaderValuesCaseInsensitive(rawHeaders, SILO_HEADER_SIGNATURE)
+        if (sigValues.size != 1) {
+            return unauthorizedFailure(
+                "missing_hmac_headers",
+                "Missing or duplicate X-Silo-Signature header.",
+            )
+        }
+
+        val parsed =
+            parseSiloSignatureHeader(sigValues.single())
+                ?: return unauthorizedFailure(
+                    "malformed_hmac_signature",
+                    "X-Silo-Signature must use the 't=<epoch>,v1=<64-hex>' format.",
+                )
+
+        val tsHeaderValues = getHeaderValuesCaseInsensitive(rawHeaders, SILO_HEADER_TIMESTAMP)
+        if (tsHeaderValues.size > 1) {
+            return unauthorizedFailure(
+                "missing_hmac_headers",
+                "Duplicate X-Silo-Timestamp headers are not allowed.",
+            )
+        }
+        val headerTs = tsHeaderValues.singleOrNull()?.trim()
+        if (headerTs != null && headerTs != parsed.timestampText) {
+            return unauthorizedFailure(
+                "invalid_hmac_timestamp",
+                "X-Silo-Timestamp did not match the timestamp inside X-Silo-Signature.",
+            )
+        }
+
+        val nowSeconds = receivedAtMs / MILLIS_PER_SECOND
+        if (abs(nowSeconds - parsed.timestampSeconds) > HMAC_REPLAY_WINDOW_SECONDS) {
+            return unauthorizedFailure(
+                "invalid_hmac_timestamp",
+                "X-Silo-Signature timestamp must be Unix seconds within ±5 minutes of server time.",
+            )
+        }
+
+        return verifyDecryptedRawBodyHmac(
+            endpoint = endpoint,
+            encryptedSecret = encrypted,
+            tsText = parsed.timestampText,
+            rawBody = rawBody,
+            providedBytes = parsed.signatureBytes,
+            classifierTag = classifierTag,
+        )
+    }
+
+    private fun verifyDecryptedRawBodyHmac(
+        endpoint: InboundWebhookEndpointRecord,
+        encryptedSecret: String,
+        tsText: String,
+        rawBody: ByteArray,
+        providedBytes: ByteArray,
+        classifierTag: String,
+    ): Either<InboundAuthVerificationFailure, Unit> {
         val plaintextSecret =
             CredentialCrypto
                 .decrypt(
-                    encrypted = encrypted,
+                    encrypted = encryptedSecret,
                     encryptionKey = encryptionKey,
                     purpose = CredentialPurpose.INBOUND_WEBHOOK_SIGNING_SECRET,
                     recordId = endpoint.id,
@@ -276,6 +365,41 @@ internal class InboundWebhookCredentialVerifier(
                 "HMAC-SHA256 signature did not match the raw request body and timestamp.",
             )
         }
+    }
+
+    private data class ParsedSiloSignature(
+        val timestampText: String,
+        val timestampSeconds: Long,
+        val signatureBytes: ByteArray,
+    )
+
+    private fun parseSiloSignatureHeader(raw: String): ParsedSiloSignature? {
+        var tsText: String? = null
+        var v1Hex: String? = null
+        for (segment in raw.split(',')) {
+            val part = segment.trim()
+            if (part.isEmpty()) continue
+            val eqIdx = part.indexOf('=')
+            if (eqIdx <= 0) return null
+            val key = part.substring(0, eqIdx).trim()
+            val value = part.substring(eqIdx + 1).trim()
+            when (key) {
+                "t" -> {
+                    if (tsText != null) return null
+                    tsText = value
+                }
+
+                "v1" -> {
+                    if (v1Hex != null) return null
+                    v1Hex = value
+                }
+            }
+        }
+        val validTs = tsText?.takeIf { TIMESTAMP_REGEX.matches(it) } ?: return null
+        val tsSec = validTs.toLongOrNull() ?: return null
+        val validHex = v1Hex?.takeIf { HEX_64_REGEX.matches(it) } ?: return null
+        val sigBytes = Either.catch { HEX_FORMAT.parseHex(validHex) }.getOrNull() ?: return null
+        return ParsedSiloSignature(timestampText = validTs, timestampSeconds = tsSec, signatureBytes = sigBytes)
     }
 
     private fun parseHmacSignatureBytes(sigText: String): ByteArray? {

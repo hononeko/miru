@@ -310,6 +310,21 @@ class RouteAuthPolicyTest :
                     leadershipByKey["DELETE /api/v1/admin/api-keys/{id}"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
                         RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/test",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "DELETE /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PUT /api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
                         RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/requests/sync"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
@@ -382,6 +397,20 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["GET /api/v1/admin/integrations/servers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey[
+                        "POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure",
+                    ]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/test"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey[
+                        "POST /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret",
+                    ]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["DELETE /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/notifications/policy"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.NOTIFICATIONS))

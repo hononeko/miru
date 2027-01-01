@@ -26,11 +26,19 @@
 		endpoint: InboundWebhookEndpointDto;
 		secret: string;
 		mode: 'created' | 'rotated';
+		userSuppliedSecret?: boolean;
 		onDismiss: () => void;
 		onCopiedSecretChange?: (copied: boolean) => void;
 	};
 
-	let { endpoint, secret, mode, onDismiss, onCopiedSecretChange }: Props = $props();
+	let {
+		endpoint,
+		secret,
+		mode,
+		userSuppliedSecret = false,
+		onDismiss,
+		onCopiedSecretChange
+	}: Props = $props();
 
 	const clipboard = createClipboardFeedback<CopyTarget>();
 
@@ -43,14 +51,18 @@
 	let dismissBtnEl = $state<HTMLButtonElement | null>(null);
 	let keepOpenBtnEl = $state<HTMLButtonElement | null>(null);
 
-	const receiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
+	const receiverUrl = $derived(
+		composeInboundReceiverUrl(endpoint.receiverPath, endpoint.receiverBaseUrl ?? undefined)
+	);
 	const setupCueParts = $derived(buildInboundAuthSetupCueParts(endpoint));
 	const usageHint = $derived(buildInboundAuthUsageHint(endpoint, secret, receiverUrl));
 	const bearerHeaderValue = $derived(`Bearer ${secret}`);
 	const arrivalAnnouncement = $derived(
 		mode === 'rotated'
 			? `Webhook secret rotated for ${endpoint.name}. Copy the new one-time secret now.`
-			: `Inbound webhook ${endpoint.name} created. Copy the one-time secret now.`
+			: userSuppliedSecret
+				? `Inbound webhook ${endpoint.name} created with your signing secret.`
+				: `Inbound webhook ${endpoint.name} created. Copy the one-time secret now.`
 	);
 
 	export function focusPrimary() {
@@ -99,7 +111,7 @@
 	}
 
 	async function requestDismiss() {
-		if (!hasCopiedSecret && !confirmDismissUncopied) {
+		if (!userSuppliedSecret && !hasCopiedSecret && !confirmDismissUncopied) {
 			confirmDismissUncopied = true;
 			await tick();
 			keepOpenBtnEl?.focus();
@@ -149,7 +161,9 @@
 				<p class="font-heading text-xs font-semibold text-success text-pretty">
 					{mode === 'rotated'
 						? `Webhook secret rotated for “${endpoint.name}” — copy it now, it won’t be shown again`
-						: `Inbound webhook “${endpoint.name}” created — copy the secret now, it won’t be shown again`}
+						: userSuppliedSecret
+							? `Inbound webhook “${endpoint.name}” created with your signing secret`
+							: `Inbound webhook “${endpoint.name}” created — copy the secret now, it won’t be shown again`}
 				</p>
 				<Tag tone="neutral">{formatInboundAuthBadge(endpoint)}</Tag>
 			</div>

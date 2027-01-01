@@ -30,6 +30,14 @@ export interface AdminSectionDefinition {
 
 export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
 	{ id: 'servers', href: '/admin#servers', label: 'Servers', icon: Server },
+	{
+		id: 'integrations',
+		href: '/admin#integrations',
+		label: 'Integrations',
+		icon: Plug,
+		requiresIntegrations: true
+	},
+	{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
 	{ id: 'api-keys', href: '/admin#api-keys', label: 'API Keys', icon: KeyRound },
 	{ id: 'guardrails', href: '/admin#guardrails', label: 'Guardrails', icon: ShieldAlert },
 	{
@@ -38,14 +46,6 @@ export const ADMIN_SECTIONS: ReadonlyArray<AdminSectionDefinition> = [
 		label: 'Notifications',
 		icon: Bell,
 		requiresNotifications: true
-	},
-	{ id: 'webhooks', href: '/admin#webhooks', label: 'Webhooks', icon: Webhook },
-	{
-		id: 'integrations',
-		href: '/admin#integrations',
-		label: 'Integrations',
-		icon: Plug,
-		requiresIntegrations: true
 	},
 	{ id: 'tasks', href: '/admin#tasks', label: 'Tasks', icon: CalendarClock },
 	{ id: 'backups', href: '/admin#backups', label: 'Backups', icon: DatabaseBackup },

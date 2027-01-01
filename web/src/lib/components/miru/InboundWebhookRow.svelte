@@ -11,6 +11,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { cn } from '$lib/utils';
 	import {
 		composeInboundReceiverUrl,
@@ -21,9 +22,11 @@
 		INBOUND_TOPIC_LABELS,
 		splitCompactInboundReceiverUrl
 	} from './inboundWebhookCatalog';
+	import type { ScopeableServer } from './webhookCatalog';
 
 	type Props = {
 		endpoint: InboundWebhookEndpointDto;
+		servers?: ReadonlyArray<ScopeableServer>;
 		encryptionKeyConfigured: boolean;
 		confirmPulse?: number;
 		copied: boolean;
@@ -36,6 +39,7 @@
 
 	let {
 		endpoint,
+		servers = [],
 		encryptionKeyConfigured,
 		confirmPulse = 0,
 		copied,
@@ -46,7 +50,9 @@
 		onEdit
 	}: Props = $props();
 
-	const fullReceiverUrl = $derived(composeInboundReceiverUrl(endpoint.receiverPath));
+	const fullReceiverUrl = $derived(
+		composeInboundReceiverUrl(endpoint.receiverPath, endpoint.receiverBaseUrl ?? undefined)
+	);
 	const compactMobileUrlParts = $derived(splitCompactInboundReceiverUrl(fullReceiverUrl));
 
 	function handleCopyUrlSelection(event: ClipboardEvent) {
@@ -55,9 +61,15 @@
 		event.clipboardData.setData('text/plain', fullReceiverUrl);
 	}
 	const authBadge = $derived(formatInboundAuthBadge(endpoint));
-	const sourceLabel = $derived(
-		formatInboundSourceLabel(endpoint.sourceType, endpoint.sourceInstanceId)
-	);
+	const sourceLabel = $derived.by(() => {
+		if (endpoint.sourceInstanceId && servers.length > 0) {
+			const matched = servers.find((srv) => srv.id === endpoint.sourceInstanceId);
+			if (matched) {
+				return `Source: ${formatDisambiguatedServerName(matched, servers)}`;
+			}
+		}
+		return formatInboundSourceLabel(endpoint.sourceType, endpoint.sourceInstanceId);
+	});
 	const showClassifierTag = $derived(
 		endpoint.classifierKey !== 'generic' &&
 			(!endpoint.sourceType ||
@@ -91,6 +103,9 @@
 				{/if}
 				<span class="truncate" title={authBadge}>{authBadge}</span>
 			</Tag>
+			{#if endpoint.externalWebhookId}
+				<Tag tone="primary">Auto-configured</Tag>
+			{/if}
 			{#if hmacKeyMissing}
 				<Tag tone="warning">
 					<AlertTriangle class="h-3 w-3 shrink-0" aria-hidden="true" />

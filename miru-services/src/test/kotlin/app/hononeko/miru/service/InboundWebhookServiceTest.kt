@@ -16,6 +16,7 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookClassification
 import app.hononeko.miru.webhook.inbound.InboundWebhookClassifier
 import app.hononeko.miru.webhook.inbound.InboundWebhookHeaders
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookRequestOutcome
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
@@ -688,5 +689,153 @@ class InboundWebhookServiceTest :
                     .listReceipts(admin, InboundWebhookReceiptFilter(status = InboundWebhookReceiptStatus.FAILED))
                     .shouldBeRight()
             listed.totalCount shouldBe 2L
+        }
+
+        test("verifies SILO_V1 X-Silo-Signature HMAC, strips signature header, supports custom secret, and deletes by source") {
+            val repo = InMemoryInboundWebhookRepository()
+            val encKey = TestCredentials.encryptionKey(seed = "silo-hmac-test")
+            val nowMs = AtomicLong(1_700_000_000_000L)
+            val submitted = mutableListOf<InboundWebhookTrigger>()
+            val observedHeaders = mutableListOf<InboundWebhookHeaders>()
+            val spyingSiloClassifier =
+                object : InboundWebhookClassifier {
+                    private val delegate = SiloInboundWebhookClassifier()
+                    override val classifierKey: String = delegate.classifierKey
+
+                    override fun classify(
+                        headers: InboundWebhookHeaders,
+                        rawBody: ByteArray,
+                    ): InboundWebhookClassification {
+                        observedHeaders += headers
+                        return delegate.classify(headers, rawBody)
+                    }
+                }
+            val service =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink =
+                        InboundTriggerSink { trigger ->
+                            submitted += trigger
+                            TriggerSubmissionResult.ACCEPTED
+                        },
+                    encryptionKey = encKey,
+                    classifiers = listOf(GenericInboundWebhookClassifier(), spyingSiloClassifier),
+                    clock = { nowMs.get() },
+                )
+
+            // Reject invalid hmacScheme/signingSecret combinations on non-HMAC auth modes
+            service
+                .createEndpoint(
+                    admin,
+                    CreateInboundWebhookCommand(
+                        name = "Bad Scheme",
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        hmacScheme = InboundWebhookHmacScheme.SILO_V1,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            service
+                .createEndpoint(
+                    admin,
+                    CreateInboundWebhookCommand(
+                        name = "Short Secret",
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                        authMode = InboundWebhookAuthMode.HMAC_SHA256,
+                        hmacScheme = InboundWebhookHmacScheme.SILO_V1,
+                        signingSecret = "too-short",
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            val siloSecret = "silo_signing_secret_0123456789abcdef"
+            val created =
+                service
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Home Silo",
+                            classifierKey = "silo",
+                            sourceType = "silo",
+                            sourceInstanceId = "srv-silo-1",
+                            allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.LIBRARY_CATALOG),
+                            authMode = InboundWebhookAuthMode.HMAC_SHA256,
+                            hmacScheme = InboundWebhookHmacScheme.SILO_V1,
+                            signingSecret = siloSecret,
+                            externalWebhookId = "silo-ch-1",
+                        ),
+                    ).shouldBeRight()
+            created.secret shouldBe siloSecret
+            created.endpoint.hmacScheme shouldBe InboundWebhookHmacScheme.SILO_V1
+            created.endpoint.externalWebhookId shouldBe "silo-ch-1"
+
+            val tsSec = nowMs.get() / 1_000L
+            val body = """{"event":"request.submitted","channel_id":"silo-ch-1","test":false}""".toByteArray()
+            val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+            mac.init(javax.crypto.spec.SecretKeySpec(siloSecret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            mac.update("$tsSec.".toByteArray(Charsets.US_ASCII))
+            val sigHex = java.util.HexFormat.of().formatHex(mac.doFinal(body))
+
+            val verified =
+                service
+                    .authenticate(
+                        endpointId = created.endpoint.id,
+                        rawHeaders =
+                            mapOf(
+                                "X-Silo-Event" to listOf("request.submitted"),
+                                "X-Silo-Timestamp" to listOf(tsSec.toString()),
+                                "X-Silo-Signature" to listOf("t=$tsSec,v1=$sigHex"),
+                            ),
+                        rawBody = body,
+                    ).shouldBeRight()
+
+            val processed = service.processVerified(verified).shouldBeRight()
+            processed.outcome shouldBe InboundWebhookReceiptOutcome.ACCEPTED
+            processed.topics shouldContainExactly listOf(InboundWebhookTopic.MEDIA_REQUESTS)
+            submitted.single().sourceType shouldBe "silo"
+            submitted.single().sourceInstanceId shouldBe "srv-silo-1"
+            observedHeaders.single().first("x-silo-signature").shouldBeNull()
+
+            // Mismatched X-Silo-Timestamp, expired timestamp, malformed signature, or tampered body -> 401
+            service
+                .authenticate(
+                    endpointId = created.endpoint.id,
+                    rawHeaders =
+                        mapOf(
+                            "X-Silo-Timestamp" to listOf((tsSec + 1).toString()),
+                            "X-Silo-Signature" to listOf("t=$tsSec,v1=$sigHex"),
+                        ),
+                    rawBody = body,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Unauthorized>()
+
+            service
+                .authenticate(
+                    endpointId = created.endpoint.id,
+                    rawHeaders = mapOf("X-Silo-Signature" to listOf("t=${tsSec - 600},v1=$sigHex")),
+                    rawBody = body,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Unauthorized>()
+
+            service
+                .authenticate(
+                    endpointId = created.endpoint.id,
+                    rawHeaders = mapOf("X-Silo-Signature" to listOf("bad-format")),
+                    rawBody = body,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Unauthorized>()
+
+            service
+                .authenticate(
+                    endpointId = created.endpoint.id,
+                    rawHeaders = mapOf("X-Silo-Signature" to listOf("t=$tsSec,v1=$sigHex")),
+                    rawBody = """{"event":"request.submitted","tampered":true}""".toByteArray(),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Unauthorized>()
+
+            // deleteEndpointsBySource cleans up bound endpoints
+            service.deleteEndpointsBySource("silo", "srv-silo-1").shouldBeRight() shouldBe 1
+            service.findEndpointsBySource(admin, "silo", "srv-silo-1").shouldBeRight() shouldBe emptyList()
         }
     })

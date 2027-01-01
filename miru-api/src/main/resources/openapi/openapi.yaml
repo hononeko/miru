@@ -6911,6 +6911,416 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook:
+    get:
+      tags: [Admin, System]
+      operationId: getServerInboundWebhookStatus
+      summary: Get inbound webhook auto-configuration status and linked endpoint for a media server (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Server inbound webhook status
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerInboundWebhookStatusResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Admin, System]
+      operationId: reconfigureServerInboundWebhook
+      summary: Reconfigure an auto-configured inbound webhook channel (base URL and topics) in place on a supported media server (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoConfigureServerInboundWebhookRequest'
+      responses:
+        '200':
+          description: Server inbound webhook reconfigured
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutoConfigureServerInboundWebhookResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or existing inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream server rejected or failed request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance or upstream unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin, System]
+      operationId: removeServerInboundWebhook
+      summary: Remove the inbound webhook endpoint (and best-effort delete the remote channel) for a media server (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Inbound webhook removed
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemoveServerInboundWebhookResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure:
+    post:
+      tags: [Admin, System]
+      operationId: autoConfigureServerInboundWebhook
+      summary: Auto-configure an outbound webhook channel on a supported media server (e.g. Silo) pointing to Miru (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoConfigureServerInboundWebhookRequest'
+      responses:
+        '201':
+          description: Inbound webhook auto-configured
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutoConfigureServerInboundWebhookResponse'
+        '400':
+          description: Invalid URL, missing MIRU_ENCRYPTION_KEY, or upstream validation failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Inbound webhook already configured for this media server
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server rejected or failed channel creation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance or upstream unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/test:
+    post:
+      tags: [Admin, System]
+      operationId: testServerInboundWebhook
+      summary: Trigger a synchronous test webhook delivery from a media server to Miru (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Test webhook delivery diagnostic result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestServerInboundWebhookResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or managed inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server test call failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret:
+    post:
+      tags: [Admin, System]
+      operationId: rotateServerInboundWebhookSecret
+      summary: Rotate the signing secret on both the media server and Miru atomically (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated inbound webhook endpoint with rotated secret
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        '400':
+          description: Encryption key missing or rotation rejected
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or managed inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server secret rotation failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/integrations/seerr/test:
     post:
       tags: [Admin, System]
@@ -21132,9 +21542,14 @@ components:
       enum: [bearer_token, header_token, hmac_sha256]
       description: Credential verification mode for an inbound webhook receiver endpoint.
 
+    InboundWebhookHmacScheme:
+      type: string
+      enum: [miru_v1, silo_v1]
+      description: Wire signature format enforced for hmac_sha256 inbound webhook endpoints.
+
     InboundWebhookTopic:
       type: string
-      enum: [media_requests, reported_issues]
+      enum: [media_requests, reported_issues, library_catalog]
       description: Coarse domain topic an inbound webhook endpoint is permitted to nudge.
 
     InboundWebhookEndpointDto:
@@ -21170,6 +21585,9 @@ components:
             $ref: '#/components/schemas/InboundWebhookTopic'
         authMode:
           $ref: '#/components/schemas/InboundWebhookAuthMode'
+        hmacScheme:
+          $ref: '#/components/schemas/InboundWebhookHmacScheme'
+          default: miru_v1
         authHeaderName:
           type: string
           nullable: true
@@ -21177,6 +21595,13 @@ components:
           type: string
         hasSecret:
           type: boolean
+        externalWebhookId:
+          type: string
+          nullable: true
+        receiverBaseUrl:
+          type: string
+          nullable: true
+          description: Registered HTTPS base URL used when auto-configuring the upstream server channel (displayed instead of window.location.origin when set).
         enabled:
           type: boolean
         receiverPath:
@@ -21233,9 +21658,16 @@ components:
             $ref: '#/components/schemas/InboundWebhookTopic'
         authMode:
           $ref: '#/components/schemas/InboundWebhookAuthMode'
+        hmacScheme:
+          $ref: '#/components/schemas/InboundWebhookHmacScheme'
+          default: miru_v1
         authHeaderName:
           type: string
           nullable: true
+        signingSecret:
+          type: string
+          nullable: true
+          description: Optional sender-generated HMAC signing secret (for hmac_sha256 manual setup, e.g. Silo server channels).
         enabled:
           type: boolean
           default: true
@@ -22333,6 +22765,7 @@ components:
         - issuesEnabled
         - cachedIssueCount
         - usesManagedRealtimeKey
+        - supportsInboundWebhookAutoConfig
       properties:
         sourceType:
           type: string
@@ -22409,6 +22842,9 @@ components:
         usesManagedRealtimeKey:
           type: boolean
           default: false
+        supportsInboundWebhookAutoConfig:
+          type: boolean
+          default: false
 
     ServerIntegrationsConfigResponse:
       type: object
@@ -22431,6 +22867,101 @@ components:
           nullable: true
         showExternalUrlToViewers:
           type: boolean
+          nullable: true
+
+    RemoteWebhookTestResultDto:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        httpStatus:
+          type: integer
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+          nullable: true
+        message:
+          type: string
+          nullable: true
+
+    ServerInboundWebhookStatusResponse:
+      type: object
+      required:
+        - sourceType
+        - sourceInstanceId
+        - supportsAutoConfig
+        - requiresHttpsUrl
+        - encryptionKeyConfigured
+        - classifierKey
+        - managedRemotely
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        supportsAutoConfig:
+          type: boolean
+        requiresHttpsUrl:
+          type: boolean
+        encryptionKeyConfigured:
+          type: boolean
+        scopedReadOnlyKey:
+          type: boolean
+          default: false
+          description: True when Miru observed a read-only/scoped upstream key that cannot manage server webhook channels (independent of paused toggles).
+        classifierKey:
+          type: string
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+          nullable: true
+        managedRemotely:
+          type: boolean
+
+    AutoConfigureServerInboundWebhookRequest:
+      type: object
+      required: [miruBaseUrl]
+      properties:
+        miruBaseUrl:
+          type: string
+        includeLibraryCatalog:
+          type: boolean
+          default: false
+        sendTest:
+          type: boolean
+          default: true
+
+    AutoConfigureServerInboundWebhookResponse:
+      type: object
+      required: [endpoint]
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        testResult:
+          $ref: '#/components/schemas/RemoteWebhookTestResultDto'
+          nullable: true
+        testError:
+          type: string
+          nullable: true
+
+    TestServerInboundWebhookResponse:
+      type: object
+      required: [endpoint, testResult]
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        testResult:
+          $ref: '#/components/schemas/RemoteWebhookTestResultDto'
+
+    RemoveServerInboundWebhookResponse:
+      type: object
+      required: [removed]
+      properties:
+        removed:
+          type: boolean
+        remoteCleanupWarning:
+          type: string
           nullable: true
 
     TestSeerrConnectionRequest:

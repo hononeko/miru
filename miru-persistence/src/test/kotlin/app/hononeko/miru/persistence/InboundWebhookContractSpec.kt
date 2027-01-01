@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.InboundWebhookReceiptFilter
 import app.hononeko.miru.persistence.model.InboundWebhookReceiptRecord
 import app.hononeko.miru.persistence.model.InboundWebhookReceiptStatus
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -37,6 +38,7 @@ fun inboundWebhookContractSpec(handleProvider: () -> DatabaseHandle): TestFactor
 
         registerInboundWebhookCrudAndReceiptTests { repo }
         registerInboundWebhookReceiptLogTests { repo }
+        registerInboundWebhookHmacSchemeAndExternalIdTests { repo }
         registerInboundWebhookCheckConstraintTests { repo }
     }
 
@@ -370,5 +372,49 @@ private fun FunSpecRootScope.registerInboundWebhookReceiptLogTests(
         val remaining = repo.queryReceipts(InboundWebhookReceiptFilter()).shouldBeRight()
         remaining.totalCount shouldBe 1L
         remaining.items.map { it.id } shouldContainExactly listOf("rec-3")
+    }
+}
+
+private fun FunSpecRootScope.registerInboundWebhookHmacSchemeAndExternalIdTests(
+    repoProvider: () -> ExposedInboundWebhookRepository,
+) {
+    test("persists hmacScheme, externalWebhookId, and LIBRARY_CATALOG topic on both SQLite and PostgreSQL") {
+        val repo = repoProvider()
+        val encKey = TestCredentials.encryptionKey(seed = "contract-silo-enc")
+        val secret = TestCredentials.webhookSecret(seed = "contract-silo-secret")
+        val siloId = "55555555-5555-4555-8555-555555555555"
+        val ciphertext =
+            CredentialCrypto
+                .encrypt(secret, encKey, CredentialPurpose.INBOUND_WEBHOOK_SIGNING_SECRET, recordId = siloId)
+                .shouldBeRight()
+        val record =
+            InboundWebhookEndpointRecord(
+                id = siloId,
+                name = "Home Silo (Auto)",
+                classifierKey = "silo",
+                sourceType = "silo",
+                sourceInstanceId = "srv-silo-1",
+                allowedTopics = setOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.LIBRARY_CATALOG),
+                authMode = InboundWebhookAuthMode.HMAC_SHA256,
+                hmacScheme = InboundWebhookHmacScheme.SILO_V1,
+                encryptedSecret = ciphertext,
+                secretPrefix = secret.take(12),
+                externalWebhookId = "01JSILOCHANNEL",
+                receiverBaseUrl = "https://miru.example.com",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+
+        val inserted = repo.insert(record).shouldBeRight()
+        inserted.hmacScheme shouldBe InboundWebhookHmacScheme.SILO_V1
+        inserted.externalWebhookId shouldBe "01JSILOCHANNEL"
+        inserted.receiverBaseUrl shouldBe "https://miru.example.com"
+        inserted.allowedTopics shouldBe setOf(InboundWebhookTopic.LIBRARY_CATALOG, InboundWebhookTopic.MEDIA_REQUESTS)
+
+        val loaded = repo.findById(siloId).shouldBeRight().shouldNotBeNull()
+        loaded.hmacScheme shouldBe InboundWebhookHmacScheme.SILO_V1
+        loaded.externalWebhookId shouldBe "01JSILOCHANNEL"
+        loaded.receiverBaseUrl shouldBe "https://miru.example.com"
+        loaded.allowedTopics shouldBe setOf(InboundWebhookTopic.LIBRARY_CATALOG, InboundWebhookTopic.MEDIA_REQUESTS)
     }
 }

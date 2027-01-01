@@ -107,6 +107,10 @@ interface MediaServerAdapter {
     val mediaIssues: MediaIssuesCapability?
         get() = this as? MediaIssuesCapability
 
+    /** Typed optional capability for auto-configuring outbound webhook channels targeting Miru. */
+    val webhookAutoConfig: ServerWebhookAutoConfigCapability?
+        get() = this as? ServerWebhookAutoConfigCapability
+
     companion object {
         const val DEFAULT_HISTORY_PAGE_SIZE = 200
     }

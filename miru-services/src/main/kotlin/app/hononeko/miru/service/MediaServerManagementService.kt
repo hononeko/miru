@@ -36,8 +36,10 @@ class MediaServerManagementService(
     private val mediaServerStatusService: MediaServerStatusService =
         MediaServerStatusService(mediaServerRegistry, mediaServerRepository),
     private val encryptionKey: String? = null,
+    private val onBeforeServerDisconnected: suspend (serverType: String, serverId: String) -> Unit = { _, _ -> },
     private val onServerDisconnected: suspend (String) -> Unit = {},
     private val onServerRemoved: suspend (String) -> Unit = {},
+    private val onServerRemovedWithType: suspend (serverType: String, serverId: String) -> Unit = { _, _ -> },
     private val onExternalUrlCleared: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -86,6 +88,7 @@ class MediaServerManagementService(
                     null
                 }
 
+            onBeforeServerDisconnected(record.serverType.lowercase(), record.id)
             val closedSessions = mediaServerRegistry.disconnectServer(record.id).bind()
 
             mediaServerRepository.clearCredentials(record.id, clock()).map {}.bind()
@@ -160,6 +163,7 @@ class MediaServerManagementService(
 
             mediaServerRegistry.notifyServerStatusChanged()
             onServerRemoved(record.id)
+            onServerRemovedWithType(record.serverType.lowercase(), record.id)
 
             logger.info(
                 "Admin action=remove admin={} serverId={} serverName={} serverType={} deletedPlays={} deletedUsers={} deletedLibraries={}",

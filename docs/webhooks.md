@@ -435,3 +435,27 @@ The delivery log on the Admin page, and `GET /api/v1/admin/webhooks/deliveries`,
 | `host is blocked for SSRF protection`, or a blocked IP range | The URL points to a refused address. |
 | A secret or header cannot be saved | `MIRU_ENCRYPTION_KEY` is not set, or is shorter than 32 characters. |
 | Deliveries fail after the key changed | Stored secrets can only be read with the key they were saved with. Enter them again. |
+
+---
+
+## Inbound Webhooks (Push Nudges into Miru)
+
+Miru also exposes a provider-agnostic inbound webhook receiver at `POST /api/v1/webhooks/inbound/{endpointId}` (ADR-006) so upstream services such as **Silo** can trigger near-real-time targeted syncs (`media_requests`, `reported_issues`, `library_catalog`) without waiting for scheduled poll intervals.
+
+### Authentication Modes & HMAC Schemes
+
+- **Bearer Token (`bearer_token`):** `Authorization: Bearer <secret>` (one-way SHA-256 hash; does not require `MIRU_ENCRYPTION_KEY`).
+- **Custom Header (`header_token`):** `<custom-header>: <secret>` (one-way SHA-256 hash; does not require `MIRU_ENCRYPTION_KEY`).
+- **HMAC-SHA256 (`hmac_sha256`, requires `MIRU_ENCRYPTION_KEY >= 32` chars):**
+  - **`miru_v1` (default):** `X-Miru-Timestamp: <unixSeconds>` + `X-Miru-Signature-256: sha256=<64-hex>` over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
+  - **`silo_v1` (Silo generic webhooks / server channels):** `X-Silo-Signature: t=<unixSeconds>,v1=<64-hex>` (with optional `X-Silo-Timestamp` match check) over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
+
+### Silo One-Click Auto-Configuration
+
+For Silo servers connected with an unscoped admin API key (and `MIRU_ENCRYPTION_KEY` configured), you can set up the webhook directly at the end of the **Add Server** flow or anytime under **Admin → Integrations → Silo** (**Instant Sync Webhook**):
+
+1. Enter or confirm the **Miru Webhook Base URL** (Silo strictly requires `https://` URLs; if Miru runs on a private IP, ensure Silo's `notifications.webhooks.allow_private_destinations` is enabled).
+2. Optionally open **Advanced options** and enable **Also trigger library catalog sync** (off by default since Silo already streams live catalog events over WebSocket).
+3. Click **Auto-configure in Silo**. Miru creates a signed `type = "generic"` Server Notification Channel via `POST /api/v2/admin/notifications/server-channels`, stores Silo's generated signing secret encrypted at rest, and triggers a synchronous test ping (`"test": true` → `200 OK`, zero sync).
+
+From the same card you can send live tests, reconfigure the base URL/topics in place (`PUT`), atomically rotate the signing secret on both Silo and Miru, or remove the channel from both sides. Manual pairing (for scoped `admin:monitor:read` keys or custom scripts) remains available under **Admin → Webhooks → Inbound** using the `silo` classifier and `silo_v1` HMAC format.

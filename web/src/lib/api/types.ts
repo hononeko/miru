@@ -85,6 +85,7 @@ export type WebhookDeliveryDto = Schemas['WebhookDeliveryDto'];
 export type WebhookDeliveriesResponse = Schemas['WebhookDeliveriesResponse'];
 
 export type InboundWebhookAuthMode = Schemas['InboundWebhookAuthMode'];
+export type InboundWebhookHmacScheme = Schemas['InboundWebhookHmacScheme'];
 export type InboundWebhookTopic = Schemas['InboundWebhookTopic'];
 export type InboundWebhookEndpointDto = Schemas['InboundWebhookEndpointDto'];
 export type InboundWebhookListResponse = Schemas['InboundWebhookListResponse'];
@@ -96,6 +97,12 @@ export type InboundWebhookReceiptResponse = Schemas['InboundWebhookReceiptRespon
 export type InboundWebhookReceiptStatus = Schemas['InboundWebhookReceiptStatus'];
 export type InboundWebhookReceiptDto = Schemas['InboundWebhookReceiptDto'];
 export type InboundWebhookReceiptListResponse = Schemas['InboundWebhookReceiptListResponse'];
+export type RemoteWebhookTestResultDto = Schemas['RemoteWebhookTestResultDto'];
+export type ServerInboundWebhookStatusResponse = Schemas['ServerInboundWebhookStatusResponse'];
+export type AutoConfigureServerInboundWebhookRequest = Schemas['AutoConfigureServerInboundWebhookRequest'];
+export type AutoConfigureServerInboundWebhookResponse = Schemas['AutoConfigureServerInboundWebhookResponse'];
+export type TestServerInboundWebhookResponse = Schemas['TestServerInboundWebhookResponse'];
+export type RemoveServerInboundWebhookResponse = Schemas['RemoveServerInboundWebhookResponse'];
 
 export type ScheduledJobRunStatus = Schemas['ScheduledJobRunStatus'];
 export type ScheduledJobTriggerType = Schemas['ScheduledJobTriggerType'];

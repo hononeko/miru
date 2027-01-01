@@ -26,6 +26,7 @@ import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.RealtimeEventSource
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.ServerWebhookAutoConfigCapability
 import app.hononeko.miru.adapter.SessionControlCapability
 import app.hononeko.miru.adapter.UserRosterCapability
 import app.hononeko.miru.adapter.http.DEFAULT_MEDIA_SERVER_CONNECT_TIMEOUT_MS
@@ -163,6 +164,9 @@ class SiloMediaServerAdapter(
             sharedHttp = sharedHttp,
             keyScopeState = keyScopeState,
         )
+
+    override val webhookAutoConfig: ServerWebhookAutoConfigCapability
+        get() = SiloServerWebhookClient(baseUrl = baseUrl, sharedHttp = sharedHttp)
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

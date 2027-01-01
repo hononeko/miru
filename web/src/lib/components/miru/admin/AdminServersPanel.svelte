@@ -39,6 +39,12 @@
 	import AdminServerRow, { isEnvManagedServer } from './AdminServerRow.svelte';
 	import AdminSystemStatusCard from './AdminSystemStatusCard.svelte';
 
+	export type PendingAdminServerAction = {
+		kind: 'edit' | 'reconnect';
+		serverId: string;
+		focusField?: 'externalUrl';
+	};
+
 	type Props = {
 		serversResponse: AdminServersResponse | null;
 		serversLoading: boolean;
@@ -49,6 +55,9 @@
 		readiness: ReadinessResponse | null;
 		systemUpdate: SystemUpdateStatusResponse | null;
 		onOpenHistoryImport: (serverRef: string) => void;
+		onOpenIntegrations?: () => void;
+		pendingServerAction?: PendingAdminServerAction | null;
+		onConsumedServerAction?: () => void;
 	};
 
 	let {
@@ -60,7 +69,10 @@
 		health,
 		readiness,
 		systemUpdate,
-		onOpenHistoryImport
+		onOpenHistoryImport,
+		onOpenIntegrations,
+		pendingServerAction = null,
+		onConsumedServerAction
 	}: Props = $props();
 
 	const addServerModal = createLazyComponent(loadAddServerModal);
@@ -73,6 +85,7 @@
 	let addServerMode = $state<AddServerMode>({ kind: 'add' });
 
 	let editServerTarget = $state<AdminServerStatusDto | null>(null);
+	let editServerFocusSelector = $state<string>('#edit-server-name-input');
 	let editServerOpen = $state(false);
 
 	let disconnectTarget = $state<AdminServerStatusDto | null>(null);
@@ -88,6 +101,24 @@
 		if (addServerOpen) {
 			void addServerModal.load();
 		}
+	});
+
+	$effect(() => {
+		const action = pendingServerAction;
+		if (!action || adminServers.length === 0) return;
+		const matched = adminServers.find((srv) => srv.id === action.serverId);
+		if (!matched) return;
+		if (action.kind === 'edit') {
+			editServerTarget = matched;
+			editServerFocusSelector =
+				action.focusField === 'externalUrl'
+					? '#edit-external-url-input'
+					: '#edit-server-name-input';
+			editServerOpen = true;
+		} else {
+			openReconnectServerModal(matched);
+		}
+		onConsumedServerAction?.();
 	});
 
 	const adminServers = $derived(serversResponse?.servers ?? []);
@@ -356,8 +387,10 @@
 					onCopyTautulliBasePath={(target) => void copyTautulliBasePath(target)}
 					onReconnect={openReconnectServerModal}
 					onManageLibraries={openManageLibrariesModal}
+					onOpenIntegrations={onOpenIntegrations ? () => onOpenIntegrations() : undefined}
 					onEdit={(target) => {
 						editServerTarget = target;
+						editServerFocusSelector = '#edit-server-name-input';
 						editServerOpen = true;
 					}}
 					onDisconnect={(target) => {
@@ -488,6 +521,7 @@
 		}}
 		onConnected={handleServerConnected}
 		{onOpenHistoryImport}
+		{onOpenIntegrations}
 	/>
 {:else if addServerOpen && addServerModal.error}
 	<LazyLoadFallback
@@ -506,8 +540,12 @@
 	open={editServerOpen}
 	target={editServerTarget}
 	allServers={adminServers}
+	initialFocusSelector={editServerFocusSelector}
 	onOpenChange={(v) => (editServerOpen = v)}
-	onClosed={() => (editServerTarget = null)}
+	onClosed={() => {
+		editServerTarget = null;
+		editServerFocusSelector = '#edit-server-name-input';
+	}}
 	onSaved={(notice) => (serverNotice = notice)}
 />
 

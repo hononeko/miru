@@ -571,8 +571,10 @@ describe('Issues page', () => {
 		);
 	});
 
-	it('renders page-level READ_ONLY callout and resolves open row issues in one click', async () => {
+	it('resolves open tracker-managed row issues in one click', async () => {
 		const item = makeItem({
+			trackerManaged: true,
+			supportsInternalNotes: true,
 			allowedDecisions: ['resolve', 'dismiss', 'reply']
 		});
 		const list: ReportedIssueListResponse = {
@@ -581,10 +583,17 @@ describe('Issues page', () => {
 			page: 1,
 			pageSize: 25,
 			counts: { openCount: 1, resolvedCount: 0, dismissedCount: 0, totalCount: 1 },
-			sources: [makeSource({ accessMode: 'READ_ONLY', effectiveDecisions: [] })],
+			sources: [makeSource()],
 			unconfiguredSources: []
 		};
-		const resolvedDetail = makeDetail(makeItem({ status: 'resolved', allowedDecisions: ['reopen', 'reply'] }));
+		const resolvedDetail = makeDetail(
+			makeItem({
+				status: 'resolved',
+				trackerManaged: true,
+				supportsInternalNotes: true,
+				allowedDecisions: ['reopen', 'reply']
+			})
+		);
 
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: list,
@@ -599,10 +608,7 @@ describe('Issues page', () => {
 
 		render(IssuesPage);
 
-		const readOnlyCallout = await screen.findByTestId('issues-readonly-callout');
-		expect(readOnlyCallout.textContent).toContain('read-only for issue triage');
-
-		const resolveBtn = screen.getByRole('button', { name: 'Resolve' });
+		const resolveBtn = await screen.findByRole('button', { name: 'Resolve' });
 		await fireEvent.click(resolveBtn);
 
 		await waitFor(() => {

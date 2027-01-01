@@ -2210,7 +2210,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reopen a resolved or dismissed reported issue upstream (or via native issue_tracker.v1 state) (admin only, leader only) */
+        /** Reopen a resolved or dismissed tracker-managed reported issue (admin only, leader only) */
         post: operations["reopenReportedIssue"];
         delete?: never;
         options?: never;
@@ -8863,14 +8863,9 @@ export interface components {
         };
         ReportedIssueActionRequest: {
             note?: string | null;
-            expectedRevision?: string | null;
-        };
-        ReportedIssueReopenRequest: {
-            expectedRevision?: string | null;
         };
         ReportedIssueReplyRequest: {
             message: string;
-            targetReportId?: string | null;
             /** @default true */
             reporterVisible: boolean;
         };
@@ -18223,11 +18218,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["ReportedIssueReopenRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Updated reported issue detail */
             200: {

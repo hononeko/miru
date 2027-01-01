@@ -24,7 +24,6 @@ internal enum class SiloScopeCapability {
     LIBRARIES_READ,
     REQUESTS_WRITE,
     ISSUES_QUEUE_READ,
-    ISSUES_WRITE,
 }
 
 /**
@@ -86,16 +85,6 @@ internal class SiloKeyScopeState(
         stateRef.updateAndGet { current ->
             ScopeState(
                 entries = current.entries + (capability to ScopeEntry(allowed = false, expiresAtMs = expiresAtMs)),
-                generation = current.generation + 1L,
-            )
-        }
-    }
-
-    fun markAllowed(capability: SiloScopeCapability) {
-        val expiresAtMs = clockMs() + ttlMs
-        stateRef.updateAndGet { current ->
-            ScopeState(
-                entries = current.entries + (capability to ScopeEntry(allowed = true, expiresAtMs = expiresAtMs)),
                 generation = current.generation + 1L,
             )
         }

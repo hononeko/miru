@@ -20,7 +20,6 @@
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -84,9 +83,8 @@
 
 	let nestedPopoverOpen = $state(false);
 	let busyStatusAction = $state<'resolve' | 'dismiss' | 'reopen' | null>(null);
-	let statusError = $state<{ message: string; conflict: boolean } | null>(null);
+	let statusError = $state<string | null>(null);
 	let replyMessage = $state('');
-	let replyTargetReportId = $state('all');
 	let replyMode = $state<ReplyMode>('internal');
 	let replySubmitting = $state(false);
 	let replyError = $state<string | null>(null);
@@ -101,7 +99,6 @@
 			busyStatusAction = null;
 			statusError = null;
 			replyMessage = '';
-			replyTargetReportId = 'all';
 			replyMode = 'internal';
 			replySubmitting = false;
 			replyError = null;
@@ -140,24 +137,12 @@
 	const hasStatusAction = $derived(
 		hasIssueDecision(item, 'resolve') ||
 			hasIssueDecision(item, 'dismiss') ||
-			hasIssueDecision(item, 'reopen') ||
-			(item?.sourceAccessMode === 'READ_ONLY' && item.status === 'open')
+			hasIssueDecision(item, 'reopen')
 	);
 	const replyModeOptions: ReadonlyArray<SegmentOption<ReplyMode>> = [
 		{ value: 'internal', label: 'Internal note', icon: Lock },
 		{ value: 'reporter', label: 'Reporter reply', icon: MessageSquarePlus }
 	];
-	const reportTargetOptions = $derived.by((): ReadonlyArray<SelectOption<string>> => {
-		const reports = detail?.reports ?? [];
-		if (reports.length <= 1) return [];
-		return [
-			{ value: 'all', label: `All reporters (${reports.length})` },
-			...reports.map((report, index) => ({
-				value: report.id,
-				label: report.reporterDisplayName || `Reporter #${index + 1}`
-			}))
-		];
-	});
 
 	function handleBeforeClose(): boolean {
 		if (isMutating) return false;
@@ -191,21 +176,20 @@
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/resolve', {
 						params: { path: { id: item.id } },
-						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else if (kind === 'dismiss') {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/dismiss', {
 						params: { path: { id: item.id } },
-						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/reopen', {
-						params: { path: { id: item.id } },
-						body: { expectedRevision: item.revision ?? null }
+						params: { path: { id: item.id } }
 					})
 					.then(unwrap);
 			}
@@ -229,16 +213,15 @@
 			});
 			return { ok: true, detail: updated };
 		} catch (err) {
-			const conflict = err instanceof MiruApiError && err.status === 409;
 			const msg =
 				err instanceof MiruApiError
 					? err.detail
 					: `Couldn't ${kind} this issue. Please try again.`;
-			// Always show conflicts and direct (non-popover) Reopen failures in the inline banner.
-			if (conflict || kind === 'reopen') {
-				statusError = { message: msg, conflict };
+			// Direct (non-popover) Reopen failures surface in the inline banner.
+			if (kind === 'reopen') {
+				statusError = msg;
 			}
-			return { ok: false, error: msg, conflict };
+			return { ok: false, error: msg };
 		} finally {
 			busyStatusAction = null;
 		}
@@ -255,20 +238,17 @@
 		replyError = null;
 		try {
 			const isInternal = Boolean(item.supportsInternalNotes && replyMode === 'internal');
-			const targetReport = !isInternal && replyTargetReportId !== 'all' ? replyTargetReportId : null;
 			const updated = await api
 				.POST('/api/v1/admin/issues/{id}/replies', {
 					params: { path: { id: item.id } },
 					body: {
 						message: trimmed,
-						targetReportId: targetReport,
 						reporterVisible: !isInternal
 					}
 				})
 				.then(unwrap);
 			detailQuery.setData(updated);
 			replyMessage = '';
-			replyTargetReportId = 'all';
 			discardPromptOpen = false;
 			if (onIssueUpdated) {
 				onIssueUpdated(updated);
@@ -287,11 +267,6 @@
 		} finally {
 			replySubmitting = false;
 		}
-	}
-
-	async function refreshIssueDetail() {
-		statusError = null;
-		await detailQuery.refetch();
 	}
 
 	const status = $derived(item ? formatIssueStatus(item.status) : null);
@@ -548,26 +523,10 @@
 					{#if statusError}
 						<div
 							role="alert"
-							data-testid={statusError.conflict ? 'issue-conflict-banner' : 'issue-status-error-banner'}
-							class={cn(
-								'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
-								statusError.conflict
-									? 'border-warning/45 bg-warning-soft/60 text-fg-primary'
-									: 'border-danger/45 bg-danger-soft text-danger'
-							)}
+							data-testid="issue-status-error-banner"
+							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/45 bg-danger-soft px-3 py-2 text-xs text-danger"
 						>
-							<span class="min-w-0 flex-1 text-pretty">{statusError.message}</span>
-							{#if statusError.conflict}
-								<Button
-									variant="outline"
-									size="sm"
-									class="min-h-11 bg-surface sm:min-h-7"
-									onclick={() => void refreshIssueDetail()}
-								>
-									<RotateCw class="h-3 w-3" aria-hidden="true" />
-									Refresh
-								</Button>
-							{/if}
+							<span class="min-w-0 flex-1 text-pretty">{statusError}</span>
 						</div>
 					{/if}
 
@@ -765,23 +724,6 @@
 										/>
 									{/if}
 								</div>
-
-								{#if reportTargetOptions.length > 0 && !isInternalReplyMode}
-									<div class="flex items-center gap-2 text-xs">
-										<span class="shrink-0 font-heading font-medium text-fg-secondary">Recipient</span>
-										<Select
-											options={reportTargetOptions}
-											value={replyTargetReportId}
-											onchange={(next) => {
-												replyTargetReportId = next;
-											}}
-											ariaLabel="Recipient"
-											size="sm"
-											surface="canvas"
-											mobileTouchTarget
-										/>
-									</div>
-								{/if}
 
 								<textarea
 									id={replyTextareaId}

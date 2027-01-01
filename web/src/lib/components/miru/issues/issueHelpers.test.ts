@@ -19,7 +19,6 @@ import {
 	issueReporterHref,
 	latestIssueSyncTimestampMs,
 	parseIssueSourceFilterKey,
-	readOnlyIssueReason,
 	safeIssueExternalUrl,
 	sourceSettingsHref
 } from './issueHelpers';
@@ -136,11 +135,9 @@ describe('issueHelpers', () => {
 		).toBe(5_000);
 	});
 
-	it('checks allowed issue decisions and read-only reasons', () => {
+	it('checks allowed issue decisions', () => {
 		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'resolve')).toBe(true);
 		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'reopen')).toBe(false);
 		expect(hasIssueDecision(null, 'resolve')).toBe(false);
-		expect(readOnlyIssueReason('silo')).toContain('unscoped admin API key');
-		expect(readOnlyIssueReason('seerr')).toContain('not available');
 	});
 });

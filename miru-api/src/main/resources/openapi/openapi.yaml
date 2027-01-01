@@ -7772,7 +7772,7 @@ paths:
     post:
       tags: [Admin, System]
       operationId: reopenReportedIssue
-      summary: Reopen a resolved or dismissed reported issue upstream (or via native issue_tracker.v1 state) (admin only, leader only)
+      summary: Reopen a resolved or dismissed tracker-managed reported issue (admin only, leader only)
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -7783,12 +7783,6 @@ paths:
           required: true
           schema:
             type: string
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReportedIssueReopenRequest'
       responses:
         '200':
           description: Updated reported issue detail
@@ -25421,16 +25415,6 @@ components:
         note:
           type: string
           nullable: true
-        expectedRevision:
-          type: string
-          nullable: true
-
-    ReportedIssueReopenRequest:
-      type: object
-      properties:
-        expectedRevision:
-          type: string
-          nullable: true
 
     ReportedIssueReplyRequest:
       type: object
@@ -25439,9 +25423,6 @@ components:
       properties:
         message:
           type: string
-        targetReportId:
-          type: string
-          nullable: true
         reporterVisible:
           type: boolean
           default: true

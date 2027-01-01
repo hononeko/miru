@@ -19,17 +19,12 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueCapabilities
 import app.hononeko.miru.issues.CanonicalIssueCategory
-import app.hononeko.miru.issues.CanonicalIssueDecision
-import app.hononeko.miru.issues.CanonicalIssueDecisionKind
-import app.hononeko.miru.issues.CanonicalIssueDecisionOutcome
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.issues.CanonicalIssueSourceStatus
 import app.hononeko.miru.issues.CanonicalIssueStatus
-import app.hononeko.miru.issues.CanonicalIssueTarget
 import app.hononeko.miru.issues.CanonicalMediaIssue
 import app.hononeko.miru.issues.CanonicalMediaIssueDetail
 import app.hononeko.miru.leadership.MutableLeadershipState
@@ -64,8 +59,6 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
 import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -86,10 +79,12 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 class IssueTrackerAndTriageRoutesTest :
     FunSpec({
-        test("Admin triage and native issue_tracker.v1 receiver routes enforce auth, leadership, idempotency, and relay") {
+        test("Plugin-only admin triage and native issue_tracker.v1 receiver routes enforce auth, leadership, idempotency, and relay") {
             val tempDir = Files.createTempDirectory("miru-issue-tracker-routes-")
             val dbPath = tempDir.resolve("miru.db").toString()
             val dbConfig = DatabaseConfig.Sqlite(dbPath)
@@ -150,23 +145,13 @@ class IssueTrackerAndTriageRoutesTest :
                 val fakeProvider =
                     object : CanonicalIssueProvider {
                         override val source: CanonicalSourceRef = source
-                        override val capabilities: CanonicalIssueCapabilities =
-                            CanonicalIssueCapabilities(
-                                supportsDetail = true,
-                                supportedDecisions =
-                                    setOf(
-                                        CanonicalIssueDecisionKind.RESOLVE,
-                                        CanonicalIssueDecisionKind.REOPEN,
-                                        CanonicalIssueDecisionKind.DISMISS,
-                                        CanonicalIssueDecisionKind.REPLY,
-                                    ),
-                            )
+                        override val capabilities: CanonicalIssueCapabilities = CanonicalIssueCapabilities(supportsDetail = true)
 
                         override suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus> =
                             CanonicalIssueSourceStatus(
                                 enabled = true,
                                 accessMode = CanonicalAccessMode.FULL,
-                                effectiveDecisions = capabilities.supportedDecisions,
+                                effectiveDecisions = emptySet(),
                             ).right()
 
                         override suspend fun fetchIssuesPage(
@@ -182,68 +167,6 @@ class IssueTrackerAndTriageRoutesTest :
 
                         override fun buildDeepLinkUrl(externalIssueId: String?): String =
                             "https://silo.example.com/admin/issues"
-
-                        override suspend fun applyDecision(
-                            decision: CanonicalIssueDecision,
-                        ): Either<MiruError, CanonicalIssueDecisionOutcome> =
-                            when (decision) {
-                                is CanonicalIssueDecision.Resolve ->
-                                    CanonicalIssueDecisionOutcome
-                                        .Updated(
-                                            CanonicalMediaIssue(
-                                                externalId = decision.externalIssueId,
-                                                revision = "etag-2",
-                                                status = CanonicalIssueStatus.RESOLVED,
-                                                category = CanonicalIssueCategory.VIDEO,
-                                                target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Interstellar"),
-                                                resolutionNote = decision.note,
-                                                createdAtMs = 10_000L,
-                                                updatedAtMs = 20_000L,
-                                                resolvedAtMs = 20_000L,
-                                            ),
-                                        ).right()
-                                is CanonicalIssueDecision.Dismiss ->
-                                    CanonicalIssueDecisionOutcome
-                                        .Updated(
-                                            CanonicalMediaIssue(
-                                                externalId = decision.externalIssueId,
-                                                revision = "etag-3",
-                                                status = CanonicalIssueStatus.DISMISSED,
-                                                category = CanonicalIssueCategory.VIDEO,
-                                                target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Interstellar"),
-                                                resolutionNote = decision.note,
-                                                createdAtMs = 10_000L,
-                                                updatedAtMs = 21_000L,
-                                                resolvedAtMs = 21_000L,
-                                            ),
-                                        ).right()
-                                is CanonicalIssueDecision.Reopen ->
-                                    CanonicalIssueDecisionOutcome
-                                        .Updated(
-                                            CanonicalMediaIssue(
-                                                externalId = decision.externalIssueId,
-                                                revision = "etag-4",
-                                                status = CanonicalIssueStatus.OPEN,
-                                                category = CanonicalIssueCategory.VIDEO,
-                                                target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Interstellar"),
-                                                createdAtMs = 10_000L,
-                                                updatedAtMs = 22_000L,
-                                            ),
-                                        ).right()
-                                is CanonicalIssueDecision.Reply ->
-                                    CanonicalIssueDecisionOutcome
-                                        .Replied(
-                                            CanonicalIssueActivity(
-                                                id = "act-reply-1",
-                                                kind = "comment",
-                                                audience = "reporter",
-                                                authorRole = "admin",
-                                                authorName = "admin",
-                                                body = decision.message,
-                                                createdAtMs = 23_000L,
-                                            ),
-                                        ).right()
-                            }
                     }
 
                 val registry =
@@ -303,7 +226,7 @@ class IssueTrackerAndTriageRoutesTest :
                 val endpointId = createdEndpoint.endpoint.id
                 val endpointToken = createdEndpoint.secret
 
-                // Seed a REST-backed issue for triage endpoints
+                // Seed a non-tracker REST-only issue (must stay read-only)
                 issueRepo
                     .upsertSourceStatus(
                         ReportedIssueSourceStatusRecord(
@@ -312,7 +235,6 @@ class IssueTrackerAndTriageRoutesTest :
                             serverId = serverId,
                             reportingEnabled = true,
                             accessMode = CanonicalAccessMode.FULL,
-                            effectiveDecisions = fakeProvider.capabilities.supportedDecisions,
                             openCount = 1,
                             resolvedCount = 0,
                             dismissedCount = 0,
@@ -321,12 +243,11 @@ class IssueTrackerAndTriageRoutesTest :
                 issueRepo
                     .upsertOne(
                         ReportedIssueCacheRecord(
-                            id = "rest-issue-1",
+                            id = "rest-only-issue-1",
                             sourceType = "silo",
                             sourceInstanceId = serverId,
                             serverId = serverId,
                             externalIssueId = "ext-rest-1",
-                            revision = "etag-1",
                             status = CanonicalIssueStatus.OPEN,
                             category = CanonicalIssueCategory.VIDEO,
                             mediaType = CanonicalMediaType.MOVIE,
@@ -335,6 +256,7 @@ class IssueTrackerAndTriageRoutesTest :
                             updatedAtMs = 10_000L,
                             firstSeenAtMs = 10_000L,
                             syncedAtMs = 10_000L,
+                            trackerManaged = false,
                         ),
                     ).shouldBeRight()
 
@@ -369,49 +291,21 @@ class IssueTrackerAndTriageRoutesTest :
                         )
                     }
 
-                    // 1. Admin REST triage endpoints: resolve -> reply -> reopen -> dismiss
-                    val resolveResp =
-                        client.post("/api/v1/admin/issues/rest-issue-1/resolve") {
+                    // 1. Non-tracker REST-only issues are strictly read-only (409 Conflict)
+                    client
+                        .post("/api/v1/admin/issues/rest-only-issue-1/resolve") {
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"note":"Replaced video track","expectedRevision":"etag-1"}""")
-                        }
-                    resolveResp.status shouldBe HttpStatusCode.OK
-                    val resolvedDetail =
-                        MiruJson.decodeFromString(ReportedIssueDetailResponse.serializer(), resolveResp.bodyAsText())
-                    resolvedDetail.item.status shouldBe "resolved"
-                    resolvedDetail.item.resolutionNote shouldBe "Replaced video track"
+                            setBody("""{"note":"Replaced video track"}""")
+                        }.status shouldBe HttpStatusCode.Conflict
 
-                    val replyResp =
-                        client.post("/api/v1/admin/issues/rest-issue-1/replies") {
+                    // Non-JSON Content-Type with non-empty body on /resolve returns 415
+                    client
+                        .post("/api/v1/admin/issues/rest-only-issue-1/resolve") {
                             header("X-Api-Key", adminKey)
-                            contentType(ContentType.Application.Json)
-                            setBody("""{"message":"Please refresh playback"}""")
-                        }
-                    replyResp.status shouldBe HttpStatusCode.Created
-                    val repliedDetail =
-                        MiruJson.decodeFromString(ReportedIssueDetailResponse.serializer(), replyResp.bodyAsText())
-                    repliedDetail.activity.any { it.body == "Please refresh playback" } shouldBe true
-
-                    val reopenResp =
-                        client.post("/api/v1/admin/issues/rest-issue-1/reopen") {
-                            header("X-Api-Key", adminKey)
-                        }
-                    reopenResp.status shouldBe HttpStatusCode.OK
-                    MiruJson
-                        .decodeFromString(ReportedIssueDetailResponse.serializer(), reopenResp.bodyAsText())
-                        .item.status shouldBe "open"
-
-                    val dismissResp =
-                        client.post("/api/v1/admin/issues/rest-issue-1/dismiss") {
-                            header("X-Api-Key", adminKey)
-                            contentType(ContentType.Application.Json)
-                            setBody("""{"note":"Duplicate report"}""")
-                        }
-                    dismissResp.status shouldBe HttpStatusCode.OK
-                    MiruJson
-                        .decodeFromString(ReportedIssueDetailResponse.serializer(), dismissResp.bodyAsText())
-                        .item.status shouldBe "dismissed"
+                            contentType(ContentType.Text.Plain)
+                            setBody("""{"note":"bad"}""")
+                        }.status shouldBe HttpStatusCode.UnsupportedMediaType
 
                     // 2. Native issue_tracker.v1 receiver routes reject missing/wrong bearer token (401)
                     client
@@ -427,7 +321,7 @@ class IssueTrackerAndTriageRoutesTest :
                         .decodeFromString(IssueTrackerTestResponseDto.serializer(), testResp.bodyAsText())
                         .ok shouldBe true
 
-                    // CreateIssue -> FindIssue -> SetIssueStatus -> GetIssues -> PostMessage -> admin internal reply -> GetMessages
+                    // CreateIssue -> FindIssue -> Admin triage -> SetIssueStatus -> GetIssues -> PostMessage -> GetMessages
                     val createBody =
                         """
                         {"siloIssueId":"silo-iss-500","filingRef":"fref-500","targetKind":"movie",
@@ -457,11 +351,44 @@ class IssueTrackerAndTriageRoutesTest :
                         .decodeFromString(FindTrackerIssueResponseDto.serializer(), findResp.bodyAsText())
                         .outcome shouldBe "found"
 
+                    // Admin triage on tracker-managed issue: resolve -> reopen -> dismiss
+                    val resolveResp =
+                        client.post("/api/v1/admin/issues/$trackedExternalId/resolve") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"note":"Replaced audio track"}""")
+                        }
+                    resolveResp.status shouldBe HttpStatusCode.OK
+                    val resolvedDetail =
+                        MiruJson.decodeFromString(ReportedIssueDetailResponse.serializer(), resolveResp.bodyAsText())
+                    resolvedDetail.item.status shouldBe "resolved"
+                    resolvedDetail.item.resolutionNote shouldBe "Replaced audio track"
+
+                    val reopenResp =
+                        client.post("/api/v1/admin/issues/$trackedExternalId/reopen") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    reopenResp.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(ReportedIssueDetailResponse.serializer(), reopenResp.bodyAsText())
+                        .item.status shouldBe "open"
+
+                    val dismissResp =
+                        client.post("/api/v1/admin/issues/$trackedExternalId/dismiss") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"note":"Duplicate report"}""")
+                        }
+                    dismissResp.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(ReportedIssueDetailResponse.serializer(), dismissResp.bodyAsText())
+                        .item.status shouldBe "dismissed"
+
                     val setStatusResp =
                         client.post("/api/v1/webhooks/inbound/$endpointId/issue-tracker/issues/$trackedExternalId/status") {
                             header(HttpHeaders.Authorization, "Bearer $endpointToken")
                             contentType(ContentType.Application.Json)
-                            setBody("""{"status":"resolved","generation":4,"operationId":"op-4"}""")
+                            setBody("""{"status":"open","generation":4,"operationId":"op-4"}""")
                         }
                     setStatusResp.status shouldBe HttpStatusCode.OK
                     MiruJson
@@ -496,7 +423,7 @@ class IssueTrackerAndTriageRoutesTest :
                         .decodeFromString(PostTrackerMessageResponseDto.serializer(), postMsgResp.bodyAsText())
                         .outcome shouldBe "posted"
 
-                    // Admin posts internal note via Miru API -> returned by GetMessages without echoing sm-1
+                    // Admin posts internal note + reporter reply via Miru API -> returned by GetMessages without echoing sm-1
                     val internalNoteResp =
                         client.post("/api/v1/admin/issues/$trackedExternalId/replies") {
                             header("X-Api-Key", adminKey)
@@ -504,6 +431,14 @@ class IssueTrackerAndTriageRoutesTest :
                             setBody("""{"message":"Internal triage note","reporterVisible":false}""")
                         }
                     internalNoteResp.status shouldBe HttpStatusCode.Created
+
+                    val reporterReplyResp =
+                        client.post("/api/v1/admin/issues/$trackedExternalId/replies") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"message":"Fixed, please retry","reporterVisible":true}""")
+                        }
+                    reporterReplyResp.status shouldBe HttpStatusCode.Created
 
                     val getMsgsUrl =
                         "/api/v1/webhooks/inbound/$endpointId/issue-tracker/issues/$trackedExternalId/messages?cursor=0&limit=10"
@@ -514,8 +449,8 @@ class IssueTrackerAndTriageRoutesTest :
                     getMsgsResp.status shouldBe HttpStatusCode.OK
                     val msgs = MiruJson.decodeFromString(GetTrackerMessagesResponseDto.serializer(), getMsgsResp.bodyAsText())
                     msgs.outcome shouldBe "ok"
-                    msgs.messages.map { it.body } shouldContainExactly listOf("Internal triage note")
-                    msgs.messages.single().reporterVisible shouldBe false
+                    msgs.messages.map { it.body } shouldContainExactly listOf("Internal triage note", "Fixed, please retry")
+                    msgs.messages.map { it.reporterVisible } shouldContainExactly listOf(false, true)
 
                     // Standby follower rejects leader-only writes (503) while allowing followerSafe /test and /issues/batch
                     leadershipState.setLeader(false)
@@ -565,7 +500,6 @@ class IssueTrackerAndTriageRoutesTest :
                     }
 
                     val hmacTestUri = "/api/v1/webhooks/inbound/$hmacId/issue-tracker/test"
-                    // Cross-origin Origin header must NOT trigger CSRF 403 on issue-tracker HMAC routes
                     client
                         .post(hmacTestUri) {
                             header(HttpHeaders.Origin, "https://silo.external.example")
@@ -573,7 +507,6 @@ class IssueTrackerAndTriageRoutesTest :
                             header("X-Miru-Signature-256", signTarget("POST", hmacTestUri, ""))
                         }.status shouldBe HttpStatusCode.OK
 
-                    // Signature for POST /test (empty body) must NOT be replayable against GET /issues/{id}/messages
                     val replayMessagesUri =
                         "/api/v1/webhooks/inbound/$hmacId/issue-tracker/issues/$trackedExternalId/messages?cursor=0&limit=10"
                     client
@@ -581,20 +514,11 @@ class IssueTrackerAndTriageRoutesTest :
                             header("X-Miru-Timestamp", nowSec)
                             header("X-Miru-Signature-256", signTarget("POST", hmacTestUri, ""))
                         }.status shouldBe HttpStatusCode.Unauthorized
-                    // Properly target-bound GET /issues/{id}/messages succeeds
                     client
                         .get(replayMessagesUri) {
                             header("X-Miru-Timestamp", nowSec)
                             header("X-Miru-Signature-256", signTarget("GET", replayMessagesUri, ""))
                         }.status shouldBe HttpStatusCode.OK
-
-                    // Non-JSON Content-Type with non-empty body on /resolve returns 415
-                    client
-                        .post("/api/v1/admin/issues/rest-issue-1/resolve") {
-                            header("X-Api-Key", adminKey)
-                            contentType(ContentType.Text.Plain)
-                            setBody("""{"note":"bad"}""")
-                        }.status shouldBe HttpStatusCode.UnsupportedMediaType
                 }
             } finally {
                 handle.close()

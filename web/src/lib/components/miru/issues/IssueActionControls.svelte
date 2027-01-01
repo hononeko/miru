@@ -2,7 +2,6 @@
 	import { onDestroy } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import Lock from '@lucide/svelte/icons/lock';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
 	import type { ReportedIssueItemDto } from '$api/types';
@@ -11,8 +10,6 @@
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 	import {
 		hasIssueDecision,
-		readOnlyIssueReason,
-		sourceSettingsHref,
 		type IssueDecisionKind,
 		type IssueDecisionResult
 	} from './issueHelpers';
@@ -99,12 +96,8 @@
 	const canResolve = $derived(hasIssueDecision(item, 'resolve'));
 	const canDismiss = $derived(hasIssueDecision(item, 'dismiss'));
 	const canReopen = $derived(hasIssueDecision(item, 'reopen'));
-	const isReadOnly = $derived(item.sourceAccessMode === 'READ_ONLY');
 	const isUnavailable = $derived(item.sourceAccessMode === 'UNAVAILABLE');
 	const hasAnyAction = $derived(canResolve || canDismiss || canReopen);
-	const showReadOnlyNotice = $derived(
-		!compact && isReadOnly && !hasAnyAction && item.status === 'open'
-	);
 	const showUnavailableNotice = $derived(!compact && isUnavailable && hasAnyAction);
 	const btnSizeClass = $derived(compact ? 'min-h-11 sm:min-h-8' : 'min-h-11 sm:min-h-9');
 
@@ -114,10 +107,6 @@
 		const trimmed = resolveNote.trim();
 		const res = await onDecision('resolve', trimmed || undefined);
 		if (res && !res.ok) {
-			if (res.conflict) {
-				setResolveOpen(false);
-				return;
-			}
 			resolveError = res.error;
 			return;
 		}
@@ -131,10 +120,6 @@
 		const trimmed = dismissNote.trim();
 		const res = await onDecision('dismiss', trimmed || undefined);
 		if (res && !res.ok) {
-			if (res.conflict) {
-				setDismissOpen(false);
-				return;
-			}
 			dismissError = res.error;
 			return;
 		}
@@ -156,7 +141,7 @@
 	}
 </script>
 
-{#if hasAnyAction || showReadOnlyNotice}
+{#if hasAnyAction}
 	<div class={cn('flex flex-col gap-1.5', className)} data-testid="issue-action-controls">
 		<div class="flex flex-wrap items-center gap-2 sm:gap-1.5">
 			{#if canResolve}
@@ -371,24 +356,6 @@
 						<span>Reopen</span>
 					{/if}
 				</Button>
-			{/if}
-
-			{#if showReadOnlyNotice}
-				<div
-					data-testid="issue-readonly-notice"
-					class="flex items-center gap-1.5 rounded-lg border border-warning/40 bg-warning-soft/55 px-2.5 py-1.5 text-xs text-fg-secondary"
-				>
-					<Lock class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-					<span>
-						{readOnlyIssueReason(item.sourceType)}
-						<a
-							href={sourceSettingsHref(item)}
-							class="ml-1 inline-flex min-h-11 items-center font-heading font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
-						>
-							Configure
-						</a>
-					</span>
-				</div>
 			{/if}
 		</div>
 

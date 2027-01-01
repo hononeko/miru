@@ -12,9 +12,6 @@ import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.issues.CanonicalIssueCapabilities
 import app.hononeko.miru.issues.CanonicalIssueCategory
-import app.hononeko.miru.issues.CanonicalIssueDecision
-import app.hononeko.miru.issues.CanonicalIssueDecisionKind
-import app.hononeko.miru.issues.CanonicalIssueDecisionOutcome
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueProviderContractSpec
 import app.hononeko.miru.issues.CanonicalIssueStatus
@@ -43,7 +40,6 @@ import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.utils.io.ByteReadChannel
@@ -1029,140 +1025,5 @@ class SiloCanonicalProvidersContractTest :
             adapter.close()
             issues.fetchStatus().shouldBeRight().accessMode shouldBe CanonicalAccessMode.COUNTS_ONLY
             issueProbeCalls.get() shouldBe 3
-        }
-
-        test("Silo issues applyDecision resolves, dismisses, reopens with If-Match ETag, replies, and maps 412/428/403") {
-            val capturedIfMatch = mutableListOf<String?>()
-            val capturedBodies = mutableListOf<String>()
-            val (adapter, _) =
-                buildSiloAdapter { req ->
-                    val path = req.url.encodedPath
-                    when {
-                        req.method == HttpMethod.Get && path == "/api/v2/admin/issues/counts" ->
-                            respondJson("""{"enabled":true,"open":1,"resolved":0,"dismissed":0}""")
-                        req.method == HttpMethod.Get && path == "/api/v2/admin/issues" ->
-                            respondJson(SILO_ISSUES_PAGE_1)
-                        req.method == HttpMethod.Get && path == "/api/v2/admin/issues/iss-1" ->
-                            respondJson(SILO_ISSUE_DETAIL)
-                        req.method == HttpMethod.Patch && path == "/api/v2/admin/issues/iss-1" -> {
-                            capturedIfMatch += req.headers[HttpHeaders.IfMatch]
-                            val body = (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
-                            capturedBodies += body
-                            when {
-                                req.headers[HttpHeaders.IfMatch] == "stale-etag" ->
-                                    respond("", HttpStatusCode.PreconditionFailed)
-                                body.contains(""""resolved"""") ->
-                                    respondJson(
-                                        """
-                                        {"etag":"etag-2","id":"iss-1","status":"resolved","category":"audio",
-                                         "target":{"kind":"movie","content_id":"101","title":"Arrival"},
-                                         "resolution_note":"Fixed track","report_count":1,
-                                         "created_at":"2026-04-01T10:00:00Z","updated_at":"2026-04-02T10:00:00Z",
-                                         "resolved_at":"2026-04-02T10:00:00Z"}
-                                        """.trimIndent(),
-                                    )
-                                body.contains(""""dismissed"""") ->
-                                    respondJson(
-                                        """
-                                        {"etag":"etag-3","id":"iss-1","status":"dismissed","category":"audio",
-                                         "target":{"kind":"movie","content_id":"101","title":"Arrival"},
-                                         "resolution_note":"Duplicate","report_count":1,
-                                         "created_at":"2026-04-01T10:00:00Z","updated_at":"2026-04-02T11:00:00Z"}
-                                        """.trimIndent(),
-                                    )
-                                else ->
-                                    respondJson(
-                                        """
-                                        {"etag":"etag-4","id":"iss-1","status":"open","category":"audio",
-                                         "target":{"kind":"movie","content_id":"101","title":"Arrival"},
-                                         "report_count":1,"created_at":"2026-04-01T10:00:00Z",
-                                         "updated_at":"2026-04-02T12:00:00Z"}
-                                        """.trimIndent(),
-                                    )
-                            }
-                        }
-                        req.method == HttpMethod.Post && path == "/api/v2/admin/issues/iss-1/replies" -> {
-                            val body = (req.body as? io.ktor.http.content.TextContent)?.text.orEmpty()
-                            capturedBodies += body
-                            respondJson(
-                                """
-                                {"id":"act-99","kind":"comment","audience":"reporter","author":"admin",
-                                 "author_name":"Admin","body":"Replacing file now",
-                                 "created_at":"2026-04-02T13:00:00Z"}
-                                """.trimIndent(),
-                                HttpStatusCode.Created,
-                            )
-                        }
-                        req.method == HttpMethod.Patch && path == "/api/v2/admin/issues/iss-403" ->
-                            respond("", HttpStatusCode.Forbidden)
-                        else -> respond("", HttpStatusCode.NotFound)
-                    }
-                }
-            val issues = adapter.bindMediaIssues(siloSource())
-
-            val status = issues.fetchStatus().shouldBeRight()
-            status.accessMode shouldBe CanonicalAccessMode.FULL
-            status.effectiveDecisions shouldBe
-                setOf(
-                    CanonicalIssueDecisionKind.RESOLVE,
-                    CanonicalIssueDecisionKind.REOPEN,
-                    CanonicalIssueDecisionKind.DISMISS,
-                    CanonicalIssueDecisionKind.REPLY,
-                )
-
-            val resolved =
-                issues
-                    .applyDecision(CanonicalIssueDecision.Resolve("iss-1", note = "Fixed track", expectedRevision = "etag-1"))
-                    .shouldBeRight()
-                    .shouldBeInstanceOf<CanonicalIssueDecisionOutcome.Updated>()
-            resolved.issue.status shouldBe CanonicalIssueStatus.RESOLVED
-            resolved.issue.revision shouldBe "etag-2"
-            resolved.issue.resolutionNote shouldBe "Fixed track"
-
-            val dismissed =
-                issues
-                    .applyDecision(CanonicalIssueDecision.Dismiss("iss-1", note = "Duplicate", expectedRevision = "etag-2"))
-                    .shouldBeRight()
-                    .shouldBeInstanceOf<CanonicalIssueDecisionOutcome.Updated>()
-            dismissed.issue.status shouldBe CanonicalIssueStatus.DISMISSED
-
-            // Missing expectedRevision fetches latest detail to obtain ETag before PATCH
-            val reopened =
-                issues
-                    .applyDecision(CanonicalIssueDecision.Reopen("iss-1", expectedRevision = null))
-                    .shouldBeRight()
-                    .shouldBeInstanceOf<CanonicalIssueDecisionOutcome.Updated>()
-            reopened.issue.status shouldBe CanonicalIssueStatus.OPEN
-
-            val replied =
-                issues
-                    .applyDecision(CanonicalIssueDecision.Reply("iss-1", message = "Replacing file now", targetReportId = "rep-1"))
-                    .shouldBeRight()
-                    .shouldBeInstanceOf<CanonicalIssueDecisionOutcome.Replied>()
-            replied.activity.id shouldBe "act-99"
-            replied.activity.body shouldBe "Replacing file now"
-
-            // Stale ETag returns Conflict
-            issues
-                .applyDecision(CanonicalIssueDecision.Resolve("iss-1", expectedRevision = "stale-etag"))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.Conflict>()
-
-            // Blank reply message rejected before HTTP
-            issues
-                .applyDecision(CanonicalIssueDecision.Reply("iss-1", message = "   "))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.ValidationError>()
-
-            // Live 403 downgrades cached issue write scope to READ_ONLY
-            issues
-                .applyDecision(CanonicalIssueDecision.Resolve("iss-403", expectedRevision = "etag-1"))
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
-            val degraded = issues.fetchStatus().shouldBeRight()
-            degraded.accessMode shouldBe CanonicalAccessMode.READ_ONLY
-            degraded.effectiveDecisions shouldBe emptySet()
-            capturedIfMatch.first() shouldBe "etag-1"
-            capturedBodies.any { it.contains(""""report_id":"rep-1"""") } shouldBe true
         }
     })

@@ -72,16 +72,14 @@ describe('IssueActionControls', () => {
 		expect(screen.queryByPlaceholderText(/Describe what was fixed/i)).toBeNull();
 	});
 
-	it('closes the Resolve popover immediately on 409 conflict so parent banner is visible', async () => {
+	it('keeps the Resolve popover open with inline error on failure', async () => {
 		const onDecision = vi
 			.fn()
-			.mockResolvedValue({ ok: false, error: 'ETag mismatch', conflict: true });
-		const onPopoverOpenChange = vi.fn();
+			.mockResolvedValue({ ok: false, error: 'Unable to resolve right now' });
 		render(IssueActionControls, {
 			props: {
 				item: makeIssue(),
-				onDecision,
-				onPopoverOpenChange
+				onDecision
 			}
 		});
 
@@ -89,9 +87,10 @@ describe('IssueActionControls', () => {
 		expect(await screen.findByPlaceholderText(/Describe what was fixed/i)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: /Confirm resolve/i }));
 
-		await waitFor(() => {
-			expect(onPopoverOpenChange).toHaveBeenLastCalledWith(false);
-		});
+		expect(await screen.findByRole('alert')).toHaveProperty(
+			'textContent',
+			'Unable to resolve right now'
+		);
 	});
 
 	it('renders Reopen for resolved issues', async () => {
@@ -108,17 +107,15 @@ describe('IssueActionControls', () => {
 		expect(onDecision).toHaveBeenCalledWith('reopen');
 	});
 
-	it('renders read-only scoped-key notice when open issue has no allowed decisions', () => {
-		render(IssueActionControls, {
+	it('renders nothing when an issue has no allowed decisions (non-tracker read-only)', () => {
+		const { container } = render(IssueActionControls, {
 			props: {
-				item: makeIssue({ sourceAccessMode: 'READ_ONLY', allowedDecisions: [] }),
+				item: makeIssue({ trackerManaged: false, allowedDecisions: [] }),
 				onDecision: vi.fn()
 			}
 		});
 
-		expect(screen.getByTestId('issue-readonly-notice').textContent).toContain(
-			'unscoped admin API key'
-		);
+		expect(container.querySelector('[data-testid="issue-action-controls"]')).toBeNull();
 	});
 
 	it('renders unavailable notice explaining disabled actions in non-compact mode', () => {

@@ -236,18 +236,11 @@ data class ReportedIssueItemDto(
 @Serializable
 data class ReportedIssueActionRequest(
     val note: String? = null,
-    val expectedRevision: String? = null,
-)
-
-@Serializable
-data class ReportedIssueReopenRequest(
-    val expectedRevision: String? = null,
 )
 
 @Serializable
 data class ReportedIssueReplyRequest(
     val message: String,
-    val targetReportId: String? = null,
     val reporterVisible: Boolean = true,
 )
 

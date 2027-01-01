@@ -10,7 +10,6 @@
 	import Flag from '@lucide/svelte/icons/flag';
 	import Info from '@lucide/svelte/icons/info';
 	import Link2 from '@lucide/svelte/icons/link-2';
-	import Lock from '@lucide/svelte/icons/lock';
 	import PauseCircle from '@lucide/svelte/icons/pause-circle';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
@@ -340,7 +339,6 @@
 	});
 
 	const countsOnlySources = $derived(sources.filter((src) => src.accessMode === 'COUNTS_ONLY'));
-	const readOnlySources = $derived(sources.filter((src) => src.accessMode === 'READ_ONLY'));
 	const unavailableSources = $derived(sources.filter((src) => src.accessMode === 'UNAVAILABLE'));
 	const disabledSources = $derived(
 		sources.filter((src) => !src.reportingEnabled || src.accessMode === 'DISABLED')
@@ -491,21 +489,20 @@
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/resolve', {
 						params: { path: { id: item.id } },
-						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else if (kind === 'dismiss') {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/dismiss', {
 						params: { path: { id: item.id } },
-						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/reopen', {
-						params: { path: { id: item.id } },
-						body: { expectedRevision: item.revision ?? null }
+						params: { path: { id: item.id } }
 					})
 					.then(unwrap);
 			}
@@ -527,20 +524,11 @@
 			void tick().then(() => invalidateMiruQueries('admin:issues'));
 			return { ok: true, detail: updated };
 		} catch (err) {
-			const conflict = err instanceof MiruApiError && err.status === 409;
 			const msg =
 				err instanceof MiruApiError
 					? err.detail
 					: `Couldn't ${kind} this issue. Please try again.`;
-			if (conflict) {
-				void tick().then(() => invalidateMiruQueries('admin:issues'));
-				toastsStore.push({
-					tone: 'warning',
-					title: 'Issue changed in source',
-					detail: msg,
-					dedupeKey: `admin:issues:decision:${item.id}`
-				});
-			} else if (kind !== 'dismiss') {
+			if (kind !== 'dismiss') {
 				// Dismiss errors render inline inside the popover; direct 1-click actions surface via toast.
 				toastsStore.push({
 					tone: 'error',
@@ -549,7 +537,7 @@
 					dedupeKey: `admin:issues:decision:${item.id}`
 				});
 			}
-			return { ok: false, error: msg, conflict };
+			return { ok: false, error: msg };
 		} finally {
 			await tick();
 			const { [item.id]: _removed, ...rest } = busyActions;
@@ -650,32 +638,6 @@
 								Update key in Admin
 							</a>
 						</div>
-					</div>
-				{/each}
-			</div>
-		{/if}
-
-		{#if readOnlySources.length > 0}
-			<div
-				role="status"
-				data-testid="issues-readonly-callout"
-				class="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning-soft/50 px-4 py-3 text-xs"
-			>
-				{#each readOnlySources as src (`${src.sourceType}:${src.sourceInstanceId}`)}
-					<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-						<div class="flex min-w-0 flex-1 items-start gap-2.5 leading-relaxed text-fg-secondary">
-							<Lock class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-							<span class="text-pretty">
-								<span class="font-heading font-semibold text-fg-primary">{src.displayName}</span>
-								is currently read-only for issue triage. Switch to an unscoped admin API key in Admin to resolve, dismiss, reopen, or reply inline.
-							</span>
-						</div>
-						<a
-							href={sourceSettingsHref(src)}
-							class="inline-flex min-h-11 shrink-0 items-center self-start pl-[26px] font-heading text-xs font-semibold text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:self-auto sm:pl-0"
-						>
-							Update key in Admin
-						</a>
 					</div>
 				{/each}
 			</div>

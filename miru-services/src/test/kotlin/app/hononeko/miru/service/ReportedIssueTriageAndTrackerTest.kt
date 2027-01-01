@@ -8,18 +8,13 @@ import app.hononeko.miru.canonical.CanonicalPage
 import app.hononeko.miru.canonical.CanonicalSourceAvailability
 import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.domain.error.UpstreamAuthReason
-import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueCapabilities
 import app.hononeko.miru.issues.CanonicalIssueCategory
-import app.hononeko.miru.issues.CanonicalIssueDecision
 import app.hononeko.miru.issues.CanonicalIssueDecisionKind
-import app.hononeko.miru.issues.CanonicalIssueDecisionOutcome
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.issues.CanonicalIssueSourceStatus
 import app.hononeko.miru.issues.CanonicalIssueStatus
-import app.hononeko.miru.issues.CanonicalIssueTarget
 import app.hononeko.miru.issues.CanonicalMediaIssue
 import app.hononeko.miru.issues.CanonicalMediaIssueDetail
 import app.hononeko.miru.persistence.model.InboundWebhookEndpointRecord
@@ -65,28 +60,15 @@ private val TRIAGE_VIEWER =
         role = MiruRole.USER,
     )
 
-private class WritableFakeIssueProvider(
+private class ReadOnlyFakeIssueProvider(
     override val source: CanonicalSourceRef,
-    var decisionHandler: (CanonicalIssueDecision) -> Either<MiruError, CanonicalIssueDecisionOutcome>,
-    override val capabilities: CanonicalIssueCapabilities =
-        CanonicalIssueCapabilities(
-            supportsDetail = true,
-            supportedDecisions =
-                setOf(
-                    CanonicalIssueDecisionKind.RESOLVE,
-                    CanonicalIssueDecisionKind.REOPEN,
-                    CanonicalIssueDecisionKind.DISMISS,
-                    CanonicalIssueDecisionKind.REPLY,
-                ),
-        ),
+    override val capabilities: CanonicalIssueCapabilities = CanonicalIssueCapabilities(supportsDetail = true),
 ) : CanonicalIssueProvider {
-    val recordedDecisions = mutableListOf<CanonicalIssueDecision>()
-
     override suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus> =
         CanonicalIssueSourceStatus(
             enabled = true,
             accessMode = CanonicalAccessMode.FULL,
-            effectiveDecisions = capabilities.supportedDecisions,
+            effectiveDecisions = emptySet(),
         ).right()
 
     override suspend fun fetchIssuesPage(
@@ -101,11 +83,6 @@ private class WritableFakeIssueProvider(
         source.validatedExternalBaseUrl?.let { base ->
             if (externalIssueId != null) "$base/admin/issues?issue=$externalIssueId" else "$base/admin/issues"
         }
-
-    override suspend fun applyDecision(decision: CanonicalIssueDecision): Either<MiruError, CanonicalIssueDecisionOutcome> {
-        recordedDecisions += decision
-        return decisionHandler(decision)
-    }
 }
 
 private fun verifiedTrackerWebhook(
@@ -139,19 +116,7 @@ class ReportedIssueTriageAndTrackerTest :
     FunSpec({
         fun buildMocks(serverId: String = "srv-silo-1"): Triple<MediaServerRepository, UserRepository, AuthAccountRepository> {
             val serverRepo = mockk<MediaServerRepository>()
-            coEvery { serverRepo.findAll() } returns
-                listOf(
-                    MediaServerRecord(
-                        id = serverId,
-                        name = "Home Silo",
-                        serverType = "SILO",
-                        machineId = "mach-1",
-                        baseUrl = "http://silo.local",
-                        createdAtMs = 1_000L,
-                        updatedAtMs = 1_000L,
-                    ),
-                ).right()
-            coEvery { serverRepo.findById(serverId) } returns
+            val server =
                 MediaServerRecord(
                     id = serverId,
                     name = "Home Silo",
@@ -160,7 +125,9 @@ class ReportedIssueTriageAndTrackerTest :
                     baseUrl = "http://silo.local",
                     createdAtMs = 1_000L,
                     updatedAtMs = 1_000L,
-                ).right()
+                )
+            coEvery { serverRepo.findAll() } returns listOf(server).right()
+            coEvery { serverRepo.findById(serverId) } returns server.right()
             val userRepo = mockk<UserRepository>()
             coEvery { userRepo.findAll() } returns emptyList<app.hononeko.miru.persistence.model.UserRecord>().right()
             val accountRepo = mockk<AuthAccountRepository>()
@@ -194,78 +161,11 @@ class ReportedIssueTriageAndTrackerTest :
                     ).right()
             }
 
-        test("ReportedIssueTriageService dispatches native REST resolve, dismiss, reopen, reply and handles 403 scope degradation") {
+        test("ReportedIssueTriageService enforces plugin-only triage and supports resolve, dismiss, reopen, and replies") {
             val repo = InMemoryReportedIssueRepository()
             val (serverRepo, userRepo, accountRepo) = buildMocks()
             val source = CanonicalSourceRef("silo", "srv-silo-1", "Home Silo", "srv-silo-1", "https://silo.example.com")
-            var currentEtag = "etag-1"
-            val provider =
-                WritableFakeIssueProvider(source = source, decisionHandler = { decision ->
-                    when (decision) {
-                        is CanonicalIssueDecision.Resolve -> {
-                            currentEtag = "etag-2"
-                            CanonicalIssueDecisionOutcome
-                                .Updated(
-                                    CanonicalMediaIssue(
-                                        externalId = decision.externalIssueId,
-                                        revision = currentEtag,
-                                        status = CanonicalIssueStatus.RESOLVED,
-                                        category = CanonicalIssueCategory.AUDIO,
-                                        target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Arrival"),
-                                        resolutionNote = decision.note,
-                                        createdAtMs = 10_000L,
-                                        updatedAtMs = 20_000L,
-                                        resolvedAtMs = 20_000L,
-                                    ),
-                                ).right()
-                        }
-                        is CanonicalIssueDecision.Reopen -> {
-                            currentEtag = "etag-3"
-                            CanonicalIssueDecisionOutcome
-                                .Updated(
-                                    CanonicalMediaIssue(
-                                        externalId = decision.externalIssueId,
-                                        revision = currentEtag,
-                                        status = CanonicalIssueStatus.OPEN,
-                                        category = CanonicalIssueCategory.AUDIO,
-                                        target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Arrival"),
-                                        createdAtMs = 10_000L,
-                                        updatedAtMs = 25_000L,
-                                    ),
-                                ).right()
-                        }
-                        is CanonicalIssueDecision.Dismiss -> {
-                            currentEtag = "etag-4"
-                            CanonicalIssueDecisionOutcome
-                                .Updated(
-                                    CanonicalMediaIssue(
-                                        externalId = decision.externalIssueId,
-                                        revision = currentEtag,
-                                        status = CanonicalIssueStatus.DISMISSED,
-                                        category = CanonicalIssueCategory.AUDIO,
-                                        target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Arrival"),
-                                        resolutionNote = decision.note,
-                                        createdAtMs = 10_000L,
-                                        updatedAtMs = 30_000L,
-                                        resolvedAtMs = 30_000L,
-                                    ),
-                                ).right()
-                        }
-                        is CanonicalIssueDecision.Reply ->
-                            CanonicalIssueDecisionOutcome
-                                .Replied(
-                                    CanonicalIssueActivity(
-                                        id = "act-1",
-                                        kind = "comment",
-                                        audience = "reporter",
-                                        authorRole = "admin",
-                                        authorName = "Admin User",
-                                        body = decision.message,
-                                        createdAtMs = 22_000L,
-                                    ),
-                                ).right()
-                    }
-                })
+            val provider = ReadOnlyFakeIssueProvider(source = source)
             val registry = registryOf(provider)
             val queryService = ReportedIssueQueryService(registry, repo, serverRepo, userRepo, accountRepo)
             val triageService = ReportedIssueTriageService(registry, repo, queryService, clock = { 21_000L })
@@ -277,20 +177,19 @@ class ReportedIssueTriageAndTrackerTest :
                     serverId = "srv-silo-1",
                     reportingEnabled = true,
                     accessMode = CanonicalAccessMode.FULL,
-                    effectiveDecisions = provider.capabilities.supportedDecisions,
-                    openCount = 1,
+                    openCount = 2,
                     resolvedCount = 0,
                     dismissedCount = 0,
                 ),
             )
+            // Non-tracker REST-only issue remains strictly read-only
             repo.upsertOne(
                 ReportedIssueCacheRecord(
-                    id = "issue-1",
+                    id = "rest-only-issue",
                     sourceType = "silo",
                     sourceInstanceId = "srv-silo-1",
                     serverId = "srv-silo-1",
-                    externalIssueId = "ext-1",
-                    revision = "etag-1",
+                    externalIssueId = "ext-rest-1",
                     status = CanonicalIssueStatus.OPEN,
                     category = CanonicalIssueCategory.AUDIO,
                     mediaType = CanonicalMediaType.MOVIE,
@@ -299,72 +198,99 @@ class ReportedIssueTriageAndTrackerTest :
                     updatedAtMs = 10_000L,
                     firstSeenAtMs = 10_000L,
                     syncedAtMs = 10_000L,
+                    trackerManaged = false,
+                ),
+            )
+            // Plugin-managed tracker issue supports full bidirectional triage & internal notes
+            repo.upsertOne(
+                ReportedIssueCacheRecord(
+                    id = "tracker-issue-1",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-silo-1",
+                    serverId = "srv-silo-1",
+                    externalIssueId = "ext-tracker-1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.MOVIE,
+                    title = "Dune",
+                    reportedAtMs = 10_000L,
+                    updatedAtMs = 10_000L,
+                    firstSeenAtMs = 10_000L,
+                    syncedAtMs = 10_000L,
+                    trackerManaged = true,
                 ),
             )
 
             // Non-admin rejected
             triageService
-                .applyDecision(TRIAGE_VIEWER, "issue-1", CanonicalIssueDecisionKind.RESOLVE)
+                .applyDecision(TRIAGE_VIEWER, "tracker-issue-1", CanonicalIssueDecisionKind.RESOLVE)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Forbidden>()
 
-            // Resolve with note
+            // Non-tracker issue rejected with 409 Conflict requiring silo-plugin-miru
+            triageService
+                .applyDecision(TRIAGE_ADMIN, "rest-only-issue", CanonicalIssueDecisionKind.RESOLVE)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            val restDetail = queryService.getIssueDetail(TRIAGE_ADMIN, "rest-only-issue").shouldBeRight()
+            restDetail.item.allowedDecisions shouldBe emptySet()
+            restDetail.item.supportsInternalNotes shouldBe false
+
+            // Resolve tracker issue with note
             val resolved =
                 triageService
-                    .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.RESOLVE, note = "Fixed audio")
+                    .applyDecision(TRIAGE_ADMIN, "tracker-issue-1", CanonicalIssueDecisionKind.RESOLVE, note = "Fixed audio")
                     .shouldBeRight()
             resolved.item.status shouldBe CanonicalIssueStatus.RESOLVED
             resolved.item.resolutionNote shouldBe "Fixed audio"
-            resolved.item.revision shouldBe "etag-2"
             repo.findSourceStatus("silo", "srv-silo-1").shouldBeRight().shouldNotBeNull().apply {
-                openCount shouldBe 0
+                openCount shouldBe 1
                 resolvedCount shouldBe 1
             }
 
             // Cannot resolve an already resolved issue
             triageService
-                .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.RESOLVE)
+                .applyDecision(TRIAGE_ADMIN, "tracker-issue-1", CanonicalIssueDecisionKind.RESOLVE)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
 
-            // Reply appends activity
-            val replied =
+            // Internal note & reporter reply both append to outbound tracker messages and timeline
+            val internalNote =
                 triageService
-                    .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.REPLY, message = "Try again now")
-                    .shouldBeRight()
-            replied.activity.any { it.id == "act-1" && it.body == "Try again now" } shouldBe true
+                    .applyDecision(
+                        principal = TRIAGE_ADMIN,
+                        issueId = "tracker-issue-1",
+                        kind = CanonicalIssueDecisionKind.REPLY,
+                        message = "Checking Sonarr grab",
+                        reporterVisible = false,
+                    ).shouldBeRight()
+            internalNote.activity.any { it.body == "Checking Sonarr grab" && it.audience == "internal" } shouldBe true
 
-            // Reopen then dismiss
+            val reporterReply =
+                triageService
+                    .applyDecision(
+                        principal = TRIAGE_ADMIN,
+                        issueId = "tracker-issue-1",
+                        kind = CanonicalIssueDecisionKind.REPLY,
+                        message = "Try again now",
+                        reporterVisible = true,
+                    ).shouldBeRight()
+            reporterReply.activity.any { it.body == "Try again now" && it.audience == "reporter" } shouldBe true
+
+            // Reopen clears resolution note, then Dismiss sets dismissed status & note
             val reopened =
                 triageService
-                    .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.REOPEN)
+                    .applyDecision(TRIAGE_ADMIN, "tracker-issue-1", CanonicalIssueDecisionKind.REOPEN)
                     .shouldBeRight()
             reopened.item.status shouldBe CanonicalIssueStatus.OPEN
             reopened.item.resolutionNote.shouldBeNull()
 
             val dismissed =
                 triageService
-                    .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.DISMISS, note = "Not reproducible")
+                    .applyDecision(TRIAGE_ADMIN, "tracker-issue-1", CanonicalIssueDecisionKind.DISMISS, note = "Not reproducible")
                     .shouldBeRight()
             dismissed.item.status shouldBe CanonicalIssueStatus.DISMISSED
-
-            // 403 insufficient scope degrades source status to READ_ONLY
-            provider.decisionHandler = {
-                MiruError
-                    .UpstreamAuthError(
-                        provider = "silo",
-                        message = "Forbidden",
-                        reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
-                        httpStatusCode = 403,
-                    ).left()
-            }
-            triageService
-                .applyDecision(TRIAGE_ADMIN, "issue-1", CanonicalIssueDecisionKind.REOPEN)
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
-            val degraded = repo.findSourceStatus("silo", "srv-silo-1").shouldBeRight().shouldNotBeNull()
-            degraded.accessMode shouldBe CanonicalAccessMode.READ_ONLY
-            degraded.effectiveDecisions shouldBe emptySet()
+            dismissed.item.resolutionNote shouldBe "Not reproducible"
         }
 
         test("IssueTrackerReceiverService supports CreateIssue/FindIssue fencing, status generations, and message relay") {
@@ -496,7 +422,7 @@ class ReportedIssueTriageAndTrackerTest :
 
             // Admin replies via tracker-managed path (scoped COUNTS_ONLY REST source) with reporterVisible=false
             val source = CanonicalSourceRef("silo", "srv-silo-1", "Home Silo", "srv-silo-1")
-            val scopedProvider = WritableFakeIssueProvider(source = source, decisionHandler = { MiruError.Conflict("unused").left() })
+            val scopedProvider = ReadOnlyFakeIssueProvider(source = source)
             repo.upsertSourceStatus(
                 ReportedIssueSourceStatusRecord(
                     sourceType = "silo",
@@ -594,7 +520,6 @@ class ReportedIssueTriageAndTrackerTest :
                     trackerManaged = false,
                 ),
             )
-            // Reopen tracked issue so it appears in findOpenIssuesForMedia
             receiver
                 .setIssueStatus(verified, externalId, IssueTrackerSetStatusInput(status = "open", generation = 5L))
                 .shouldBeRight()
@@ -642,117 +567,5 @@ class ReportedIssueTriageAndTrackerTest :
                 .testConnection(verifiedTrackerWebhook(sourceType = "plex"))
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Forbidden>()
-        }
-
-        test("ReportedIssueTriageService falls back to tracker state on live 403 and refreshes cache on 409 conflict") {
-            val repo = InMemoryReportedIssueRepository()
-            val (serverRepo, userRepo, accountRepo) = buildMocks()
-            val source = CanonicalSourceRef("silo", "srv-silo-1", "Home Silo", "srv-silo-1")
-            var detailRefreshed = false
-            val provider =
-                object : CanonicalIssueProvider {
-                    override val source: CanonicalSourceRef = source
-                    override val capabilities: CanonicalIssueCapabilities =
-                        CanonicalIssueCapabilities(
-                            supportsDetail = true,
-                            supportedDecisions =
-                                setOf(
-                                    CanonicalIssueDecisionKind.RESOLVE,
-                                    CanonicalIssueDecisionKind.REOPEN,
-                                    CanonicalIssueDecisionKind.DISMISS,
-                                    CanonicalIssueDecisionKind.REPLY,
-                                ),
-                        )
-                    var nextDecisionError: MiruError = MiruError.Conflict("stale etag")
-
-                    override suspend fun fetchStatus(): Either<MiruError, CanonicalIssueSourceStatus> =
-                        CanonicalIssueSourceStatus(true, CanonicalAccessMode.FULL, capabilities.supportedDecisions).right()
-
-                    override suspend fun fetchIssuesPage(
-                        cursor: String?,
-                        pageSize: Int,
-                    ): Either<MiruError, CanonicalPage<CanonicalMediaIssue>> =
-                        CanonicalPage<CanonicalMediaIssue>(emptyList(), null).right()
-
-                    override suspend fun fetchIssueDetail(externalIssueId: String): Either<MiruError, CanonicalMediaIssueDetail> {
-                        detailRefreshed = true
-                        return CanonicalMediaIssueDetail(
-                            issue =
-                                CanonicalMediaIssue(
-                                    externalId = externalIssueId,
-                                    revision = "etag-fresh",
-                                    status = CanonicalIssueStatus.OPEN,
-                                    category = CanonicalIssueCategory.AUDIO,
-                                    target = CanonicalIssueTarget(CanonicalMediaType.MOVIE, "Dune"),
-                                    createdAtMs = 10_000L,
-                                    updatedAtMs = 15_000L,
-                                ),
-                        ).right()
-                    }
-
-                    override fun buildDeepLinkUrl(externalIssueId: String?): String? = null
-
-                    override suspend fun applyDecision(
-                        decision: CanonicalIssueDecision,
-                    ): Either<MiruError, CanonicalIssueDecisionOutcome> = nextDecisionError.left()
-                }
-            repo.upsertSourceStatus(
-                ReportedIssueSourceStatusRecord(
-                    sourceType = "silo",
-                    sourceInstanceId = "srv-silo-1",
-                    serverId = "srv-silo-1",
-                    reportingEnabled = true,
-                    accessMode = CanonicalAccessMode.FULL,
-                    effectiveDecisions = provider.capabilities.supportedDecisions,
-                    openCount = 1,
-                ),
-            )
-            repo.upsertOne(
-                ReportedIssueCacheRecord(
-                    id = "tracked-fallback-1",
-                    sourceType = "silo",
-                    sourceInstanceId = "srv-silo-1",
-                    serverId = "srv-silo-1",
-                    externalIssueId = "ext-fb-1",
-                    revision = "etag-stale",
-                    status = CanonicalIssueStatus.OPEN,
-                    category = CanonicalIssueCategory.AUDIO,
-                    mediaType = CanonicalMediaType.MOVIE,
-                    title = "Dune",
-                    reportedAtMs = 10_000L,
-                    updatedAtMs = 10_000L,
-                    firstSeenAtMs = 10_000L,
-                    syncedAtMs = 10_000L,
-                    trackerManaged = true,
-                ),
-            )
-            val registry = registryOf(provider)
-            val queryService = ReportedIssueQueryService(registry, repo, serverRepo, userRepo, accountRepo)
-            val triageService = ReportedIssueTriageService(registry, repo, queryService, clock = { 20_000L })
-
-            // 409 Conflict refreshes cached revision from upstream detail
-            triageService
-                .applyDecision(TRIAGE_ADMIN, "tracked-fallback-1", CanonicalIssueDecisionKind.RESOLVE)
-                .shouldBeLeft()
-                .shouldBeInstanceOf<MiruError.Conflict>()
-            detailRefreshed shouldBe true
-            repo.findById("tracked-fallback-1").shouldBeRight().shouldNotBeNull().revision shouldBe "etag-fresh"
-
-            // Live 403 INSUFFICIENT_SCOPE degrades source to READ_ONLY AND falls back to tracker-managed state
-            provider.nextDecisionError =
-                MiruError.UpstreamAuthError(
-                    provider = "silo",
-                    message = "Forbidden",
-                    reason = UpstreamAuthReason.INSUFFICIENT_SCOPE,
-                    httpStatusCode = 403,
-                )
-            val resolvedFallback =
-                triageService
-                    .applyDecision(TRIAGE_ADMIN, "tracked-fallback-1", CanonicalIssueDecisionKind.RESOLVE, note = "Fixed locally")
-                    .shouldBeRight()
-            resolvedFallback.item.status shouldBe CanonicalIssueStatus.RESOLVED
-            resolvedFallback.item.resolutionNote shouldBe "Fixed locally"
-            repo.findSourceStatus("silo", "srv-silo-1").shouldBeRight().shouldNotBeNull().accessMode shouldBe
-                CanonicalAccessMode.READ_ONLY
         }
     })

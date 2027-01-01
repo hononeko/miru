@@ -32,7 +32,7 @@ interface CanonicalIssueProvider {
      */
     fun buildDeepLinkUrl(externalIssueId: String? = null): String?
 
-    suspend fun applyDecision(decision: CanonicalIssueDecision): Either<MiruError, CanonicalIssueDecisionOutcome> =
+    suspend fun applyDecision(decision: CanonicalIssueDecision): Either<MiruError, CanonicalMediaIssue> =
         MiruError
             .UpstreamUnavailable(
                 provider = source.providerType,

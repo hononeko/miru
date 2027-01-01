@@ -693,19 +693,11 @@ class ReportedIssueQueryService(
                         sourceStatus != null -> sourceStatus.accessMode
                         else -> CanonicalAccessMode.FULL
                     }
-                val baseDecisions =
-                    when {
-                        sourceStatus != null && sourceStatus.effectiveDecisions.isNotEmpty() -> sourceStatus.effectiveDecisions
-                        sourceStatus == null && provider != null -> provider.capabilities.supportedDecisions
-                        sourceStatus?.accessMode == CanonicalAccessMode.FULL && provider != null ->
-                            provider.capabilities.supportedDecisions
-                        else -> emptySet()
-                    }
                 val effectiveDecisions =
                     if (primary.trackerManaged) {
-                        baseDecisions + TRACKER_MANAGED_ISSUE_DECISIONS
+                        TRACKER_MANAGED_ISSUE_DECISIONS
                     } else {
-                        baseDecisions
+                        emptySet()
                     }
                 val allowedDecisions = computeAllowedDecisionsForIssue(primary.status, effectiveDecisions)
                 val meta = merged.mediaEntityId?.let { entityMeta[it] }

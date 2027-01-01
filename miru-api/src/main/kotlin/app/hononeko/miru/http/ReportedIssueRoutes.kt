@@ -138,7 +138,6 @@ fun Route.reportedIssueRoutes(
                                         issueId = id,
                                         kind = CanonicalIssueDecisionKind.REPLY,
                                         message = body.message,
-                                        targetReportId = body.targetReportId,
                                         reporterVisible = body.reporterVisible,
                                     ).bind()
                                     .toResponse()
@@ -181,7 +180,6 @@ private suspend fun ApplicationCall.handleIssueStatusDecision(
                     issueId = id,
                     kind = kind,
                     note = body.note,
-                    expectedRevision = body.expectedRevision,
                 ).bind()
                 .toResponse()
         }
@@ -197,25 +195,11 @@ private suspend fun ApplicationCall.handleIssueReopenDecision(
             val principal = requireMiruPrincipal().bind()
             principal.requireAdmin().bind()
             val id = parameters["id"].orEmpty()
-            val rawText = receiveText().trim()
-            val body =
-                if (rawText.isEmpty()) {
-                    ReportedIssueReopenRequest()
-                } else {
-                    if (!request.contentType().match(ContentType.Application.Json)) {
-                        raise(MiruError.UnsupportedMediaType("Content-Type must be application/json"))
-                    }
-                    Either
-                        .catch { MiruJson.decodeFromString<ReportedIssueReopenRequest>(rawText) }
-                        .mapLeft { MiruError.ValidationError("Invalid request body") }
-                        .bind()
-                }
             triageService
                 .applyDecision(
                     principal = principal,
                     issueId = id,
                     kind = CanonicalIssueDecisionKind.REOPEN,
-                    expectedRevision = body.expectedRevision,
                 ).bind()
                 .toResponse()
         }

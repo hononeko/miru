@@ -13,7 +13,7 @@ export type IssueDecisionKind = 'resolve' | 'dismiss' | 'reopen' | 'reply';
 
 export type IssueDecisionResult =
 	| { ok: true; detail: ReportedIssueDetailResponse }
-	| { ok: false; error: string; conflict?: boolean };
+	| { ok: false; error: string };
 
 export type IssueStatusFilter = 'open' | 'resolved' | 'dismissed' | 'all';
 export type IssueCategoryFilter =
@@ -359,10 +359,4 @@ export function hasIssueDecision(
 	kind: IssueDecisionKind
 ): boolean {
 	return Boolean(item?.allowedDecisions?.includes(kind));
-}
-
-export function readOnlyIssueReason(sourceType: string): string {
-	return sourceType.trim().toLowerCase() === 'silo'
-		? 'Read-only key — switch to an unscoped admin API key in Admin → Servers to triage issues inline.'
-		: 'Inline triage is not available for this issue source.';
 }

@@ -435,7 +435,7 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindReportedIssuesAndTrac
     bind(
         "POST",
         "/api/v1/admin/issues/{id}/reopen",
-        jsonRoute<ReportedIssueReopenRequest, ReportedIssueDetailResponse>(),
+        jsonGet<ReportedIssueDetailResponse>(),
     )
     bind(
         "POST",

@@ -16,6 +16,9 @@ When an admin triggers a backup from **Admin → Backups** or `POST /api/v1/admi
 
 By default, backups are stored in `<sqlite-dir>/backups` (typically `/data/backups`). Override this location with `BACKUP_DIR` (`backup.dir` in Helm).
 
+> [!NOTE]
+> **NAS / Unraid SMB shares:** Because `/data/backups` (`0700`) and each archive/sidecar (`0600`) are owner-only (for example `99:100` `nobody:users` on Unraid), non-owner SMB users cannot read backup files directly from the share. Download archives through **Admin → Backups** in Miru's WebUI or enable encrypted off-site S3 uploads.
+
 ## Automatic Scheduled Backups & Retention
 
 On file-backed SQLite deployments, Miru registers the built-in `database_backup` scheduled job (visible in both **Admin → Backups** and **Admin → Tasks**). It is **not** registered on PostgreSQL or in-memory SQLite deployments.

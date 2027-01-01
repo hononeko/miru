@@ -259,7 +259,8 @@ internal class ExposedReportedIssueContextQueries(
     ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
         readDatabase.exposedReadQuery("reported_issues_find_open_for_media") {
             val activeSources = input.activeSources
-            if (activeSources != null && activeSources.isEmpty()) {
+            val trackerOnlySources = input.trackerOnlySources
+            if (activeSources != null && activeSources.isEmpty() && trackerOnlySources.isEmpty()) {
                 return@exposedReadQuery emptyList()
             }
             val normalizedServerId = input.serverId?.trim()?.takeIf(String::isNotEmpty)
@@ -311,6 +312,7 @@ internal class ExposedReportedIssueContextQueries(
                         imdbId = resolvedImdbId,
                         fallbackKeys = fallbackKeys,
                         activeSources = activeSources,
+                        trackerOnlySources = trackerOnlySources,
                         limit = safeLimit,
                     )
                 }.query(this, dialect) { rs ->
@@ -341,6 +343,7 @@ internal class ExposedReportedIssueContextQueries(
                 buildSql(dialect) {
                     appendClosedMirrorPartnersQuery(
                         activeSources = activeSources,
+                        trackerOnlySources = trackerOnlySources,
                         openExternalIds = openExternalIds,
                         openMirrorTargetIds = openMirrorTargetIds,
                     )
@@ -368,6 +371,7 @@ internal class ExposedReportedIssueContextQueries(
         imdbId: String?,
         fallbackKeys: List<String>,
         activeSources: Set<Pair<String, String>>? = null,
+        trackerOnlySources: Set<Pair<String, String>> = emptySet(),
         limit: Int,
     ) {
         append(
@@ -408,7 +412,10 @@ internal class ExposedReportedIssueContextQueries(
                 ri.updated_at_ms,
                 ri.resolved_at_ms,
                 ri.first_seen_at_ms,
-                ri.synced_at_ms
+                ri.synced_at_ms,
+                ri.filing_ref,
+                ri.status_generation,
+                ri.tracker_managed
             FROM reported_issues_cache ri
             LEFT JOIN media_entities ime ON ime.id = ri.media_entity_id
             WHERE ri.status = 'open'
@@ -422,18 +429,7 @@ internal class ExposedReportedIssueContextQueries(
             -> append(" AND ri.media_type IN ('show', 'season', 'episode')")
             CanonicalMediaType.OTHER -> Unit
         }
-        if (activeSources != null) {
-            append(" AND (")
-            activeSources.forEachIndexed { idx, (srcType, srcInstanceId) ->
-                if (idx > 0) append(" OR ")
-                append("(LOWER(ri.source_type) = ")
-                param(srcType.lowercase(Locale.ROOT))
-                append(" AND ri.source_instance_id = ")
-                param(srcInstanceId)
-                append(")")
-            }
-            append(")")
-        }
+        appendSourceScopeFilter(activeSources = activeSources, trackerOnlySources = trackerOnlySources)
         append(" AND (")
         var addedClause = false
         fun appendOr() {
@@ -485,6 +481,7 @@ internal class ExposedReportedIssueContextQueries(
 
     private fun SqlBuilder.appendClosedMirrorPartnersQuery(
         activeSources: Set<Pair<String, String>>?,
+        trackerOnlySources: Set<Pair<String, String>> = emptySet(),
         openExternalIds: List<String>,
         openMirrorTargetIds: List<String>,
     ) {
@@ -526,23 +523,15 @@ internal class ExposedReportedIssueContextQueries(
                 ri.updated_at_ms,
                 ri.resolved_at_ms,
                 ri.first_seen_at_ms,
-                ri.synced_at_ms
+                ri.synced_at_ms,
+                ri.filing_ref,
+                ri.status_generation,
+                ri.tracker_managed
             FROM reported_issues_cache ri
             WHERE ri.status <> 'open'
             """.trimIndent(),
         )
-        if (activeSources != null) {
-            append(" AND (")
-            activeSources.forEachIndexed { idx, (srcType, srcInstanceId) ->
-                if (idx > 0) append(" OR ")
-                append("(LOWER(ri.source_type) = ")
-                param(srcType.lowercase(Locale.ROOT))
-                append(" AND ri.source_instance_id = ")
-                param(srcInstanceId)
-                append(")")
-            }
-            append(")")
-        }
+        appendSourceScopeFilter(activeSources = activeSources, trackerOnlySources = trackerOnlySources)
         append(" AND (")
         var addedClause = false
         if (openExternalIds.isNotEmpty()) {
@@ -932,7 +921,46 @@ internal class ExposedReportedIssueContextQueries(
             resolvedAtMs = (getObject("resolved_at_ms") as? Number)?.toLong(),
             firstSeenAtMs = getLong("first_seen_at_ms"),
             syncedAtMs = getLong("synced_at_ms"),
+            filingRef = getString("filing_ref"),
+            statusGeneration = (getObject("status_generation") as? Number)?.toLong() ?: 0L,
+            trackerManaged =
+                when (val raw = getObject("tracker_managed")) {
+                    is Boolean -> raw
+                    is Number -> raw.toInt() != 0
+                    else -> false
+                },
         )
+
+    private fun SqlBuilder.appendSourceScopeFilter(
+        activeSources: Set<Pair<String, String>>?,
+        trackerOnlySources: Set<Pair<String, String>>,
+    ) {
+        if (activeSources == null) return
+        append(" AND (")
+        var wroteClause = false
+        activeSources.forEach { (srcType, srcInstanceId) ->
+            if (wroteClause) append(" OR ")
+            wroteClause = true
+            append("(LOWER(ri.source_type) = ")
+            param(srcType.lowercase(Locale.ROOT))
+            append(" AND ri.source_instance_id = ")
+            param(srcInstanceId)
+            append(")")
+        }
+        trackerOnlySources.forEach { (srcType, srcInstanceId) ->
+            if (wroteClause) append(" OR ")
+            wroteClause = true
+            append("(LOWER(ri.source_type) = ")
+            param(srcType.lowercase(Locale.ROOT))
+            append(" AND ri.source_instance_id = ")
+            param(srcInstanceId)
+            append(" AND ri.tracker_managed = ${dialect.trueLiteral})")
+        }
+        if (!wroteClause) {
+            append("1 = 0")
+        }
+        append(")")
+    }
 
     private fun ResultSet.toCorrelatedPlayRecord(): ReportedIssueCorrelatedPlayRecord {
         val deactivatedAtMs = (getObject("deactivated_at_ms") as? Number)?.toLong()

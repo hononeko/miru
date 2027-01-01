@@ -440,6 +440,7 @@ class ReportedIssueSyncService(
                     records = records,
                     syncedAtMs = syncedAtMs,
                     clearBaselineRequired = sourceSettings?.baselineRequired == true,
+                    skipPrune = pagesFetched >= maxPages,
                 ).bind()
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
@@ -470,12 +471,14 @@ class ReportedIssueSyncService(
             )
         }
 
+    @Suppress("LongParameterList")
     private suspend fun persistSyncedSource(
         provider: CanonicalIssueProvider,
         status: CanonicalIssueSourceStatus,
         records: List<ReportedIssueCacheRecord>,
         syncedAtMs: Long,
         clearBaselineRequired: Boolean = false,
+        skipPrune: Boolean = false,
     ): Either<MiruError, Int> =
         either {
             val source = provider.source
@@ -487,6 +490,7 @@ class ReportedIssueSyncService(
                     serverId = source.serverId,
                     reportingEnabled = true,
                     accessMode = status.accessMode,
+                    effectiveDecisions = status.effectiveDecisions,
                     openCount = status.open ?: records.count { it.status == CanonicalIssueStatus.OPEN },
                     resolvedCount = status.resolved ?: records.count { it.status == CanonicalIssueStatus.RESOLVED },
                     dismissedCount = status.dismissed ?: records.count { it.status == CanonicalIssueStatus.DISMISSED },
@@ -499,12 +503,16 @@ class ReportedIssueSyncService(
                         reportedIssueRepository.upsertBatch(records).map {}.bind()
                     }
                     val pruned =
-                        reportedIssueRepository
-                            .pruneNotInForSource(
-                                sourceType = source.providerType,
-                                sourceInstanceId = source.instanceId,
-                                activeExternalIds = activeExternalIds,
-                            ).bind()
+                        if (skipPrune) {
+                            0
+                        } else {
+                            reportedIssueRepository
+                                .pruneNotInForSource(
+                                    sourceType = source.providerType,
+                                    sourceInstanceId = source.instanceId,
+                                    activeExternalIds = activeExternalIds,
+                                ).bind()
+                        }
                     reportedIssueRepository.upsertSourceStatus(statusRecord).map {}.bind()
                     if (clearBaselineRequired) {
                         reportedIssueRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
@@ -822,16 +830,11 @@ internal fun toReportedIssueCacheRecord(
             ?: fetchedDetail?.reports?.firstOrNull { !it.reporter.isEmpty }?.reporter
     val (resolvedUserId, resolvedAccountId) = actorLookup.resolve(reporterActor, source.serverId)
     val mirrorRef = issue.mirrorRef ?: listIssue.mirrorRef
-    val extractedPlaybackSessionId =
-        fetchedDetail
-            ?.reports
-            ?.sortedByDescending { it.createdAtMs }
-            ?.firstNotNullOfOrNull { it.playbackContext?.playbackSessionId?.trim()?.takeIf(String::isNotEmpty) }
-            ?: existingRecord?.playbackSessionId
-
+    val extractedPlaybackSessionId = extractPlaybackSessionId(fetchedDetail, existingRecord)
     val effectiveDetail = buildEffectiveIssueDetail(issue, fetchedDetail, existingRecord, mirrorRef, reporterActor)
     val target = issue.target
     val ext = target.externalIds
+    val lifecycle = resolveSyncedIssueLifecycle(issue, existingRecord)
     return ReportedIssueCacheRecord(
         id = existingRecord?.id ?: idGenerator(),
         sourceType = source.providerType.trim().lowercase(Locale.ROOT),
@@ -839,7 +842,7 @@ internal fun toReportedIssueCacheRecord(
         serverId = source.serverId,
         externalIssueId = issue.externalId,
         revision = issue.revision.nonBlankOrNull(),
-        status = issue.status,
+        status = lifecycle.status,
         category = issue.category,
         mediaType = target.mediaType,
         title = target.title.nonBlankOrNull() ?: meta?.title ?: existingRecord?.title,
@@ -858,24 +861,69 @@ internal fun toReportedIssueCacheRecord(
         reporterDisplayName = reporterActor?.displayName.nonBlankOrNull() ?: existingRecord?.reporterDisplayName,
         reportCount = issue.reportCount.coerceAtLeast(1),
         summaryText = issue.summaryText.nonBlankOrNull() ?: existingRecord?.summaryText,
-        resolutionNote =
-            if (issue.status == CanonicalIssueStatus.OPEN) {
-                issue.resolutionNote.nonBlankOrNull()
-            } else {
-                issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote
-            },
+        resolutionNote = lifecycle.resolutionNote,
         mirroredProviderHint = mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint,
         mirroredExternalId = mirrorRef?.externalId ?: existingRecord?.mirroredExternalId,
         mirroredExternalUrl = mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl,
         playbackSessionId = extractedPlaybackSessionId,
         detail = effectiveDetail,
         reportedAtMs = issue.createdAtMs,
-        updatedAtMs = issue.updatedAtMs,
-        resolvedAtMs = issue.resolvedAtMs,
+        updatedAtMs = maxOf(issue.updatedAtMs, existingRecord?.updatedAtMs ?: 0L),
+        resolvedAtMs = lifecycle.resolvedAtMs,
         firstSeenAtMs = existingRecord?.firstSeenAtMs ?: syncedAtMs,
         syncedAtMs = syncedAtMs,
+        filingRef = existingRecord?.filingRef,
+        statusGeneration = existingRecord?.statusGeneration ?: 0L,
+        trackerManaged = lifecycle.trackerManaged,
     )
 }
+
+private data class SyncedIssueLifecycle(
+    val status: CanonicalIssueStatus,
+    val resolutionNote: String?,
+    val resolvedAtMs: Long?,
+    val trackerManaged: Boolean,
+)
+
+private fun resolveSyncedIssueLifecycle(
+    issue: CanonicalMediaIssue,
+    existingRecord: ReportedIssueCacheRecord?,
+): SyncedIssueLifecycle =
+    if (existingRecord?.trackerManaged == true) {
+        SyncedIssueLifecycle(
+            status = existingRecord.status,
+            resolutionNote = existingRecord.resolutionNote,
+            resolvedAtMs = existingRecord.resolvedAtMs,
+            trackerManaged = true,
+        )
+    } else {
+        SyncedIssueLifecycle(
+            status = issue.status,
+            resolutionNote = resolveIssueResolutionNote(issue, existingRecord),
+            resolvedAtMs = issue.resolvedAtMs,
+            trackerManaged = false,
+        )
+    }
+
+private fun extractPlaybackSessionId(
+    fetchedDetail: CanonicalMediaIssueDetail?,
+    existingRecord: ReportedIssueCacheRecord?,
+): String? =
+    fetchedDetail
+        ?.reports
+        ?.sortedByDescending { it.createdAtMs }
+        ?.firstNotNullOfOrNull { it.playbackContext?.playbackSessionId?.trim()?.takeIf(String::isNotEmpty) }
+        ?: existingRecord?.playbackSessionId
+
+private fun resolveIssueResolutionNote(
+    issue: CanonicalMediaIssue,
+    existingRecord: ReportedIssueCacheRecord?,
+): String? =
+    if (issue.status == CanonicalIssueStatus.OPEN) {
+        issue.resolutionNote.nonBlankOrNull()
+    } else {
+        issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote
+    }
 
 private fun buildEffectiveIssueDetail(
     issue: CanonicalMediaIssue,
@@ -891,11 +939,20 @@ private fun buildEffectiveIssueDetail(
             mirrorRefs = if (mirrorRef != null) listOf(mirrorRef) else prev.mirrorRefs,
         )
     }
+    val existingLocalTrackerActivity =
+        existingRecord
+            ?.detail
+            ?.activity
+            ?.filter { it.id.startsWith("tracker-status-") }
+            .orEmpty()
+    val fetchedIds = fetchedDetail.activity.mapTo(HashSet(fetchedDetail.activity.size)) { it.id }
+    val preservedActivity =
+        fetchedDetail.activity + existingLocalTrackerActivity.filter { it.id !in fetchedIds }
     return ReportedIssueDetailPayload(
         detailFetched = true,
         version = issue.version ?: existingRecord?.detail?.version,
         reports = fetchedDetail.reports,
-        activity = fetchedDetail.activity,
+        activity = preservedActivity,
         files = fetchedDetail.files,
         folderPaths = fetchedDetail.folderPaths,
         mirrorRefs = listOfNotNull(mirrorRef),

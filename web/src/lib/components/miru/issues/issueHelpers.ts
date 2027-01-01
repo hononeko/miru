@@ -1,5 +1,6 @@
 import type {
 	ReportedIssueCountsDto,
+	ReportedIssueDetailResponse,
 	ReportedIssueItemDto,
 	ReportedIssueSourceInfoDto,
 	ReportedIssueSubtitleDto,
@@ -7,6 +8,12 @@ import type {
 } from '$api/types';
 import type { BadgeTone } from '$components/ui/badgeTones';
 import { safeHttpUrl } from '$lib/utils';
+
+export type IssueDecisionKind = 'resolve' | 'dismiss' | 'reopen' | 'reply';
+
+export type IssueDecisionResult =
+	| { ok: true; detail: ReportedIssueDetailResponse }
+	| { ok: false; error: string };
 
 export type IssueStatusFilter = 'open' | 'resolved' | 'dismissed' | 'all';
 export type IssueCategoryFilter =
@@ -345,4 +352,11 @@ export function parseIssueSourceFilterKey(filterKey: string): {
 export function isTvIssueMediaType(mediaType: string): boolean {
 	const norm = mediaType.trim().toLowerCase();
 	return norm === 'tv' || norm === 'show' || norm === 'season' || norm === 'episode';
+}
+
+export function hasIssueDecision(
+	item: Pick<ReportedIssueItemDto, 'allowedDecisions'> | null | undefined,
+	kind: IssueDecisionKind
+): boolean {
+	return Boolean(item?.allowedDecisions?.includes(kind));
 }

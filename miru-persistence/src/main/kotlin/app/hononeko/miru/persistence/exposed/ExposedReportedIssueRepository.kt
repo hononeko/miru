@@ -7,8 +7,10 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.issues.CanonicalIssueCategory
 import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlDialectOps
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
@@ -16,9 +18,16 @@ import app.hononeko.miru.persistence.model.ReportedIssueJsonCodec
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
 import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
+import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
+import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
+import app.hononeko.miru.persistence.model.TrackerStatusMutationResult
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import app.hononeko.miru.persistence.table.ReportedIssueSourceSettingsTable
 import app.hononeko.miru.persistence.table.ReportedIssueSourceStatusTable
+import app.hononeko.miru.persistence.table.ReportedIssueTrackerFilingsTable
 import app.hononeko.miru.persistence.table.ReportedIssuesCacheTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -40,11 +49,17 @@ import java.util.Locale
 private const val REPORTED_ISSUE_DELETE_CHUNK_SIZE = 500
 private const val REPORTED_ISSUE_UPSERT_CHUNK_SIZE = 200
 
+@Suppress("TooManyFunctions")
 class ExposedReportedIssueRepository(
     private val database: Database,
     private val readDatabase: Database = database,
 ) : ReportedIssueRepository {
     private val contextQueries = ExposedReportedIssueContextQueries(readDatabase)
+    private val trackerStore =
+        ExposedReportedIssueTrackerStore(
+            database = database,
+            readDatabase = readDatabase,
+        )
 
     constructor(handle: DatabaseHandle) : this(
         database = handle.database,
@@ -108,6 +123,11 @@ class ExposedReportedIssueRepository(
 
     override suspend fun deleteById(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("reported_issues_delete_by_id") {
+            // Unlink tracker filings before deleting the issue row so lock acquisition matches
+            // fileTrackerIssue/settleOrFindTrackerFiling's (filings -> issues) order on PostgreSQL.
+            ReportedIssueTrackerFilingsTable.update({ ReportedIssueTrackerFilingsTable.issueId eq id }) {
+                it[ReportedIssueTrackerFilingsTable.issueId] = null
+            }
             ReportedIssuesCacheTable.deleteWhere { ReportedIssuesCacheTable.id eq id } > 0
         }
 
@@ -118,10 +138,13 @@ class ExposedReportedIssueRepository(
     ): Either<MiruError.PersistenceError, Int> =
         database.exposedQuery("reported_issues_prune_source") {
             val normType = sourceType.trim().lowercase(Locale.ROOT)
+            // Never prune tracker_managed rows during REST sync; they are owned by native issue_tracker.v1
+            // and carry cascaded reported_issue_tracker_messages / filing_ref linkage.
             if (activeExternalIds.isEmpty()) {
                 ReportedIssuesCacheTable.deleteWhere {
                     (ReportedIssuesCacheTable.sourceType eq normType) and
-                        (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId)
+                        (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId) and
+                        (ReportedIssuesCacheTable.trackerManaged eq false)
                 }
             } else {
                 val staleIds =
@@ -129,7 +152,8 @@ class ExposedReportedIssueRepository(
                         .select(ReportedIssuesCacheTable.id, ReportedIssuesCacheTable.externalIssueId)
                         .where {
                             (ReportedIssuesCacheTable.sourceType eq normType) and
-                                (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId)
+                                (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId) and
+                                (ReportedIssuesCacheTable.trackerManaged eq false)
                         }.mapNotNull { row ->
                             val extId = row[ReportedIssuesCacheTable.externalIssueId]
                             if (extId !in activeExternalIds) row[ReportedIssuesCacheTable.id] else null
@@ -145,6 +169,7 @@ class ExposedReportedIssueRepository(
     override suspend fun deleteBySourceType(sourceType: String): Either<MiruError.PersistenceError, Int> =
         database.exposedQuery("reported_issues_delete_source_type") {
             val normType = sourceType.trim().lowercase(Locale.ROOT)
+            ReportedIssueTrackerFilingsTable.deleteWhere { ReportedIssueTrackerFilingsTable.sourceType eq normType }
             ReportedIssuesCacheTable.deleteWhere { ReportedIssuesCacheTable.sourceType eq normType }
         }
 
@@ -222,6 +247,7 @@ class ExposedReportedIssueRepository(
                 it[serverId] = status.serverId
                 it[reportingEnabled] = status.reportingEnabled
                 it[accessMode] = status.accessMode.name
+                it[effectiveDecisionsJson] = ReportedIssueJsonCodec.encodeDecisions(status.effectiveDecisions)
                 it[openCount] = status.openCount
                 it[resolvedCount] = status.resolvedCount
                 it[dismissedCount] = status.dismissedCount
@@ -337,21 +363,172 @@ class ExposedReportedIssueRepository(
     ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
         contextQueries.findOpenIssuesForMedia(input)
 
+    override suspend fun findByIdsForSource(
+        sourceType: String,
+        sourceInstanceId: String,
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
+        trackerStore.findByIdsForSource(sourceType, sourceInstanceId, ids)
+
+    override suspend fun findByFilingRef(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> =
+        trackerStore.findByFilingRef(sourceType, sourceInstanceId, filingRef)
+
+    override suspend fun findTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord?> =
+        trackerStore.findTrackerFiling(sourceType, sourceInstanceId, filingRef)
+
+    override suspend fun upsertTrackerFiling(
+        filing: ReportedIssueTrackerFilingRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord> =
+        trackerStore.upsertTrackerFiling(filing)
+
+    override suspend fun fileTrackerIssue(
+        filing: ReportedIssueTrackerFilingRecord,
+        candidateIssue: ReportedIssueCacheRecord,
+    ): Either<MiruError.PersistenceError, TrackerFilingAttemptResult> =
+        trackerStore.fileTrackerIssue(filing, candidateIssue)
+
+    override suspend fun settleOrFindTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        serverId: String?,
+        filingRef: String,
+        siloIssueId: String?,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, TrackerFindAttemptResult> =
+        trackerStore.settleOrFindTrackerFiling(
+            sourceType = sourceType,
+            sourceInstanceId = sourceInstanceId,
+            serverId = serverId,
+            filingRef = filingRef,
+            siloIssueId = siloIssueId,
+            nowMs = nowMs,
+        )
+
+    override suspend fun touchIssueUpdatedAt(
+        issueId: String,
+        updatedAtMs: Long,
+        syncedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Boolean> =
+        trackerStore.touchIssueUpdatedAt(issueId, updatedAtMs, syncedAtMs)
+
+    override suspend fun applyAdminTrackerStatusDecision(
+        issueId: String,
+        nextStatus: CanonicalIssueStatus,
+        resolutionNote: String?,
+        authorLabel: String,
+        activityId: String,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, AdminTrackerStatusDecisionOutcome> =
+        trackerStore.applyAdminTrackerStatusDecision(
+            issueId = issueId,
+            nextStatus = nextStatus,
+            resolutionNote = resolutionNote,
+            authorLabel = authorLabel,
+            activityId = activityId,
+            nowMs = nowMs,
+        )
+
+    override suspend fun applyTrackerStatusGeneration(
+        sourceType: String,
+        sourceInstanceId: String,
+        issueId: String,
+        status: CanonicalIssueStatus,
+        generation: Long,
+        updatedAtMs: Long,
+        resolvedAtMs: Long?,
+    ): Either<MiruError.PersistenceError, TrackerStatusMutationResult?> =
+        trackerStore.applyTrackerStatusGeneration(
+            sourceType = sourceType,
+            sourceInstanceId = sourceInstanceId,
+            issueId = issueId,
+            status = status,
+            generation = generation,
+            updatedAtMs = updatedAtMs,
+            resolvedAtMs = resolvedAtMs,
+        )
+
+    override suspend fun findTrackerMessageBySiloId(
+        issueId: String,
+        siloMessageId: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord?> =
+        trackerStore.findTrackerMessageBySiloId(issueId, siloMessageId)
+
+    override suspend fun insertTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord> =
+        trackerStore.insertTrackerMessage(message)
+
+    override suspend fun insertOrGetTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, Pair<ReportedIssueTrackerMessageRecord, Boolean>> =
+        trackerStore.insertOrGetTrackerMessage(message)
+
+    override suspend fun getMaxTrackerMessageCursorId(issueId: String): Either<MiruError.PersistenceError, Long?> =
+        trackerStore.getMaxTrackerMessageCursorId(issueId)
+
+    override suspend fun findTrackerMessagesAfterCursor(
+        issueId: String,
+        afterCursorId: Long,
+        limit: Int,
+        direction: ReportedIssueTrackerMessageDirection?,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> =
+        trackerStore.findTrackerMessagesAfterCursor(issueId, afterCursorId, limit, direction)
+
+    override suspend fun findTrackerMessagesForIssue(
+        issueId: String,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> =
+        trackerStore.findTrackerMessagesForIssue(issueId)
+
     private fun JdbcTransaction.upsertBatchInTx(records: Collection<ReportedIssueCacheRecord>): Int {
-        // Manual last-write-wins dedup by both natural key and primary key before batchUpsert
-        // to avoid PostgreSQL reWriteBatchedInserts ON CONFLICT DO UPDATE cardinality violations (21000).
+        // Manual last-write-wins dedup by natural key, primary key, and non-null filingRef (V93
+        // partial unique index), then deterministic sort so PostgreSQL row locks never deadlock.
         val byExternalKey = LinkedHashMap<Triple<String, String, String>, ReportedIssueCacheRecord>(records.size)
         for (record in records) {
             val normType = record.sourceType.trim().lowercase(Locale.ROOT)
-            val normalized = record.copy(sourceType = normType)
+            val normFilingRef = record.filingRef?.trim()?.takeIf(String::isNotEmpty)
+            val normalized = record.copy(sourceType = normType, filingRef = normFilingRef)
             byExternalKey[Triple(normType, normalized.sourceInstanceId, normalized.externalIssueId)] = normalized
         }
-        val byPrimaryKey = LinkedHashMap<String, ReportedIssueCacheRecord>(byExternalKey.size)
+        val byFilingRef = LinkedHashMap<Triple<String, String, String>, ReportedIssueCacheRecord>(byExternalKey.size)
+        val withoutFilingRef = ArrayList<ReportedIssueCacheRecord>(byExternalKey.size)
         for (record in byExternalKey.values) {
+            val ref = record.filingRef
+            if (ref != null) {
+                byFilingRef[Triple(record.sourceType, record.sourceInstanceId, ref)] = record
+            } else {
+                withoutFilingRef += record
+            }
+        }
+        val byPrimaryKey = LinkedHashMap<String, ReportedIssueCacheRecord>(byFilingRef.size + withoutFilingRef.size)
+        for (record in withoutFilingRef) {
             byPrimaryKey[record.id] = record
         }
-        val deduped = byPrimaryKey.values.toList()
+        for (record in byFilingRef.values) {
+            byPrimaryKey[record.id] = record
+        }
+        val deduped =
+            byPrimaryKey.values.sortedWith(
+                compareBy<ReportedIssueCacheRecord>({ it.sourceType }, { it.sourceInstanceId }, { it.externalIssueId }),
+            )
         if (deduped.isEmpty()) return 0
+
+        // Lock and merge existing rows monotonically inside the write transaction so REST sync
+        // snapshots never clobber tracker_managed status/resolutionNote/statusGeneration/filingRef.
+        val existingByKey = loadAndLockExistingByKeyInTx(deduped)
+        val mergedRecords =
+            deduped.map { incoming ->
+                val key = Triple(incoming.sourceType, incoming.sourceInstanceId, incoming.externalIssueId)
+                val existing = existingByKey[key] ?: return@map incoming
+                mergePreservingTrackerState(existing = existing, incoming = incoming)
+            }
 
         val excludedOnUpdate =
             listOf(
@@ -359,7 +536,7 @@ class ExposedReportedIssueRepository(
                 ReportedIssuesCacheTable.firstSeenAtMs,
             )
 
-        for (chunk in deduped.chunked(REPORTED_ISSUE_UPSERT_CHUNK_SIZE)) {
+        for (chunk in mergedRecords.chunked(REPORTED_ISSUE_UPSERT_CHUNK_SIZE)) {
             ReportedIssuesCacheTable.batchUpsert(
                 data = chunk,
                 ReportedIssuesCacheTable.sourceType,
@@ -408,9 +585,77 @@ class ExposedReportedIssueRepository(
                 this[ReportedIssuesCacheTable.resolvedAtMs] = record.resolvedAtMs
                 this[ReportedIssuesCacheTable.firstSeenAtMs] = record.firstSeenAtMs
                 this[ReportedIssuesCacheTable.syncedAtMs] = record.syncedAtMs
+                this[ReportedIssuesCacheTable.filingRef] = record.filingRef?.trim()?.takeIf(String::isNotEmpty)
+                this[ReportedIssuesCacheTable.statusGeneration] = record.statusGeneration.coerceAtLeast(0L)
+                this[ReportedIssuesCacheTable.trackerManaged] = record.trackerManaged
             }
         }
-        return deduped.size
+        return mergedRecords.size
+    }
+
+    private fun JdbcTransaction.loadAndLockExistingByKeyInTx(
+        records: List<ReportedIssueCacheRecord>,
+    ): Map<Triple<String, String, String>, ReportedIssueCacheRecord> {
+        val dialect = SqlDialectOps.forTransaction(this)
+        val out = HashMap<Triple<String, String, String>, ReportedIssueCacheRecord>(records.size)
+        val grouped =
+            records
+                .groupBy { it.sourceType to it.sourceInstanceId }
+                .entries
+                .sortedWith(compareBy({ it.key.first }, { it.key.second }))
+        for ((sourceKey, groupRecords) in grouped) {
+            val (srcType, srcInstanceId) = sourceKey
+            val sortedExtIds = groupRecords.map { it.externalIssueId }.distinct().sorted()
+            for (extChunk in sortedExtIds.chunked(REPORTED_ISSUE_UPSERT_CHUNK_SIZE)) {
+                dialect
+                    .applyForUpdate(
+                        ReportedIssuesCacheTable
+                            .selectAll()
+                            .where {
+                                (ReportedIssuesCacheTable.sourceType eq srcType) and
+                                    (ReportedIssuesCacheTable.sourceInstanceId eq srcInstanceId) and
+                                    (ReportedIssuesCacheTable.externalIssueId inList extChunk)
+                            }.orderBy(ReportedIssuesCacheTable.id to SortOrder.ASC),
+                    ).forEach { row ->
+                        val rec = row.toReportedIssueCacheRecord()
+                        out[Triple(rec.sourceType, rec.sourceInstanceId, rec.externalIssueId)] = rec
+                    }
+            }
+        }
+        return out
+    }
+
+    private fun mergePreservingTrackerState(
+        existing: ReportedIssueCacheRecord,
+        incoming: ReportedIssueCacheRecord,
+    ): ReportedIssueCacheRecord {
+        // For tracker_managed rows, REST sync is metadata-enrichment only (never status-authoritative):
+        // admin triage decisions and SetIssueStatus generations use dedicated locked store methods.
+        val preserveTrackerStatus = existing.trackerManaged
+        val existingLocalTrackerActivity =
+            existing.detail.activity.filter { it.id.startsWith("tracker-status-") }
+        val mergedDetail =
+            if (existingLocalTrackerActivity.isEmpty()) {
+                incoming.detail
+            } else {
+                val incomingIds = incoming.detail.activity.mapTo(HashSet()) { it.id }
+                val missing = existingLocalTrackerActivity.filter { it.id !in incomingIds }
+                if (missing.isEmpty()) {
+                    incoming.detail
+                } else {
+                    incoming.detail.copy(activity = incoming.detail.activity + missing)
+                }
+            }
+        return incoming.copy(
+            trackerManaged = existing.trackerManaged || incoming.trackerManaged,
+            filingRef = existing.filingRef ?: incoming.filingRef,
+            statusGeneration = maxOf(existing.statusGeneration, incoming.statusGeneration),
+            updatedAtMs = maxOf(existing.updatedAtMs, incoming.updatedAtMs),
+            status = if (preserveTrackerStatus) existing.status else incoming.status,
+            resolvedAtMs = if (preserveTrackerStatus) existing.resolvedAtMs else incoming.resolvedAtMs,
+            resolutionNote = if (preserveTrackerStatus) existing.resolutionNote else incoming.resolutionNote,
+            detail = mergedDetail,
+        )
     }
 }
 
@@ -452,6 +697,9 @@ internal fun ResultRow.toReportedIssueCacheRecord(): ReportedIssueCacheRecord =
         resolvedAtMs = this[ReportedIssuesCacheTable.resolvedAtMs],
         firstSeenAtMs = this[ReportedIssuesCacheTable.firstSeenAtMs],
         syncedAtMs = this[ReportedIssuesCacheTable.syncedAtMs],
+        filingRef = this[ReportedIssuesCacheTable.filingRef],
+        statusGeneration = this[ReportedIssuesCacheTable.statusGeneration],
+        trackerManaged = this[ReportedIssuesCacheTable.trackerManaged],
     )
 
 internal fun ResultRow.toReportedIssueSourceStatusRecord(): ReportedIssueSourceStatusRecord {
@@ -465,6 +713,7 @@ internal fun ResultRow.toReportedIssueSourceStatusRecord(): ReportedIssueSourceS
         serverId = this[ReportedIssueSourceStatusTable.serverId],
         reportingEnabled = this[ReportedIssueSourceStatusTable.reportingEnabled],
         accessMode = mode,
+        effectiveDecisions = ReportedIssueJsonCodec.decodeDecisions(this[ReportedIssueSourceStatusTable.effectiveDecisionsJson]),
         openCount = this[ReportedIssueSourceStatusTable.openCount],
         resolvedCount = this[ReportedIssueSourceStatusTable.resolvedCount],
         dismissedCount = this[ReportedIssueSourceStatusTable.dismissedCount],

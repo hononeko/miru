@@ -37,6 +37,7 @@ import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.IssueTrackerReceiverService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -47,6 +48,7 @@ import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.ReportedIssueQueryService
 import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.ReportedIssueTriageService
 import app.hononeko.miru.service.MediaRequestTriageService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
@@ -193,5 +195,7 @@ data class IntegrationRouteDeps(
     val serverInboundWebhookService: ServerInboundWebhookService? = null,
     val reportedIssueQueryService: ReportedIssueQueryService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
+    val reportedIssueTriageService: ReportedIssueTriageService? = null,
+    val issueTrackerReceiverService: IssueTrackerReceiverService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
 )

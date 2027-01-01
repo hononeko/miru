@@ -379,10 +379,69 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("POST", "/api/v1/admin/requests/{id}/decline", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/retry", jsonGet<MediaRequestItemDto>())
     bind("POST", "/api/v1/admin/requests/{id}/cancel", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
+    bindReportedIssuesAndTrackerRoutes()
+}
+
+private fun MutableMap<MountedApiRoute, RouteContract>.bindReportedIssuesAndTrackerRoutes() {
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/test",
+        jsonGet<IssueTrackerTestResponseDto>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues",
+        jsonRoute<CreateTrackerIssueRequestDto, CreateTrackerIssueResponseDto>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/find",
+        jsonRoute<CreateTrackerIssueRequestDto, FindTrackerIssueResponseDto>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/batch",
+        jsonRoute<GetTrackerIssuesRequestDto, GetTrackerIssuesResponseDto>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/status",
+        jsonRoute<SetTrackerIssueStatusRequestDto, SetTrackerIssueStatusResponseDto>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages",
+        jsonRoute<PostTrackerMessageRequestDto, PostTrackerMessageResponseDto>(),
+    )
+    bind(
+        "GET",
+        "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages",
+        jsonGet<GetTrackerMessagesResponseDto>(),
+    )
     bind("GET", "/api/v1/admin/issues", jsonGet<ReportedIssueListResponse>())
     bind("GET", "/api/v1/admin/issues/summary", jsonGet<ReportedIssueSummaryResponse>())
     bind("POST", "/api/v1/admin/issues/sync", jsonGet<ReportedIssueSyncResponse>())
     bind("GET", "/api/v1/admin/issues/{id}", jsonGet<ReportedIssueDetailResponse>())
+    bind(
+        "POST",
+        "/api/v1/admin/issues/{id}/resolve",
+        jsonRoute<ReportedIssueActionRequest, ReportedIssueDetailResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/issues/{id}/dismiss",
+        jsonRoute<ReportedIssueActionRequest, ReportedIssueDetailResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/issues/{id}/reopen",
+        jsonGet<ReportedIssueDetailResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/issues/{id}/replies",
+        jsonRoute<ReportedIssueReplyRequest, ReportedIssueDetailResponse>(),
+    )
 }
 
 private fun MutableMap<MountedApiRoute, RouteContract>.bindMediaStreamingAndAnalyticsRoutes() {

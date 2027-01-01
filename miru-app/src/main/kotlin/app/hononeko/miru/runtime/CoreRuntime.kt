@@ -43,6 +43,7 @@ import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.IssueTrackerReceiverService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -52,6 +53,7 @@ import app.hononeko.miru.service.MediaRequestQueryService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.ReportedIssueQueryService
 import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.ReportedIssueTriageService
 import app.hononeko.miru.service.MediaRequestTriageService
 import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.MediaServerManagementService
@@ -147,6 +149,8 @@ internal class CoreRuntime(
     val requestFunnelService: RequestFunnelService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
     val reportedIssueQueryService: ReportedIssueQueryService? = null,
+    val reportedIssueTriageService: ReportedIssueTriageService? = null,
+    val issueTrackerReceiverService: IssueTrackerReceiverService? = null,
     private val inboundWebhookComponents: InboundWebhookRuntimeComponents? = null,
 ) : RuntimeBundle {
     override val name: String = "core"
@@ -529,6 +533,24 @@ private fun buildCoreRuntime(
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
             )
+        val reportedIssueTriageService =
+            ReportedIssueTriageService(
+                sourceRegistry = canonicalIssueSourceRegistry,
+                reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
+                queryService = reportedIssueQueryService,
+                onMutationCompleted = { analyticsRuntime.invalidateCaches() },
+            )
+        val issueTrackerReceiverService =
+            IssueTrackerReceiverService(
+                reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
+                mediaServerRepository = persistenceRuntime.mediaServerRepository,
+                mediaGraphReadRepository = persistenceRuntime.libraryRepository,
+                userRepository = persistenceRuntime.userRepository,
+                authAccountRepository = persistenceRuntime.accountRepository,
+                userNotificationEmitter = notifications.emitter,
+                webhookEmitter = webhookBundle.rail,
+                authMode = appConfig.auth.mode,
+            )
 
         val mediaRequestSyncTriggerScope =
             CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-requests-sync-trigger"))
@@ -724,6 +746,8 @@ private fun buildCoreRuntime(
             requestFunnelService = requestFunnelService,
             reportedIssueSyncService = reportedIssueSyncService,
             reportedIssueQueryService = reportedIssueQueryService,
+            reportedIssueTriageService = reportedIssueTriageService,
+            issueTrackerReceiverService = issueTrackerReceiverService,
             inboundWebhookComponents = inboundWebhookComponents,
         )
     } catch (t: Throwable) {

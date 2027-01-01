@@ -7638,6 +7638,643 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/issues/{id}/resolve:
+    post:
+      tags: [Admin, System]
+      operationId: resolveReportedIssue
+      summary: Resolve a tracker-managed reported issue with an optional note (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportedIssueActionRequest'
+      responses:
+        '200':
+          description: Updated reported issue detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Issue is not tracker-managed, invalid status transition, or feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/{id}/dismiss:
+    post:
+      tags: [Admin, System]
+      operationId: dismissReportedIssue
+      summary: Dismiss a tracker-managed reported issue with an optional note (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportedIssueActionRequest'
+      responses:
+        '200':
+          description: Updated reported issue detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Issue is not tracker-managed, invalid status transition, or feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/{id}/reopen:
+    post:
+      tags: [Admin, System]
+      operationId: reopenReportedIssue
+      summary: Reopen a resolved or dismissed tracker-managed reported issue (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated reported issue detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Issue is not tracker-managed, invalid status transition, or feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/issues/{id}/replies:
+    post:
+      tags: [Admin, System]
+      operationId: replyReportedIssue
+      summary: Post an admin reply or internal tracker note on a tracker-managed reported issue (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportedIssueReplyRequest'
+      responses:
+        '201':
+          description: Updated reported issue detail including the new reply
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportedIssueDetailResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Reported issue not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Issue is not tracker-managed, unsupported reply mode, or feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/test:
+    post:
+      tags: [Webhooks, System]
+      operationId: testIssueTrackerConnection
+      summary: Verify connectivity and authorization for a source-bound native issue_tracker.v1 receiver endpoint
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Connection test outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueTrackerTestResponseDto'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues:
+    post:
+      tags: [Webhooks, System]
+      operationId: createTrackerIssue
+      summary: Idempotently ingest a reported issue from a Silo issue_tracker.v1 plugin keyed by filing_ref (leader only)
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTrackerIssueRequestDto'
+      responses:
+        '200':
+          description: Issue filing outcome (created, found, held, unsupported_target, or retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateTrackerIssueResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/find:
+    post:
+      tags: [Webhooks, System]
+      operationId: findTrackerIssue
+      summary: Look up an earlier filing_ref without creating and record a settlement fence when absent (leader only)
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTrackerIssueRequestDto'
+      responses:
+        '200':
+          description: Lookup outcome (found, not_found, or retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FindTrackerIssueResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/batch:
+    post:
+      tags: [Webhooks, System]
+      operationId: getTrackerIssuesBatch
+      summary: Batch-fetch issue statuses, monotonic status_generations, and admin notes for up to 100 tracked issue IDs
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GetTrackerIssuesRequestDto'
+      responses:
+        '200':
+          description: Per-issue status states
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetTrackerIssuesResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/status:
+    post:
+      tags: [Webhooks, System]
+      operationId: setTrackerIssueStatus
+      summary: Apply a monotonic generation-ordered status transition from Silo issue_tracker.v1 (leader only)
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetTrackerIssueStatusRequestDto'
+      responses:
+        '200':
+          description: Status update outcome (done, missing, or retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetTrackerIssueStatusResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages:
+    post:
+      tags: [Webhooks, System]
+      operationId: postTrackerIssueMessage
+      summary: Idempotently relay a Silo comment onto a tracked issue keyed by silo_message_id (leader only)
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostTrackerMessageRequestDto'
+      responses:
+        '200':
+          description: Message relay outcome (posted, found, missing, rejected, or retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostTrackerMessageResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    get:
+      tags: [Webhooks, System]
+      operationId: getTrackerIssueMessages
+      summary: Cursor-paginate Miru outbound admin replies on a tracked issue without echoing Silo-relayed messages
+      security: []
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: externalId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            default: 50
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Cursor page of outbound tracker messages (ok, missing, cursor_expired, or retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetTrackerMessagesResponseDto'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Endpoint credential or signature invalid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Endpoint lacks reported_issues topic or server binding
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Reported issues feature disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/requests:
     get:
       tags: [Admin, System]
@@ -24302,6 +24939,11 @@ components:
           type: boolean
         accessMode:
           type: string
+        effectiveDecisions:
+          type: array
+          default: []
+          items:
+            type: string
         openCount:
           type: integer
           format: int32
@@ -24699,6 +25341,9 @@ components:
           nullable: true
         externalIssueId:
           type: string
+        revision:
+          type: string
+          nullable: true
         status:
           type: string
         category:
@@ -24778,6 +25423,20 @@ components:
           default: []
           items:
             $ref: '#/components/schemas/ReportedIssueExternalLinkDto'
+        sourceAccessMode:
+          type: string
+          default: FULL
+        allowedDecisions:
+          type: array
+          default: []
+          items:
+            type: string
+        trackerManaged:
+          type: boolean
+          default: false
+        supportsInternalNotes:
+          type: boolean
+          default: false
         reportedAtMs:
           type: integer
           format: int64
@@ -24791,6 +25450,383 @@ components:
         syncedAtMs:
           type: integer
           format: int64
+
+    ReportedIssueActionRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          nullable: true
+
+    ReportedIssueReplyRequest:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+        reporterVisible:
+          type: boolean
+          default: true
+
+    IssueTrackerReporterDto:
+      type: object
+      properties:
+        displayName:
+          type: string
+          nullable: true
+        email:
+          type: string
+          nullable: true
+
+    IssueTrackerVersionDto:
+      type: object
+      properties:
+        resolution:
+          type: string
+          nullable: true
+        width:
+          type: integer
+          format: int32
+          nullable: true
+        height:
+          type: integer
+          format: int32
+          nullable: true
+        dynamicRange:
+          type: string
+          nullable: true
+        videoCodec:
+          type: string
+          nullable: true
+        edition:
+          type: string
+          nullable: true
+        libraryId:
+          type: string
+          nullable: true
+        libraryName:
+          type: string
+          nullable: true
+
+    CreateTrackerIssueRequestDto:
+      type: object
+      required:
+        - siloIssueId
+        - targetKind
+      properties:
+        siloIssueId:
+          type: string
+        filingRef:
+          type: string
+          nullable: true
+        targetKind:
+          type: string
+        title:
+          type: string
+          nullable: true
+        year:
+          type: integer
+          format: int32
+          nullable: true
+        ids:
+          type: object
+          additionalProperties:
+            type: string
+        seasonNumber:
+          type: integer
+          format: int32
+          nullable: true
+        episodeNumber:
+          type: integer
+          format: int32
+          nullable: true
+        episodeTitle:
+          type: string
+          nullable: true
+        episodeIds:
+          type: object
+          additionalProperties:
+            type: string
+        episodeAirDate:
+          type: string
+          nullable: true
+        numbering:
+          type: string
+          nullable: true
+        category:
+          type: string
+          default: other
+        versionLabel:
+          type: string
+          nullable: true
+        version:
+          allOf:
+            - $ref: '#/components/schemas/IssueTrackerVersionDto'
+          nullable: true
+        message:
+          type: string
+          default: ''
+        reporter:
+          allOf:
+            - $ref: '#/components/schemas/IssueTrackerReporterDto'
+          nullable: true
+        playbackSessionId:
+          type: string
+          nullable: true
+        positionMs:
+          type: integer
+          format: int64
+          nullable: true
+        createdAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        filingUnconfirmed:
+          type: boolean
+          default: false
+
+    CreateTrackerIssueResponseDto:
+      type: object
+      required:
+        - outcome
+      properties:
+        outcome:
+          type: string
+        externalId:
+          type: string
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        retryAfterSeconds:
+          type: integer
+          format: int32
+          nullable: true
+        nothingFiled:
+          type: boolean
+          default: false
+
+    FindTrackerIssueResponseDto:
+      type: object
+      required:
+        - outcome
+      properties:
+        outcome:
+          type: string
+        externalId:
+          type: string
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        retryAfterSeconds:
+          type: integer
+          format: int32
+          nullable: true
+
+    GetTrackerIssuesRequestDto:
+      type: object
+      required:
+        - externalIds
+      properties:
+        externalIds:
+          type: array
+          items:
+            type: string
+
+    TrackerIssueStateDto:
+      type: object
+      required:
+        - externalId
+        - outcome
+      properties:
+        externalId:
+          type: string
+        outcome:
+          type: string
+        status:
+          type: string
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        statusGeneration:
+          type: integer
+          format: int64
+          default: 0
+        note:
+          type: string
+          nullable: true
+
+    GetTrackerIssuesResponseDto:
+      type: object
+      required:
+        - states
+      properties:
+        states:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrackerIssueStateDto'
+
+    SetTrackerIssueStatusRequestDto:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+        generation:
+          type: integer
+          format: int64
+          default: 0
+        operationId:
+          type: string
+          nullable: true
+
+    SetTrackerIssueStatusResponseDto:
+      type: object
+      required:
+        - outcome
+      properties:
+        outcome:
+          type: string
+        status:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        retryAfterSeconds:
+          type: integer
+          format: int32
+          nullable: true
+
+    PostTrackerMessageRequestDto:
+      type: object
+      required:
+        - siloMessageId
+        - body
+      properties:
+        siloMessageId:
+          type: string
+        seq:
+          type: integer
+          format: int64
+          default: 0
+        authorRole:
+          type: string
+          default: reporter
+        authorDisplayName:
+          type: string
+          nullable: true
+        body:
+          type: string
+        createdAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    PostTrackerMessageResponseDto:
+      type: object
+      required:
+        - outcome
+      properties:
+        outcome:
+          type: string
+        externalMessageId:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        retryAfterSeconds:
+          type: integer
+          format: int32
+          nullable: true
+
+    TrackerInboundMessageDto:
+      type: object
+      required:
+        - externalMessageId
+        - body
+        - createdAtMs
+      properties:
+        externalMessageId:
+          type: string
+        body:
+          type: string
+        createdAtMs:
+          type: integer
+          format: int64
+        authorLabel:
+          type: string
+          nullable: true
+        reporterVisible:
+          type: boolean
+          default: true
+        siloMessageId:
+          type: string
+          nullable: true
+
+    GetTrackerMessagesResponseDto:
+      type: object
+      required:
+        - outcome
+      properties:
+        outcome:
+          type: string
+        messages:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/TrackerInboundMessageDto'
+        nextCursor:
+          type: string
+          nullable: true
+        resumeCursor:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        retryAfterSeconds:
+          type: integer
+          format: int32
+          nullable: true
+
+    IssueTrackerTestResponseDto:
+      type: object
+      required:
+        - ok
+        - message
+        - sourceType
+        - sourceInstanceId
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
 
     ReportedIssueListResponse:
       type: object

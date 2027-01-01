@@ -31,6 +31,7 @@ import app.hononeko.miru.http.externalIntegrationRoutes
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
 import app.hononeko.miru.http.inboundWebhookRoutes
+import app.hononeko.miru.http.issueTrackerRoutes
 import app.hononeko.miru.http.installCsrfGuard
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
@@ -650,6 +651,8 @@ internal fun Application.installProductionMiruModule(
                 serverInboundWebhookService = coreRuntime.serverInboundWebhookService,
                 reportedIssueQueryService = coreRuntime.reportedIssueQueryService,
                 reportedIssueSyncService = coreRuntime.reportedIssueSyncService,
+                reportedIssueTriageService = coreRuntime.reportedIssueTriageService,
+                issueTrackerReceiverService = coreRuntime.issueTrackerReceiverService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
             ),
     )
@@ -998,12 +1001,21 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     val notificationEmitter = streaming.userNotificationEmitter
     operations.webhookService?.let { webhookRoutes(webhookService = it, leadershipState = leadershipState) }
     operations.inboundWebhookService?.let { inboundService ->
+        val rateLimiter = operations.inboundWebhookRateLimiter ?: InboundWebhookRateLimiter()
         inboundWebhookRoutes(
             inboundWebhookService = inboundService,
-            rateLimiter = operations.inboundWebhookRateLimiter ?: InboundWebhookRateLimiter(),
+            rateLimiter = rateLimiter,
             trustProxyHeaders = config.server.trustProxyHeaders,
             leadershipState = leadershipState,
         )
+        integrations.issueTrackerReceiverService?.let { trackerReceiver ->
+            issueTrackerRoutes(
+                inboundWebhookService = inboundService,
+                issueTrackerReceiverService = trackerReceiver,
+                trustProxyHeaders = config.server.trustProxyHeaders,
+                leadershipState = leadershipState,
+            )
+        }
     }
     if (importRuntime.hasAnyRoutes) {
         adminImportRoutes(
@@ -1086,6 +1098,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
         reportedIssueRoutes(
             queryService = issueQuery,
             syncService = issueSync,
+            triageService = integrations.reportedIssueTriageService,
             probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
             leadershipState = leadershipState,
         )

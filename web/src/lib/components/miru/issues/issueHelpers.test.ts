@@ -12,6 +12,7 @@ import {
 	formatIssueStatus,
 	formatIssueSubtitleSummary,
 	formatIssueVersionSummary,
+	hasIssueDecision,
 	isIssueCategoryFilter,
 	isIssueSort,
 	isIssueStatusFilter,
@@ -132,5 +133,11 @@ describe('issueHelpers', () => {
 				{ lastSyncedAtMs: null }
 			])
 		).toBe(5_000);
+	});
+
+	it('checks allowed issue decisions', () => {
+		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'resolve')).toBe(true);
+		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'reopen')).toBe(false);
+		expect(hasIssueDecision(null, 'resolve')).toBe(false);
 	});
 });

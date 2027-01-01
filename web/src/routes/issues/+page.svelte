@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { flip } from 'svelte/animate';
 	import { pushState, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
@@ -17,7 +18,11 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
-	import type { ReportedIssueItemDto, ReportedIssueListResponse } from '$api/types';
+	import type {
+		ReportedIssueDetailResponse,
+		ReportedIssueItemDto,
+		ReportedIssueListResponse
+	} from '$api/types';
 	import IssueDetailSheet from '$components/miru/issues/IssueDetailSheet.svelte';
 	import IssueRowCard from '$components/miru/issues/IssueRowCard.svelte';
 	import {
@@ -33,6 +38,7 @@
 		safeIssueExternalUrl,
 		sourceSettingsHref,
 		type IssueCategoryFilter,
+		type IssueDecisionResult,
 		type IssueSort,
 		type IssueStatusFilter
 	} from '$components/miru/issues/issueHelpers';
@@ -45,7 +51,8 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
-	import { prefersReducedMotion } from '$lib/motion';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { miruFlip, prefersReducedMotion, requestCardOut, streamCardIn } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -126,6 +133,7 @@
 	let queueTopEl = $state<HTMLDivElement | null>(null);
 	let syncing = $state(false);
 	let mobileFiltersOpen = $state(false);
+	let busyActions = $state<Record<string, 'resolve' | 'dismiss' | 'reopen'>>({});
 
 	const releaseInlineScope = toastsStore.registerInlineScope('issues:queue');
 	onDestroy(() => {
@@ -465,6 +473,96 @@
 			syncing = false;
 		}
 	}
+
+	async function handleRowDecision(
+		item: ReportedIssueItemDto,
+		kind: 'resolve' | 'dismiss' | 'reopen',
+		note?: string
+	): Promise<IssueDecisionResult> {
+		if (busyActions[item.id]) {
+			return { ok: false, error: 'Action already in progress.' };
+		}
+		busyActions = { ...busyActions, [item.id]: kind };
+		try {
+			let updated: ReportedIssueDetailResponse;
+			if (kind === 'resolve') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/resolve', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null }
+					})
+					.then(unwrap);
+			} else if (kind === 'dismiss') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/dismiss', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null }
+					})
+					.then(unwrap);
+			} else {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/reopen', {
+						params: { path: { id: item.id } }
+					})
+					.then(unwrap);
+			}
+			if (selectedIssueId === item.id) {
+				selectedFallbackItem = updated.item;
+			}
+			const title =
+				kind === 'resolve'
+					? `Resolved ${item.title}`
+					: kind === 'dismiss'
+						? `Dismissed ${item.title}`
+						: `Reopened ${item.title}`;
+			toastsStore.push({
+				tone: 'success',
+				variant: 'compact',
+				title,
+				action:
+					kind === 'resolve' && updated.item.allowedDecisions.includes('reopen')
+						? {
+								label: 'Reopen',
+								icon: 'undo',
+								onclick: () => void handleRowDecision(updated.item, 'reopen')
+							}
+						: null,
+				dedupeKey: `admin:issues:decision:${item.id}`
+			});
+			void tick().then(() => {
+				void invalidateMiruQueries('admin:issues:list:');
+				void invalidateMiruQueries('admin:issues:summary');
+			});
+			return { ok: true, detail: updated };
+		} catch (err) {
+			const msg =
+				err instanceof MiruApiError
+					? err.detail
+					: `Couldn't ${kind} this issue. Please try again.`;
+			if (kind !== 'dismiss') {
+				// Dismiss errors render inline inside the popover; direct 1-click actions surface via toast.
+				toastsStore.push({
+					tone: 'error',
+					title: `Couldn't ${kind} issue`,
+					detail: msg,
+					dedupeKey: `admin:issues:decision:${item.id}`
+				});
+			}
+			return { ok: false, error: msg };
+		} finally {
+			await tick();
+			const { [item.id]: _removed, ...rest } = busyActions;
+			busyActions = rest;
+		}
+	}
+
+	function handleSheetIssueUpdated(detail: ReportedIssueDetailResponse) {
+		if (selectedIssueId === detail.item.id) {
+			selectedFallbackItem = detail.item;
+		}
+		void invalidateMiruQueries('admin:issues:list:');
+		void invalidateMiruQueries('admin:issues:summary');
+	}
 </script>
 
 <svelte:head>
@@ -650,7 +748,12 @@
 				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
 			>
 				<span>{issuesQuery.error}</span>
-				<Button variant="outline" size="sm" onclick={() => void issuesQuery.refetch()}>
+				<Button
+					variant="outline"
+					size="sm"
+					class="min-h-11 sm:min-h-8"
+					onclick={() => void issuesQuery.refetch()}
+				>
 					<RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
 					Try again
 				</Button>
@@ -724,7 +827,7 @@
 							}}
 							aria-label="Search issues by title, reporter, or summary"
 							placeholder="Search title, reporter, or summary…"
-							class="h-11 w-full rounded-lg border border-input-border bg-surface pr-10 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-9 sm:pr-9"
+							class="h-11 w-full rounded-lg border border-input-border bg-surface pr-10 pl-8 text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-9 sm:pr-9 sm:text-xs"
 						/>
 						{#if searchInput}
 							<button
@@ -915,6 +1018,13 @@
 				role="tabpanel"
 				id={`issues-status-panel-${status}`}
 				aria-labelledby={`issues-status-tab-${status}`}
+				use:smoothResize={{
+					duration: 240,
+					collapseDuration: 220,
+					collapseDelay: 40,
+					collapseEasing: 'cubic-bezier(0.25, 1, 0.5, 1)',
+					clip: false
+				}}
 				class="relative"
 			>
 				{#if items.length === 0}
@@ -953,12 +1063,20 @@
 						)}
 					>
 						{#each items as item (item.id)}
-							<IssueRowCard
-								{item}
-								selected={selectedIssueId === item.id}
-								showSource={sources.length > 1}
-								onSelect={openDetail}
-							/>
+							<div
+								in:streamCardIn={{ duration: 180 }}
+								out:requestCardOut={{ duration: 100 }}
+								animate:flip={miruFlip(220, true, 40)}
+							>
+								<IssueRowCard
+									{item}
+									selected={selectedIssueId === item.id}
+									showSource={sources.length > 1}
+									busyAction={busyActions[item.id] ?? null}
+									onSelect={openDetail}
+									onDecision={handleRowDecision}
+								/>
+							</div>
 						{/each}
 					</div>
 
@@ -1003,5 +1121,6 @@
 		fallbackItem={selectedFallbackItem}
 		onClose={closeDetail}
 		onCloseAutoFocus={handleSheetCloseAutoFocus}
+		onIssueUpdated={handleSheetIssueUpdated}
 	/>
 {/if}

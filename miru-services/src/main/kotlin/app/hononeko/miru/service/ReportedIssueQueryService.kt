@@ -14,6 +14,7 @@ import app.hononeko.miru.identity.ResolvedMediaUserIdentity
 import app.hononeko.miru.identity.ViewerIdentityResolver
 import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueCategory
+import app.hononeko.miru.issues.CanonicalIssueDecisionKind
 import app.hononeko.miru.issues.CanonicalIssueFile
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueReport
@@ -108,6 +109,7 @@ data class ReportedIssueSourceInfo(
     val serverId: String? = null,
     val reportingEnabled: Boolean,
     val accessMode: CanonicalAccessMode,
+    val effectiveDecisions: Set<CanonicalIssueDecisionKind> = emptySet(),
     val openCount: Int? = null,
     val resolvedCount: Int? = null,
     val dismissedCount: Int? = null,
@@ -131,6 +133,7 @@ data class ReportedIssueItem(
     val sourceDisplayName: String,
     val serverId: String? = null,
     val externalIssueId: String,
+    val revision: String? = null,
     val status: CanonicalIssueStatus,
     val category: CanonicalIssueCategory,
     val mediaType: CanonicalMediaType,
@@ -156,6 +159,10 @@ data class ReportedIssueItem(
     val resolutionNote: String? = null,
     val externalUrl: String? = null,
     val mirroredSources: List<ReportedIssueExternalLink> = emptyList(),
+    val sourceAccessMode: CanonicalAccessMode = CanonicalAccessMode.FULL,
+    val allowedDecisions: Set<CanonicalIssueDecisionKind> = emptySet(),
+    val trackerManaged: Boolean = false,
+    val supportsInternalNotes: Boolean = false,
     val reportedAtMs: Long,
     val updatedAtMs: Long,
     val resolvedAtMs: Long? = null,
@@ -235,7 +242,7 @@ class ReportedIssueQueryService(
                 } else {
                     reportedIssueRepository.findAll().bind().filter { rec ->
                         val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
-                        key in activeKeys && key !in countsOnlyKeys
+                        key in activeKeys && (rec.trackerManaged || key !in countsOnlyKeys)
                     }
                 }
             val activeStatuses =
@@ -287,7 +294,7 @@ class ReportedIssueQueryService(
                 } else {
                     reportedIssueRepository.findAll().bind().filter { rec ->
                         val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
-                        key in activeKeys && key !in countsOnlyKeys
+                        key in activeKeys && (rec.trackerManaged || key !in countsOnlyKeys)
                     }
                 }
 
@@ -368,7 +375,7 @@ class ReportedIssueQueryService(
             val sorted = sortEntries(statusFiltered, params.sort)
             val offset = (params.page - 1) * params.pageSize
             val pagedEntries = sorted.drop(offset).take(params.pageSize)
-            val items = hydrateItems(pagedEntries, providerByKey).bind()
+            val items = hydrateItems(pagedEntries, providerByKey, statusByKey).bind()
 
             ReportedIssueListResult(
                 items = items,
@@ -407,10 +414,20 @@ class ReportedIssueQueryService(
             }
             val providerByKey =
                 providers.associateBy { it.source.providerType.lowercase(Locale.ROOT) to it.source.instanceId }
+            val statusByKey =
+                statuses.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val baseUrls = buildSourceExternalBaseUrls(providers)
+            val countsOnlyKeys =
+                statuses
+                    .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
+                    .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+            if (targetKey in countsOnlyKeys && !target.trackerManaged) {
+                raise(MiruError.NotFound("Reported issue", normalizedId))
+            }
             val allRecords =
                 reportedIssueRepository.findAll().bind().filter { rec ->
-                    (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
+                    val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
+                    key in activeKeys && (rec.trackerManaged || key !in countsOnlyKeys)
                 }
             val entry =
                 ReportedIssueDeduplicator
@@ -419,8 +436,10 @@ class ReportedIssueQueryService(
                         dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
                     } ?: DeduplicatedReportedIssue(primary = target)
 
-            val item = hydrateItems(listOf(entry), providerByKey).bind().single()
+            val item = hydrateItems(listOf(entry), providerByKey, statusByKey).bind().single()
             val merged = entry.merged
+            val trackerMessages = reportedIssueRepository.findTrackerMessagesForIssue(entry.primary.id).bind()
+            val mergedActivity = mergeTrackerMessagesIntoActivity(merged.detail.activity, trackerMessages)
             val linkedMediaUserIds =
                 merged.miruAccountId?.trim()?.takeIf(String::isNotEmpty)?.let { accountId ->
                     authAccountRepository.findLinkedMediaUserIds(accountId).bind()
@@ -449,7 +468,7 @@ class ReportedIssueQueryService(
                 item = item,
                 version = merged.detail.version,
                 reports = merged.detail.reports,
-                activity = merged.detail.activity,
+                activity = mergedActivity,
                 files = merged.detail.files,
                 folderPaths = merged.detail.folderPaths,
                 externalLinks = externalLinks,
@@ -593,12 +612,18 @@ class ReportedIssueQueryService(
                 .filter { it.accessMode == CanonicalAccessMode.COUNTS_ONLY }
                 .mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
         val fullActiveKeys = activeKeys - countsOnlyKeys
-        if (fullActiveKeys.isEmpty()) return null
+        val trackerOnlyKeys = activeKeys.intersect(countsOnlyKeys)
+        if (fullActiveKeys.isEmpty() && trackerOnlyKeys.isEmpty()) return null
 
         val rawIssues =
             reportedIssueRepository
-                .findOpenIssuesForMedia(input.copy(activeSources = fullActiveKeys, includeNonOpen = true))
-                .getOrNull()
+                .findOpenIssuesForMedia(
+                    input.copy(
+                        activeSources = fullActiveKeys,
+                        trackerOnlySources = trackerOnlyKeys,
+                        includeNonOpen = true,
+                    ),
+                ).getOrNull()
                 .orEmpty()
         if (rawIssues.isEmpty()) return null
 
@@ -645,6 +670,7 @@ class ReportedIssueQueryService(
     private suspend fun hydrateItems(
         entries: List<DeduplicatedReportedIssue>,
         providerByKey: Map<Pair<String, String>, CanonicalIssueProvider>,
+        statusByKey: Map<Pair<String, String>, ReportedIssueSourceStatusRecord> = emptyMap(),
     ): Either<MiruError, List<ReportedIssueItem>> =
         either {
             if (entries.isEmpty()) return@either emptyList()
@@ -657,7 +683,23 @@ class ReportedIssueQueryService(
                 val primary = entry.primary
                 val merged = entry.merged
                 val normSource = primary.sourceType.lowercase(Locale.ROOT)
-                val provider = providerByKey[normSource to primary.sourceInstanceId]
+                val sourceKey = normSource to primary.sourceInstanceId
+                val provider = providerByKey[sourceKey]
+                val sourceStatus = statusByKey[sourceKey]
+                val sourceAccessMode =
+                    when {
+                        primary.trackerManaged && sourceStatus?.accessMode == CanonicalAccessMode.COUNTS_ONLY ->
+                            CanonicalAccessMode.FULL
+                        sourceStatus != null -> sourceStatus.accessMode
+                        else -> CanonicalAccessMode.FULL
+                    }
+                val effectiveDecisions =
+                    if (primary.trackerManaged) {
+                        TRACKER_MANAGED_ISSUE_DECISIONS
+                    } else {
+                        emptySet()
+                    }
+                val allowedDecisions = computeAllowedDecisionsForIssue(primary.status, effectiveDecisions)
                 val meta = merged.mediaEntityId?.let { entityMeta[it] }
                 val liveServerId = meta?.liveServerId
                 val liveRatingKey = meta?.liveRatingKey
@@ -695,6 +737,7 @@ class ReportedIssueQueryService(
                     sourceDisplayName = provider?.source?.displayName ?: fallbackIssueSourceDisplayName(normSource),
                     serverId = primary.serverId,
                     externalIssueId = primary.externalIssueId,
+                    revision = primary.revision,
                     status = primary.status,
                     category = merged.category,
                     mediaType = merged.mediaType,
@@ -720,6 +763,10 @@ class ReportedIssueQueryService(
                     resolutionNote = merged.resolutionNote,
                     externalUrl = externalUrl,
                     mirroredSources = mirroredLinks,
+                    sourceAccessMode = sourceAccessMode,
+                    allowedDecisions = allowedDecisions,
+                    trackerManaged = primary.trackerManaged,
+                    supportsInternalNotes = primary.trackerManaged,
                     reportedAtMs = merged.reportedAtMs,
                     updatedAtMs = merged.updatedAtMs,
                     resolvedAtMs = merged.resolvedAtMs,
@@ -767,6 +814,16 @@ class ReportedIssueQueryService(
                 } else {
                     status?.accessMode ?: CanonicalAccessMode.FULL
                 }
+            val effectiveDecisions =
+                if (!localEnabled) {
+                    emptySet()
+                } else if (status != null && status.effectiveDecisions.isNotEmpty()) {
+                    status.effectiveDecisions
+                } else if (effectiveAccessMode == CanonicalAccessMode.FULL) {
+                    provider.capabilities.supportedDecisions
+                } else {
+                    emptySet()
+                }
             ReportedIssueSourceInfo(
                 sourceType = src.providerType.lowercase(Locale.ROOT),
                 sourceInstanceId = src.instanceId,
@@ -774,6 +831,7 @@ class ReportedIssueQueryService(
                 serverId = src.serverId,
                 reportingEnabled = localEnabled && (status?.reportingEnabled ?: true),
                 accessMode = effectiveAccessMode,
+                effectiveDecisions = effectiveDecisions,
                 openCount = if (localEnabled) status?.openCount else 0,
                 resolvedCount = if (localEnabled) status?.resolvedCount else 0,
                 dismissedCount = if (localEnabled) status?.dismissedCount else 0,
@@ -931,14 +989,28 @@ private fun computeAggregateCounts(
             CanonicalIssueStatus.DISMISSED -> dismissedCount += 1
         }
     }
-    val cachedSourceKeys =
-        allRawRecords.mapTo(HashSet()) { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+    val cachedCountsBySource = HashMap<Pair<String, String>, IntArray>()
+    for (record in allRawRecords) {
+        val key = record.sourceType.lowercase(Locale.ROOT) to record.sourceInstanceId
+        val buckets = cachedCountsBySource.getOrPut(key) { IntArray(3) }
+        when (record.status) {
+            CanonicalIssueStatus.OPEN -> buckets[0] += 1
+            CanonicalIssueStatus.RESOLVED -> buckets[1] += 1
+            CanonicalIssueStatus.DISMISSED -> buckets[2] += 1
+        }
+    }
     for (status in statuses) {
         val key = status.sourceType.lowercase(Locale.ROOT) to status.sourceInstanceId
-        if (status.accessMode == CanonicalAccessMode.COUNTS_ONLY && status.reportingEnabled && key !in cachedSourceKeys) {
-            openCount += (status.openCount ?: 0).coerceAtLeast(0)
-            resolvedCount += (status.resolvedCount ?: 0).coerceAtLeast(0)
-            dismissedCount += (status.dismissedCount ?: 0).coerceAtLeast(0)
+        if (status.accessMode == CanonicalAccessMode.COUNTS_ONLY && status.reportingEnabled) {
+            val cached = cachedCountsBySource[key]
+            val cachedOpen = cached?.get(0) ?: 0
+            val cachedResolved = cached?.get(1) ?: 0
+            val cachedDismissed = cached?.get(2) ?: 0
+            // Add only the uncached delta so pre-existing COUNTS_ONLY issues are never dropped
+            // when a subset of tracker-managed issues also exists in the cache.
+            openCount += ((status.openCount ?: 0) - cachedOpen).coerceAtLeast(0)
+            resolvedCount += ((status.resolvedCount ?: 0) - cachedResolved).coerceAtLeast(0)
+            dismissedCount += ((status.dismissedCount ?: 0) - cachedDismissed).coerceAtLeast(0)
         }
     }
     return ReportedIssueCounts(

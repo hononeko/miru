@@ -117,12 +117,14 @@ internal class InboundWebhookCredentialVerifier(
             }
         }
 
+    @Suppress("LongParameterList")
     fun verify(
         endpoint: InboundWebhookEndpointRecord,
         rawHeaders: Map<String, List<String>>,
         rawBody: ByteArray,
         receivedAtMs: Long,
         classifierTag: String,
+        hmacRequestTarget: String? = null,
     ): Either<InboundAuthVerificationFailure, Unit> =
         when (endpoint.authMode) {
             InboundWebhookAuthMode.BEARER_TOKEN -> verifyBearerToken(endpoint, rawHeaders)
@@ -130,10 +132,10 @@ internal class InboundWebhookCredentialVerifier(
             InboundWebhookAuthMode.HMAC_SHA256 ->
                 when (endpoint.hmacScheme) {
                     InboundWebhookHmacScheme.MIRU_V1 ->
-                        verifyMiruHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag)
+                        verifyMiruHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag, hmacRequestTarget)
 
                     InboundWebhookHmacScheme.SILO_V1 ->
-                        verifySiloHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag)
+                        verifySiloHmacSha256(endpoint, rawHeaders, rawBody, receivedAtMs, classifierTag, hmacRequestTarget)
                 }
         }
 
@@ -210,12 +212,14 @@ internal class InboundWebhookCredentialVerifier(
         )
     }
 
+    @Suppress("LongParameterList")
     private fun verifyMiruHmacSha256(
         endpoint: InboundWebhookEndpointRecord,
         rawHeaders: Map<String, List<String>>,
         rawBody: ByteArray,
         receivedAtMs: Long,
         classifierTag: String,
+        hmacRequestTarget: String?,
     ): Either<InboundAuthVerificationFailure, Unit> {
         val encrypted =
             endpoint.encryptedSecret ?: return unauthorizedFailure(
@@ -254,15 +258,18 @@ internal class InboundWebhookCredentialVerifier(
             rawBody = rawBody,
             providedBytes = providedBytes,
             classifierTag = classifierTag,
+            hmacRequestTarget = hmacRequestTarget,
         )
     }
 
+    @Suppress("LongParameterList")
     private fun verifySiloHmacSha256(
         endpoint: InboundWebhookEndpointRecord,
         rawHeaders: Map<String, List<String>>,
         rawBody: ByteArray,
         receivedAtMs: Long,
         classifierTag: String,
+        hmacRequestTarget: String?,
     ): Either<InboundAuthVerificationFailure, Unit> {
         val encrypted =
             endpoint.encryptedSecret ?: return unauthorizedFailure(
@@ -314,9 +321,11 @@ internal class InboundWebhookCredentialVerifier(
             rawBody = rawBody,
             providedBytes = parsed.signatureBytes,
             classifierTag = classifierTag,
+            hmacRequestTarget = hmacRequestTarget,
         )
     }
 
+    @Suppress("LongParameterList")
     private fun verifyDecryptedRawBodyHmac(
         endpoint: InboundWebhookEndpointRecord,
         encryptedSecret: String,
@@ -324,6 +333,7 @@ internal class InboundWebhookCredentialVerifier(
         rawBody: ByteArray,
         providedBytes: ByteArray,
         classifierTag: String,
+        hmacRequestTarget: String?,
     ): Either<InboundAuthVerificationFailure, Unit> {
         val plaintextSecret =
             CredentialCrypto
@@ -352,7 +362,7 @@ internal class InboundWebhookCredentialVerifier(
                     ifRight = { it },
                 )
 
-        val expectedBytes = computeRawBodyHmacSha256(plaintextSecret, tsText, rawBody)
+        val expectedBytes = computeRawBodyHmacSha256(plaintextSecret, tsText, rawBody, hmacRequestTarget)
             ?: return unauthorizedFailure(
                 "invalid_credentials",
                 "HMAC-SHA256 verification failed on the server.",
@@ -442,11 +452,15 @@ internal class InboundWebhookCredentialVerifier(
         secret: String,
         timestampText: String,
         rawBody: ByteArray,
+        hmacRequestTarget: String? = null,
     ): ByteArray? =
         try {
             val mac = Mac.getInstance(HMAC_SHA256_ALGORITHM)
             mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), HMAC_SHA256_ALGORITHM))
             mac.update("$timestampText.".toByteArray(Charsets.US_ASCII))
+            if (!hmacRequestTarget.isNullOrEmpty()) {
+                mac.update("$hmacRequestTarget.".toByteArray(Charsets.UTF_8))
+            }
             mac.doFinal(rawBody)
         } catch (_: GeneralSecurityException) {
             null

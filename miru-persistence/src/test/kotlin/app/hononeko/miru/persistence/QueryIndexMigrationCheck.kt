@@ -246,6 +246,8 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("server_id ASC", "utc_day ASC", "media_type ASC")
         // V83 added 4 hot/partial indexes, reconciled PG/SQLite V51 drift, and tightened media_requests_cache predicates
         assertV83IndexesAndPredicates(handle)
+        // V92 & V93 added reported_issue tracker filing/message indexes and partial unique filing_ref index
+        assertV92AndV93TrackerIndexes(handle)
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")
@@ -309,6 +311,31 @@ private fun assertV83IndexesAndPredicates(handle: DatabaseHandle) {
         for (predicate in requiredPredicates) {
             ddl shouldContainIgnoringCase predicate
         }
+    }
+}
+
+private fun assertV92AndV93TrackerIndexes(handle: DatabaseHandle) {
+    indexColumns(handle, "idx_reported_issue_tracker_filings_issue") shouldContainExactly listOf("issue_id ASC")
+    indexDefinition(handle, "idx_reported_issue_tracker_filings_issue")!! shouldContainIgnoringCase "issue_id IS NOT NULL"
+
+    indexColumns(handle, "idx_reported_issue_tracker_filings_server") shouldContainExactly listOf("server_id ASC")
+    indexDefinition(handle, "idx_reported_issue_tracker_filings_server")!! shouldContainIgnoringCase "server_id IS NOT NULL"
+
+    indexColumns(handle, "idx_reported_issue_tracker_msg_silo_dedup") shouldContainExactly
+        listOf("issue_id ASC", "silo_message_id ASC")
+    indexDefinition(handle, "idx_reported_issue_tracker_msg_silo_dedup")!!.let { ddl ->
+        ddl shouldContainIgnoringCase "UNIQUE"
+        ddl shouldContainIgnoringCase "silo_message_id IS NOT NULL"
+    }
+
+    indexColumns(handle, "idx_reported_issue_tracker_msg_issue_cursor") shouldContainExactly
+        listOf("issue_id ASC", "cursor_id ASC")
+
+    indexColumns(handle, "idx_reported_issues_cache_filing_ref") shouldContainExactly
+        listOf("source_type ASC", "source_instance_id ASC", "filing_ref ASC")
+    indexDefinition(handle, "idx_reported_issues_cache_filing_ref")!!.let { ddl ->
+        ddl shouldContainIgnoringCase "UNIQUE"
+        ddl shouldContainIgnoringCase "filing_ref IS NOT NULL"
     }
 }
 

@@ -50,6 +50,7 @@ data class ReportedIssueSourceInfoDto(
     val serverId: String? = null,
     val reportingEnabled: Boolean,
     val accessMode: String,
+    val effectiveDecisions: List<String> = emptyList(),
     val openCount: Int? = null,
     val resolvedCount: Int? = null,
     val dismissedCount: Int? = null,
@@ -196,6 +197,7 @@ data class ReportedIssueItemDto(
     val sourceDisplayName: String,
     val serverId: String? = null,
     val externalIssueId: String,
+    val revision: String? = null,
     val status: String,
     val category: String,
     val mediaType: String,
@@ -221,10 +223,25 @@ data class ReportedIssueItemDto(
     val resolutionNote: String? = null,
     val externalUrl: String? = null,
     val mirroredSources: List<ReportedIssueExternalLinkDto> = emptyList(),
+    val sourceAccessMode: String = "FULL",
+    val allowedDecisions: List<String> = emptyList(),
+    val trackerManaged: Boolean = false,
+    val supportsInternalNotes: Boolean = false,
     val reportedAtMs: Long,
     val updatedAtMs: Long,
     val resolvedAtMs: Long? = null,
     val syncedAtMs: Long,
+)
+
+@Serializable
+data class ReportedIssueActionRequest(
+    val note: String? = null,
+)
+
+@Serializable
+data class ReportedIssueReplyRequest(
+    val message: String,
+    val reporterVisible: Boolean = true,
 )
 
 @Serializable
@@ -309,6 +326,7 @@ fun ReportedIssueSourceInfo.toDto(): ReportedIssueSourceInfoDto =
         serverId = serverId,
         reportingEnabled = reportingEnabled,
         accessMode = accessMode.name,
+        effectiveDecisions = effectiveDecisions.map { it.wireValue }.sorted(),
         openCount = openCount,
         resolvedCount = resolvedCount,
         dismissedCount = dismissedCount,
@@ -487,6 +505,7 @@ fun ReportedIssueItem.toDto(): ReportedIssueItemDto =
         sourceDisplayName = sourceDisplayName,
         serverId = serverId,
         externalIssueId = externalIssueId,
+        revision = revision,
         status = status.wireValue,
         category = category.wireValue,
         mediaType = mediaType.wireValue,
@@ -512,6 +531,10 @@ fun ReportedIssueItem.toDto(): ReportedIssueItemDto =
         resolutionNote = resolutionNote,
         externalUrl = externalUrl,
         mirroredSources = mirroredSources.map { it.toDto() },
+        sourceAccessMode = sourceAccessMode.name,
+        allowedDecisions = allowedDecisions.map { it.wireValue }.sorted(),
+        trackerManaged = trackerManaged,
+        supportsInternalNotes = supportsInternalNotes,
         reportedAtMs = reportedAtMs,
         updatedAtMs = updatedAtMs,
         resolvedAtMs = resolvedAtMs,

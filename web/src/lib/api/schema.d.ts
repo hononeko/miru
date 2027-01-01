@@ -2167,6 +2167,177 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/issues/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve a reported issue upstream (or via native issue_tracker.v1 state) with an optional note (admin only, leader only) */
+        post: operations["resolveReportedIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss a reported issue upstream (or via native issue_tracker.v1 state) with an optional note (admin only, leader only) */
+        post: operations["dismissReportedIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/{id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reopen a resolved or dismissed reported issue upstream (or via native issue_tracker.v1 state) (admin only, leader only) */
+        post: operations["reopenReportedIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/issues/{id}/replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post an admin reply or internal tracker note on a reported issue (admin only, leader only) */
+        post: operations["replyReportedIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify connectivity and authorization for a source-bound native issue_tracker.v1 receiver endpoint */
+        post: operations["testIssueTrackerConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Idempotently ingest a reported issue from a Silo issue_tracker.v1 plugin keyed by filing_ref (leader only) */
+        post: operations["createTrackerIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Look up an earlier filing_ref without creating and record a settlement fence when absent (leader only) */
+        post: operations["findTrackerIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch-fetch issue statuses, monotonic status_generations, and admin notes for up to 100 tracked issue IDs */
+        post: operations["getTrackerIssuesBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a monotonic generation-ordered status transition from Silo issue_tracker.v1 (leader only) */
+        post: operations["setTrackerIssueStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Cursor-paginate Miru outbound admin replies on a tracked issue without echoing Silo-relayed messages */
+        get: operations["getTrackerIssueMessages"];
+        put?: never;
+        /** Idempotently relay a Silo comment onto a tracked issue keyed by silo_message_id (leader only) */
+        post: operations["postTrackerIssueMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/requests": {
         parameters: {
             query?: never;
@@ -8481,6 +8652,8 @@ export interface components {
             serverId?: string | null;
             reportingEnabled: boolean;
             accessMode: string;
+            /** @default [] */
+            effectiveDecisions: string[];
             /** Format: int32 */
             openCount?: number | null;
             /** Format: int32 */
@@ -8632,6 +8805,7 @@ export interface components {
             sourceDisplayName: string;
             serverId?: string | null;
             externalIssueId: string;
+            revision?: string | null;
             status: string;
             category: string;
             mediaType: string;
@@ -8670,6 +8844,14 @@ export interface components {
             externalUrl?: string | null;
             /** @default [] */
             mirroredSources: components["schemas"]["ReportedIssueExternalLinkDto"][];
+            /** @default FULL */
+            sourceAccessMode: string;
+            /** @default [] */
+            allowedDecisions: string[];
+            /** @default false */
+            trackerManaged: boolean;
+            /** @default false */
+            supportsInternalNotes: boolean;
             /** Format: int64 */
             reportedAtMs: number;
             /** Format: int64 */
@@ -8678,6 +8860,173 @@ export interface components {
             resolvedAtMs?: number | null;
             /** Format: int64 */
             syncedAtMs: number;
+        };
+        ReportedIssueActionRequest: {
+            note?: string | null;
+            expectedRevision?: string | null;
+        };
+        ReportedIssueReopenRequest: {
+            expectedRevision?: string | null;
+        };
+        ReportedIssueReplyRequest: {
+            message: string;
+            targetReportId?: string | null;
+            /** @default true */
+            reporterVisible: boolean;
+        };
+        IssueTrackerReporterDto: {
+            displayName?: string | null;
+            email?: string | null;
+        };
+        IssueTrackerVersionDto: {
+            resolution?: string | null;
+            /** Format: int32 */
+            width?: number | null;
+            /** Format: int32 */
+            height?: number | null;
+            dynamicRange?: string | null;
+            videoCodec?: string | null;
+            edition?: string | null;
+            libraryId?: string | null;
+            libraryName?: string | null;
+        };
+        CreateTrackerIssueRequestDto: {
+            siloIssueId: string;
+            filingRef?: string | null;
+            targetKind: string;
+            title?: string | null;
+            /** Format: int32 */
+            year?: number | null;
+            ids?: {
+                [key: string]: string;
+            };
+            /** Format: int32 */
+            seasonNumber?: number | null;
+            /** Format: int32 */
+            episodeNumber?: number | null;
+            episodeTitle?: string | null;
+            episodeIds?: {
+                [key: string]: string;
+            };
+            episodeAirDate?: string | null;
+            numbering?: string | null;
+            /** @default other */
+            category: string;
+            versionLabel?: string | null;
+            version?: components["schemas"]["IssueTrackerVersionDto"] | null;
+            /** @default  */
+            message: string;
+            reporter?: components["schemas"]["IssueTrackerReporterDto"] | null;
+            playbackSessionId?: string | null;
+            /** Format: int64 */
+            positionMs?: number | null;
+            /** Format: int64 */
+            createdAtMs?: number | null;
+            /** @default false */
+            filingUnconfirmed: boolean;
+        };
+        CreateTrackerIssueResponseDto: {
+            outcome: string;
+            externalId?: string | null;
+            externalUrl?: string | null;
+            status?: string | null;
+            message?: string | null;
+            /** Format: int32 */
+            retryAfterSeconds?: number | null;
+            /** @default false */
+            nothingFiled: boolean;
+        };
+        FindTrackerIssueResponseDto: {
+            outcome: string;
+            externalId?: string | null;
+            externalUrl?: string | null;
+            status?: string | null;
+            message?: string | null;
+            /** Format: int32 */
+            retryAfterSeconds?: number | null;
+        };
+        GetTrackerIssuesRequestDto: {
+            externalIds: string[];
+        };
+        TrackerIssueStateDto: {
+            externalId: string;
+            outcome: string;
+            status?: string | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            message?: string | null;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            statusGeneration: number;
+            note?: string | null;
+        };
+        GetTrackerIssuesResponseDto: {
+            states: components["schemas"]["TrackerIssueStateDto"][];
+        };
+        SetTrackerIssueStatusRequestDto: {
+            status: string;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            generation: number;
+            operationId?: string | null;
+        };
+        SetTrackerIssueStatusResponseDto: {
+            outcome: string;
+            status?: string | null;
+            message?: string | null;
+            /** Format: int32 */
+            retryAfterSeconds?: number | null;
+        };
+        PostTrackerMessageRequestDto: {
+            siloMessageId: string;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            seq: number;
+            /** @default reporter */
+            authorRole: string;
+            authorDisplayName?: string | null;
+            body: string;
+            /** Format: int64 */
+            createdAtMs?: number | null;
+        };
+        PostTrackerMessageResponseDto: {
+            outcome: string;
+            externalMessageId?: string | null;
+            message?: string | null;
+            /** Format: int32 */
+            retryAfterSeconds?: number | null;
+        };
+        TrackerInboundMessageDto: {
+            externalMessageId: string;
+            body: string;
+            /** Format: int64 */
+            createdAtMs: number;
+            authorLabel?: string | null;
+            /** @default true */
+            reporterVisible: boolean;
+            siloMessageId?: string | null;
+        };
+        GetTrackerMessagesResponseDto: {
+            outcome: string;
+            /** @default [] */
+            messages: components["schemas"]["TrackerInboundMessageDto"][];
+            nextCursor?: string | null;
+            resumeCursor?: string | null;
+            message?: string | null;
+            /** Format: int32 */
+            retryAfterSeconds?: number | null;
+        };
+        IssueTrackerTestResponseDto: {
+            ok: boolean;
+            message: string;
+            sourceType: string;
+            sourceInstanceId: string;
         };
         ReportedIssueListResponse: {
             items: components["schemas"]["ReportedIssueItemDto"][];
@@ -17696,6 +18045,695 @@ export interface operations {
             };
             /** @description Reported issues feature is disabled (`ENABLE_REPORTED_ISSUES=false`) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    resolveReportedIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReportedIssueActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated reported issue detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueDetailResponse"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issue not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    dismissReportedIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReportedIssueActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated reported issue detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueDetailResponse"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issue not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    reopenReportedIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReportedIssueReopenRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated reported issue detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueDetailResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issue not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    replyReportedIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportedIssueReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated reported issue detail including the new reply */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedIssueDetailResponse"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issue not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Issue conflict, unsupported reply mode, or feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower or upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    testIssueTrackerConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Connection test outcome */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueTrackerTestResponseDto"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createTrackerIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTrackerIssueRequestDto"];
+            };
+        };
+        responses: {
+            /** @description Issue filing outcome (created, found, held, unsupported_target, or retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateTrackerIssueResponseDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    findTrackerIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTrackerIssueRequestDto"];
+            };
+        };
+        responses: {
+            /** @description Lookup outcome (found, not_found, or retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindTrackerIssueResponseDto"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getTrackerIssuesBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GetTrackerIssuesRequestDto"];
+            };
+        };
+        responses: {
+            /** @description Per-issue status states */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetTrackerIssuesResponseDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    setTrackerIssueStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+                externalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetTrackerIssueStatusRequestDto"];
+            };
+        };
+        responses: {
+            /** @description Status update outcome (done, missing, or retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetTrackerIssueStatusResponseDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getTrackerIssueMessages: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                endpointId: string;
+                externalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cursor page of outbound tracker messages (ok, missing, cursor_expired, or retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetTrackerMessagesResponseDto"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    postTrackerIssueMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpointId: string;
+                externalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostTrackerMessageRequestDto"];
+            };
+        };
+        responses: {
+            /** @description Message relay outcome (posted, found, missing, rejected, or retry) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostTrackerMessageResponseDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint credential or signature invalid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Endpoint lacks reported_issues topic or server binding */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

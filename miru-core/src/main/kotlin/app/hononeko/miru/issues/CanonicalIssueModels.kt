@@ -268,7 +268,23 @@ sealed interface CanonicalIssueDecision {
         override val externalIssueId: String,
         val message: String,
         val targetReportId: String? = null,
+        val reporterVisible: Boolean = true,
     ) : CanonicalIssueDecision {
         override val kind: CanonicalIssueDecisionKind = CanonicalIssueDecisionKind.REPLY
     }
+}
+
+/**
+ * Typed outcome of an outbound [CanonicalIssueProvider.applyDecision] call.
+ */
+sealed interface CanonicalIssueDecisionOutcome {
+    /** Status mutation (`resolve`, `dismiss`, `reopen`) succeeded and returned the updated issue. */
+    data class Updated(
+        val issue: CanonicalMediaIssue,
+    ) : CanonicalIssueDecisionOutcome
+
+    /** Comment/reply mutation (`reply`) succeeded and returned the created timeline entry. */
+    data class Replied(
+        val activity: CanonicalIssueActivity,
+    ) : CanonicalIssueDecisionOutcome
 }

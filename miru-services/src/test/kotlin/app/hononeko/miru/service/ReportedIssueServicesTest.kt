@@ -40,6 +40,9 @@ import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -78,6 +81,9 @@ internal class InMemoryReportedIssueRepository(
 ) : ReportedIssueRepository {
     val records = LinkedHashMap<String, ReportedIssueCacheRecord>()
     val statuses = LinkedHashMap<Pair<String, String>, ReportedIssueSourceStatusRecord>()
+    val filings = LinkedHashMap<Triple<String, String, String>, ReportedIssueTrackerFilingRecord>()
+    val trackerMessages = mutableListOf<ReportedIssueTrackerMessageRecord>()
+    private var nextCursor = 1L
     var lastCorrelatedIssue: ReportedIssueCacheRecord? = null
 
     override suspend fun findAll(): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
@@ -211,6 +217,111 @@ internal class InMemoryReportedIssueRepository(
                     )
             }.right()
     }
+
+    override suspend fun findByIdsForSource(
+        sourceType: String,
+        sourceInstanceId: String,
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> {
+        val normType = sourceType.trim().lowercase(Locale.ROOT)
+        val wanted = ids.toSet()
+        return records.values
+            .filter { it.sourceType == normType && it.sourceInstanceId == sourceInstanceId && it.id in wanted }
+            .right()
+    }
+
+    override suspend fun findByFilingRef(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> {
+        val normType = sourceType.trim().lowercase(Locale.ROOT)
+        return records.values
+            .firstOrNull {
+                it.sourceType == normType && it.sourceInstanceId == sourceInstanceId && it.filingRef == filingRef
+            }.right()
+    }
+
+    override suspend fun findTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord?> {
+        val normType = sourceType.trim().lowercase(Locale.ROOT)
+        return filings[Triple(normType, sourceInstanceId, filingRef)].right()
+    }
+
+    override suspend fun upsertTrackerFiling(
+        filing: ReportedIssueTrackerFilingRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord> {
+        val normType = filing.sourceType.trim().lowercase(Locale.ROOT)
+        val normalized = filing.copy(sourceType = normType)
+        filings[Triple(normType, filing.sourceInstanceId, filing.filingRef)] = normalized
+        return normalized.right()
+    }
+
+    override suspend fun applyTrackerStatusGeneration(
+        sourceType: String,
+        sourceInstanceId: String,
+        issueId: String,
+        status: CanonicalIssueStatus,
+        generation: Long,
+        updatedAtMs: Long,
+        resolvedAtMs: Long?,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> {
+        val normType = sourceType.trim().lowercase(Locale.ROOT)
+        val existing =
+            records[issueId]?.takeIf { it.sourceType == normType && it.sourceInstanceId == sourceInstanceId }
+                ?: return null.right()
+        val shouldApply = generation > existing.statusGeneration || (generation == 0L && existing.statusGeneration == 0L)
+        if (!shouldApply) return existing.right()
+        val updated =
+            existing.copy(
+                status = status,
+                statusGeneration = maxOf(existing.statusGeneration, generation),
+                updatedAtMs = maxOf(existing.updatedAtMs, updatedAtMs),
+                resolvedAtMs =
+                    if (status == CanonicalIssueStatus.OPEN) null else (resolvedAtMs ?: existing.resolvedAtMs ?: updatedAtMs),
+                syncedAtMs = updatedAtMs,
+                trackerManaged = true,
+            )
+        records[issueId] = updated
+        return updated.right()
+    }
+
+    override suspend fun findTrackerMessageBySiloId(
+        issueId: String,
+        siloMessageId: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord?> =
+        trackerMessages.firstOrNull { it.issueId == issueId && it.siloMessageId == siloMessageId }.right()
+
+    override suspend fun insertTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord> {
+        val assigned = message.copy(cursorId = nextCursor++)
+        trackerMessages += assigned
+        return assigned.right()
+    }
+
+    override suspend fun findTrackerMessagesAfterCursor(
+        issueId: String,
+        afterCursorId: Long,
+        limit: Int,
+        direction: ReportedIssueTrackerMessageDirection?,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> =
+        trackerMessages
+            .filter {
+                it.issueId == issueId &&
+                    it.cursorId > afterCursorId &&
+                    (direction == null || it.direction == direction)
+            }.sortedBy { it.cursorId }
+            .take(limit)
+            .right()
+
+    override suspend fun findTrackerMessagesForIssue(
+        issueId: String,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> =
+        trackerMessages.filter { it.issueId == issueId }.sortedBy { it.cursorId }.right()
 }
 
 private class FakeCanonicalIssueProvider(

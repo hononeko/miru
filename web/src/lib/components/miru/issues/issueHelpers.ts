@@ -1,5 +1,6 @@
 import type {
 	ReportedIssueCountsDto,
+	ReportedIssueDetailResponse,
 	ReportedIssueItemDto,
 	ReportedIssueSourceInfoDto,
 	ReportedIssueSubtitleDto,
@@ -7,6 +8,12 @@ import type {
 } from '$api/types';
 import type { BadgeTone } from '$components/ui/badgeTones';
 import { safeHttpUrl } from '$lib/utils';
+
+export type IssueDecisionKind = 'resolve' | 'dismiss' | 'reopen' | 'reply';
+
+export type IssueDecisionResult =
+	| { ok: true; detail: ReportedIssueDetailResponse }
+	| { ok: false; error: string; conflict?: boolean };
 
 export type IssueStatusFilter = 'open' | 'resolved' | 'dismissed' | 'all';
 export type IssueCategoryFilter =
@@ -345,4 +352,17 @@ export function parseIssueSourceFilterKey(filterKey: string): {
 export function isTvIssueMediaType(mediaType: string): boolean {
 	const norm = mediaType.trim().toLowerCase();
 	return norm === 'tv' || norm === 'show' || norm === 'season' || norm === 'episode';
+}
+
+export function hasIssueDecision(
+	item: Pick<ReportedIssueItemDto, 'allowedDecisions'> | null | undefined,
+	kind: IssueDecisionKind
+): boolean {
+	return Boolean(item?.allowedDecisions?.includes(kind));
+}
+
+export function readOnlyIssueReason(sourceType: string): string {
+	return sourceType.trim().toLowerCase() === 'silo'
+		? 'Read-only key — switch to an unscoped admin API key in Admin → Servers to triage issues inline.'
+		: 'Inline triage is not available for this issue source.';
 }

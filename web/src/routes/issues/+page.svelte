@@ -17,7 +17,11 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
-	import type { ReportedIssueItemDto, ReportedIssueListResponse } from '$api/types';
+	import type {
+		ReportedIssueDetailResponse,
+		ReportedIssueItemDto,
+		ReportedIssueListResponse
+	} from '$api/types';
 	import IssueDetailSheet from '$components/miru/issues/IssueDetailSheet.svelte';
 	import IssueRowCard from '$components/miru/issues/IssueRowCard.svelte';
 	import {
@@ -33,6 +37,7 @@
 		safeIssueExternalUrl,
 		sourceSettingsHref,
 		type IssueCategoryFilter,
+		type IssueDecisionResult,
 		type IssueSort,
 		type IssueStatusFilter
 	} from '$components/miru/issues/issueHelpers';
@@ -126,6 +131,7 @@
 	let queueTopEl = $state<HTMLDivElement | null>(null);
 	let syncing = $state(false);
 	let mobileFiltersOpen = $state(false);
+	let busyActions = $state<Record<string, 'resolve' | 'dismiss' | 'reopen'>>({});
 
 	const releaseInlineScope = toastsStore.registerInlineScope('issues:queue');
 	onDestroy(() => {
@@ -464,6 +470,85 @@
 		} finally {
 			syncing = false;
 		}
+	}
+
+	async function handleRowDecision(
+		item: ReportedIssueItemDto,
+		kind: 'resolve' | 'dismiss' | 'reopen',
+		note?: string
+	): Promise<IssueDecisionResult> {
+		if (busyActions[item.id]) {
+			return { ok: false, error: 'Action already in progress.' };
+		}
+		busyActions = { ...busyActions, [item.id]: kind };
+		try {
+			let updated: ReportedIssueDetailResponse;
+			if (kind === 'resolve') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/resolve', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			} else if (kind === 'dismiss') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/dismiss', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			} else {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/reopen', {
+						params: { path: { id: item.id } },
+						body: { expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			}
+			if (selectedIssueId === item.id) {
+				selectedFallbackItem = updated.item;
+			}
+			await invalidateMiruQueries('admin:issues');
+			const title =
+				kind === 'resolve'
+					? 'Issue resolved'
+					: kind === 'dismiss'
+						? 'Issue dismissed'
+						: 'Issue reopened';
+			toastsStore.push({
+				tone: 'success',
+				variant: 'compact',
+				title,
+				dedupeKey: `admin:issues:decision:${item.id}`
+			});
+			return { ok: true, detail: updated };
+		} catch (err) {
+			const conflict = err instanceof MiruApiError && err.status === 409;
+			const msg =
+				err instanceof MiruApiError
+					? err.detail
+					: `Couldn't ${kind} this issue. Please try again.`;
+			if (conflict) {
+				await invalidateMiruQueries('admin:issues');
+			}
+			toastsStore.push({
+				tone: conflict ? 'warning' : 'error',
+				title: conflict ? 'Issue changed in source' : `Couldn't ${kind} issue`,
+				detail: msg,
+				dedupeKey: `admin:issues:decision:${item.id}`
+			});
+			return { ok: false, error: msg, conflict };
+		} finally {
+			const { [item.id]: _removed, ...rest } = busyActions;
+			busyActions = rest;
+		}
+	}
+
+	function handleSheetIssueUpdated(detail: ReportedIssueDetailResponse) {
+		if (selectedIssueId === detail.item.id) {
+			selectedFallbackItem = detail.item;
+		}
+		void invalidateMiruQueries('admin:issues');
 	}
 </script>
 
@@ -957,7 +1042,9 @@
 								{item}
 								selected={selectedIssueId === item.id}
 								showSource={sources.length > 1}
+								busyAction={busyActions[item.id] ?? null}
 								onSelect={openDetail}
+								onDecision={handleRowDecision}
 							/>
 						{/each}
 					</div>
@@ -1003,5 +1090,6 @@
 		fallbackItem={selectedFallbackItem}
 		onClose={closeDetail}
 		onCloseAutoFocus={handleSheetCloseAutoFocus}
+		onIssueUpdated={handleSheetIssueUpdated}
 	/>
 {/if}

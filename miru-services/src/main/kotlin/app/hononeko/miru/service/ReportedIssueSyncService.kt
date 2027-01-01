@@ -487,6 +487,7 @@ class ReportedIssueSyncService(
                     serverId = source.serverId,
                     reportingEnabled = true,
                     accessMode = status.accessMode,
+                    effectiveDecisions = status.effectiveDecisions,
                     openCount = status.open ?: records.count { it.status == CanonicalIssueStatus.OPEN },
                     resolvedCount = status.resolved ?: records.count { it.status == CanonicalIssueStatus.RESOLVED },
                     dismissedCount = status.dismissed ?: records.count { it.status == CanonicalIssueStatus.DISMISSED },
@@ -822,13 +823,7 @@ internal fun toReportedIssueCacheRecord(
             ?: fetchedDetail?.reports?.firstOrNull { !it.reporter.isEmpty }?.reporter
     val (resolvedUserId, resolvedAccountId) = actorLookup.resolve(reporterActor, source.serverId)
     val mirrorRef = issue.mirrorRef ?: listIssue.mirrorRef
-    val extractedPlaybackSessionId =
-        fetchedDetail
-            ?.reports
-            ?.sortedByDescending { it.createdAtMs }
-            ?.firstNotNullOfOrNull { it.playbackContext?.playbackSessionId?.trim()?.takeIf(String::isNotEmpty) }
-            ?: existingRecord?.playbackSessionId
-
+    val extractedPlaybackSessionId = extractPlaybackSessionId(fetchedDetail, existingRecord)
     val effectiveDetail = buildEffectiveIssueDetail(issue, fetchedDetail, existingRecord, mirrorRef, reporterActor)
     val target = issue.target
     val ext = target.externalIds
@@ -858,12 +853,7 @@ internal fun toReportedIssueCacheRecord(
         reporterDisplayName = reporterActor?.displayName.nonBlankOrNull() ?: existingRecord?.reporterDisplayName,
         reportCount = issue.reportCount.coerceAtLeast(1),
         summaryText = issue.summaryText.nonBlankOrNull() ?: existingRecord?.summaryText,
-        resolutionNote =
-            if (issue.status == CanonicalIssueStatus.OPEN) {
-                issue.resolutionNote.nonBlankOrNull()
-            } else {
-                issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote
-            },
+        resolutionNote = resolveIssueResolutionNote(issue, existingRecord),
         mirroredProviderHint = mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint,
         mirroredExternalId = mirrorRef?.externalId ?: existingRecord?.mirroredExternalId,
         mirroredExternalUrl = mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl,
@@ -874,8 +864,31 @@ internal fun toReportedIssueCacheRecord(
         resolvedAtMs = issue.resolvedAtMs,
         firstSeenAtMs = existingRecord?.firstSeenAtMs ?: syncedAtMs,
         syncedAtMs = syncedAtMs,
+        filingRef = existingRecord?.filingRef,
+        statusGeneration = existingRecord?.statusGeneration ?: 0L,
+        trackerManaged = existingRecord?.trackerManaged ?: false,
     )
 }
+
+private fun extractPlaybackSessionId(
+    fetchedDetail: CanonicalMediaIssueDetail?,
+    existingRecord: ReportedIssueCacheRecord?,
+): String? =
+    fetchedDetail
+        ?.reports
+        ?.sortedByDescending { it.createdAtMs }
+        ?.firstNotNullOfOrNull { it.playbackContext?.playbackSessionId?.trim()?.takeIf(String::isNotEmpty) }
+        ?: existingRecord?.playbackSessionId
+
+private fun resolveIssueResolutionNote(
+    issue: CanonicalMediaIssue,
+    existingRecord: ReportedIssueCacheRecord?,
+): String? =
+    if (issue.status == CanonicalIssueStatus.OPEN) {
+        issue.resolutionNote.nonBlankOrNull()
+    } else {
+        issue.resolutionNote.nonBlankOrNull() ?: existingRecord?.resolutionNote
+    }
 
 private fun buildEffectiveIssueDetail(
     issue: CanonicalMediaIssue,

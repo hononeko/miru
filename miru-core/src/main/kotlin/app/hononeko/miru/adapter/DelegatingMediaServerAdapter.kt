@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.issues.CanonicalIssueCapabilities
 import app.hononeko.miru.issues.CanonicalIssueDecision
+import app.hononeko.miru.issues.CanonicalIssueDecisionOutcome
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueSourceStatus
 import app.hononeko.miru.issues.CanonicalMediaIssue
@@ -365,7 +366,7 @@ class DelegatingMediaServerAdapter(
         override fun buildDeepLinkUrl(externalIssueId: String?): String? =
             currentProvider()?.buildDeepLinkUrl(externalIssueId)
 
-        override suspend fun applyDecision(decision: CanonicalIssueDecision): Either<MiruError, CanonicalMediaIssue> =
+        override suspend fun applyDecision(decision: CanonicalIssueDecision): Either<MiruError, CanonicalIssueDecisionOutcome> =
             currentProvider()?.applyDecision(decision) ?: notConfiguredError().left()
     }
 

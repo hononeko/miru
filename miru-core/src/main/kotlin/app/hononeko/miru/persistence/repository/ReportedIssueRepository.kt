@@ -1,12 +1,16 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
 import app.hononeko.miru.persistence.model.ReportedIssueMediaLookupInput
 import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceStatusRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
+import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
 import arrow.core.Either
 
 /**
@@ -120,6 +124,66 @@ interface ReportedIssueRepository {
     suspend fun findOpenIssuesForMedia(
         input: ReportedIssueMediaLookupInput,
     ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>>
+
+    // --- Native issue_tracker.v1 filing, monotonic generation, and message relay ports (MRU-380) ---
+
+    suspend fun findByIdsForSource(
+        sourceType: String,
+        sourceInstanceId: String,
+        ids: Collection<String>,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> = Either.Right(emptyList())
+
+    suspend fun findByFilingRef(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> = Either.Right(null)
+
+    suspend fun findTrackerFiling(
+        sourceType: String,
+        sourceInstanceId: String,
+        filingRef: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord?> = Either.Right(null)
+
+    suspend fun upsertTrackerFiling(
+        filing: ReportedIssueTrackerFilingRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerFilingRecord> = Either.Right(filing)
+
+    /**
+     * Atomically applies a tracker status change only when [generation] is strictly greater than
+     * the persisted `status_generation` (or when `generation == 0` and no generation was accepted yet).
+     * Returns the resulting persisted record (unchanged if [generation] is stale/already accepted),
+     * or `null` when no issue with [issueId] exists for `(sourceType, sourceInstanceId)`.
+     */
+    suspend fun applyTrackerStatusGeneration(
+        sourceType: String,
+        sourceInstanceId: String,
+        issueId: String,
+        status: CanonicalIssueStatus,
+        generation: Long,
+        updatedAtMs: Long,
+        resolvedAtMs: Long?,
+    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> = Either.Right(null)
+
+    suspend fun findTrackerMessageBySiloId(
+        issueId: String,
+        siloMessageId: String,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord?> = Either.Right(null)
+
+    suspend fun insertTrackerMessage(
+        message: ReportedIssueTrackerMessageRecord,
+    ): Either<MiruError.PersistenceError, ReportedIssueTrackerMessageRecord> = Either.Right(message)
+
+    suspend fun findTrackerMessagesAfterCursor(
+        issueId: String,
+        afterCursorId: Long,
+        limit: Int,
+        direction: ReportedIssueTrackerMessageDirection? = null,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> = Either.Right(emptyList())
+
+    suspend fun findTrackerMessagesForIssue(
+        issueId: String,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueTrackerMessageRecord>> = Either.Right(emptyList())
 
     companion object {
         const val DEFAULT_CORRELATED_PLAYS_LIMIT = 10

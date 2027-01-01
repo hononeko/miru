@@ -3,9 +3,12 @@
 	import Film from '@lucide/svelte/icons/film';
 	import History from '@lucide/svelte/icons/history';
 	import Library from '@lucide/svelte/icons/library';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
+	import Send from '@lucide/svelte/icons/send';
 	import Tv from '@lucide/svelte/icons/tv';
-	import { api, unwrap } from '$api/client';
+	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		ReportedIssueCorrelatedPlayDto,
 		ReportedIssueDetailResponse,
@@ -15,9 +18,11 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { formatClockMs } from '$lib/format/datetime';
@@ -27,9 +32,15 @@
 		formatResolutionLabel,
 		getDecisionMeta
 	} from '$lib/format/streams';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import {
+		createMiruQuery,
+		invalidateMiruQueries,
+		queryKeys
+	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
+	import { toastsStore } from '$stores/toasts.svelte';
+	import IssueActionControls from './IssueActionControls.svelte';
 	import IssueDiagnosticsSection from './IssueDiagnosticsSection.svelte';
 	import {
 		formatIssueActivityKind,
@@ -39,9 +50,11 @@
 		formatIssueMediaTypeLabel,
 		formatIssueSourceActionLabel,
 		formatIssueStatus,
+		hasIssueDecision,
 		isTvIssueMediaType,
 		issueReporterHref,
-		safeIssueExternalUrl
+		safeIssueExternalUrl,
+		type IssueDecisionResult
 	} from './issueHelpers';
 
 	type Props = {
@@ -49,9 +62,37 @@
 		fallbackItem?: ReportedIssueItemDto | null;
 		onClose: () => void;
 		onCloseAutoFocus?: (e: Event) => void;
+		onIssueUpdated?: (detail: ReportedIssueDetailResponse) => void;
 	};
 
-	let { issueId, fallbackItem = null, onClose, onCloseAutoFocus }: Props = $props();
+	let {
+		issueId,
+		fallbackItem = null,
+		onClose,
+		onCloseAutoFocus,
+		onIssueUpdated
+	}: Props = $props();
+
+	let localDetailOverride = $state.raw<ReportedIssueDetailResponse | null>(null);
+	let busyStatusAction = $state<'resolve' | 'dismiss' | 'reopen' | null>(null);
+	let statusConflictError = $state<string | null>(null);
+	let replyMessage = $state('');
+	let replyTargetReportId = $state('all');
+	let replyReporterVisible = $state(true);
+	let replySubmitting = $state(false);
+	let replyError = $state<string | null>(null);
+
+	$effect(() => {
+		const _currentId = issueId;
+		localDetailOverride = null;
+		busyStatusAction = null;
+		statusConflictError = null;
+		replyMessage = '';
+		replyTargetReportId = 'all';
+		replyReporterVisible = true;
+		replySubmitting = false;
+		replyError = null;
+	});
 
 	const open = $derived(issueId !== null);
 
@@ -72,8 +113,140 @@
 		};
 	});
 
-	const detail = $derived(detailQuery.data);
+	const detail = $derived(localDetailOverride ?? detailQuery.data);
 	const item = $derived(detail?.item ?? fallbackItem ?? null);
+	const canReply = $derived(hasIssueDecision(item, 'reply'));
+	const hasStatusAction = $derived(
+		hasIssueDecision(item, 'resolve') ||
+			hasIssueDecision(item, 'dismiss') ||
+			hasIssueDecision(item, 'reopen') ||
+			item?.sourceAccessMode === 'READ_ONLY'
+	);
+	const reportTargetOptions = $derived.by((): ReadonlyArray<SelectOption<string>> => {
+		const reports = detail?.reports ?? [];
+		if (reports.length <= 1) return [];
+		return [
+			{ value: 'all', label: `All reporters (${reports.length})` },
+			...reports.map((report, index) => ({
+				value: report.id,
+				label: report.reporterDisplayName || `Reporter #${index + 1}`
+			}))
+		];
+	});
+
+	async function handleStatusDecision(
+		kind: 'resolve' | 'dismiss' | 'reopen',
+		note?: string
+	): Promise<IssueDecisionResult> {
+		if (!item || busyStatusAction) {
+			return { ok: false, error: 'Issue is unavailable.' };
+		}
+		busyStatusAction = kind;
+		statusConflictError = null;
+		try {
+			let updated: ReportedIssueDetailResponse;
+			if (kind === 'resolve') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/resolve', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			} else if (kind === 'dismiss') {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/dismiss', {
+						params: { path: { id: item.id } },
+						body: { note: note ?? null, expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			} else {
+				updated = await api
+					.POST('/api/v1/admin/issues/{id}/reopen', {
+						params: { path: { id: item.id } },
+						body: { expectedRevision: item.revision ?? null }
+					})
+					.then(unwrap);
+			}
+			localDetailOverride = updated;
+			onIssueUpdated?.(updated);
+			invalidateMiruQueries('admin:issues');
+			const toastTitle =
+				kind === 'resolve'
+					? 'Issue resolved'
+					: kind === 'dismiss'
+						? 'Issue dismissed'
+						: 'Issue reopened';
+			toastsStore.push({
+				title: toastTitle,
+				tone: 'success',
+				variant: 'compact',
+				dedupeKey: `admin:issues:decision:${item.id}`
+			});
+			return { ok: true, detail: updated };
+		} catch (err) {
+			const conflict = err instanceof MiruApiError && err.status === 409;
+			const msg =
+				err instanceof MiruApiError
+					? err.detail
+					: `Couldn't ${kind} this issue. Please try again.`;
+			if (conflict) {
+				statusConflictError = msg;
+			}
+			return { ok: false, error: msg, conflict };
+		} finally {
+			busyStatusAction = null;
+		}
+	}
+
+	async function handleReplySubmit() {
+		if (!item || replySubmitting) return;
+		const trimmed = replyMessage.trim();
+		if (!trimmed) {
+			replyError = 'Enter a message before sending.';
+			return;
+		}
+		replySubmitting = true;
+		replyError = null;
+		try {
+			const targetReport =
+				replyReporterVisible && replyTargetReportId !== 'all' ? replyTargetReportId : null;
+			const updated = await api
+				.POST('/api/v1/admin/issues/{id}/replies', {
+					params: { path: { id: item.id } },
+					body: {
+						message: trimmed,
+						targetReportId: targetReport,
+						reporterVisible: item.supportsInternalNotes ? replyReporterVisible : true
+					}
+				})
+				.then(unwrap);
+			localDetailOverride = updated;
+			replyMessage = '';
+			replyTargetReportId = 'all';
+			onIssueUpdated?.(updated);
+			invalidateMiruQueries('admin:issues');
+			toastsStore.push({
+				title:
+					item.supportsInternalNotes && !replyReporterVisible
+						? 'Internal note added'
+						: 'Reply sent',
+				tone: 'success',
+				variant: 'compact',
+				dedupeKey: `admin:issues:reply:${item.id}`
+			});
+		} catch (err) {
+			replyError =
+				err instanceof MiruApiError ? err.detail : "Couldn't send reply. Please try again.";
+		} finally {
+			replySubmitting = false;
+		}
+	}
+
+	async function refreshIssueDetail() {
+		statusConflictError = null;
+		localDetailOverride = null;
+		await detailQuery.refetch();
+	}
 	const status = $derived(item ? formatIssueStatus(item.status) : null);
 	const categoryLabel = $derived(item ? formatIssueCategoryLabel(item.category) : null);
 	const episodeLabel = $derived(item ? formatIssueEpisodeLabel(item) : null);
@@ -284,32 +457,64 @@
 			</div>
 
 			<!-- Actions & Source Deep-Links -->
-			{#if canOpenMedia || safeExternalLinks.length > 0}
-				<div class="flex flex-wrap items-center gap-2 rounded-2xl border border-border bg-elevated/50 p-3">
-					{#if canOpenMedia}
-						<Button
-							variant="outline"
-							size="sm"
-							class="min-h-11 bg-surface sm:min-h-8"
-							onclick={openInLibrary}
-						>
-							<Library class="h-3.5 w-3.5" aria-hidden="true" />
-							View in Library
-						</Button>
+			{#if hasStatusAction || canOpenMedia || safeExternalLinks.length > 0}
+				<div class="flex flex-col gap-2.5 rounded-2xl border border-border bg-elevated/50 p-3">
+					{#if hasStatusAction}
+						<IssueActionControls
+							{item}
+							busyAction={busyStatusAction}
+							popoverAlign="start"
+							onDecision={handleStatusDecision}
+						/>
 					{/if}
 
-					{#each safeExternalLinks as { link, url } (`${link.sourceType}:${link.sourceInstanceId}:${link.externalIssueId}`)}
-						<a
-							href={url}
-							target="_blank"
-							rel="noopener noreferrer"
-							class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 bg-surface sm:min-h-8')}
+					{#if statusConflictError}
+						<div
+							role="alert"
+							data-testid="issue-conflict-banner"
+							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/45 bg-warning-soft/60 px-3 py-2 text-xs text-fg-primary"
 						>
-							<span>{formatIssueSourceActionLabel(link.sourceType, link.displayName)}</span>
-							<ExternalLink class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-							<span class="sr-only"> (opens in a new tab)</span>
-						</a>
-					{/each}
+							<span class="min-w-0 flex-1 text-pretty">{statusConflictError}</span>
+							<Button
+								variant="outline"
+								size="sm"
+								class="min-h-9 bg-surface sm:min-h-7"
+								onclick={() => void refreshIssueDetail()}
+							>
+								<RotateCw class="h-3 w-3" aria-hidden="true" />
+								Refresh
+							</Button>
+						</div>
+					{/if}
+
+					{#if canOpenMedia || safeExternalLinks.length > 0}
+						<div class="flex flex-wrap items-center gap-2">
+							{#if canOpenMedia}
+								<Button
+									variant="outline"
+									size="sm"
+									class="min-h-11 bg-surface sm:min-h-8"
+									onclick={openInLibrary}
+								>
+									<Library class="h-3.5 w-3.5" aria-hidden="true" />
+									View in Library
+								</Button>
+							{/if}
+
+							{#each safeExternalLinks as { link, url } (`${link.sourceType}:${link.sourceInstanceId}:${link.externalIssueId}`)}
+								<a
+									href={url}
+									target="_blank"
+									rel="noopener noreferrer"
+									class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11 bg-surface sm:min-h-8')}
+								>
+									<span>{formatIssueSourceActionLabel(link.sourceType, link.displayName)}</span>
+									<ExternalLink class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+									<span class="sr-only"> (opens in a new tab)</span>
+								</a>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{/if}
 
@@ -380,51 +585,151 @@
 					</section>
 				{/if}
 
-				<!-- Unified Activity / Comment Timeline -->
-				{#if detail.activity.length > 0}
-					<section aria-label="Activity and comments" data-testid="issue-activity-section" class="flex flex-col gap-2.5">
+				<!-- Unified Activity / Comment Timeline & Reply Composer -->
+				{#if detail.activity.length > 0 || canReply}
+					<section aria-label="Activity and comments" data-testid="issue-activity-section" class="flex flex-col gap-3">
 						<h3 class="font-heading text-xs font-semibold text-fg-primary">
 							Activity &amp; Comments
 						</h3>
-						<ol class="flex flex-col gap-2.5 border-l border-border pl-3.5">
-							{#each detail.activity as entry, idx (`${entry.id}:${entry.createdAtMs}:${idx}`)}
-								{@const roleLabel = formatIssueAuthorRole(entry.authorRole)}
-								{@const isInternal = entry.audience?.trim().toLowerCase() === 'internal' || entry.audience?.trim().toLowerCase() === 'private'}
-								<li class="relative flex flex-col gap-0.5 text-xs">
-									<span
-										aria-hidden="true"
-										class="absolute top-1.5 -left-[18px] h-2 w-2 rounded-full border border-border-strong bg-surface"
-									></span>
-									<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-										<div class="flex flex-wrap items-center gap-1.5">
-											<span class="font-heading font-semibold text-fg-primary">
-												{formatIssueActivityKind(entry.kind)}
-											</span>
-											{#if entry.authorName}
-												<span class="text-fg-secondary">by {entry.authorName}</span>
-											{/if}
-											{#if roleLabel}
-												<Tag tone="neutral">{roleLabel}</Tag>
-											{/if}
-											{#if isInternal}
-												<Tag tone="warning">Internal</Tag>
-											{/if}
+						{#if detail.activity.length > 0}
+							<ol class="flex flex-col gap-2.5 border-l border-border pl-3.5">
+								{#each detail.activity as entry, idx (`${entry.id}:${entry.createdAtMs}:${idx}`)}
+									{@const roleLabel = formatIssueAuthorRole(entry.authorRole)}
+									{@const isInternal = entry.audience?.trim().toLowerCase() === 'internal' || entry.audience?.trim().toLowerCase() === 'private'}
+									<li class="relative flex flex-col gap-0.5 text-xs">
+										<span
+											aria-hidden="true"
+											class="absolute top-1.5 -left-[18px] h-2 w-2 rounded-full border border-border-strong bg-surface"
+										></span>
+										<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+											<div class="flex flex-wrap items-center gap-1.5">
+												<span class="font-heading font-semibold text-fg-primary">
+													{formatIssueActivityKind(entry.kind)}
+												</span>
+												{#if entry.authorName}
+													<span class="text-fg-secondary">by {entry.authorName}</span>
+												{/if}
+												{#if roleLabel}
+													<Tag tone="neutral">{roleLabel}</Tag>
+												{/if}
+												{#if isInternal}
+													<Tag tone="warning">Internal</Tag>
+												{/if}
+											</div>
+											<Timestamp at={entry.createdAtMs} class="text-fg-muted" />
 										</div>
-										<Timestamp at={entry.createdAtMs} class="text-fg-muted" />
+										{#if entry.statusFrom && entry.statusTo}
+											<p class="font-mono text-fg-muted">
+												{entry.statusFrom} → {entry.statusTo}
+											</p>
+										{/if}
+										{#if entry.body}
+											<p class="max-w-[68ch] leading-relaxed text-pretty break-words text-fg-secondary">
+												{entry.body}
+											</p>
+										{/if}
+									</li>
+								{/each}
+							</ol>
+						{/if}
+
+						{#if canReply}
+							<form
+								data-testid="issue-reply-form"
+								class="flex flex-col gap-2.5 rounded-xl border border-border bg-elevated/45 p-3"
+								onsubmit={(e) => {
+									e.preventDefault();
+									void handleReplySubmit();
+								}}
+							>
+								<div class="flex items-center justify-between gap-2">
+									<label
+										for="issue-reply-textarea"
+										class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary"
+									>
+										<MessageSquarePlus class="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+										<span>
+											{item.supportsInternalNotes && !replyReporterVisible
+												? 'Add internal note'
+												: 'Reply to reporter'}
+										</span>
+									</label>
+									{#if item.supportsInternalNotes}
+										<div class="flex items-center gap-2 text-xs text-fg-secondary">
+											<span id="issue-reply-visible-label">Visible to reporter</span>
+											<Switch
+												bind:checked={replyReporterVisible}
+												disabled={replySubmitting}
+												aria-labelledby="issue-reply-visible-label"
+											/>
+										</div>
+									{/if}
+								</div>
+
+								{#if reportTargetOptions.length > 0 && replyReporterVisible}
+									<div class="flex items-center gap-2 text-xs">
+										<span class="shrink-0 font-heading font-medium text-fg-secondary">Audience</span>
+										<Select
+											options={reportTargetOptions}
+											value={replyTargetReportId}
+											onchange={(next) => {
+												replyTargetReportId = next;
+											}}
+											ariaLabel="Reply recipient"
+											size="sm"
+											surface="canvas"
+										/>
 									</div>
-									{#if entry.statusFrom && entry.statusTo}
-										<p class="font-mono text-fg-muted">
-											{entry.statusFrom} → {entry.statusTo}
-										</p>
-									{/if}
-									{#if entry.body}
-										<p class="max-w-[68ch] leading-relaxed text-pretty break-words text-fg-secondary">
-											{entry.body}
-										</p>
-									{/if}
-								</li>
-							{/each}
-						</ol>
+								{/if}
+
+								<textarea
+									id="issue-reply-textarea"
+									rows="2"
+									bind:value={replyMessage}
+									maxlength="2000"
+									disabled={replySubmitting}
+									onkeydown={(e) => {
+										if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+											e.preventDefault();
+											void handleReplySubmit();
+										}
+									}}
+									placeholder={item.supportsInternalNotes && !replyReporterVisible
+										? 'Write an admin-only note for this issue…'
+										: 'Write a reply to the reporter…'}
+									class="w-full resize-none rounded-md border border-input-border bg-canvas px-2.5 py-2 text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-60"
+								></textarea>
+
+								{#if replyError}
+									<p role="alert" class="rounded-md border border-danger/40 bg-danger-soft px-2.5 py-1.5 text-xs text-danger">
+										{replyError}
+									</p>
+								{/if}
+
+								<div class="flex items-center justify-between gap-2">
+									<span class="text-xs text-fg-muted">
+										{item.supportsInternalNotes && !replyReporterVisible
+											? 'Admins only'
+											: `Sent via ${item.sourceDisplayName}`}
+									</span>
+									<Button
+										type="submit"
+										variant="primary"
+										size="sm"
+										class="min-h-11 sm:min-h-8"
+										disabled={replySubmitting || replyMessage.trim().length === 0}
+									>
+										{#if replySubmitting}
+											<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+											<span>Sending…</span>
+										{:else}
+											<Send class="h-3.5 w-3.5" aria-hidden="true" />
+											<span>{item.supportsInternalNotes && !replyReporterVisible ? 'Save note' : 'Send reply'}</span>
+										{/if}
+									</Button>
+								</div>
+							</form>
+						{/if}
 					</section>
 				{/if}
 

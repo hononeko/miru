@@ -706,6 +706,9 @@ object ReportedIssuesCacheTable : Table("reported_issues_cache") {
     val resolvedAtMs = long("resolved_at_ms").nullable()
     val firstSeenAtMs = long("first_seen_at_ms")
     val syncedAtMs = long("synced_at_ms")
+    val filingRef = text("filing_ref").nullable()
+    val statusGeneration = long("status_generation").default(0L)
+    val trackerManaged = bool("tracker_managed").default(false)
 
     override val primaryKey = PrimaryKey(id)
 
@@ -720,6 +723,7 @@ object ReportedIssueSourceStatusTable : Table("reported_issue_source_status") {
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE).nullable()
     val reportingEnabled = bool("reporting_enabled").default(false)
     val accessMode = text("access_mode")
+    val effectiveDecisionsJson = text("effective_decisions_json").default("[]")
     val openCount = integer("open_count").nullable()
     val resolvedCount = integer("resolved_count").nullable()
     val dismissedCount = integer("dismissed_count").nullable()
@@ -738,6 +742,37 @@ object ReportedIssueSourceSettingsTable : Table("reported_issue_source_settings"
     val updatedAtMs = long("updated_at_ms")
 
     override val primaryKey = PrimaryKey(sourceType, sourceInstanceId)
+}
+
+object ReportedIssueTrackerFilingsTable : Table("reported_issue_tracker_filings") {
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val filingRef = text("filing_ref")
+    val issueId = text("issue_id").references(ReportedIssuesCacheTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val siloIssueId = text("silo_issue_id").nullable()
+    val state = text("state")
+    val settledAtMs = long("settled_at_ms").nullable()
+    val createdAtMs = long("created_at_ms")
+
+    override val primaryKey = PrimaryKey(sourceType, sourceInstanceId, filingRef)
+}
+
+object ReportedIssueTrackerMessagesTable : Table("reported_issue_tracker_messages") {
+    val cursorId = long("cursor_id").autoIncrement()
+    val externalMessageId = text("external_message_id").uniqueIndex()
+    val issueId = text("issue_id").references(ReportedIssuesCacheTable.id, onDelete = ReferenceOption.CASCADE)
+    val sourceType = text("source_type")
+    val sourceInstanceId = text("source_instance_id")
+    val direction = text("direction")
+    val siloMessageId = text("silo_message_id").nullable()
+    val siloSeq = long("silo_seq").nullable()
+    val authorRole = text("author_role")
+    val authorLabel = text("author_label").nullable()
+    val body = text("body")
+    val reporterVisible = bool("reporter_visible").default(true)
+    val createdAtMs = long("created_at_ms")
+
+    override val primaryKey = PrimaryKey(cursorId)
 }
 
 object LibraryBundlesTable : Table("library_bundles") {

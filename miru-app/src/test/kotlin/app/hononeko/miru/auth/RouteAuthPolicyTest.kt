@@ -283,6 +283,28 @@ class RouteAuthPolicyTest :
                     leadershipByKey["POST /api/v1/admin/webhooks/{id}/test"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}"]?.policy shouldBe
                         RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/test"]?.policy shouldBe
+                        RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/batch"]?.policy shouldBe
+                        RouteLeadershipPolicy.FOLLOWER_SAFE
+                    leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/find"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/status",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey[
+                        "POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages",
+                    ]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/issues/{id}/resolve"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/issues/{id}/dismiss"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/issues/{id}/reopen"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
+                    leadershipByKey["POST /api/v1/admin/issues/{id}/replies"]?.policy shouldBe
+                        RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["POST /api/v1/admin/webhooks/inbound"]?.policy shouldBe RouteLeadershipPolicy.LEADER_ONLY
                     leadershipByKey["PATCH /api/v1/admin/webhooks/inbound/{id}"]?.policy shouldBe
                         RouteLeadershipPolicy.LEADER_ONLY
@@ -462,6 +484,28 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
                     byKey["GET /api/v1/admin/issues/{id}"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/admin/issues/{id}/resolve"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/admin/issues/{id}/dismiss"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/admin/issues/{id}/reopen"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/admin/issues/{id}/replies"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/test"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/find"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/batch"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/status"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["POST /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
+                    byKey["GET /api/v1/webhooks/inbound/{endpointId}/issue-tracker/issues/{externalId}/messages"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.INBOUND_WEBHOOK, features = setOf(MiruFeature.REPORTED_ISSUES))
                     byKey["GET /api/v1/libraries/zombie-requests"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.MEDIA_REQUESTS))
                     byKey["GET /api/v1/stats/request-funnel"]?.policy shouldBe

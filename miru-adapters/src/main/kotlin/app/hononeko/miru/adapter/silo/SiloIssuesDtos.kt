@@ -29,6 +29,18 @@ internal data class SiloAdminIssueCountsDto(
 )
 
 @Serializable
+internal data class SiloAdminIssueUpdateBodyDto(
+    val status: String,
+    val note: String? = null,
+)
+
+@Serializable
+internal data class SiloAdminIssueReplyBodyDto(
+    val body: String,
+    @SerialName("report_id") val reportId: String? = null,
+)
+
+@Serializable
 internal data class SiloIssueTargetDto(
     val kind: String = "",
     @SerialName("content_id") val contentId: String = "",
@@ -353,7 +365,7 @@ private fun SiloIssueClientObservationsDto.toCanonicalClientObservations(): Cano
         subtitleDelayMs = subtitleDelayMs,
     )
 
-private fun SiloAdminIssueActivityDto.toCanonicalActivity(): CanonicalIssueActivity? {
+internal fun SiloAdminIssueActivityDto.toCanonicalActivity(): CanonicalIssueActivity? {
     val trimmedId = id.trim().takeIf(String::isNotEmpty) ?: return null
     return CanonicalIssueActivity(
         id = trimmedId,

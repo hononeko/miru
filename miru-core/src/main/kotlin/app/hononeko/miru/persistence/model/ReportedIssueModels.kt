@@ -9,6 +9,7 @@ import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueCategory
 import app.hononeko.miru.issues.CanonicalIssueClientObservations
+import app.hononeko.miru.issues.CanonicalIssueDecisionKind
 import app.hononeko.miru.issues.CanonicalIssueFile
 import app.hononeko.miru.issues.CanonicalIssuePlaybackContext
 import app.hononeko.miru.issues.CanonicalIssueProvider
@@ -17,6 +18,8 @@ import app.hononeko.miru.issues.CanonicalIssueStatus
 import app.hononeko.miru.issues.CanonicalIssueSubtitle
 import app.hononeko.miru.issues.CanonicalIssueVersion
 import arrow.core.Either
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
@@ -60,6 +63,9 @@ data class ReportedIssueCacheRecord(
     val resolvedAtMs: Long? = null,
     val firstSeenAtMs: Long,
     val syncedAtMs: Long,
+    val filingRef: String? = null,
+    val statusGeneration: Long = 0L,
+    val trackerManaged: Boolean = false,
 ) {
     /**
      * All normalized mirror references declared by this issue, combining the top-level mirror
@@ -122,11 +128,85 @@ data class ReportedIssueSourceStatusRecord(
     val serverId: String? = null,
     val reportingEnabled: Boolean = false,
     val accessMode: CanonicalAccessMode = CanonicalAccessMode.UNAVAILABLE,
+    val effectiveDecisions: Set<CanonicalIssueDecisionKind> = emptySet(),
     val openCount: Int? = null,
     val resolvedCount: Int? = null,
     val dismissedCount: Int? = null,
     val lastSyncedAtMs: Long? = null,
     val lastError: String? = null,
+)
+
+/**
+ * State of a tracked `issue_tracker.v1` `filing_ref` idempotency entry.
+ */
+enum class ReportedIssueTrackerFilingState(
+    val wireValue: String,
+) {
+    FILED("filed"),
+    SETTLED("settled"),
+    ;
+
+    companion object {
+        fun parse(raw: String?): ReportedIssueTrackerFilingState =
+            when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "settled" -> SETTLED
+                else -> FILED
+            }
+    }
+}
+
+/**
+ * Persisted `issue_tracker.v1` filing_ref idempotency / settlement fence row in
+ * `reported_issue_tracker_filings`.
+ */
+data class ReportedIssueTrackerFilingRecord(
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val filingRef: String,
+    val issueId: String? = null,
+    val siloIssueId: String? = null,
+    val state: ReportedIssueTrackerFilingState,
+    val settledAtMs: Long? = null,
+    val createdAtMs: Long,
+)
+
+/**
+ * Direction of a relayed comment row in `reported_issue_tracker_messages`.
+ */
+enum class ReportedIssueTrackerMessageDirection(
+    val wireValue: String,
+) {
+    INBOUND("inbound"),
+    OUTBOUND("outbound"),
+    ;
+
+    companion object {
+        fun parse(raw: String?): ReportedIssueTrackerMessageDirection =
+            when (raw?.trim()?.lowercase(Locale.ROOT)) {
+                "outbound" -> OUTBOUND
+                else -> INBOUND
+            }
+    }
+}
+
+/**
+ * Ordered relayed comment row in `reported_issue_tracker_messages` backing
+ * `IssueTrackerMessages.PostMessage` and cursor-based `GetMessages` (MRU-380).
+ */
+data class ReportedIssueTrackerMessageRecord(
+    val cursorId: Long = 0L,
+    val externalMessageId: String,
+    val issueId: String,
+    val sourceType: String,
+    val sourceInstanceId: String,
+    val direction: ReportedIssueTrackerMessageDirection,
+    val siloMessageId: String? = null,
+    val siloSeq: Long? = null,
+    val authorRole: String,
+    val authorLabel: String? = null,
+    val body: String,
+    val reporterVisible: Boolean = true,
+    val createdAtMs: Long,
 )
 
 /**
@@ -312,6 +392,29 @@ object ReportedIssueJsonCodec {
                             },
                         externalReporterId = dto.externalReporterId?.trim()?.takeIf(String::isNotEmpty),
                     )
+                },
+            )
+    }
+
+    fun encodeDecisions(decisions: Set<CanonicalIssueDecisionKind>): String =
+        MiruJson.encodeToString(
+            ListSerializer(String.serializer()),
+            decisions.map { it.wireValue }.sorted(),
+        )
+
+    fun decodeDecisions(raw: String?): Set<CanonicalIssueDecisionKind> {
+        if (raw.isNullOrBlank() || raw.trim() == "[]") return emptySet()
+        return Either
+            .catch { MiruJson.decodeFromString(ListSerializer(String.serializer()), raw) }
+            .fold(
+                ifLeft = { emptySet() },
+                ifRight = { values ->
+                    values
+                        .mapNotNull { wire ->
+                            CanonicalIssueDecisionKind.entries.firstOrNull {
+                                it.wireValue.equals(wire.trim(), ignoreCase = true)
+                            }
+                        }.toSet()
                 },
             )
     }

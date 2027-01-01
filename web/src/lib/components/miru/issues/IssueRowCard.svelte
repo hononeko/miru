@@ -10,23 +10,42 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { cn } from '$lib/utils';
+	import IssueActionControls from './IssueActionControls.svelte';
 	import {
 		formatIssueCategoryLabel,
 		formatIssueEpisodeLabel,
 		formatIssueMediaTypeLabel,
 		formatIssueStatus,
 		isTvIssueMediaType,
-		issueReporterHref
+		issueReporterHref,
+		type IssueDecisionResult
 	} from './issueHelpers';
+
+	type StatusActionKind = 'resolve' | 'dismiss' | 'reopen';
 
 	type Props = {
 		item: ReportedIssueItemDto;
 		selected?: boolean;
 		showSource?: boolean;
+		busyAction?: StatusActionKind | null;
 		onSelect: (item: ReportedIssueItemDto) => void;
+		onDecision?: (
+			item: ReportedIssueItemDto,
+			kind: StatusActionKind,
+			note?: string
+		) => Promise<IssueDecisionResult | void> | IssueDecisionResult | void;
 	};
 
-	let { item, selected = false, showSource = true, onSelect }: Props = $props();
+	let {
+		item,
+		selected = false,
+		showSource = true,
+		busyAction = null,
+		onSelect,
+		onDecision
+	}: Props = $props();
+
+	let actionPopoverOpen = $state(false);
 
 	const status = $derived(formatIssueStatus(item.status));
 	const categoryLabel = $derived(formatIssueCategoryLabel(item.category));
@@ -37,6 +56,7 @@
 	const showSourceTag = $derived(showSource || item.mirroredSources.length > 0);
 
 	function handleBodyClick(event: MouseEvent) {
+		if (actionPopoverOpen) return;
 		const target = event.target instanceof Element ? event.target : null;
 		if (target?.closest('a, button, input, select, textarea, [role="button"]')) return;
 		if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) return;
@@ -166,8 +186,19 @@
 		{/if}
 	</div>
 
-	<!-- Details button: full-width footer on mobile, bottom-right on md+ -->
-	<div class="col-span-2 row-start-4 -mt-1 flex items-center justify-end md:col-span-1 md:col-start-3 md:row-start-2 md:mt-0 md:self-end md:justify-self-end">
+	<!-- Inline triage & Details button: full-width footer on mobile, bottom-right on md+ -->
+	<div class="col-span-2 row-start-4 -mt-1 flex flex-wrap items-center justify-end gap-1.5 md:col-span-1 md:col-start-3 md:row-start-2 md:mt-0 md:self-end md:justify-self-end">
+		{#if onDecision}
+			<IssueActionControls
+				{item}
+				{busyAction}
+				compact
+				onDecision={(kind, note) => onDecision(item, kind, note)}
+				onPopoverOpenChange={(open) => {
+					actionPopoverOpen = open;
+				}}
+			/>
+		{/if}
 		<button
 			type="button"
 			onclick={() => onSelect(item)}

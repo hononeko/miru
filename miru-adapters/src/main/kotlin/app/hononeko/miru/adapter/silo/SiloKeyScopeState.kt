@@ -24,6 +24,7 @@ internal enum class SiloScopeCapability {
     LIBRARIES_READ,
     REQUESTS_WRITE,
     ISSUES_QUEUE_READ,
+    ISSUES_WRITE,
 }
 
 /**

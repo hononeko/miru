@@ -13,6 +13,7 @@
 		totalLibraries: number | null;
 		excludedFromServer?: number;
 		showHistoryImportHandoff: boolean;
+		showIntegrationsHandoff?: boolean;
 		hadExistingServersOnOpen: boolean;
 		onClose: () => void;
 	};
@@ -28,6 +29,7 @@
 		totalLibraries,
 		excludedFromServer,
 		showHistoryImportHandoff,
+		showIntegrationsHandoff = false,
 		hadExistingServersOnOpen,
 		onClose
 	}: Props = $props();
@@ -69,6 +71,13 @@
 		{:else if excludedFromServer != null && excludedFromServer > 0}
 			<p class="mt-1.5 font-mono text-xs text-fg-secondary tabular-nums">
 				{`${excludedFromServer} ${pluralize(excludedFromServer, 'library', 'libraries')} excluded`}
+			</p>
+		{/if}
+
+		{#if showIntegrationsHandoff}
+			<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+				Requests, reported issues, and real-time webhook settings for {serverName} are available anytime under
+				<strong class="font-medium text-fg-primary">Admin → Integrations</strong>.
 			</p>
 		{/if}
 

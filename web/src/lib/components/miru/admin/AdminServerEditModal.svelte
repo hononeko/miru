@@ -15,6 +15,7 @@
 		open: boolean;
 		target: AdminServerStatusDto | null;
 		allServers: ReadonlyArray<AdminServerStatusDto>;
+		initialFocusSelector?: string;
 		onOpenChange: (open: boolean) => void;
 		onClosed: () => void;
 		onSaved: (notice: string) => void;
@@ -24,6 +25,7 @@
 		open = $bindable(false),
 		target,
 		allServers,
+		initialFocusSelector = '#edit-server-name-input',
 		onOpenChange,
 		onClosed,
 		onSaved
@@ -186,7 +188,7 @@
 	size="md"
 	busy={submitting}
 	onsubmit={handleSaveServerSettings}
-	autoFocusSelector="#edit-server-name-input"
+	autoFocusSelector={initialFocusSelector}
 	title={`Edit Server · ${target?.name ?? ''}`}
 	description="Configure this server's display name, persistent slug, and optional browser-reachable external URL"
 >
@@ -226,7 +228,7 @@
 					bind:value={nameInput}
 					aria-invalid={nameValidationError ? 'true' : undefined}
 					class={cn(
-						'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary focus:outline-none focus:ring-2',
+						'rounded-lg border bg-canvas px-3 py-2 text-base text-fg-primary focus:outline-none focus:ring-2 sm:text-sm',
 						nameValidationError
 							? 'border-danger focus:border-danger focus:ring-danger/40'
 							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -251,7 +253,7 @@
 					bind:value={slugInput}
 					aria-invalid={slugValidationError ? 'true' : undefined}
 					class={cn(
-						'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:outline-none focus:ring-2',
+						'rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary focus:outline-none focus:ring-2 sm:text-sm',
 						slugValidationError
 							? 'border-danger focus:border-danger focus:ring-danger/40'
 							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -278,7 +280,7 @@
 					type="url"
 					placeholder={editPlaceholders.externalUrl}
 					bind:value={externalUrlInput}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-base text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:text-sm"
 				/>
 				<span class="text-xs text-fg-muted text-pretty">
 					Browser-reachable URL (e.g. {#each editPlaceholders.externalUrlExamples as exampleUrl, idx (exampleUrl)}{#if idx > 0} or {/if}<code class="font-mono">{exampleUrl}</code>{/each}). Leave blank to clear.

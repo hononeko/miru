@@ -5,6 +5,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.requests.CanonicalRequestProvider
+import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -257,6 +259,78 @@ fun interface MediaRequestsCapability {
  */
 fun interface MediaIssuesCapability {
     fun bindMediaIssues(source: CanonicalSourceRef): CanonicalIssueProvider
+}
+
+/** Non-secret summary of a remote outbound webhook channel managed on an upstream media server. */
+data class RemoteWebhookChannelSummary(
+    val id: String,
+    val name: String,
+    val urlHost: String,
+    val enabled: Boolean,
+    val consecutiveFailures: Int = 0,
+    val disabledReason: String? = null,
+    val lastSuccessAtMs: Long? = null,
+    val lastFailureAtMs: Long? = null,
+    val lastFailureStatus: Int? = null,
+    val lastFailureMessage: String? = null,
+)
+
+/** Result of creating a remote outbound webhook channel whose signing secret is revealed once. */
+data class CreatedRemoteWebhookChannel(
+    val id: String,
+    val name: String,
+    val urlHost: String,
+    val signingSecret: String,
+) {
+    override fun toString(): String =
+        "CreatedRemoteWebhookChannel(id=$id, name=$name, urlHost=$urlHost, signingSecret=***)"
+}
+
+/** Configuration for auto-creating an outbound webhook channel on an upstream media server. */
+data class RemoteWebhookChannelCreateRequest(
+    val name: String,
+    val url: String,
+    val notifyRequests: Boolean = true,
+    val notifyCatalog: Boolean = false,
+)
+
+/** Diagnostic outcome of an upstream synchronous test webhook delivery. */
+data class RemoteWebhookTestResult(
+    val ok: Boolean,
+    val httpStatus: Int? = null,
+    val durationMs: Long? = null,
+    val message: String? = null,
+)
+
+/**
+ * Optional [MediaServerAdapter] capability for media servers exposing an admin API to
+ * auto-configure, test, rotate secrets on, and delete outbound webhook channels pointing to Miru
+ * (e.g. Silo `/api/v2/admin/notifications/server-channels`).
+ */
+interface ServerWebhookAutoConfigCapability {
+    val classifierKey: String
+    val authMode: InboundWebhookAuthMode
+    val hmacScheme: InboundWebhookHmacScheme
+    val requiresHttpsUrl: Boolean
+        get() = true
+
+    suspend fun listRemoteWebhookChannels(): Either<MiruError, List<RemoteWebhookChannelSummary>>
+
+    suspend fun createRemoteWebhookChannel(
+        request: RemoteWebhookChannelCreateRequest,
+    ): Either<MiruError, CreatedRemoteWebhookChannel>
+
+    suspend fun rotateRemoteWebhookSecret(
+        channelId: String,
+    ): Either<MiruError, String>
+
+    suspend fun testRemoteWebhookChannel(
+        channelId: String,
+    ): Either<MiruError, RemoteWebhookTestResult>
+
+    suspend fun deleteRemoteWebhookChannel(
+        channelId: String,
+    ): Either<MiruError, Unit>
 }
 
 private const val OFFSET_CURSOR_PREFIX = "offset:"

@@ -60,6 +60,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
@@ -158,6 +159,9 @@ internal class CoreRuntime(
 
     val inboundWebhookService: InboundWebhookService?
         get() = inboundWebhookComponents?.service
+
+    val serverInboundWebhookService: ServerInboundWebhookService?
+        get() = inboundWebhookComponents?.serverInboundWebhookService
 
     val artworkCache: TieredArtworkCache
         get() = platformRuntime.artworkCache
@@ -642,6 +646,19 @@ private fun buildCoreRuntime(
                 isSqliteBackupsSupported = operations.databaseBackupService.isSupported,
                 webPushService = notifications.webPushService,
             )
+        val inboundWebhookComponents =
+            createInboundWebhookRuntimeComponents(
+                appConfig = appConfig,
+                persistenceRuntime = persistenceRuntime,
+                adapterResolver = mediaInfrastructure.mediaServerRegistry,
+                librarySyncTrigger = operations.syncServices.compositeLibrarySyncTrigger,
+                mediaRequestSyncService = mediaRequestSyncService,
+                reportedIssueSyncService = reportedIssueSyncService,
+                leadershipState = leadershipState,
+                triggerRelayBus = triggerRelayBus,
+                metricsTelemetry = metricsTelemetry,
+                cleanup = cleanup,
+            )
         val mediaServerManagementService =
             createMediaServerManagementService(
                 appConfig = appConfig,
@@ -650,20 +667,9 @@ private fun buildCoreRuntime(
                 webhookBundle = webhookBundle,
                 mediaServerRepository = persistenceRuntime.mediaServerRepository,
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
+                inboundWebhookService = inboundWebhookComponents.service,
                 metricsRuntime = operations.metricsRuntime,
                 authRuntime = authRuntime,
-            )
-
-        val inboundWebhookComponents =
-            createInboundWebhookRuntimeComponents(
-                appConfig = appConfig,
-                persistenceRuntime = persistenceRuntime,
-                mediaRequestSyncService = mediaRequestSyncService,
-                reportedIssueSyncService = reportedIssueSyncService,
-                leadershipState = leadershipState,
-                triggerRelayBus = triggerRelayBus,
-                metricsTelemetry = metricsTelemetry,
-                cleanup = cleanup,
             )
 
         CoreRuntime(
@@ -1081,6 +1087,7 @@ private fun createMediaServerManagementService(
     webhookBundle: WebhookServicesBundle,
     mediaServerRepository: MediaServerRepository,
     mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
+    inboundWebhookService: InboundWebhookService,
     metricsRuntime: MetricsRuntime?,
     authRuntime: AuthRuntime,
 ): MediaServerManagementService =
@@ -1099,6 +1106,18 @@ private fun createMediaServerManagementService(
             webhookBundle.targetRepository.invalidateCache()
             mediaInfrastructure.sectionAccessChecker.invalidateCache()
             authRuntime.authService.invalidateAll()
+        },
+        onServerRemovedWithType = { serverType, serverId ->
+            inboundWebhookService
+                .deleteEndpointsBySource(serverType, serverId)
+                .onLeft { err ->
+                    coreRuntimeLogger.warn(
+                        "Failed cleaning up inbound webhook endpoints for removed server {}:{}: {}",
+                        serverType,
+                        serverId,
+                        err.message,
+                    )
+                }
         },
         onExternalUrlCleared = { serverId ->
             mediaRequestRepository

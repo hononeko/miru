@@ -138,7 +138,25 @@ class ReportedIssueSyncService(
             return MiruError.Conflict("Reported issues sync is already running").left()
         }
         return try {
-            syncAllLocked()
+            syncProvidersLocked(targetSource = null)
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    /**
+     * Synchronizes a single `(sourceType, sourceInstanceId)` reported issue provider while
+     * preserving cross-source mirror deduplication and baseline protection across sibling providers.
+     */
+    suspend fun syncSource(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, ReportedIssueSyncSummary> {
+        if (!syncMutex.tryLock()) {
+            return MiruError.Conflict("Reported issues sync is already running").left()
+        }
+        return try {
+            syncProvidersLocked(targetSource = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId.trim())
         } finally {
             syncMutex.unlock()
         }
@@ -159,20 +177,57 @@ class ReportedIssueSyncService(
             if (!shouldProceedAfterWait()) {
                 ReportedIssueSyncSummary(skippedReason = "Skipped follow-up reported issues sync while stopping").right()
             } else {
-                syncAllLocked()
+                syncProvidersLocked(targetSource = null)
             }
         }
 
-    private suspend fun syncAllLocked(): Either<MiruError, ReportedIssueSyncSummary> =
+    /**
+     * Runs a targeted single-source reported issues sync after any active sync completes, without
+     * polling unrelated connected sources.
+     */
+    suspend fun syncSourceAfterActive(
+        sourceType: String,
+        sourceInstanceId: String,
+        shouldProceedAfterWait: () -> Boolean = { true },
+    ): Either<MiruError, ReportedIssueSyncSummary> =
+        syncMutex.withLock {
+            if (!shouldProceedAfterWait()) {
+                ReportedIssueSyncSummary(skippedReason = "Skipped follow-up reported issues sync while stopping").right()
+            } else {
+                syncProvidersLocked(targetSource = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId.trim())
+            }
+        }
+
+    private suspend fun syncProvidersLocked(
+        targetSource: Pair<String, String>?,
+    ): Either<MiruError, ReportedIssueSyncSummary> =
         either {
-            val providers = sourceRegistry.listSources().bind()
-            if (providers.isEmpty()) {
+            val allProviders = sourceRegistry.listSources().bind()
+            if (allProviders.isEmpty()) {
                 return@either ReportedIssueSyncSummary(skippedReason = "No reported issue sources configured")
             }
 
+            val providers =
+                if (targetSource == null) {
+                    allProviders
+                } else {
+                    val (targetType, targetInstanceId) = targetSource
+                    val matched =
+                        allProviders.filter { provider ->
+                            provider.source.providerType.equals(targetType, ignoreCase = true) &&
+                                provider.source.instanceId == targetInstanceId
+                        }
+                    if (matched.isEmpty()) {
+                        return@either ReportedIssueSyncSummary(
+                            skippedReason = "Reported issue source '$targetType:$targetInstanceId' is not configured",
+                        )
+                    }
+                    matched
+                }
+
             val actorContext = buildActorContext().bind()
             val allSourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
-            val activeSourceKeys = locallyEnabledIssueSourceKeys(providers, allSourceSettings)
+            val activeSourceKeys = locallyEnabledIssueSourceKeys(allProviders, allSourceSettings)
             val preSyncRecordsById =
                 reportedIssueRepository
                     .findAll()
@@ -181,7 +236,7 @@ class ReportedIssueSyncService(
                     .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
                     .associateBy { it.id }
             val tracker = SyncIssueChangeTracker(preSyncRecordsById = preSyncRecordsById)
-            for (provider in providers) {
+            for (provider in allProviders) {
                 val source = provider.source
                 tracker.registerSource(
                     sourceType = source.providerType,

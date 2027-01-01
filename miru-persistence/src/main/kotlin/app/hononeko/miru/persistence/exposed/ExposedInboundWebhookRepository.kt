@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.table.InboundWebhookEndpointsTable
 import app.hononeko.miru.persistence.table.InboundWebhookReceiptsTable
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.Op
@@ -95,10 +96,13 @@ class ExposedInboundWebhookRepository(
                 it[sourceInstanceId] = record.sourceInstanceId
                 it[allowedTopics] = encodedTopics
                 it[authMode] = record.authMode.wireValue
+                it[hmacScheme] = record.hmacScheme.wireValue
                 it[authHeaderName] = record.authHeaderName
                 it[secretHash] = record.secretHash
                 it[encryptedSecret] = record.encryptedSecret
                 it[secretPrefix] = record.secretPrefix
+                it[externalWebhookId] = record.externalWebhookId
+                it[receiverBaseUrl] = record.receiverBaseUrl
                 it[enabled] = record.enabled
                 it[lastReceivedAtMs] = record.lastReceivedAtMs
                 it[lastEventLabel] = record.lastEventLabel
@@ -116,7 +120,10 @@ class ExposedInboundWebhookRepository(
                 it[sourceType] = record.sourceType
                 it[sourceInstanceId] = record.sourceInstanceId
                 it[allowedTopics] = encodeAllowedTopics(record.allowedTopics)
+                it[hmacScheme] = record.hmacScheme.wireValue
                 it[authHeaderName] = record.authHeaderName
+                it[externalWebhookId] = record.externalWebhookId
+                it[receiverBaseUrl] = record.receiverBaseUrl
                 it[enabled] = record.enabled
                 it[updatedAtMs] = record.updatedAtMs
             } > 0
@@ -310,6 +317,11 @@ private fun ResultRow.toInboundWebhookEndpointRecord(): InboundWebhookEndpointRe
         requireNotNull(InboundWebhookAuthMode.fromWireValue(rawAuthMode)) {
             "Unknown auth_mode '$rawAuthMode' in inbound_webhook_endpoints"
         }
+    val rawHmacScheme = this[InboundWebhookEndpointsTable.hmacScheme]
+    val parsedHmacScheme =
+        requireNotNull(InboundWebhookHmacScheme.fromWireValue(rawHmacScheme)) {
+            "Unknown hmac_scheme '$rawHmacScheme' in inbound_webhook_endpoints"
+        }
     return InboundWebhookEndpointRecord(
         id = this[InboundWebhookEndpointsTable.id],
         name = this[InboundWebhookEndpointsTable.name],
@@ -318,10 +330,13 @@ private fun ResultRow.toInboundWebhookEndpointRecord(): InboundWebhookEndpointRe
         sourceInstanceId = this[InboundWebhookEndpointsTable.sourceInstanceId],
         allowedTopics = decodeAllowedTopics(this[InboundWebhookEndpointsTable.allowedTopics]),
         authMode = parsedAuthMode,
+        hmacScheme = parsedHmacScheme,
         authHeaderName = this[InboundWebhookEndpointsTable.authHeaderName],
         secretHash = this[InboundWebhookEndpointsTable.secretHash],
         encryptedSecret = this[InboundWebhookEndpointsTable.encryptedSecret],
         secretPrefix = this[InboundWebhookEndpointsTable.secretPrefix],
+        externalWebhookId = this[InboundWebhookEndpointsTable.externalWebhookId],
+        receiverBaseUrl = this[InboundWebhookEndpointsTable.receiverBaseUrl],
         enabled = this[InboundWebhookEndpointsTable.enabled],
         lastReceivedAtMs = this[InboundWebhookEndpointsTable.lastReceivedAtMs],
         lastEventLabel = this[InboundWebhookEndpointsTable.lastEventLabel],

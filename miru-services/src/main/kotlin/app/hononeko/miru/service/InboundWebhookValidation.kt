@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import arrow.core.Either
 import arrow.core.raise.either
@@ -11,7 +12,11 @@ import java.util.Locale
 private const val MAX_ENDPOINT_NAME_LENGTH = 120
 private const val MAX_SOURCE_INSTANCE_ID_LENGTH = 128
 private const val MAX_EVENT_LABEL_LENGTH = 64
+private const val MIN_CUSTOM_SECRET_LENGTH = 16
+private const val MAX_CUSTOM_SECRET_LENGTH = 512
 private const val ASCII_SPACE = 0x20
+private const val ASCII_PRINTABLE_MIN = 0x21
+private const val ASCII_PRINTABLE_MAX = 0x7E
 private const val ASCII_DEL = 0x7F
 
 private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -33,6 +38,7 @@ private val RESERVED_HEADER_TOKEN_NAMES: Set<String> =
         "proxy-authorization",
         "x-real-ip",
         "x-api-key",
+        "x-silo-signature",
     )
 
 internal fun isValidInboundEndpointId(raw: String): Boolean = UUID_REGEX.matches(raw)
@@ -170,6 +176,51 @@ internal fun isReservedInboundHeaderName(normalizedLower: String): Boolean =
     normalizedLower in RESERVED_HEADER_TOKEN_NAMES ||
         normalizedLower.startsWith("x-forwarded-") ||
         normalizedLower.startsWith("x-miru-")
+
+internal fun validateInboundHmacSchemeForMode(
+    authMode: InboundWebhookAuthMode,
+    hmacScheme: InboundWebhookHmacScheme?,
+): Either<MiruError.ValidationError, InboundWebhookHmacScheme> =
+    either {
+        val resolved = hmacScheme ?: InboundWebhookHmacScheme.MIRU_V1
+        if (authMode != InboundWebhookAuthMode.HMAC_SHA256) {
+            ensure(resolved == InboundWebhookHmacScheme.MIRU_V1) {
+                MiruError.ValidationError(
+                    message = "hmacScheme is only supported for hmac_sha256 auth mode",
+                    fieldErrors = mapOf("hmacScheme" to "cannot be set to ${resolved.wireValue} for ${authMode.wireValue} endpoints"),
+                )
+            }
+        }
+        resolved
+    }
+
+internal fun validateInboundCustomSecret(
+    authMode: InboundWebhookAuthMode,
+    rawSecret: String?,
+): Either<MiruError.ValidationError, String?> =
+    either {
+        val trimmed = rawSecret?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+        ensure(authMode == InboundWebhookAuthMode.HMAC_SHA256) {
+            MiruError.ValidationError(
+                message = "Custom signingSecret is only supported for hmac_sha256 auth mode",
+                fieldErrors = mapOf("signingSecret" to "only supported when authMode is hmac_sha256"),
+            )
+        }
+        ensure(
+            trimmed.length in MIN_CUSTOM_SECRET_LENGTH..MAX_CUSTOM_SECRET_LENGTH &&
+                trimmed.all { it.code in ASCII_PRINTABLE_MIN..ASCII_PRINTABLE_MAX },
+        ) {
+            MiruError.ValidationError(
+                message = "Invalid signingSecret",
+                fieldErrors =
+                    mapOf(
+                        "signingSecret" to
+                            "must be $MIN_CUSTOM_SECRET_LENGTH..$MAX_CUSTOM_SECRET_LENGTH printable ASCII characters without spaces",
+                    ),
+            )
+        }
+        trimmed
+    }
 
 internal fun sanitizeInboundEventLabel(raw: String?): String? {
     if (raw == null) return null

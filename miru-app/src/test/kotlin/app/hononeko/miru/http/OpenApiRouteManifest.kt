@@ -334,6 +334,36 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
         "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}",
         jsonRoute<UpdateServerIntegrationConfigRequest, ServerIntegrationConfigDto>(),
     )
+    bind(
+        "GET",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook",
+        jsonGet<ServerInboundWebhookStatusResponse>(),
+    )
+    bind(
+        "PUT",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook",
+        jsonRoute<AutoConfigureServerInboundWebhookRequest, AutoConfigureServerInboundWebhookResponse>(),
+    )
+    bind(
+        "DELETE",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook",
+        jsonGet<RemoveServerInboundWebhookResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure",
+        jsonRoute<AutoConfigureServerInboundWebhookRequest, AutoConfigureServerInboundWebhookResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/test",
+        jsonGet<TestServerInboundWebhookResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret",
+        jsonGet<InboundWebhookEndpointDto>(),
+    )
     bind("GET", "/api/v1/admin/requests", jsonGet<MediaRequestListResponse>())
     bind("GET", "/api/v1/admin/requests/config", jsonGet<MediaRequestConfigResponse>())
     bind(

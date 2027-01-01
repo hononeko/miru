@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		CreateInboundWebhookEndpointResponse,
 		InboundWebhookAuthMode,
 		InboundWebhookEndpointDto,
+		InboundWebhookHmacScheme,
 		InboundWebhookTopic
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -19,9 +22,11 @@
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
 	import {
+		formatInboundAuthBadge,
 		formatInboundAuthModeName,
 		formatInboundClassifierLabel,
 		INBOUND_AUTH_MODE_OPTIONS,
+		INBOUND_HMAC_SCHEME_OPTIONS,
 		INBOUND_TOPIC_OPTIONS,
 		validateInboundAuthHeaderName
 	} from './inboundWebhookCatalog';
@@ -29,11 +34,16 @@
 	type Props = {
 		open: boolean;
 		editingEndpoint: InboundWebhookEndpointDto | null;
+		initialClassifier?: string | null;
 		encryptionKeyConfigured: boolean;
 		availableClassifiers: ReadonlyArray<string>;
 		uncopiedSecretWebhookName?: string | null;
+		onOpenIntegrations?: () => void;
 		onOpenChange: (open: boolean) => void;
-		onCreated: (created: CreateInboundWebhookEndpointResponse) => void;
+		onCreated: (
+			created: CreateInboundWebhookEndpointResponse,
+			meta?: { userSuppliedSecret?: boolean }
+		) => void;
 		onUpdated: (updated: InboundWebhookEndpointDto) => void;
 		onCreatedCloseAutoFocus?: () => void;
 	};
@@ -41,9 +51,11 @@
 	let {
 		open = $bindable(false),
 		editingEndpoint,
+		initialClassifier = null,
 		encryptionKeyConfigured,
 		availableClassifiers,
 		uncopiedSecretWebhookName = null,
+		onOpenIntegrations,
 		onOpenChange,
 		onCreated,
 		onUpdated,
@@ -54,7 +66,10 @@
 	let classifierKey = $state('generic');
 	let allowedTopics = $state<InboundWebhookTopic[]>(['media_requests', 'reported_issues']);
 	let authMode = $state<InboundWebhookAuthMode>('bearer_token');
+	let hmacScheme = $state<InboundWebhookHmacScheme>('miru_v1');
 	let authHeaderName = $state('X-Webhook-Token');
+	let signingSecret = $state('');
+	let showSigningSecret = $state(false);
 	let enabled = $state(true);
 
 	let initialSnapshot = $state('');
@@ -65,6 +80,7 @@
 	let nameInputEl = $state<HTMLInputElement | null>(null);
 	let headerInputEl = $state<HTMLInputElement | null>(null);
 	let headerFieldEl = $state<HTMLDivElement | null>(null);
+	let signingSecretInputEl = $state<HTMLInputElement | null>(null);
 	let topicsFieldsetEl = $state<HTMLFieldSetElement | null>(null);
 	let replaceUncopiedCheckboxEl = $state<HTMLInputElement | null>(null);
 
@@ -73,6 +89,7 @@
 	let nameError = $state<string | null>(null);
 	let topicsError = $state<string | null>(null);
 	let authHeaderError = $state<string | null>(null);
+	let signingSecretError = $state<string | null>(null);
 	let replaceUncopiedConfirmed = $state(false);
 	let replaceUncopiedError = $state<string | null>(null);
 	let wasOpen = false;
@@ -85,7 +102,7 @@
 	);
 	const modalDescription = $derived.by(() => {
 		if (!editingEndpoint) {
-			return 'Generate a dedicated receiver URL and one-time secret for Seerr or an external automation.';
+			return 'Generate a dedicated receiver URL and one-time secret for Silo, Seerr, or an external automation.';
 		}
 		if (editingEndpoint.authMode === 'header_token') {
 			return 'Update name, topics, custom header name, or enabled state without rotating the secret.';
@@ -99,10 +116,12 @@
 			classifierKey,
 			allowedTopics: [...allowedTopics].sort(),
 			authMode: isEdit ? authMode : 'create',
+			hmacScheme: isEdit ? hmacScheme : authMode === 'hmac_sha256' ? hmacScheme : 'miru_v1',
 			authHeaderName:
 				authMode === 'header_token' && (isEdit || authHeaderName.trim() !== 'X-Webhook-Token')
 					? authHeaderName.trim()
 					: '',
+			signingSecret: !isEdit && authMode === 'hmac_sha256' ? signingSecret.trim() : '',
 			enabled
 		})
 	);
@@ -131,6 +150,17 @@
 		}))
 	);
 
+	const hmacSchemeOptions = $derived<ReadonlyArray<SelectOption<InboundWebhookHmacScheme>>>(
+		INBOUND_HMAC_SCHEME_OPTIONS.map((opt) => ({
+			value: opt.value,
+			label: opt.label
+		}))
+	);
+
+	const selectedHmacSchemeInfo = $derived(
+		INBOUND_HMAC_SCHEME_OPTIONS.find((opt) => opt.value === hmacScheme) ?? INBOUND_HMAC_SCHEME_OPTIONS[0]
+	);
+
 	const showClassifierPicker = $derived(classifierOptions.length > 1);
 
 	const authModeDescribedBy = $derived(
@@ -147,6 +177,7 @@
 			nameError = null;
 			topicsError = null;
 			authHeaderError = null;
+			signingSecretError = null;
 			replaceUncopiedConfirmed = false;
 			replaceUncopiedError = null;
 			confirmDiscardOpen = false;
@@ -156,16 +187,30 @@
 				classifierKey = editingEndpoint.classifierKey;
 				allowedTopics = [...editingEndpoint.allowedTopics];
 				authMode = editingEndpoint.authMode;
+				hmacScheme = editingEndpoint.hmacScheme ?? 'miru_v1';
 				authHeaderName = editingEndpoint.authHeaderName ?? 'X-Webhook-Token';
+				signingSecret = '';
+				showSigningSecret = false;
 				enabled = editingEndpoint.enabled;
 			} else {
+				const requestedClassifier = initialClassifier?.trim().toLowerCase() ?? null;
+				const resolvedClassifier =
+					requestedClassifier && availableClassifiers.includes(requestedClassifier)
+						? requestedClassifier
+						: availableClassifiers.includes('generic')
+							? 'generic'
+							: (availableClassifiers[0] ?? 'generic');
+				const isSiloPreset = resolvedClassifier === 'silo';
 				name = '';
-				classifierKey = availableClassifiers.includes('generic')
-					? 'generic'
-					: (availableClassifiers[0] ?? 'generic');
-				allowedTopics = ['media_requests', 'reported_issues'];
-				authMode = 'bearer_token';
+				classifierKey = resolvedClassifier;
+				allowedTopics = isSiloPreset
+					? ['media_requests', 'reported_issues']
+					: ['media_requests', 'reported_issues'];
+				authMode = isSiloPreset && encryptionKeyConfigured ? 'hmac_sha256' : 'bearer_token';
+				hmacScheme = isSiloPreset ? 'silo_v1' : 'miru_v1';
 				authHeaderName = 'X-Webhook-Token';
+				signingSecret = '';
+				showSigningSecret = false;
 				enabled = true;
 			}
 			initialSnapshot = JSON.stringify({
@@ -173,11 +218,13 @@
 				classifierKey,
 				allowedTopics: [...allowedTopics].sort(),
 				authMode: editingEndpoint ? authMode : 'create',
+				hmacScheme: editingEndpoint ? hmacScheme : authMode === 'hmac_sha256' ? hmacScheme : 'miru_v1',
 				authHeaderName:
 					authMode === 'header_token' &&
 					(Boolean(editingEndpoint) || authHeaderName.trim() !== 'X-Webhook-Token')
 						? authHeaderName.trim()
 						: '',
+				signingSecret: '',
 				enabled
 			});
 		} else if (!open && wasOpen) {
@@ -258,7 +305,7 @@
 		}
 	}
 
-	function focusFirstInvalid(firstInvalid: 'name' | 'topics' | 'header' | null) {
+	function focusFirstInvalid(firstInvalid: 'name' | 'topics' | 'header' | 'signingSecret' | null) {
 		const target =
 			firstInvalid === 'name'
 				? nameInputEl
@@ -267,7 +314,9 @@
 						null
 					: firstInvalid === 'header'
 						? headerInputEl
-						: null;
+						: firstInvalid === 'signingSecret'
+							? signingSecretInputEl
+							: null;
 		if (!target) return;
 		target.focus();
 		const scrollTarget = firstInvalid === 'header' ? (headerFieldEl ?? target) : target;
@@ -277,7 +326,7 @@
 	}
 
 	function validateForm(): boolean {
-		let firstInvalid: 'name' | 'topics' | 'header' | null = null;
+		let firstInvalid: 'name' | 'topics' | 'header' | 'signingSecret' | null = null;
 		const trimmedName = name.trim();
 		if (!trimmedName) {
 			nameError = 'Enter a name for this inbound webhook.';
@@ -303,10 +352,22 @@
 			authHeaderError = null;
 		}
 
-		if (!isEdit && authMode === 'hmac_sha256' && !encryptionKeyConfigured) {
-			submitError =
-				'HMAC-SHA256 requires MIRU_ENCRYPTION_KEY (>= 32 chars) to store the signing secret encrypted at rest.';
-			return false;
+		if (!isEdit && authMode === 'hmac_sha256') {
+			if (!encryptionKeyConfigured) {
+				submitError =
+					'HMAC-SHA256 requires MIRU_ENCRYPTION_KEY (>= 32 chars) to store the signing secret encrypted at rest.';
+				if (firstInvalid !== null) focusFirstInvalid(firstInvalid);
+				return false;
+			}
+			const trimmedSecret = signingSecret.trim();
+			if (trimmedSecret.length > 0 && (trimmedSecret.length < 16 || trimmedSecret.length > 512 || /\s/.test(trimmedSecret))) {
+				signingSecretError = 'Signing secret must be 16–512 characters with no spaces.';
+				firstInvalid ??= 'signingSecret';
+			} else {
+				signingSecretError = null;
+			}
+		} else {
+			signingSecretError = null;
 		}
 
 		if (firstInvalid !== null) {
@@ -360,14 +421,20 @@
 							classifierKey,
 							allowedTopics,
 							authMode,
+							hmacScheme: authMode === 'hmac_sha256' ? hmacScheme : 'miru_v1',
 							authHeaderName: authMode === 'header_token' ? authHeaderName.trim() : null,
+							...(authMode === 'hmac_sha256' && signingSecret.trim().length > 0
+								? { signingSecret: signingSecret.trim() }
+								: {}),
 							enabled
 						}
 					})
 				);
 				confirmDiscardOpen = false;
 				skipReturnFocusOnClose = true;
-				onCreated(created);
+				onCreated(created, {
+					userSuppliedSecret: authMode === 'hmac_sha256' && signingSecret.trim().length > 0
+				});
 				onOpenChange(false);
 			}
 		} catch (err) {
@@ -499,6 +566,35 @@
 				{submitError}
 			</div>
 		{/if}
+		{#if isEdit && editingEndpoint?.externalWebhookId}
+			<div
+				role="note"
+				data-testid="inbound-webhook-edit-autoconfig-warning"
+				class="flex flex-col gap-2 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between"
+			>
+				<div class="flex min-w-0 items-start gap-2">
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<p class="min-w-0 text-pretty">
+						<span class="font-heading font-semibold text-warning">Auto-configured webhook:</span>
+						edits here only update Miru’s local receiver and will not update the remote channel.
+					</p>
+				</div>
+				{#if onOpenIntegrations}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onclick={() => {
+							onOpenChange(false);
+							onOpenIntegrations();
+						}}
+						class="min-h-11 shrink-0 self-start bg-surface sm:min-h-7 sm:self-auto"
+					>
+						Open Integrations
+					</Button>
+				{/if}
+			</div>
+		{/if}
 	{/snippet}
 
 	<div class="flex flex-col gap-4">
@@ -591,13 +687,40 @@
 			{/if}
 		</fieldset>
 
+		{#if showClassifierPicker}
+			<div class="flex flex-col gap-1">
+				<label for="inbound-webhook-classifier" class="font-heading text-xs font-semibold text-fg-primary">
+					Payload Classifier
+				</label>
+				<Select
+					id="inbound-webhook-classifier"
+					ariaLabel="Payload classifier"
+					ariaDescribedby="inbound-webhook-classifier-hint"
+					size="md"
+					surface="canvas"
+					mobileTouchTarget
+					options={classifierOptions}
+					value={classifierKey}
+					onchange={(next) => {
+						classifierKey = next;
+						if (!isEdit && next === 'silo' && authMode === 'hmac_sha256') {
+							hmacScheme = 'silo_v1';
+						}
+					}}
+				/>
+				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
+					Controls how Miru reads incoming webhook payloads to route sync topics. Keep Generic for custom scripts or unknown payload formats.
+				</p>
+			</div>
+		{/if}
+
 		{#if isEdit && editingEndpoint}
 			<div class="flex flex-col gap-1.5">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Authentication Mode</span>
 				<div class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/60 px-3.5 py-2.5 text-xs">
-					<Tag tone="neutral">{formatInboundAuthModeName(editingEndpoint.authMode)}</Tag>
+					<Tag tone="neutral">{formatInboundAuthBadge(editingEndpoint)}</Tag>
 					<span class="text-fg-muted text-pretty">
-						Authentication mode is fixed after creation. Use Rotate Secret to issue a new credential.
+						Authentication mode ({formatInboundAuthModeName(editingEndpoint.authMode)}) is fixed after creation. Use Rotate Secret to issue a new credential.
 					</span>
 				</div>
 				{#if editingEndpoint.authMode === 'hmac_sha256' && !encryptionKeyConfigured}
@@ -625,6 +748,9 @@
 					onchange={(next) => {
 						authMode = next;
 						authHeaderError = null;
+						if (!isEdit && next === 'hmac_sha256' && classifierKey === 'silo') {
+							hmacScheme = 'silo_v1';
+						}
 						if (next === 'header_token') {
 							const scrollHeaderFieldIntoView = () => {
 								if (authMode !== 'header_token' || !headerFieldEl?.isConnected) return;
@@ -709,25 +835,80 @@
 			</div>
 		{/if}
 
-		{#if showClassifierPicker}
-			<div class="flex flex-col gap-1">
-				<label for="inbound-webhook-classifier" class="font-heading text-xs font-semibold text-fg-primary">
-					Payload Classifier
-				</label>
-				<Select
-					id="inbound-webhook-classifier"
-					ariaLabel="Payload classifier"
-					ariaDescribedby="inbound-webhook-classifier-hint"
-					size="md"
-					surface="canvas"
-					mobileTouchTarget
-					options={classifierOptions}
-					value={classifierKey}
-					onchange={(next) => (classifierKey = next)}
-				/>
-				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
-					Controls how Miru reads incoming webhook payloads to route sync topics. Keep Generic for custom scripts or unknown payload formats.
-				</p>
+		{#if !isEdit && authMode === 'hmac_sha256' && encryptionKeyConfigured}
+			<div class="flex flex-col gap-3 rounded-lg bg-elevated/45 p-3">
+				<div class="flex flex-col gap-1">
+					<label for="inbound-webhook-hmac-scheme" class="font-heading text-xs font-semibold text-fg-primary">
+						HMAC Signature Format
+					</label>
+					<Select
+						id="inbound-webhook-hmac-scheme"
+						ariaLabel="HMAC signature format"
+						ariaDescribedby="inbound-webhook-hmac-scheme-hint"
+						size="md"
+						surface="canvas"
+						mobileTouchTarget
+						options={hmacSchemeOptions}
+						value={hmacScheme}
+						onchange={(next) => (hmacScheme = next)}
+					/>
+					<p id="inbound-webhook-hmac-scheme-hint" class="text-xs text-fg-muted text-pretty">
+						{selectedHmacSchemeInfo.hint}
+					</p>
+				</div>
+
+				<div class="flex flex-col gap-1">
+					<label for="inbound-webhook-signing-secret" class="font-heading text-xs font-semibold text-fg-primary">
+						Signing Secret <span class="font-normal text-fg-muted">(optional)</span>
+					</label>
+					<div class="relative">
+						<input
+							bind:this={signingSecretInputEl}
+							id="inbound-webhook-signing-secret"
+							type={showSigningSecret ? 'text' : 'password'}
+							autocomplete="new-password"
+							maxlength={512}
+							placeholder="Leave blank to generate a secret, or paste Silo’s signing secret"
+							aria-invalid={signingSecretError ? 'true' : undefined}
+							aria-describedby={signingSecretError
+								? 'inbound-webhook-signing-secret-error'
+								: 'inbound-webhook-signing-secret-hint'}
+							bind:value={signingSecret}
+							oninput={() => {
+								if (signingSecretError) signingSecretError = null;
+							}}
+							class={cn(
+								'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-9 sm:text-sm',
+								signingSecretError ? 'border-danger' : 'border-input-border'
+							)}
+						/>
+						<button
+							type="button"
+							aria-label={showSigningSecret ? 'Hide signing secret' : 'Show signing secret'}
+							aria-pressed={showSigningSecret}
+							onclick={() => (showSigningSecret = !showSigningSecret)}
+							class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+								<span class="miru-icon-swap-layer" data-active={showSigningSecret ? 'true' : 'false'}>
+									<EyeOff class="h-4 w-4" />
+								</span>
+								<span class="miru-icon-swap-layer" data-active={!showSigningSecret ? 'true' : 'false'}>
+									<Eye class="h-4 w-4" />
+								</span>
+							</span>
+						</button>
+					</div>
+					{#if signingSecretError}
+						<p id="inbound-webhook-signing-secret-error" role="alert" class="text-xs text-danger">
+							{signingSecretError}
+						</p>
+					{:else}
+						<p id="inbound-webhook-signing-secret-hint" class="text-xs text-fg-muted text-pretty">
+							Useful when pairing manually with an upstream like Silo that generates its own signing secret.
+						</p>
+					{/if}
+				</div>
 			</div>
 		{/if}
 	</div>

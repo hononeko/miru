@@ -1,6 +1,7 @@
 import type {
 	InboundWebhookAuthMode,
 	InboundWebhookEndpointDto,
+	InboundWebhookHmacScheme,
 	InboundWebhookReceiptStatus,
 	InboundWebhookTopic
 } from '$api/types';
@@ -34,13 +35,38 @@ export const INBOUND_TOPIC_OPTIONS: ReadonlyArray<InboundTopicOption> = [
 		value: 'reported_issues',
 		label: 'Reported Issues',
 		description: 'Triggers an immediate sync of reported playback and media issues.'
+	},
+	{
+		value: 'library_catalog',
+		label: 'Library Catalog',
+		description: 'Triggers an incremental library catalog sync when new media arrives.'
 	}
 ];
 
 export const INBOUND_TOPIC_LABELS: Record<InboundWebhookTopic, string> = {
 	media_requests: 'Media Requests',
-	reported_issues: 'Reported Issues'
+	reported_issues: 'Reported Issues',
+	library_catalog: 'Library Catalog'
 };
+
+export interface InboundHmacSchemeOption {
+	readonly value: InboundWebhookHmacScheme;
+	readonly label: string;
+	readonly hint: string;
+}
+
+export const INBOUND_HMAC_SCHEME_OPTIONS: ReadonlyArray<InboundHmacSchemeOption> = [
+	{
+		value: 'miru_v1',
+		label: 'Miru (X-Miru-Signature-256)',
+		hint: 'Uses X-Miru-Timestamp and X-Miru-Signature-256: sha256=<hex>.'
+	},
+	{
+		value: 'silo_v1',
+		label: 'Silo (X-Silo-Signature)',
+		hint: 'Verifies Silo’s Stripe-style X-Silo-Signature: t=<epoch>,v1=<hex> header.'
+	}
+];
 
 export const INBOUND_AUTH_MODE_OPTIONS: ReadonlyArray<InboundAuthModeOption> = [
 	{
@@ -69,15 +95,11 @@ export const INBOUND_AUTH_MODE_OPTIONS: ReadonlyArray<InboundAuthModeOption> = [
 		value: 'hmac_sha256',
 		label: 'HMAC-SHA256',
 		shortLabel: 'HMAC-SHA256',
-		hint: 'Signs "<unix-seconds>.<raw-body>" using X-Miru-Timestamp and X-Miru-Signature-256. Requires MIRU_ENCRYPTION_KEY.',
+		hint: 'Signs "<unix-seconds>.<raw-body>" with HMAC-SHA256 (Miru or Silo signature format). Requires MIRU_ENCRYPTION_KEY.',
 		hintParts: [
 			{ text: 'Signs ' },
 			{ text: '<unix-seconds>.<raw-body>', code: true },
-			{ text: ' using ' },
-			{ text: 'X-Miru-Timestamp', code: true },
-			{ text: ' and ' },
-			{ text: 'X-Miru-Signature-256', code: true },
-			{ text: '. Requires ' },
+			{ text: ' with HMAC-SHA256 (Miru or Silo format). Requires ' },
 			{ text: 'MIRU_ENCRYPTION_KEY', code: true },
 			{ text: '.' }
 		]
@@ -97,18 +119,37 @@ export const RESERVED_INBOUND_AUTH_HEADERS: ReadonlySet<string> = new Set([
 	'forwarded',
 	'proxy-authorization',
 	'x-real-ip',
-	'x-api-key'
+	'x-api-key',
+	'x-silo-signature'
 ]);
 
 const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{3,64}$/;
 
 const KNOWN_EVENT_LABELS: Record<string, string> = {
 	test_ping: 'Test ping',
+	'silo.test': 'Silo test ping',
+	'content.added.test': 'Silo test ping',
+	'notification.created.test': 'Silo test ping',
 	generic: 'General sync nudge',
+	silo: 'Silo webhook',
 	'generic:media_requests': 'Media requests',
 	'generic:reported_issues': 'Reported issues',
+	'generic:library_catalog': 'Library catalog',
 	media_requests: 'Media requests',
-	reported_issues: 'Reported issues'
+	reported_issues: 'Reported issues',
+	library_catalog: 'Library catalog',
+	'request.submitted': 'Request submitted',
+	'request.approved': 'Request approved',
+	'request.declined': 'Request declined',
+	'request.fulfilled': 'Request fulfilled',
+	'content.added': 'Content added',
+	'catalog.library.changed': 'Library changed',
+	'catalog.item.changed': 'Catalog item changed',
+	'scan.completed': 'Scan completed',
+	'issue.created': 'Issue reported',
+	'issue.resolved': 'Issue resolved',
+	'issue.dismissed': 'Issue dismissed',
+	'issue.reply': 'Issue reply'
 };
 
 const KNOWN_OUTCOME_LABELS: Record<string, string> = {
@@ -208,7 +249,9 @@ export function formatCompactInboundReceiverUrl(fullUrl: string): string {
 }
 
 export function formatInboundAuthBadge(
-	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
+		hmacScheme?: InboundWebhookHmacScheme | null;
+	}
 ): string {
 	switch (endpoint.authMode) {
 		case 'bearer_token':
@@ -216,7 +259,7 @@ export function formatInboundAuthBadge(
 		case 'header_token':
 			return endpoint.authHeaderName ? `Header: ${endpoint.authHeaderName}` : 'Custom Header';
 		case 'hmac_sha256':
-			return 'HMAC-SHA256';
+			return endpoint.hmacScheme === 'silo_v1' ? 'HMAC (Silo)' : 'HMAC-SHA256';
 	}
 }
 
@@ -308,7 +351,9 @@ export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 }
 
 export function buildInboundAuthSetupCueParts(
-	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
+		hmacScheme?: InboundWebhookHmacScheme | null;
+	}
 ): ReadonlyArray<InboundAuthSetupCuePart> {
 	switch (endpoint.authMode) {
 		case 'bearer_token':
@@ -328,6 +373,15 @@ export function buildInboundAuthSetupCueParts(
 			];
 		}
 		case 'hmac_sha256':
+			if (endpoint.hmacScheme === 'silo_v1') {
+				return [
+					{ text: 'Verifies Silo’s ' },
+					{ text: 'X-Silo-Signature: t=<epoch>,v1=<hex>', code: true },
+					{ text: ' header signed over ' },
+					{ text: '<epoch>.<raw-body>', code: true },
+					{ text: '.' }
+				];
+			}
 			return [
 				{ text: 'Sign ' },
 				{ text: '<unix-seconds>.<raw-body>', code: true },
@@ -341,7 +395,9 @@ export function buildInboundAuthSetupCueParts(
 }
 
 export function buildInboundAuthSetupCue(
-	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
+		hmacScheme?: InboundWebhookHmacScheme | null;
+	}
 ): string {
 	return buildInboundAuthSetupCueParts(endpoint)
 		.map((part) => part.text)
@@ -349,7 +405,9 @@ export function buildInboundAuthSetupCue(
 }
 
 export function buildInboundAuthUsageHint(
-	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'>,
+	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
+		hmacScheme?: InboundWebhookHmacScheme | null;
+	},
 	secret: string,
 	receiverUrl: string
 ): { summary: string; testCommand: string } {
@@ -369,6 +427,14 @@ export function buildInboundAuthUsageHint(
 			};
 		}
 		case 'hmac_sha256':
+			if (endpoint.hmacScheme === 'silo_v1') {
+				return {
+					summary:
+						'Run this snippet to simulate a signed Silo test delivery. {"event":"content.added","test":true} returns HTTP 200 and records a Test Ping without triggering a sync.',
+					testCommand:
+						`TS=$(date +%s)\nBODY='{"event":"content.added","test":true}'\nSIG=$(printf '%s.%s' "$TS" "$BODY" \\\n  | openssl dgst -sha256 -hmac '${secret}' \\\n  | awk '{print $2}')\ncurl -X POST '${receiverUrl}' \\\n  -H 'Content-Type: application/json' \\\n  -H 'X-Silo-Event: content.added' \\\n  -H "X-Silo-Timestamp: $TS" \\\n  -H "X-Silo-Signature: t=$TS,v1=$SIG" \\\n  --data-raw "$BODY"`
+				};
+			}
 			return {
 				summary: testOutcomeNote,
 				testCommand:

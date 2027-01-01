@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.model
 
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import kotlinx.serialization.Serializable
 
@@ -21,10 +22,13 @@ data class InboundWebhookEndpointRecord(
     val sourceInstanceId: String? = null,
     val allowedTopics: Set<InboundWebhookTopic>,
     val authMode: InboundWebhookAuthMode,
+    val hmacScheme: InboundWebhookHmacScheme = InboundWebhookHmacScheme.MIRU_V1,
     val authHeaderName: String? = null,
     val secretHash: String? = null,
     val encryptedSecret: String? = null,
     val secretPrefix: String,
+    val externalWebhookId: String? = null,
+    val receiverBaseUrl: String? = null,
     val enabled: Boolean = true,
     val lastReceivedAtMs: Long? = null,
     val lastEventLabel: String? = null,
@@ -35,7 +39,8 @@ data class InboundWebhookEndpointRecord(
         "InboundWebhookEndpointRecord(id=$id, name=$name, classifierKey=$classifierKey, " +
             "sourceType=$sourceType, sourceInstanceId=$sourceInstanceId, " +
             "allowedTopics=${allowedTopics.map { it.wireValue }.sorted()}, authMode=${authMode.wireValue}, " +
-            "authHeaderName=$authHeaderName, secretPrefix=$secretPrefix, " +
+            "hmacScheme=${hmacScheme.wireValue}, authHeaderName=$authHeaderName, secretPrefix=$secretPrefix, " +
+            "externalWebhookId=$externalWebhookId, receiverBaseUrl=$receiverBaseUrl, " +
             "hasSecretHash=${secretHash != null}, hasEncryptedSecret=${encryptedSecret != null}, " +
             "enabled=$enabled, lastReceivedAtMs=$lastReceivedAtMs, lastEventLabel=$lastEventLabel, " +
             "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"

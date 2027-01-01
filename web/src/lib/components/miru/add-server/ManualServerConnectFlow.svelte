@@ -27,6 +27,7 @@
 	import { cn } from '$lib/utils';
 	import LibraryProbeStep from './LibraryProbeStep.svelte';
 	import ServerConnectedCard from './ServerConnectedCard.svelte';
+	import ServerInboundWebhookSection from '$components/miru/integrations/ServerInboundWebhookSection.svelte';
 	import {
 		EMPTY_LIBRARY_SUMMARY,
 		formatAddServerApiError,
@@ -310,11 +311,53 @@
 
 	export function handleSubmit(e: SubmitEvent) {
 		if (step === 'form') {
-			void probeSubmit(e, false);
+			if (reconnectServer?.configured) {
+				e.preventDefault();
+				void submitReconnectDirect();
+			} else {
+				void probeSubmit(e, false);
+			}
 		} else if (step === 'libraries') {
 			e.preventDefault();
 			void confirmConnect(true);
 		}
+	}
+
+	export function probeLibraries() {
+		if (step === 'form') {
+			void probeSubmit(undefined, false);
+		}
+	}
+
+	async function submitReconnectDirect() {
+		attemptedSubmit = true;
+		const baseUrl = urlInput.trim();
+		if (!baseUrl) {
+			error = `Enter your ${providerDisplayName} server URL.`;
+			return;
+		}
+		if (authMethod === 'USERNAME_PASSWORD') {
+			if (!usernameInput.trim()) {
+				error = `Enter your ${providerDisplayName} username.`;
+				return;
+			}
+			if (passwordInput.length === 0) {
+				error = `Enter your ${providerDisplayName} password.`;
+				return;
+			}
+		} else if (!tokenInput.trim()) {
+			error =
+				provider === 'plex'
+					? 'Enter your X-Plex-Token.'
+					: `Enter your ${providerDisplayName} API key.`;
+			return;
+		}
+		if (slugError) {
+			error = slugError;
+			return;
+		}
+		attemptedSubmit = false;
+		await confirmConnect(false);
 	}
 
 	export function goBackToForm() {
@@ -365,19 +408,36 @@
 		</div>
 	</div>
 {:else if step === 'done' && result}
-	<ServerConnectedCard
-		serverName={result.serverName}
-		baseUrl={result.baseUrl}
-		slug={result.slug}
-		hotReloaded={result.hotReloaded}
-		fallbackSavedCopy="Credentials saved encrypted at rest."
-		monitoredCount={lastSavedMonitoredCount}
-		totalLibraries={lastSavedTotalLibraries}
-		excludedFromServer={result.excludedLibraryCount}
-		showHistoryImportHandoff={!reconnectServer && supportsHistoryExport}
-		{hadExistingServersOnOpen}
-		{onClose}
-	/>
+	<div class="flex flex-col gap-4">
+		<ServerConnectedCard
+			serverName={result.serverName}
+			baseUrl={result.baseUrl}
+			slug={result.slug}
+			hotReloaded={result.hotReloaded}
+			fallbackSavedCopy="Credentials saved encrypted at rest."
+			monitoredCount={lastSavedMonitoredCount}
+			totalLibraries={lastSavedTotalLibraries}
+			excludedFromServer={result.excludedLibraryCount}
+			showHistoryImportHandoff={!reconnectServer && supportsHistoryExport}
+			showIntegrationsHandoff={!reconnectServer &&
+				(providerDescriptor.capabilities.supportsMediaRequests ||
+					providerDescriptor.capabilities.supportsReportedIssues)}
+			{hadExistingServersOnOpen}
+			{onClose}
+		/>
+		{#if !reconnectServer && result.serverType.toLowerCase() === 'silo' && result.serverId}
+			<div class="rounded-xl border border-border bg-surface px-4 py-3.5">
+				<ServerInboundWebhookSection
+					source={{
+						sourceType: 'silo',
+						sourceInstanceId: result.serverId,
+						displayName: result.serverName
+					}}
+					embeddedInConnectFlow
+				/>
+			</div>
+		{/if}
+	</div>
 {:else}
 	<div class="flex flex-col gap-4">
 		<label class="flex flex-col gap-1">
@@ -398,7 +458,7 @@
 				bind:value={urlInput}
 				aria-invalid={attemptedSubmit && !urlInput.trim() ? 'true' : undefined}
 				class={cn(
-					'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+					'rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2 sm:text-sm',
 					attemptedSubmit && !urlInput.trim()
 						? 'border-danger focus:border-danger focus:ring-danger/40'
 						: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -470,7 +530,7 @@
 							bind:value={usernameInput}
 							aria-invalid={attemptedSubmit && !usernameInput.trim() ? 'true' : undefined}
 							class={cn(
-								'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+								'rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2 sm:text-sm',
 								attemptedSubmit && !usernameInput.trim()
 									? 'border-danger focus:border-danger focus:ring-danger/40'
 									: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -496,7 +556,7 @@
 								bind:value={passwordInput}
 								aria-invalid={attemptedSubmit && passwordInput.length === 0 ? 'true' : undefined}
 								class={cn(
-									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2 sm:text-sm',
 									attemptedSubmit && passwordInput.length === 0
 										? 'border-danger focus:border-danger focus:ring-danger/40'
 										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -554,8 +614,8 @@
 							{/snippet}
 							<p class="text-pretty">
 								An <strong class="font-medium text-fg-primary">unscoped admin key</strong> is needed
-								for full monitoring, request triage, and the full issue queue. Miru automatically
-								generates a scoped
+								for full monitoring, request triage, the full issue queue, and one-click webhook
+								auto-configuration. Miru automatically generates a scoped
 								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
 								key for realtime WebSocket updates.
 							</p>
@@ -578,7 +638,7 @@
 						aria-invalid={attemptedSubmit && !tokenInput.trim() ? 'true' : undefined}
 						aria-describedby="manual-server-token-hint"
 						class={cn(
-							'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+							'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2 sm:text-sm',
 							attemptedSubmit && !tokenInput.trim()
 								? 'border-danger focus:border-danger focus:ring-danger/40'
 								: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -604,7 +664,8 @@
 				<span id="manual-server-token-hint" class="text-xs text-fg-muted text-pretty">
 					{#if provider === 'silo'}
 						Create an <strong class="font-medium text-fg-secondary">unscoped admin key</strong> in
-						Silo under Admin → Sign-in &amp; Security → API Keys.
+						Silo under Admin → Sign-in &amp; Security → API Keys. Encrypted with AES-256-GCM at rest
+						and never logged.
 					{:else}
 						Encrypted with AES-256-GCM at rest and never logged.
 					{/if}
@@ -625,8 +686,8 @@
 							<code class="rounded bg-surface px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
 							(plus
 							<code class="rounded bg-surface px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>
-							to terminate streams) works for read-only monitoring and issue counts without request
-							triage.
+							to terminate streams) works for read-only monitoring and issue counts, without
+							request triage, full issue lists, or one-click webhook auto-configuration.
 						</p>
 					</details>
 				{/if}
@@ -652,7 +713,7 @@
 							aria-invalid={slugError ? 'true' : undefined}
 							aria-describedby="manual-server-slug-hint"
 							class={cn(
-								'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+								'rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2 sm:text-sm',
 								slugError
 									? 'border-danger focus:border-danger focus:ring-danger/40'
 									: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
@@ -676,7 +737,7 @@
 							autocomplete="off"
 							placeholder="Defaults to server name"
 							bind:value={nameInput}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-base text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:text-sm"
 						/>
 						<span class="text-xs text-fg-muted">Overrides upstream server name.</span>
 					</label>
@@ -698,7 +759,7 @@
 					data-bwignore="true"
 					placeholder={placeholders.externalUrl}
 					bind:value={externalUrlInput}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:text-sm"
 				/>
 				<span class="text-xs text-fg-muted text-pretty">
 					{#if providerDescriptor.capabilities.supportsDeepLinks}

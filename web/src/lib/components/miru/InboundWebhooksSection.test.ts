@@ -29,9 +29,11 @@ function makeEndpoint(overrides: Partial<InboundWebhookEndpointDto> = {}): Inbou
 		sourceInstanceId: null,
 		allowedTopics: ['media_requests', 'reported_issues'],
 		authMode: 'bearer_token',
+		hmacScheme: 'miru_v1',
 		authHeaderName: null,
 		secretPrefix: 'miru_wh_ab12',
 		hasSecret: true,
+		externalWebhookId: null,
 		enabled: true,
 		receiverPath: '/api/v1/webhooks/inbound/inb-1',
 		lastReceivedAtMs: 1_700_000_250_000,
@@ -120,6 +122,27 @@ describe('inboundWebhookCatalog', () => {
 		expect(formatInboundAuthBadge({ authMode: 'hmac_sha256', authHeaderName: null })).toBe(
 			'HMAC-SHA256'
 		);
+		expect(
+			formatInboundAuthBadge({
+				authMode: 'hmac_sha256',
+				hmacScheme: 'silo_v1',
+				authHeaderName: null
+			})
+		).toBe('HMAC (Silo)');
+		expect(
+			buildInboundAuthSetupCue({
+				authMode: 'hmac_sha256',
+				hmacScheme: 'silo_v1',
+				authHeaderName: null
+			})
+		).toContain('X-Silo-Signature');
+		expect(
+			buildInboundAuthUsageHint(
+				{ authMode: 'hmac_sha256', hmacScheme: 'silo_v1', authHeaderName: null },
+				secret,
+				url
+			).testCommand
+		).toContain('X-Silo-Signature');
 
 		const bearerCue = buildInboundAuthSetupCue({ authMode: 'bearer_token', authHeaderName: null });
 		expect(bearerCue).toContain('Authorization: Bearer <secret>');
@@ -445,6 +468,7 @@ describe('InboundWebhooksSection', () => {
 					classifierKey: 'generic',
 					allowedTopics: ['media_requests'],
 					authMode: 'header_token',
+					hmacScheme: 'miru_v1',
 					authHeaderName: 'X-Custom-Hook',
 					enabled: true
 				}

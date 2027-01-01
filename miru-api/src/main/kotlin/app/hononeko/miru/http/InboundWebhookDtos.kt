@@ -12,6 +12,7 @@ import app.hononeko.miru.service.InboundWebhookProcessResult
 import app.hononeko.miru.service.RotatedInboundWebhookSecretResult
 import app.hononeko.miru.service.UpdateInboundWebhookCommand
 import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import kotlinx.serialization.Serializable
 
@@ -24,9 +25,12 @@ data class InboundWebhookEndpointDto(
     val sourceInstanceId: String? = null,
     val allowedTopics: List<InboundWebhookTopic>,
     val authMode: InboundWebhookAuthMode,
+    val hmacScheme: InboundWebhookHmacScheme = InboundWebhookHmacScheme.MIRU_V1,
     val authHeaderName: String? = null,
     val secretPrefix: String,
     val hasSecret: Boolean,
+    val externalWebhookId: String? = null,
+    val receiverBaseUrl: String? = null,
     val enabled: Boolean,
     val receiverPath: String,
     val lastReceivedAtMs: Long? = null,
@@ -50,9 +54,16 @@ data class CreateInboundWebhookEndpointRequest(
     val sourceInstanceId: String? = null,
     val allowedTopics: List<InboundWebhookTopic>,
     val authMode: InboundWebhookAuthMode,
+    val hmacScheme: InboundWebhookHmacScheme = InboundWebhookHmacScheme.MIRU_V1,
     val authHeaderName: String? = null,
+    val signingSecret: String? = null,
     val enabled: Boolean = true,
-)
+) {
+    override fun toString(): String =
+        "CreateInboundWebhookEndpointRequest(name=$name, classifierKey=$classifierKey, sourceType=$sourceType, " +
+            "sourceInstanceId=$sourceInstanceId, allowedTopics=$allowedTopics, authMode=$authMode, " +
+            "hmacScheme=$hmacScheme, authHeaderName=$authHeaderName, hasSigningSecret=${signingSecret != null}, enabled=$enabled)"
+}
 
 @Serializable
 data class UpdateInboundWebhookEndpointRequest(
@@ -118,9 +129,12 @@ fun InboundWebhookEndpointItem.toDto(): InboundWebhookEndpointDto =
         sourceInstanceId = sourceInstanceId,
         allowedTopics = allowedTopics,
         authMode = authMode,
+        hmacScheme = hmacScheme,
         authHeaderName = authHeaderName,
         secretPrefix = secretPrefix,
         hasSecret = hasSecret,
+        externalWebhookId = externalWebhookId,
+        receiverBaseUrl = receiverBaseUrl,
         enabled = enabled,
         receiverPath = receiverPath,
         lastReceivedAtMs = lastReceivedAtMs,
@@ -144,7 +158,9 @@ fun CreateInboundWebhookEndpointRequest.toCommand(): CreateInboundWebhookCommand
         sourceInstanceId = sourceInstanceId,
         allowedTopics = allowedTopics,
         authMode = authMode,
+        hmacScheme = hmacScheme,
         authHeaderName = authHeaderName,
+        signingSecret = signingSecret,
         enabled = enabled,
     )
 

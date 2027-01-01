@@ -156,7 +156,7 @@ const PROVIDER_ONBOARDING: Readonly<Record<KnownProviderType, ProviderOnboarding
 			tokenPlaceholder: 'Paste Silo API key (sa_…)',
 			connectLabel: 'Connect Silo',
 			disconnectNote:
-				'Stored credentials are deleted from Miru; to revoke the API key on Silo, delete it under Admin → API Keys in Silo.',
+				'Stored credentials are deleted from Miru; to revoke the API key on Silo, delete it under Admin → Sign-in & Security → API Keys in Silo.',
 			placeholders: {
 				name: 'e.g. Home Silo',
 				url: 'http://192.168.1.50:8080',

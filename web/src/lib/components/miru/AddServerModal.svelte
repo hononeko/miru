@@ -63,6 +63,7 @@
 		onOpenChange: (open: boolean) => void;
 		onConnected: (notice: string) => void | Promise<void>;
 		onOpenHistoryImport?: (serverRef: string) => void;
+		onOpenIntegrations?: () => void;
 	};
 
 	let {
@@ -74,7 +75,8 @@
 		activeCount,
 		onOpenChange,
 		onConnected,
-		onOpenHistoryImport
+		onOpenHistoryImport,
+		onOpenIntegrations
 	}: Props = $props();
 
 	let activeFlow = $state<ActiveFlow>('choose');
@@ -176,6 +178,11 @@
 
 	const supportsHistoryExport = $derived(
 		selectedProviderDescriptor.capabilities.historyExportMode !== 'NONE'
+	);
+
+	const supportsCapabilityIntegrations = $derived(
+		selectedProviderDescriptor.capabilities.supportsMediaRequests ||
+			selectedProviderDescriptor.capabilities.supportsReportedIssues
 	);
 
 	const manualSupportsLibraries = $derived(
@@ -580,6 +587,19 @@
 	{@const resolvedRef = serverRef?.trim() || ''}
 	<span class="text-xs text-fg-muted">Live telemetry ready</span>
 	<div class="ml-auto flex flex-wrap items-center gap-2">
+		{#if !reconnectServer && supportsCapabilityIntegrations && onOpenIntegrations}
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					handleClose(false);
+					onOpenIntegrations();
+				}}
+			>
+				Configure Integrations
+			</Button>
+		{/if}
 		{#if !reconnectServer && supportsHistoryExport && resolvedRef}
 			<a
 				href={`/admin?section=import&source=server&server=${encodeURIComponent(resolvedRef)}`}
@@ -682,6 +702,12 @@
 										aria-checked={checked}
 										tabindex={checked ? 0 : -1}
 										onclick={() => selectProvider(provider.serverType)}
+										ondblclick={() => {
+											selectProvider(provider.serverType);
+											if (methodsForProvider(provider.serverType).length === 1) {
+												proceedFromChoice();
+											}
+										}}
 										onkeydown={(e) =>
 											moveRadioSelection(
 												e,
@@ -803,6 +829,25 @@
 								{@render radioIndicator(checked)}
 							</button>
 						{/each}
+					</div>
+				</div>
+			{:else}
+				<div class="flex flex-col gap-2 border-t border-border pt-4">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Connection method</span>
+					<div class="flex items-start gap-2.5 rounded-xl border border-border bg-elevated/50 px-3.5 py-3 text-left">
+						<KeyRound class="mt-0.5 h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
+						<div class="min-w-0">
+							<p class="font-heading text-xs font-semibold text-fg-primary">
+								{selectedProvider === 'silo' ? 'Admin API Key' : 'Server URL & Credentials'}
+							</p>
+							<p class="mt-0.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+								{getProviderManualDescription(
+									selectedProvider,
+									manualAuthMethod,
+									selectedProviderDescriptor
+								)}
+							</p>
+						</div>
 					</div>
 				</div>
 			{/if}
@@ -1132,16 +1177,27 @@
 						Back
 					</Button>
 				{/if}
-				<div class="ml-auto flex items-center gap-2">
+				<div class="ml-auto flex flex-wrap items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
 						Cancel
 					</Button>
+					{#if isReconnecting && manualSupportsLibraries}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={!manualCanSubmitForm}
+							onclick={() => manualFlowRef?.probeLibraries()}
+						>
+							Review Libraries
+						</Button>
+					{/if}
 					<Button type="submit" variant="primary" size="sm" disabled={!manualCanSubmitForm}>
 						<Link2 class="h-3.5 w-3.5" />
-						{manualSupportsLibraries
-							? 'Continue to Libraries'
-							: isReconnecting
-								? 'Reconnect Server'
+						{isReconnecting
+							? 'Save & Reconnect'
+							: manualSupportsLibraries
+								? 'Continue to Libraries'
 								: 'Save & Connect Server'}
 					</Button>
 				</div>

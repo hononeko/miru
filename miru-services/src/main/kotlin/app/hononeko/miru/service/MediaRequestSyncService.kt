@@ -154,7 +154,25 @@ class MediaRequestSyncService(
             return MiruError.Conflict("Media request sync is already running").left()
         }
         return try {
-            syncAllLocked()
+            syncProvidersLocked(targetSource = null)
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    /**
+     * Synchronizes a single `(sourceType, sourceInstanceId)` request provider while preserving
+     * cross-source mirror deduplication and baseline protection across sibling providers.
+     */
+    suspend fun syncSource(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, MediaRequestSyncSummary> {
+        if (!syncMutex.tryLock()) {
+            return MiruError.Conflict("Media request sync is already running").left()
+        }
+        return try {
+            syncProvidersLocked(targetSource = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId.trim())
         } finally {
             syncMutex.unlock()
         }
@@ -175,20 +193,57 @@ class MediaRequestSyncService(
             if (!shouldProceedAfterWait()) {
                 MediaRequestSyncSummary(skippedReason = "Skipped follow-up media request sync while stopping").right()
             } else {
-                syncAllLocked()
+                syncProvidersLocked(targetSource = null)
             }
         }
 
-    private suspend fun syncAllLocked(): Either<MiruError, MediaRequestSyncSummary> =
+    /**
+     * Runs a targeted single-source media request sync after any active sync completes, without
+     * polling unrelated connected sources.
+     */
+    suspend fun syncSourceAfterActive(
+        sourceType: String,
+        sourceInstanceId: String,
+        shouldProceedAfterWait: () -> Boolean = { true },
+    ): Either<MiruError, MediaRequestSyncSummary> =
+        syncMutex.withLock {
+            if (!shouldProceedAfterWait()) {
+                MediaRequestSyncSummary(skippedReason = "Skipped follow-up media request sync while stopping").right()
+            } else {
+                syncProvidersLocked(targetSource = sourceType.trim().lowercase(Locale.ROOT) to sourceInstanceId.trim())
+            }
+        }
+
+    private suspend fun syncProvidersLocked(
+        targetSource: Pair<String, String>?,
+    ): Either<MiruError, MediaRequestSyncSummary> =
         either {
-            val providers = sourceRegistry.listSources().bind()
-            if (providers.isEmpty()) {
+            val allProviders = sourceRegistry.listSources().bind()
+            if (allProviders.isEmpty()) {
                 return@either MediaRequestSyncSummary(skippedReason = "No media request sources configured")
             }
 
+            val providers =
+                if (targetSource == null) {
+                    allProviders
+                } else {
+                    val (targetType, targetInstanceId) = targetSource
+                    val matched =
+                        allProviders.filter { provider ->
+                            provider.source.providerType.equals(targetType, ignoreCase = true) &&
+                                provider.source.instanceId == targetInstanceId
+                        }
+                    if (matched.isEmpty()) {
+                        return@either MediaRequestSyncSummary(
+                            skippedReason = "Media request source '$targetType:$targetInstanceId' is not configured",
+                        )
+                    }
+                    matched
+                }
+
             val actorContext = buildActorContext().bind()
             val allSourceSettings = mediaRequestRepository.findAllSourceSettings().bind()
-            val activeSourceKeys = activeRequestSourceKeys(providers, allSourceSettings)
+            val activeSourceKeys = activeRequestSourceKeys(allProviders, allSourceSettings)
             val preSyncRecordsById =
                 mediaRequestRepository
                     .findAll()
@@ -197,7 +252,7 @@ class MediaRequestSyncService(
                     .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
                     .associateBy { it.id }
             val requestChangeTracker = SyncRequestChangeTracker(preSyncRecordsById = preSyncRecordsById)
-            for (provider in providers) {
+            for (provider in allProviders) {
                 val source = provider.source
                 requestChangeTracker.registerSourceDisplayName(source.providerType, source.instanceId, source.displayName)
             }

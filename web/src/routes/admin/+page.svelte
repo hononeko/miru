@@ -512,8 +512,9 @@
 		}
 	}
 
-	function openInboundWebhooks() {
+	function openInboundWebhooks(options?: { presetClassifier?: string }) {
 		webhookDirection = 'inbound';
+		pendingInboundPresetClassifier = options?.presetClassifier?.trim() || null;
 		pendingFocusInboundTab = true;
 		selectSection('webhooks', { history: 'push' });
 		if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
@@ -529,6 +530,27 @@
 				focusInboundWebhooksTarget();
 			}
 		});
+	}
+
+	let pendingServerAction = $state<{
+		kind: 'edit' | 'reconnect';
+		serverId: string;
+		focusField?: 'externalUrl';
+	} | null>(null);
+	let pendingInboundPresetClassifier = $state<string | null>(null);
+
+	function openIntegrationsTab() {
+		selectSection('integrations', { history: 'push' });
+	}
+
+	function openServerEditFromIntegrations(serverId: string, focusField?: 'externalUrl') {
+		pendingServerAction = { kind: 'edit', serverId, focusField };
+		selectSection('servers', { history: 'push' });
+	}
+
+	function openServerReconnectFromIntegrations(serverId: string) {
+		pendingServerAction = { kind: 'reconnect', serverId };
+		selectSection('servers', { history: 'push' });
 	}
 
 	function openServerHistoryImport(serverRef: string) {
@@ -669,6 +691,11 @@
 					readiness={adminConsoleQuery.data?.readiness ?? null}
 					systemUpdate={systemUpdateQuery.data ?? null}
 					onOpenHistoryImport={openServerHistoryImport}
+					onOpenIntegrations={hasIntegrationsTab ? openIntegrationsTab : undefined}
+					{pendingServerAction}
+					onConsumedServerAction={() => {
+						pendingServerAction = null;
+					}}
 				/>
 			{:else if serversPanel.error}
 				<LazyLoadFallback
@@ -889,6 +916,11 @@
 					servers={adminServers}
 					direction={webhookDirection}
 					onDirectionChange={handleWebhookDirectionChange}
+					onOpenIntegrations={hasIntegrationsTab ? openIntegrationsTab : undefined}
+					pendingInboundPresetClassifier={pendingInboundPresetClassifier}
+					onConsumedInboundPreset={() => {
+						pendingInboundPresetClassifier = null;
+					}}
 				/>
 			{:else if webhooksPanel.error}
 				<LazyLoadFallback
@@ -939,8 +971,10 @@
 					<IntegrationsPanel
 						seerrIntegrationEnabled={capabilitiesStore.seerrIntegrationEnabled}
 						showMediaServerIntegrations={hasCapabilityIntegrationServer}
-						onOpenTasks={() => selectSection('tasks')}
-						onOpenServers={() => selectSection('servers')}
+						onOpenTasks={() => selectSection('tasks', { history: 'push' })}
+						onOpenServers={() => selectSection('servers', { history: 'push' })}
+						onEditServer={openServerEditFromIntegrations}
+						onReconnectServer={openServerReconnectFromIntegrations}
 						onOpenInboundWebhooks={openInboundWebhooks}
 					/>
 				{:else if integrationsPanel.error}

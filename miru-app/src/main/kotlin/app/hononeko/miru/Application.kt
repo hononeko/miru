@@ -647,6 +647,7 @@ internal fun Application.installProductionMiruModule(
                 mediaRequestSyncService = coreRuntime.mediaRequestSyncService,
                 mediaRequestConfigService = coreRuntime.mediaRequestConfigService,
                 serverIntegrationConfigService = coreRuntime.serverIntegrationConfigService,
+                serverInboundWebhookService = coreRuntime.serverInboundWebhookService,
                 reportedIssueQueryService = coreRuntime.reportedIssueQueryService,
                 reportedIssueSyncService = coreRuntime.reportedIssueSyncService,
                 integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: authRuntime.adminProbeRateLimiter,
@@ -1061,6 +1062,8 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     integrations.serverIntegrationConfigService?.let {
         serverIntegrationRoutes(
             serverIntegrationConfigService = it,
+            serverInboundWebhookService = integrations.serverInboundWebhookService,
+            probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
             leadershipState = leadershipState,
         )
     }

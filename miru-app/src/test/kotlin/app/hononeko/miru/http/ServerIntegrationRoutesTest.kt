@@ -1,6 +1,12 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.CreatedRemoteWebhookChannel
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.RemoteWebhookChannelSummary
+import app.hononeko.miru.adapter.RemoteWebhookTestResult
+import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerWebhookAutoConfigCapability
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.TestCredentials
 import app.hononeko.miru.auth.service.Argon2Params
@@ -23,6 +29,7 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedReportedIssueRepository
@@ -38,14 +45,24 @@ import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.runtime.AuthRouteDeps
 import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.IntegrationRouteDeps
+import app.hononeko.miru.service.GenericInboundWebhookClassifier
+import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
+import app.hononeko.miru.service.SiloInboundWebhookClassifier
+import app.hononeko.miru.webhook.inbound.InboundTriggerSink
+import app.hononeko.miru.webhook.inbound.InboundWebhookAuthMode
+import app.hononeko.miru.webhook.inbound.InboundWebhookHmacScheme
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -53,6 +70,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -192,12 +210,55 @@ class ServerIntegrationRoutesTest :
                         auth = authConfig,
                     )
 
+                val inboundRepo = ExposedInboundWebhookRepository(handle)
+                val inboundService =
+                    InboundWebhookService(
+                        repository = inboundRepo,
+                        triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
+                        encryptionKey = TestCredentials.encryptionKey(seed = "server-int-routes"),
+                        classifiers = listOf(GenericInboundWebhookClassifier(), SiloInboundWebhookClassifier()),
+                    )
+                val remoteWebhookCap =
+                    mockk<ServerWebhookAutoConfigCapability> {
+                        every { classifierKey } returns "silo"
+                        every { authMode } returns InboundWebhookAuthMode.HMAC_SHA256
+                        every { hmacScheme } returns InboundWebhookHmacScheme.SILO_V1
+                        every { requiresHttpsUrl } returns true
+                        coEvery { listRemoteWebhookChannels() } returns emptyList<RemoteWebhookChannelSummary>().right()
+                        coEvery { createRemoteWebhookChannel(any()) } returns
+                            CreatedRemoteWebhookChannel(
+                                id = "silo-ch-http-1",
+                                name = "Miru",
+                                urlHost = "miru.example.com",
+                                signingSecret = "silo_http_test_secret_0123456789",
+                            ).right()
+                        coEvery { testRemoteWebhookChannel("silo-ch-http-1") } returns
+                            RemoteWebhookTestResult(ok = true, httpStatus = 200, durationMs = 24L).right()
+                        coEvery { rotateRemoteWebhookSecret("silo-ch-http-1") } returns
+                            "silo_http_rotated_secret_987654321".right()
+                        coEvery { deleteRemoteWebhookChannel("silo-ch-http-1") } returns Unit.right()
+                    }
+                val mockAdapter =
+                    mockk<MediaServerAdapter> {
+                        every { webhookAutoConfig } returns remoteWebhookCap
+                    }
+                val serverInboundWebhookService =
+                    ServerInboundWebhookService(
+                        mediaServerRepository = serverRepo,
+                        adapterResolver = ServerAdapterResolver.of(adapterForServer = { if (it == serverId) mockAdapter else null }),
+                        inboundWebhookService = inboundService,
+                    )
+
                 testApplication {
                     application {
                         miruModule(
                             config = appConfig,
                             auth = AuthRouteDeps(authService = authService),
-                            integrations = IntegrationRouteDeps(serverIntegrationConfigService = serverIntService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    serverIntegrationConfigService = serverIntService,
+                                    serverInboundWebhookService = serverInboundWebhookService,
+                                ),
                         )
                     }
 
@@ -237,9 +298,61 @@ class ServerIntegrationRoutesTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"requestsEnabled":false}""")
                         }.status shouldBe HttpStatusCode.NotFound
+
+                    // Inbound webhook auto-configure lifecycle (GET status -> POST auto-configure -> POST test -> POST rotate -> DELETE)
+                    val statusRes =
+                        client.get("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    statusRes.status shouldBe HttpStatusCode.OK
+                    val initialStatus =
+                        MiruJson.decodeFromString(ServerInboundWebhookStatusResponse.serializer(), statusRes.bodyAsText())
+                    initialStatus.supportsAutoConfig shouldBe true
+                    initialStatus.endpoint shouldBe null
+
+                    val autoRes =
+                        client.post("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"https://miru.example.com","includeLibraryCatalog":true,"sendTest":true}""")
+                        }
+                    autoRes.status shouldBe HttpStatusCode.Created
+                    val autoConfigured =
+                        MiruJson.decodeFromString(AutoConfigureServerInboundWebhookResponse.serializer(), autoRes.bodyAsText())
+                    autoConfigured.endpoint.hmacScheme shouldBe InboundWebhookHmacScheme.SILO_V1
+                    autoConfigured.endpoint.externalWebhookId shouldBe "silo-ch-http-1"
+                    autoConfigured.testResult?.ok shouldBe true
+
+                    val testRes =
+                        client.post("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook/test") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    testRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(TestServerInboundWebhookResponse.serializer(), testRes.bodyAsText())
+                        .testResult
+                        .httpStatus shouldBe 200
+
+                    val rotateRes =
+                        client.post("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook/rotate-secret") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    rotateRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(InboundWebhookEndpointDto.serializer(), rotateRes.bodyAsText())
+                        .secretPrefix shouldBe "silo_http_ro"
+
+                    val deleteRes =
+                        client.delete("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    deleteRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(RemoveServerInboundWebhookResponse.serializer(), deleteRes.bodyAsText())
+                        .removed shouldBe true
                 }
 
-                // Follower mode blocks PUT with 503 Service Unavailable
+                // Follower mode blocks PUT and inbound-webhook mutations with 503 Service Unavailable
                 val follower =
                     object : LeadershipState {
                         override val isLeader: Boolean = false
@@ -251,7 +364,11 @@ class ServerIntegrationRoutesTest :
                             config = appConfig,
                             serverOptions = HttpServerOptions(leadershipState = follower),
                             auth = AuthRouteDeps(authService = authService),
-                            integrations = IntegrationRouteDeps(serverIntegrationConfigService = serverIntService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    serverIntegrationConfigService = serverIntService,
+                                    serverInboundWebhookService = serverInboundWebhookService,
+                                ),
                         )
                     }
                     client
@@ -259,6 +376,12 @@ class ServerIntegrationRoutesTest :
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
                             setBody("""{"requestsEnabled":true}""")
+                        }.status shouldBe HttpStatusCode.ServiceUnavailable
+                    client
+                        .post("/api/v1/admin/integrations/servers/silo/$serverId/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"https://miru.example.com"}""")
                         }.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
             } finally {

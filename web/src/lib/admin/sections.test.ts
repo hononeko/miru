@@ -10,11 +10,11 @@ describe('shared ADMIN_SECTIONS registry', () => {
 	it('defines the canonical ordered admin sections including integrations and backups', () => {
 		expect(ADMIN_SECTIONS.map((s) => s.id)).toEqual([
 			'servers',
+			'integrations',
+			'webhooks',
 			'api-keys',
 			'guardrails',
 			'notifications',
-			'webhooks',
-			'integrations',
 			'tasks',
 			'backups',
 			'import'
@@ -26,10 +26,10 @@ describe('shared ADMIN_SECTIONS registry', () => {
 		const withoutSeerr = getVisibleAdminSections({ seerrIntegrationEnabled: false });
 		expect(withoutSeerr.map((s) => s.id)).toEqual([
 			'servers',
+			'webhooks',
 			'api-keys',
 			'guardrails',
 			'notifications',
-			'webhooks',
 			'tasks',
 			'backups',
 			'import'
@@ -38,11 +38,11 @@ describe('shared ADMIN_SECTIONS registry', () => {
 		const withSeerr = getVisibleAdminSections({ seerrIntegrationEnabled: true });
 		expect(withSeerr.map((s) => s.id)).toEqual([
 			'servers',
+			'integrations',
+			'webhooks',
 			'api-keys',
 			'guardrails',
 			'notifications',
-			'webhooks',
-			'integrations',
 			'tasks',
 			'backups',
 			'import'
@@ -54,11 +54,11 @@ describe('shared ADMIN_SECTIONS registry', () => {
 		});
 		expect(withRequestServerOnly.map((s) => s.id)).toEqual([
 			'servers',
+			'integrations',
+			'webhooks',
 			'api-keys',
 			'guardrails',
 			'notifications',
-			'webhooks',
-			'integrations',
 			'tasks',
 			'backups',
 			'import'
@@ -71,10 +71,10 @@ describe('shared ADMIN_SECTIONS registry', () => {
 		});
 		expect(withoutNotifications.map((s) => s.id)).toEqual([
 			'servers',
+			'integrations',
+			'webhooks',
 			'api-keys',
 			'guardrails',
-			'webhooks',
-			'integrations',
 			'tasks',
 			'backups',
 			'import'

@@ -896,7 +896,7 @@ describe('AddServerModal', () => {
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
 			target: { value: testSiloApiKey() }
 		});
-		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Review Libraries' }));
 		await screen.findByRole('button', { name: 'Reconnect Server' });
 		await fireEvent.click(screen.getByRole('button', { name: 'Reconnect Server' }));
 

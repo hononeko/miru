@@ -12,6 +12,7 @@
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
+	import Plug from '@lucide/svelte/icons/plug';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Unplug from '@lucide/svelte/icons/unplug';
 	import type { MediaServerProviderDescriptorDto } from '$api/types';
@@ -38,6 +39,7 @@
 		onCopyTautulliBasePath: (server: AdminServerStatusDto) => void;
 		onReconnect: (server: AdminServerStatusDto) => void;
 		onManageLibraries: (server: AdminServerStatusDto) => void;
+		onOpenIntegrations?: (server: AdminServerStatusDto) => void;
 		onEdit: (server: AdminServerStatusDto) => void;
 		onDisconnect: (server: AdminServerStatusDto) => void;
 		onRemove: (server: AdminServerStatusDto) => void;
@@ -53,6 +55,7 @@
 		onCopyTautulliBasePath,
 		onReconnect,
 		onManageLibraries,
+		onOpenIntegrations,
 		onEdit,
 		onDisconnect,
 		onRemove
@@ -173,6 +176,18 @@
 				icon: FolderCog,
 				opensDialog: true,
 				onselect: () => onManageLibraries(srv)
+			});
+		}
+		if (
+			onOpenIntegrations &&
+			srv.configured &&
+			(srv.capabilities?.supportsMediaRequests || srv.capabilities?.supportsReportedIssues)
+		) {
+			items.push({
+				id: 'integrations',
+				label: 'Integrations & webhook…',
+				icon: Plug,
+				onselect: () => onOpenIntegrations(srv)
 			});
 		}
 		if (envManaged) return items;

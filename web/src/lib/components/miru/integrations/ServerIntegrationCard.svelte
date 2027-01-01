@@ -505,7 +505,7 @@
 			</div>
 		{/if}
 
-		{#if source.sourceType.toLowerCase() === 'silo'}
+		{#if source.supportsInboundWebhookAutoConfig}
 			<ServerInboundWebhookSection
 				{source}
 				isScopedReadOnlyKey={showReadOnlyKeyScopeCallout}

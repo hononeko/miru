@@ -22765,6 +22765,7 @@ components:
         - issuesEnabled
         - cachedIssueCount
         - usesManagedRealtimeKey
+        - supportsInboundWebhookAutoConfig
       properties:
         sourceType:
           type: string
@@ -22839,6 +22840,9 @@ components:
           format: int64
           nullable: true
         usesManagedRealtimeKey:
+          type: boolean
+          default: false
+        supportsInboundWebhookAutoConfig:
           type: boolean
           default: false
 

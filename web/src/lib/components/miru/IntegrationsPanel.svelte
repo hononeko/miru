@@ -55,12 +55,12 @@
 	}));
 
 	const serverSources = $derived(serverIntegrationsQuery.data?.servers ?? []);
-	const hasSiloWebhookCard = $derived(
-		serverSources.some((src) => src.sourceType.toLowerCase() === 'silo')
+	const hasAutoConfigWebhookCard = $derived(
+		serverSources.some((src) => src.supportsInboundWebhookAutoConfig)
 	);
 	const showStripInboundWebhookLink = $derived(
 		Boolean(onOpenInboundWebhooks) &&
-			!hasSiloWebhookCard &&
+			!hasAutoConfigWebhookCard &&
 			(!seerrIntegrationEnabled || seerrState.configured === false)
 	);
 	const serversLoading = $derived(showMediaServerIntegrations && serverIntegrationsQuery.loading);

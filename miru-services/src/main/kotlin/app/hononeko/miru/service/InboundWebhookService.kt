@@ -246,10 +246,74 @@ class InboundWebhookService(
     ): Either<MiruError, List<InboundWebhookEndpointItem>> =
         either {
             principal.requireAdmin().bind()
+            findEndpointsBySourceInternal(sourceType, sourceInstanceId).bind()
+        }
+
+    /** Internal lookup used by server lifecycle hooks without a user principal. */
+    suspend fun findEndpointsBySourceInternal(
+        sourceType: String,
+        sourceInstanceId: String,
+    ): Either<MiruError, List<InboundWebhookEndpointItem>> =
+        either {
             repository
                 .findBySource(sourceType.trim().lowercase(Locale.ROOT), sourceInstanceId.trim())
                 .bind()
                 .map { it.toItem() }
+        }
+
+    /**
+     * Updates an existing managed inbound webhook endpoint's topics, upstream channel metadata,
+     * registered base URL, and signing secret in place so its [endpointId] and receipt history
+     * remain intact.
+     */
+    @Suppress("LongParameterList")
+    suspend fun replaceManagedEndpointConfigAndSecret(
+        principal: MiruPrincipal,
+        endpointId: String,
+        allowedTopics: List<InboundWebhookTopic>,
+        signingSecret: String,
+        externalWebhookId: String,
+        receiverBaseUrl: String,
+    ): Either<MiruError, InboundWebhookEndpointItem> =
+        either {
+            principal.requireAdmin().bind()
+            val existing =
+                repository.findById(endpointId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+            val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
+            val validatedSecret = validateInboundCustomSecret(existing.authMode, signingSecret).bind()
+            val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, validatedSecret).bind()
+            val nowMs = clock()
+
+            val updatedRecord =
+                existing.copy(
+                    allowedTopics = validatedTopics,
+                    externalWebhookId = externalWebhookId.trim().takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = receiverBaseUrl.trim().trimEnd('/').takeIf { it.isNotEmpty() },
+                    enabled = true,
+                    updatedAtMs = nowMs,
+                )
+            val changed = repository.update(updatedRecord).bind()
+            ensure(changed) { MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId) }
+            val rotated =
+                repository
+                    .rotateSecret(
+                        id = existing.id,
+                        secretHash = material.secretHash,
+                        encryptedSecret = material.encryptedSecret,
+                        secretPrefix = material.secretPrefix,
+                        updatedAtMs = nowMs,
+                    ).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+
+            logger.info(
+                "Reconfigured managed inbound webhook endpoint {} {} {} {}",
+                kv("event", "inbound_webhook_reconfigured"),
+                kv("actor", principal.username),
+                kv("endpointId", rotated.id),
+                kv("externalWebhookId", rotated.externalWebhookId),
+            )
+            rotated.toItem()
         }
 
     /**
@@ -325,6 +389,16 @@ class InboundWebhookService(
                 kv("actor", principal.username),
                 kv("endpointId", id),
             )
+        }
+
+    /** Removes a single inbound webhook endpoint during server lifecycle teardown without a user principal. */
+    suspend fun deleteEndpointInternal(id: String): Either<MiruError, Boolean> =
+        either {
+            val deleted = repository.deleteById(id).bind()
+            if (deleted) {
+                receiptRecorder.evict(id)
+            }
+            deleted
         }
 
     /** Removes all inbound webhook endpoints bound to a deleted media server or integration source. */

@@ -44,6 +44,7 @@ data class ServerIntegrationConfigItem(
     val issuesLastError: String? = null,
     val updatedAtMs: Long? = null,
     val usesManagedRealtimeKey: Boolean = false,
+    val supportsInboundWebhookAutoConfig: Boolean = false,
 )
 
 data class ServerIntegrationConfigResult(
@@ -63,6 +64,7 @@ class ServerIntegrationConfigService(
     private val reportedIssueRepository: ReportedIssueRepository,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val usesManagedRealtimeKeyProvider: (serverId: String) -> Boolean = { false },
+    private val supportsInboundWebhookAutoConfigProvider: suspend (serverId: String) -> Boolean = { false },
     private val onConfigChanged: () -> Unit = {},
     private val onRequestsEnabled: () -> Unit = {},
     private val onIssuesEnabled: () -> Unit = {},
@@ -344,7 +346,7 @@ class ServerIntegrationConfigService(
         }
 
     @Suppress("LongParameterList")
-    private fun buildItem(
+    private suspend fun buildItem(
         reqProvider: CanonicalRequestProvider?,
         issueProvider: CanonicalIssueProvider?,
         reqStatus: MediaRequestSourceStatusRecord?,
@@ -425,6 +427,7 @@ class ServerIntegrationConfigService(
             issuesLastError = issueStatus?.lastError,
             updatedAtMs = updatedAtMs,
             usesManagedRealtimeKey = usesManagedRealtimeKeyProvider(serverId),
+            supportsInboundWebhookAutoConfig = supportsInboundWebhookAutoConfigProvider(serverId),
         )
     }
 

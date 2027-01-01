@@ -73,6 +73,15 @@ class ServerInboundWebhookServiceTest :
                     store[rec.id] = rec
                     rec.right()
                 }
+                coEvery { update(any()) } answers {
+                    val rec = firstArg<InboundWebhookEndpointRecord>()
+                    if (store.containsKey(rec.id)) {
+                        store[rec.id] = rec
+                        true.right()
+                    } else {
+                        false.right()
+                    }
+                }
                 coEvery { rotateSecret(any(), any(), any(), any(), any()) } answers {
                     val id = arg<String>(0)
                     val existing = store[id]
@@ -274,6 +283,17 @@ class ServerInboundWebhookServiceTest :
                 ).shouldBeLeft()
                 .message shouldContain "https://"
 
+            // Overlong base URL (> 512 chars) rejected with ValidationError
+            val overlongUrl = "https://miru.example.com/" + "a".repeat(500)
+            service
+                .autoConfigure(
+                    admin,
+                    "silo",
+                    "srv-silo-1",
+                    AutoConfigureServerWebhookCommand(overlongUrl),
+                ).shouldBeLeft()
+                .message shouldContain "512"
+
             // DB insert failure rolls back the remote channel in Silo
             val failingRepo =
                 mockk<InboundWebhookRepository>(relaxed = true) {
@@ -336,14 +356,7 @@ class ServerInboundWebhookServiceTest :
             service.getStatus(admin, "silo", "srv-silo-1").shouldBeRight().endpoint shouldBe null
         }
 
-        test("reconfigure provisions replacement channel before deleting old one and reports scopedReadOnlyKey") {
-            val ids =
-                ArrayDeque(
-                    listOf(
-                        "11111111-2222-3333-4444-555555555555",
-                        "22222222-3333-4444-5555-666666666666",
-                    ),
-                )
+        test("reconfigure updates endpoint in place preserving endpointId, cleans old remote channel, and disconnect cleans up") {
             val cap =
                 mockk<ServerWebhookAutoConfigCapability> {
                     every { classifierKey } returns "silo"
@@ -361,17 +374,18 @@ class ServerInboundWebhookServiceTest :
                             ).right(),
                             CreatedRemoteWebhookChannel(
                                 id = "silo-ch-new",
-                                name = "Miru (22222222)",
+                                name = "Miru (11111111)",
                                 urlHost = "new.example.com",
                                 signingSecret = "new_silo_secret_0123456789abcdef",
                             ).right(),
                         )
                     coEvery { deleteRemoteWebhookChannel("silo-ch-old") } returns Unit.right()
+                    coEvery { deleteRemoteWebhookChannel("silo-ch-new") } returns Unit.right()
                     coEvery { testRemoteWebhookChannel("silo-ch-new") } returns
                         RemoteWebhookTestResult(ok = true, httpStatus = 200, durationMs = 15L).right()
                 }
 
-            val (service, _) = buildFixture(remoteCapability = cap, idSequence = { ids.removeFirst() }, scopedReadOnlyKey = true)
+            val (service, _) = buildFixture(remoteCapability = cap, scopedReadOnlyKey = true)
             service.getStatus(admin, "silo", "srv-silo-1").shouldBeRight().scopedReadOnlyKey shouldBe true
 
             service
@@ -391,9 +405,11 @@ class ServerInboundWebhookServiceTest :
                         AutoConfigureServerWebhookCommand("https://new.example.com", includeLibraryCatalog = true, sendTest = true),
                     ).shouldBeRight()
 
-            reconfigured.endpoint.id shouldBe "22222222-3333-4444-5555-666666666666"
+            // Endpoint ID stays stable so inbound_webhook_receipts are never cascaded/deleted
+            reconfigured.endpoint.id shouldBe "11111111-2222-3333-4444-555555555555"
             reconfigured.endpoint.externalWebhookId shouldBe "silo-ch-new"
             reconfigured.endpoint.receiverBaseUrl shouldBe "https://new.example.com"
+            reconfigured.endpoint.secretPrefix shouldBe "new_silo_sec"
             reconfigured.endpoint.allowedTopics.shouldContainExactly(
                 InboundWebhookTopic.LIBRARY_CATALOG,
                 InboundWebhookTopic.MEDIA_REQUESTS,
@@ -401,5 +417,10 @@ class ServerInboundWebhookServiceTest :
             )
             reconfigured.testResult?.ok shouldBe true
             coVerify(exactly = 1) { cap.deleteRemoteWebhookChannel("silo-ch-old") }
+
+            // Server disconnect cleans up both the remote channel and local auto-configured endpoint
+            service.cleanupAutoConfiguredWebhooksForDisconnect("silo", "srv-silo-1")
+            coVerify(exactly = 1) { cap.deleteRemoteWebhookChannel("silo-ch-new") }
+            service.getStatus(admin, "silo", "srv-silo-1").shouldBeRight().endpoint shouldBe null
         }
     })

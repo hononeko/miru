@@ -15,13 +15,19 @@ import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private const val MAX_ENDPOINT_LABEL_LENGTH = 120
+private const val MAX_RECEIVER_BASE_URL_LENGTH = 512
 private const val DEFAULT_REMOTE_CHANNEL_NAME = "Miru"
 private const val SHORT_ID_PREFIX_LENGTH = 8
+private const val REMOTE_DISCONNECT_CLEANUP_TIMEOUT_MS = 3_000L
 
 data class ServerInboundWebhookStatus(
     val sourceType: String,
@@ -71,6 +77,17 @@ class ServerInboundWebhookService(
     },
 ) {
     private val logger = LoggerFactory.getLogger(ServerInboundWebhookService::class.java)
+    private val sourceLocks = ConcurrentHashMap<String, Mutex>()
+
+    private suspend fun <T> withSourceLock(
+        sourceType: String,
+        sourceInstanceId: String,
+        block: suspend () -> T,
+    ): T {
+        val lockKey = "${sourceType.trim().lowercase(Locale.ROOT)}:${sourceInstanceId.trim()}"
+        val mutex = sourceLocks.computeIfAbsent(lockKey) { Mutex() }
+        return mutex.withLock { block() }
+    }
 
     suspend fun getStatus(
         principal: MiruPrincipal,
@@ -103,52 +120,20 @@ class ServerInboundWebhookService(
         sourceInstanceId: String,
         command: AutoConfigureServerWebhookCommand,
     ): Either<MiruError, AutoConfiguredServerWebhookResult> =
-        either {
-            principal.requireAdmin().bind()
-            val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
-            val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-            val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
+        withSourceLock(sourceType, sourceInstanceId) {
+            either {
+                principal.requireAdmin().bind()
+                val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
+                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
 
-            val existing = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
-            ensure(existing.isEmpty()) {
-                MiruError.Conflict(
-                    "An inbound webhook is already configured for ${server.name}. Remove it first or rotate its secret.",
-                )
-            }
+                val existing = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                ensure(existing.isEmpty()) {
+                    MiruError.Conflict(
+                        "An inbound webhook is already configured for ${server.name}. Remove it first or rotate its secret.",
+                    )
+                }
 
-            provisionAndOptionallyTest(
-                principal = principal,
-                server = server,
-                normalizedType = normalizedType,
-                autoConfig = autoConfig,
-                normalizedBaseUrl = normalizedBaseUrl,
-                command = command,
-            ).bind()
-        }
-
-    /**
-     * Reconfigures an existing server inbound webhook in place (updating Miru's base URL and/or
-     * catalog sync topic). Creates the replacement remote channel and local endpoint first so
-     * validation or upstream rejections never tear down a working webhook, then removes the old one.
-     */
-    suspend fun reconfigure(
-        principal: MiruPrincipal,
-        sourceType: String,
-        sourceInstanceId: String,
-        command: AutoConfigureServerWebhookCommand,
-    ): Either<MiruError, AutoConfiguredServerWebhookResult> =
-        either {
-            principal.requireAdmin().bind()
-            val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
-            val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-            val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
-
-            val previousEndpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
-            ensure(previousEndpoints.isNotEmpty()) {
-                MiruError.NotFound(resource = "Inbound webhook for ${server.name}", id = server.id)
-            }
-
-            val provisioned =
                 provisionAndOptionallyTest(
                     principal = principal,
                     server = server,
@@ -157,33 +142,198 @@ class ServerInboundWebhookService(
                     normalizedBaseUrl = normalizedBaseUrl,
                     command = command,
                 ).bind()
+            }
+        }
 
-            for (oldEndpoint in previousEndpoints) {
-                if (oldEndpoint.id == provisioned.endpoint.id) continue
-                val oldExternalId = oldEndpoint.externalWebhookId?.trim()?.takeIf(String::isNotEmpty)
-                if (oldExternalId != null) {
+    /**
+     * Reconfigures an existing server inbound webhook in place (updating Miru's base URL and/or
+     * catalog sync topic) while preserving the local endpoint ID and its receipt history.
+     * Provisions the replacement remote channel first so upstream rejections never break a
+     * working webhook, updates the existing endpoint row, and then deletes the old remote channel.
+     */
+    suspend fun reconfigure(
+        principal: MiruPrincipal,
+        sourceType: String,
+        sourceInstanceId: String,
+        command: AutoConfigureServerWebhookCommand,
+    ): Either<MiruError, AutoConfiguredServerWebhookResult> =
+        withSourceLock(sourceType, sourceInstanceId) {
+            either {
+                principal.requireAdmin().bind()
+                val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
+                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
+
+                val previousEndpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                val targetEndpoint =
+                    previousEndpoints.firstOrNull { !it.externalWebhookId.isNullOrBlank() }
+                        ?: previousEndpoints.firstOrNull()
+                        ?: raise(MiruError.NotFound(resource = "Inbound webhook for ${server.name}", id = server.id))
+                val oldExternalId = targetEndpoint.externalWebhookId?.trim()?.takeIf(String::isNotEmpty)
+
+                val existingRemoteChannels = autoConfig.listRemoteWebhookChannels().bind()
+                val receiverUrl = "$normalizedBaseUrl${InboundWebhookService.INBOUND_RECEIVER_PATH_PREFIX}${targetEndpoint.id}"
+                val channelName = pickNonCollidingChannelName(existingRemoteChannels.map { it.name }, targetEndpoint.id)
+
+                val createdRemote =
+                    autoConfig
+                        .createRemoteWebhookChannel(
+                            RemoteWebhookChannelCreateRequest(
+                                name = channelName,
+                                url = receiverUrl,
+                                notifyRequests = true,
+                                notifyCatalog = command.includeLibraryCatalog,
+                            ),
+                        ).bind()
+
+                val allowedTopics = buildAutoConfigTopics(command.includeLibraryCatalog)
+                val updatedEndpoint =
+                    inboundWebhookService
+                        .replaceManagedEndpointConfigAndSecret(
+                            principal = principal,
+                            endpointId = targetEndpoint.id,
+                            allowedTopics = allowedTopics,
+                            signingSecret = createdRemote.signingSecret,
+                            externalWebhookId = createdRemote.id,
+                            receiverBaseUrl = normalizedBaseUrl,
+                        ).fold(
+                            ifLeft = { persistErr ->
+                                autoConfig.deleteRemoteWebhookChannel(createdRemote.id).onLeft { cleanupErr ->
+                                    logger.warn(
+                                        "Failed rolling back replacement remote webhook channel {} {} {}",
+                                        kv("serverId", server.id),
+                                        kv("channelId", createdRemote.id),
+                                        kv("error", cleanupErr.message),
+                                    )
+                                }
+                                raise(persistErr)
+                            },
+                            ifRight = { it },
+                        )
+
+                if (oldExternalId != null && oldExternalId != createdRemote.id) {
                     autoConfig.deleteRemoteWebhookChannel(oldExternalId).onLeft { err ->
                         logger.warn(
                             "Could not remove replaced remote webhook channel {} {} {} {}",
                             kv("serverId", server.id),
-                            kv("endpointId", oldEndpoint.id),
+                            kv("endpointId", targetEndpoint.id),
                             kv("externalWebhookId", oldExternalId),
                             kv("error", err.message),
                         )
                     }
                 }
-                inboundWebhookService.deleteEndpoint(principal, oldEndpoint.id).onLeft { err ->
+
+                runOptionalTestAndReload(
+                    principal = principal,
+                    server = server,
+                    normalizedType = normalizedType,
+                    autoConfig = autoConfig,
+                    endpoint = updatedEndpoint,
+                    remoteChannelId = createdRemote.id,
+                    sendTest = command.sendTest,
+                )
+            }
+        }
+
+    /**
+     * Best-effort cleanup invoked right before a media server is disconnected (while its adapter
+     * and credentials are still live). Removes any auto-configured remote channel within a short
+     * bounded timeout and deletes the corresponding local auto-configured endpoint rows so
+     * reconnecting later starts clean.
+     */
+    suspend fun cleanupAutoConfiguredWebhooksForDisconnect(
+        sourceType: String,
+        sourceInstanceId: String,
+    ) {
+        withSourceLock(sourceType, sourceInstanceId) {
+            val normalizedType = sourceType.trim().lowercase(Locale.ROOT)
+            val normalizedId = sourceInstanceId.trim()
+            val endpoints =
+                inboundWebhookService
+                    .findEndpointsBySourceInternal(normalizedType, normalizedId)
+                    .getOrNull()
+                    .orEmpty()
+                    .filter { !it.externalWebhookId.isNullOrBlank() }
+            if (endpoints.isEmpty()) return@withSourceLock
+
+            val autoConfig = adapterResolver.adapterForServer(normalizedId)?.webhookAutoConfig
+            for (endpoint in endpoints) {
+                val externalId = endpoint.externalWebhookId?.trim()?.takeIf(String::isNotEmpty)
+                if (externalId != null && autoConfig != null) {
+                    val outcome =
+                        withTimeoutOrNull(REMOTE_DISCONNECT_CLEANUP_TIMEOUT_MS) {
+                            autoConfig.deleteRemoteWebhookChannel(externalId)
+                        }
+                    if (outcome == null) {
+                        logger.warn(
+                            "Timed out deleting remote webhook channel during server disconnect {} {} {}",
+                            kv("serverId", normalizedId),
+                            kv("endpointId", endpoint.id),
+                            kv("externalWebhookId", externalId),
+                        )
+                    } else {
+                        outcome.onLeft { err ->
+                            logger.warn(
+                                "Could not delete remote webhook channel during server disconnect {} {} {} {}",
+                                kv("serverId", normalizedId),
+                                kv("endpointId", endpoint.id),
+                                kv("externalWebhookId", externalId),
+                                kv("error", err.message),
+                            )
+                        }
+                    }
+                }
+                inboundWebhookService.deleteEndpointInternal(endpoint.id).onLeft { err ->
                     logger.warn(
-                        "Could not delete replaced local webhook endpoint {} {} {}",
-                        kv("serverId", server.id),
-                        kv("endpointId", oldEndpoint.id),
+                        "Could not delete auto-configured inbound webhook during server disconnect {} {} {}",
+                        kv("serverId", normalizedId),
+                        kv("endpointId", endpoint.id),
                         kv("error", err.message),
                     )
                 }
             }
-
-            provisioned
         }
+    }
+
+    private fun buildAutoConfigTopics(includeLibraryCatalog: Boolean): List<InboundWebhookTopic> =
+        buildList {
+            add(InboundWebhookTopic.MEDIA_REQUESTS)
+            add(InboundWebhookTopic.REPORTED_ISSUES)
+            if (includeLibraryCatalog) {
+                add(InboundWebhookTopic.LIBRARY_CATALOG)
+            }
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun runOptionalTestAndReload(
+        principal: MiruPrincipal,
+        server: MediaServerRecord,
+        normalizedType: String,
+        autoConfig: ServerWebhookAutoConfigCapability,
+        endpoint: InboundWebhookEndpointItem,
+        remoteChannelId: String,
+        sendTest: Boolean,
+    ): AutoConfiguredServerWebhookResult {
+        var testResult: RemoteWebhookTestResult? = null
+        var testError: String? = null
+        if (sendTest) {
+            autoConfig.testRemoteWebhookChannel(remoteChannelId).fold(
+                ifLeft = { err -> testError = err.message },
+                ifRight = { res -> testResult = res },
+            )
+        }
+        val reloaded =
+            inboundWebhookService
+                .findEndpointsBySource(principal, normalizedType, server.id)
+                .getOrNull()
+                ?.firstOrNull { it.id == endpoint.id }
+                ?: endpoint
+        return AutoConfiguredServerWebhookResult(
+            endpoint = reloaded,
+            testResult = testResult,
+            testError = testError,
+        )
+    }
 
     private fun validateAutoConfigPreconditions(
         server: MediaServerRecord,
@@ -229,14 +379,7 @@ class ServerInboundWebhookService(
                         ),
                     ).bind()
 
-            val allowedTopics =
-                buildList {
-                    add(InboundWebhookTopic.MEDIA_REQUESTS)
-                    add(InboundWebhookTopic.REPORTED_ISSUES)
-                    if (command.includeLibraryCatalog) {
-                        add(InboundWebhookTopic.LIBRARY_CATALOG)
-                    }
-                }
+            val allowedTopics = buildAutoConfigTopics(command.includeLibraryCatalog)
             val localEndpointName = "${server.name} (Auto)".take(MAX_ENDPOINT_LABEL_LENGTH)
 
             val savedEndpoint =
@@ -283,27 +426,14 @@ class ServerInboundWebhookService(
                 kv("externalWebhookId", createdRemote.id),
             )
 
-            var testResult: RemoteWebhookTestResult? = null
-            var testError: String? = null
-            if (command.sendTest) {
-                autoConfig.testRemoteWebhookChannel(createdRemote.id).fold(
-                    ifLeft = { err -> testError = err.message },
-                    ifRight = { res -> testResult = res },
-                )
-            }
-
-            // Reload endpoint so a passing test immediately surfaces its recorded lastReceivedAtMs/lastEventLabel.
-            val reloaded =
-                inboundWebhookService
-                    .findEndpointsBySource(principal, normalizedType, server.id)
-                    .getOrNull()
-                    ?.firstOrNull { it.id == savedEndpoint.id }
-                    ?: savedEndpoint
-
-            AutoConfiguredServerWebhookResult(
-                endpoint = reloaded,
-                testResult = testResult,
-                testError = testError,
+            runOptionalTestAndReload(
+                principal = principal,
+                server = server,
+                normalizedType = normalizedType,
+                autoConfig = autoConfig,
+                endpoint = savedEndpoint,
+                remoteChannelId = createdRemote.id,
+                sendTest = command.sendTest,
             )
         }
 
@@ -334,37 +464,39 @@ class ServerInboundWebhookService(
         sourceType: String,
         sourceInstanceId: String,
     ): Either<MiruError, InboundWebhookEndpointItem> =
-        either {
-            principal.requireAdmin().bind()
-            val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
-            val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-            val endpoint = findManagedEndpointOrRaise(principal, normalizedType, server).bind()
-            val externalId = requireNotNull(endpoint.externalWebhookId).trim()
+        withSourceLock(sourceType, sourceInstanceId) {
+            either {
+                principal.requireAdmin().bind()
+                val (server, autoConfig) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
+                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                val endpoint = findManagedEndpointOrRaise(principal, normalizedType, server).bind()
+                val externalId = requireNotNull(endpoint.externalWebhookId).trim()
 
-            if (autoConfig.authMode == InboundWebhookAuthMode.HMAC_SHA256) {
-                ensure(inboundWebhookService.isEncryptionKeyConfigured) {
-                    MiruError.ValidationError(
-                        message =
-                            "MIRU_ENCRYPTION_KEY (at least ${CredentialCrypto.MIN_KEY_LENGTH} characters) is required " +
-                                "to rotate ${server.name}'s HMAC signing secret",
-                    )
+                if (autoConfig.authMode == InboundWebhookAuthMode.HMAC_SHA256) {
+                    ensure(inboundWebhookService.isEncryptionKeyConfigured) {
+                        MiruError.ValidationError(
+                            message =
+                                "MIRU_ENCRYPTION_KEY (at least ${CredentialCrypto.MIN_KEY_LENGTH} characters) is required " +
+                                    "to rotate ${server.name}'s HMAC signing secret",
+                        )
+                    }
                 }
-            }
 
-            val newSecret = autoConfig.rotateRemoteWebhookSecret(externalId).bind()
-            val rotated =
-                inboundWebhookService
-                    .rotateSecret(principal = principal, id = endpoint.id, customSecret = newSecret)
-                    .bind()
-            logger.info(
-                "Rotated managed server inbound webhook secret {} {} {} {} {}",
-                kv("event", "server_inbound_webhook_secret_rotated"),
-                kv("actor", principal.username),
-                kv("serverId", server.id),
-                kv("endpointId", rotated.endpoint.id),
-                kv("externalWebhookId", externalId),
-            )
-            rotated.endpoint
+                val newSecret = autoConfig.rotateRemoteWebhookSecret(externalId).bind()
+                val rotated =
+                    inboundWebhookService
+                        .rotateSecret(principal = principal, id = endpoint.id, customSecret = newSecret)
+                        .bind()
+                logger.info(
+                    "Rotated managed server inbound webhook secret {} {} {} {} {}",
+                    kv("event", "server_inbound_webhook_secret_rotated"),
+                    kv("actor", principal.username),
+                    kv("serverId", server.id),
+                    kv("endpointId", rotated.endpoint.id),
+                    kv("externalWebhookId", externalId),
+                )
+                rotated.endpoint
+            }
         }
 
     suspend fun removeConfiguredWebhook(
@@ -372,45 +504,47 @@ class ServerInboundWebhookService(
         sourceType: String,
         sourceInstanceId: String,
     ): Either<MiruError, RemoveServerInboundWebhookResult> =
-        either {
-            principal.requireAdmin().bind()
-            val (server, autoConfig) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
-            val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-            val endpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
-            ensure(endpoints.isNotEmpty()) {
-                MiruError.NotFound(resource = "Inbound webhook for ${server.name}", id = server.id)
-            }
-
-            var remoteCleanupWarning: String? = null
-            for (endpoint in endpoints) {
-                val externalId = endpoint.externalWebhookId?.trim()?.takeIf(String::isNotEmpty)
-                if (externalId != null && autoConfig != null) {
-                    autoConfig.deleteRemoteWebhookChannel(externalId).onLeft { err ->
-                        logger.warn(
-                            "Could not remove remote webhook channel during disconnect {} {} {} {}",
-                            kv("serverId", server.id),
-                            kv("endpointId", endpoint.id),
-                            kv("externalWebhookId", externalId),
-                            kv("error", err.message),
-                        )
-                        remoteCleanupWarning =
-                            "Removed Miru's inbound webhook, but could not delete the channel in ${server.name}: ${err.message}"
-                    }
+        withSourceLock(sourceType, sourceInstanceId) {
+            either {
+                principal.requireAdmin().bind()
+                val (server, autoConfig) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
+                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                val endpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                ensure(endpoints.isNotEmpty()) {
+                    MiruError.NotFound(resource = "Inbound webhook for ${server.name}", id = server.id)
                 }
-                inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
-            }
 
-            logger.info(
-                "Removed server inbound webhook {} {} {} {}",
-                kv("event", "server_inbound_webhook_removed"),
-                kv("actor", principal.username),
-                kv("serverId", server.id),
-                kv("count", endpoints.size),
-            )
-            RemoveServerInboundWebhookResult(
-                removed = true,
-                remoteCleanupWarning = remoteCleanupWarning,
-            )
+                var remoteCleanupWarning: String? = null
+                for (endpoint in endpoints) {
+                    val externalId = endpoint.externalWebhookId?.trim()?.takeIf(String::isNotEmpty)
+                    if (externalId != null && autoConfig != null) {
+                        autoConfig.deleteRemoteWebhookChannel(externalId).onLeft { err ->
+                            logger.warn(
+                                "Could not remove remote webhook channel during disconnect {} {} {} {}",
+                                kv("serverId", server.id),
+                                kv("endpointId", endpoint.id),
+                                kv("externalWebhookId", externalId),
+                                kv("error", err.message),
+                            )
+                            remoteCleanupWarning =
+                                "Removed Miru's inbound webhook, but could not delete the channel in ${server.name}: ${err.message}"
+                        }
+                    }
+                    inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
+                }
+
+                logger.info(
+                    "Removed server inbound webhook {} {} {} {}",
+                    kv("event", "server_inbound_webhook_removed"),
+                    kv("actor", principal.username),
+                    kv("serverId", server.id),
+                    kv("count", endpoints.size),
+                )
+                RemoveServerInboundWebhookResult(
+                    removed = true,
+                    remoteCleanupWarning = remoteCleanupWarning,
+                )
+            }
         }
 
     private suspend fun findManagedEndpointOrRaise(
@@ -475,6 +609,16 @@ class ServerInboundWebhookService(
                 MiruError.ValidationError(
                     message = "Miru webhook base URL is required",
                     fieldErrors = mapOf("miruBaseUrl" to "Enter the URL your media server can use to reach Miru."),
+                )
+            }
+            ensure(trimmed.length <= MAX_RECEIVER_BASE_URL_LENGTH) {
+                MiruError.ValidationError(
+                    message = "Miru webhook base URL must be $MAX_RECEIVER_BASE_URL_LENGTH characters or fewer",
+                    fieldErrors =
+                        mapOf(
+                            "miruBaseUrl" to
+                                "Base URL must be $MAX_RECEIVER_BASE_URL_LENGTH characters or fewer.",
+                        ),
                 )
             }
             ensure(!trimmed.contains('?') && !trimmed.contains('#')) {

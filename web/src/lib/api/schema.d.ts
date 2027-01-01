@@ -7891,6 +7891,8 @@ export interface components {
             updatedAtMs?: number | null;
             /** @default false */
             usesManagedRealtimeKey: boolean;
+            /** @default false */
+            supportsInboundWebhookAutoConfig: boolean;
         };
         ServerIntegrationsConfigResponse: {
             servers: components["schemas"]["ServerIntegrationConfigDto"][];

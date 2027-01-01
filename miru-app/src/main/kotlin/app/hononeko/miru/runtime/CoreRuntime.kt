@@ -542,6 +542,9 @@ private fun buildCoreRuntime(
                 reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
                 usesManagedRealtimeKeyProvider = usesManagedRealtimeKeyProvider,
+                supportsInboundWebhookAutoConfigProvider = { serverId ->
+                    mediaServerRegistry.adapterForServer(serverId)?.webhookAutoConfig != null
+                },
                 onConfigChanged = { analyticsRuntime.invalidateCaches() },
                 onRequestsEnabled = {
                     if (appConfig.requests.enabled) {
@@ -668,6 +671,7 @@ private fun buildCoreRuntime(
                 mediaServerRepository = persistenceRuntime.mediaServerRepository,
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
                 inboundWebhookService = inboundWebhookComponents.service,
+                serverInboundWebhookService = inboundWebhookComponents.serverInboundWebhookService,
                 metricsRuntime = operations.metricsRuntime,
                 authRuntime = authRuntime,
             )
@@ -1088,6 +1092,7 @@ private fun createMediaServerManagementService(
     mediaServerRepository: MediaServerRepository,
     mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
     inboundWebhookService: InboundWebhookService,
+    serverInboundWebhookService: ServerInboundWebhookService,
     metricsRuntime: MetricsRuntime?,
     authRuntime: AuthRuntime,
 ): MediaServerManagementService =
@@ -1096,6 +1101,9 @@ private fun createMediaServerManagementService(
         mediaServerRepository = mediaServerRepository,
         mediaServerStatusService = mediaServerStatusService,
         encryptionKey = appConfig.security.encryptionKey,
+        onBeforeServerDisconnected = { serverType, serverId ->
+            serverInboundWebhookService.cleanupAutoConfiguredWebhooksForDisconnect(serverType, serverId)
+        },
         onServerDisconnected = { serverId ->
             webhookBundle.sourceRunner.onServerDisconnected(serverId)
             metricsRuntime?.service?.onServerDisconnected(serverId)

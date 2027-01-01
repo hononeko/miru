@@ -57,6 +57,7 @@ function makeServerSource(
 		issuesLastError: null,
 		updatedAtMs: null,
 		usesManagedRealtimeKey: true,
+		supportsInboundWebhookAutoConfig: true,
 		...overrides
 	};
 }

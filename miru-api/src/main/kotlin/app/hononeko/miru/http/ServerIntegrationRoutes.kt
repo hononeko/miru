@@ -55,6 +55,7 @@ data class ServerIntegrationConfigDto(
     val issuesLastError: String? = null,
     val updatedAtMs: Long? = null,
     val usesManagedRealtimeKey: Boolean = false,
+    val supportsInboundWebhookAutoConfig: Boolean = false,
 )
 
 @Serializable
@@ -181,6 +182,7 @@ fun ServerIntegrationConfigItem.toDto(): ServerIntegrationConfigDto =
         issuesLastError = issuesLastError,
         updatedAtMs = updatedAtMs,
         usesManagedRealtimeKey = usesManagedRealtimeKey,
+        supportsInboundWebhookAutoConfig = supportsInboundWebhookAutoConfig,
     )
 
 fun ServerIntegrationConfigResult.toResponse(): ServerIntegrationsConfigResponse =

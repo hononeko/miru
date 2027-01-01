@@ -32,6 +32,7 @@ import app.hononeko.miru.notification.UserNotification
 import app.hononeko.miru.notification.UserNotificationEmitter
 import app.hononeko.miru.notification.UserNotificationKind
 import app.hononeko.miru.notification.UserNotificationSeverity
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -46,6 +47,7 @@ import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
 import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
 import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
+import app.hononeko.miru.persistence.model.TrackerStatusMutationResult
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaGraphReadRepository
@@ -122,7 +124,23 @@ internal class InMemoryReportedIssueRepository(
             }
         val effective =
             if (existing != null) {
-                record.copy(id = existing.id, sourceType = normType, firstSeenAtMs = existing.firstSeenAtMs)
+                if (existing.trackerManaged) {
+                    record.copy(
+                        id = existing.id,
+                        sourceType = normType,
+                        firstSeenAtMs = existing.firstSeenAtMs,
+                        status = existing.status,
+                        resolvedAtMs = existing.resolvedAtMs,
+                        resolutionNote = existing.resolutionNote,
+                        statusGeneration = maxOf(existing.statusGeneration, record.statusGeneration),
+                        filingRef = existing.filingRef ?: record.filingRef,
+                        trackerManaged = true,
+                        updatedAtMs = maxOf(existing.updatedAtMs, record.updatedAtMs),
+                        syncedAtMs = maxOf(existing.syncedAtMs, record.syncedAtMs),
+                    )
+                } else {
+                    record.copy(id = existing.id, sourceType = normType, firstSeenAtMs = existing.firstSeenAtMs)
+                }
             } else {
                 record.copy(sourceType = normType)
             }
@@ -401,6 +419,51 @@ internal class InMemoryReportedIssueRepository(
         return true.right()
     }
 
+    override suspend fun applyAdminTrackerStatusDecision(
+        issueId: String,
+        nextStatus: CanonicalIssueStatus,
+        resolutionNote: String?,
+        authorLabel: String,
+        activityId: String,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, AdminTrackerStatusDecisionOutcome> {
+        val existing = records[issueId] ?: return AdminTrackerStatusDecisionOutcome.NotFound.right()
+        if (!existing.trackerManaged) return AdminTrackerStatusDecisionOutcome.NotTrackerManaged.right()
+        val validTransition =
+            when (nextStatus) {
+                CanonicalIssueStatus.RESOLVED, CanonicalIssueStatus.DISMISSED -> existing.status == CanonicalIssueStatus.OPEN
+                CanonicalIssueStatus.OPEN -> existing.status != CanonicalIssueStatus.OPEN
+            }
+        if (!validTransition) return AdminTrackerStatusDecisionOutcome.InvalidTransition(existing.status).right()
+        val activityEntry =
+            CanonicalIssueActivity(
+                id = activityId,
+                kind = "status_change",
+                audience = "reporter",
+                authorRole = "admin",
+                authorName = authorLabel,
+                body = resolutionNote.orEmpty(),
+                statusFrom = existing.status.name.lowercase(Locale.ROOT),
+                statusTo = nextStatus.name.lowercase(Locale.ROOT),
+                createdAtMs = nowMs,
+            )
+        val updated =
+            existing.copy(
+                status = nextStatus,
+                resolutionNote = if (nextStatus == CanonicalIssueStatus.OPEN) null else resolutionNote,
+                resolvedAtMs = if (nextStatus == CanonicalIssueStatus.OPEN) null else nowMs,
+                updatedAtMs = maxOf(existing.updatedAtMs, nowMs),
+                syncedAtMs = maxOf(existing.syncedAtMs, nowMs),
+                detail =
+                    existing.detail.copy(
+                        detailFetched = true,
+                        activity = existing.detail.activity + activityEntry,
+                    ),
+            )
+        records[issueId] = updated
+        return AdminTrackerStatusDecisionOutcome.Applied(existing.status, updated).right()
+    }
+
     override suspend fun applyTrackerStatusGeneration(
         sourceType: String,
         sourceInstanceId: String,
@@ -409,7 +472,7 @@ internal class InMemoryReportedIssueRepository(
         generation: Long,
         updatedAtMs: Long,
         resolvedAtMs: Long?,
-    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> {
+    ): Either<MiruError.PersistenceError, TrackerStatusMutationResult?> {
         val normType = sourceType.trim().lowercase(Locale.ROOT)
         val existing =
             records[issueId]?.takeIf { it.sourceType == normType && it.sourceInstanceId == sourceInstanceId }
@@ -419,7 +482,9 @@ internal class InMemoryReportedIssueRepository(
         val shouldApply =
             generation > existing.statusGeneration ||
                 (generation == 0L && existing.statusGeneration == 0L && !hasLocalAdminMutation)
-        if (!shouldApply) return existing.right()
+        if (!shouldApply) {
+            return TrackerStatusMutationResult(existing, existing.status, applied = false).right()
+        }
         val effectiveStatus =
             if (status == CanonicalIssueStatus.RESOLVED && existing.status == CanonicalIssueStatus.DISMISSED) {
                 CanonicalIssueStatus.DISMISSED
@@ -436,13 +501,13 @@ internal class InMemoryReportedIssueRepository(
                     if (effectiveStatus == CanonicalIssueStatus.OPEN) {
                         null
                     } else {
-                        resolvedAtMs ?: existing.resolvedAtMs ?: updatedAtMs
+                        existing.resolvedAtMs ?: resolvedAtMs ?: updatedAtMs
                     },
-                syncedAtMs = updatedAtMs,
+                syncedAtMs = maxOf(existing.syncedAtMs, updatedAtMs),
                 trackerManaged = true,
             )
         records[issueId] = updated
-        return updated.right()
+        return TrackerStatusMutationResult(updated, existing.status, applied = true).right()
     }
 
     override suspend fun findTrackerMessageBySiloId(
@@ -472,8 +537,8 @@ internal class InMemoryReportedIssueRepository(
         return (assigned to true).right()
     }
 
-    override suspend fun getMaxTrackerMessageCursorId(): Either<MiruError.PersistenceError, Long?> =
-        trackerMessages.maxOfOrNull { it.cursorId }.right()
+    override suspend fun getMaxTrackerMessageCursorId(issueId: String): Either<MiruError.PersistenceError, Long?> =
+        trackerMessages.filter { it.issueId == issueId }.maxOfOrNull { it.cursorId }.right()
 
     override suspend fun findTrackerMessagesAfterCursor(
         issueId: String,

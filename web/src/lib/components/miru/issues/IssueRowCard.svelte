@@ -48,7 +48,7 @@
 		onDecision
 	}: Props = $props();
 
-	let actionPopoverOpen = $state(false);
+	let actionPopoverOpen = false;
 	let lastPopoverClosedAt = 0;
 
 	const status = $derived(formatIssueStatus(item.status));

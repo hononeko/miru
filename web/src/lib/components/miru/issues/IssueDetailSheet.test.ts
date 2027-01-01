@@ -162,4 +162,119 @@ describe('IssueDetailSheet', () => {
 		const alert = await screen.findByTestId('issue-status-error-banner');
 		expect(alert.textContent).toContain('Silo server temporarily unreachable');
 	});
+
+	it('renders neutral Dismissal note and Dismissed timestamp label for dismissed issues', async () => {
+		const dismissedDetail = makeDetail({
+			item: makeIssue({
+				status: 'dismissed',
+				resolutionNote: 'Not reproducible on latest build',
+				resolvedAtMs: 1_700_000_050_000,
+				allowedDecisions: ['reopen', 'reply']
+			})
+		});
+		apiMocks.GET.mockResolvedValue({ data: dismissedDetail, error: undefined });
+
+		render(IssueDetailSheet, {
+			props: {
+				issueId: 'issue-sheet-1',
+				fallbackItem: dismissedDetail.item,
+				onClose: vi.fn()
+			}
+		});
+
+		const noteSection = await screen.findByTestId('issue-resolution-note');
+		expect(noteSection.textContent).toContain('Dismissal note');
+		expect(noteSection.textContent).toContain('Not reproducible on latest build');
+		expect(noteSection.className).not.toContain('bg-success-soft');
+		expect(screen.getByText('Dismissed', { selector: 'dt' })).toBeTruthy();
+	});
+
+	it('disables reply composer when sourceAccessMode is UNAVAILABLE', async () => {
+		const unavailableDetail = makeDetail({
+			item: makeIssue({ sourceAccessMode: 'UNAVAILABLE' })
+		});
+		apiMocks.GET.mockResolvedValue({ data: unavailableDetail, error: undefined });
+
+		render(IssueDetailSheet, {
+			props: {
+				issueId: 'issue-sheet-1',
+				fallbackItem: unavailableDetail.item,
+				onClose: vi.fn()
+			}
+		});
+
+		const textarea = await screen.findByPlaceholderText(/Write an admin-only note/i);
+		expect(textarea).toHaveProperty('disabled', true);
+		expect(screen.getByText(/replies are paused until the next sync/i)).toBeTruthy();
+	});
+
+	it('guards closing with an unsaved reply, returns to editing on second Escape, and closes on Discard', async () => {
+		const initialDetail = makeDetail();
+		apiMocks.GET.mockResolvedValue({ data: initialDetail, error: undefined });
+		const onClose = vi.fn();
+
+		render(IssueDetailSheet, {
+			props: {
+				issueId: 'issue-sheet-1',
+				fallbackItem: initialDetail.item,
+				onClose
+			}
+		});
+
+		const textarea = await screen.findByPlaceholderText(/Write an admin-only note/i);
+		await fireEvent.input(textarea, { target: { value: 'Draft note' } });
+
+		// First close attempt reveals discard banner instead of closing
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		expect(await screen.findByTestId('issue-discard-reply-banner')).toBeTruthy();
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Second Escape dismisses the prompt and returns to editing
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		await waitFor(() => {
+			expect(screen.queryByTestId('issue-discard-reply-banner')).toBeNull();
+		});
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Re-trigger discard prompt and confirm Discard
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		await screen.findByTestId('issue-discard-reply-banner');
+		await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the detail sheet open after resolving an issue', async () => {
+		const initialDetail = makeDetail();
+		const resolvedDetail = makeDetail({
+			item: makeIssue({
+				status: 'resolved',
+				resolutionNote: 'Fixed mux',
+				allowedDecisions: ['reopen', 'reply']
+			})
+		});
+		apiMocks.GET.mockResolvedValue({ data: initialDetail, error: undefined });
+		apiMocks.POST.mockResolvedValue({ data: resolvedDetail, error: undefined });
+		const onClose = vi.fn();
+		const onIssueUpdated = vi.fn();
+
+		render(IssueDetailSheet, {
+			props: {
+				issueId: 'issue-sheet-1',
+				fallbackItem: initialDetail.item,
+				onClose,
+				onIssueUpdated
+			}
+		});
+
+		await fireEvent.click(await screen.findByRole('button', { name: 'Resolve' }));
+		const noteInput = await screen.findByPlaceholderText(/Describe what was fixed/i);
+		await fireEvent.input(noteInput, { target: { value: 'Fixed mux' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Confirm resolve/i }));
+
+		await waitFor(() => {
+			expect(onIssueUpdated).toHaveBeenCalledWith(resolvedDetail);
+		});
+		expect(onClose).not.toHaveBeenCalled();
+		expect(await screen.findByRole('button', { name: 'Reopen' })).toBeTruthy();
+	});
 });

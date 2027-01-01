@@ -56,7 +56,7 @@ describe('IssueActionControls', () => {
 		});
 	});
 
-	it('submits Resolve in 1 click when quickResolve is enabled', async () => {
+	it('submits Resolve in 1 click when quickResolve is enabled and includes item-specific sr-only label in compact mode', async () => {
 		const onDecision = vi.fn().mockResolvedValue({ ok: true });
 		render(IssueActionControls, {
 			props: {
@@ -67,9 +67,48 @@ describe('IssueActionControls', () => {
 			}
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Resolve Arrival' }));
 		expect(onDecision).toHaveBeenCalledWith('resolve');
 		expect(screen.queryByPlaceholderText(/Describe what was fixed/i)).toBeNull();
+		expect(screen.getByRole('button', { name: 'Dismiss Arrival' })).toBeTruthy();
+	});
+
+	it('locks open popovers while a status action is in flight', async () => {
+		const { rerender } = render(IssueActionControls, {
+			props: {
+				item: makeIssue(),
+				busyAction: null,
+				onDecision: vi.fn()
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+		expect(await screen.findByPlaceholderText(/Describe what was fixed/i)).toBeTruthy();
+
+		await rerender({
+			item: makeIssue(),
+			busyAction: 'resolve',
+			onDecision: vi.fn()
+		});
+
+		// Cancel is disabled and pressing Escape keeps the popover open while busy
+		const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+		expect(cancelBtn).toHaveProperty('disabled', true);
+		await fireEvent.keyDown(document.body, { key: 'Escape' });
+		expect(screen.getByPlaceholderText(/Describe what was fixed/i)).toBeTruthy();
+	});
+
+	it('disables status actions when disabled prop is true', () => {
+		render(IssueActionControls, {
+			props: {
+				item: makeIssue(),
+				disabled: true,
+				onDecision: vi.fn()
+			}
+		});
+
+		expect(screen.getByRole('button', { name: 'Resolve' })).toHaveProperty('disabled', true);
+		expect(screen.getByRole('button', { name: 'Dismiss' })).toHaveProperty('disabled', true);
 	});
 
 	it('keeps the Resolve popover open with inline error on failure', async () => {

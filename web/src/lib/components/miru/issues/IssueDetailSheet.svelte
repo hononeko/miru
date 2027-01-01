@@ -20,11 +20,12 @@
 	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import Sheet from '$components/ui/Sheet.svelte';
+	import Sheet, { type SheetCloseReason } from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import { isApplePlatform } from '$lib/actions/searchShortcut';
 	import { formatClockMs } from '$lib/format/datetime';
 	import {
 		formatCodecFlow,
@@ -80,6 +81,7 @@
 
 	const uid = $props.id();
 	const replyTextareaId = `${uid}-reply-textarea`;
+	const submitShortcutHint = isApplePlatform() ? '⌘↵' : 'Ctrl+Enter';
 
 	let nestedPopoverOpen = $state(false);
 	let busyStatusAction = $state<'resolve' | 'dismiss' | 'reopen' | null>(null);
@@ -89,7 +91,8 @@
 	let replySubmitting = $state(false);
 	let replyError = $state<string | null>(null);
 	let discardPromptOpen = $state(false);
-	let trackedIssueId = $state<string | null>(null);
+	let keepEditingBtnEl = $state<HTMLButtonElement | null>(null);
+	let trackedIssueId: string | null = null;
 
 	$effect(() => {
 		const currentId = issueId;
@@ -132,6 +135,8 @@
 		issueId !== null && detailQuery.data?.item.id === issueId ? detailQuery.data : null
 	);
 	const item = $derived(detail?.item ?? (fallbackItem?.id === issueId ? fallbackItem : null));
+	const isUnavailable = $derived(item?.sourceAccessMode === 'UNAVAILABLE');
+	const isDismissed = $derived(item?.status.trim().toLowerCase() === 'dismissed');
 	const canReply = $derived(hasIssueDecision(item, 'reply'));
 	const isInternalReplyMode = $derived(Boolean(item?.supportsInternalNotes && replyMode === 'internal'));
 	const hasStatusAction = $derived(
@@ -139,18 +144,30 @@
 			hasIssueDecision(item, 'dismiss') ||
 			hasIssueDecision(item, 'reopen')
 	);
-	const replyModeOptions: ReadonlyArray<SegmentOption<ReplyMode>> = [
-		{ value: 'internal', label: 'Internal note', icon: Lock },
-		{ value: 'reporter', label: 'Reporter reply', icon: MessageSquarePlus }
-	];
+	const replyModeOptions = $derived<ReadonlyArray<SegmentOption<ReplyMode>>>([
+		{ value: 'internal', label: 'Internal note', icon: Lock, disabled: isMutating || isUnavailable },
+		{
+			value: 'reporter',
+			label: 'Reporter reply',
+			icon: MessageSquarePlus,
+			disabled: isMutating || isUnavailable
+		}
+	]);
 
-	function handleBeforeClose(): boolean {
+	function handleBeforeClose(reason: SheetCloseReason): boolean {
 		if (isMutating) return false;
+		if (reason === 'escape' && discardPromptOpen) {
+			discardPromptOpen = false;
+			return false;
+		}
+		if (reason === 'outside' && discardPromptOpen) {
+			keepEditingBtnEl?.focus();
+			return false;
+		}
 		if (hasUnsavedReply && !discardPromptOpen) {
 			discardPromptOpen = true;
 			return false;
 		}
-		discardPromptOpen = false;
 		return true;
 	}
 
@@ -165,9 +182,10 @@
 		kind: 'resolve' | 'dismiss' | 'reopen',
 		note?: string
 	): Promise<IssueDecisionResult> {
-		if (!item || busyStatusAction) {
+		if (!item || isMutating) {
 			return { ok: false, error: 'Issue is unavailable.' };
 		}
+		const targetId = item.id;
 		busyStatusAction = kind;
 		statusError = null;
 		try {
@@ -175,30 +193,34 @@
 			if (kind === 'resolve') {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/resolve', {
-						params: { path: { id: item.id } },
+						params: { path: { id: targetId } },
 						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else if (kind === 'dismiss') {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/dismiss', {
-						params: { path: { id: item.id } },
+						params: { path: { id: targetId } },
 						body: { note: note ?? null }
 					})
 					.then(unwrap);
 			} else {
 				updated = await api
 					.POST('/api/v1/admin/issues/{id}/reopen', {
-						params: { path: { id: item.id } }
+						params: { path: { id: targetId } }
 					})
 					.then(unwrap);
 			}
-			detailQuery.setData(updated);
 			if (onIssueUpdated) {
 				onIssueUpdated(updated);
 			} else {
-				void invalidateMiruQueries('admin:issues');
+				void invalidateMiruQueries('admin:issues:list:');
+				void invalidateMiruQueries('admin:issues:summary');
 			}
+			if (issueId !== targetId) {
+				return { ok: true, detail: updated };
+			}
+			detailQuery.setData(updated);
 			const toastTitle =
 				kind === 'resolve'
 					? 'Issue resolved'
@@ -209,7 +231,7 @@
 				title: toastTitle,
 				tone: 'success',
 				variant: 'compact',
-				dedupeKey: `admin:issues:decision:${item.id}`
+				dedupeKey: `admin:issues:decision:${targetId}`
 			});
 			return { ok: true, detail: updated };
 		} catch (err) {
@@ -217,55 +239,64 @@
 				err instanceof MiruApiError
 					? err.detail
 					: `Couldn't ${kind} this issue. Please try again.`;
-			// Direct (non-popover) Reopen failures surface in the inline banner.
-			if (kind === 'reopen') {
+			// Direct actions or any error when no nested popover is visible surface in the inline banner.
+			if (issueId === targetId && (kind === 'reopen' || !nestedPopoverOpen)) {
 				statusError = msg;
 			}
 			return { ok: false, error: msg };
 		} finally {
-			busyStatusAction = null;
+			if (issueId === targetId) {
+				busyStatusAction = null;
+			}
 		}
 	}
 
 	async function handleReplySubmit() {
-		if (!item || replySubmitting) return;
+		if (!item || isMutating || isUnavailable) return;
 		const trimmed = replyMessage.trim();
 		if (!trimmed) {
 			replyError = 'Enter a message before sending.';
 			return;
 		}
+		const targetId = item.id;
+		const isInternal = Boolean(item.supportsInternalNotes && replyMode === 'internal');
 		replySubmitting = true;
 		replyError = null;
 		try {
-			const isInternal = Boolean(item.supportsInternalNotes && replyMode === 'internal');
 			const updated = await api
 				.POST('/api/v1/admin/issues/{id}/replies', {
-					params: { path: { id: item.id } },
+					params: { path: { id: targetId } },
 					body: {
 						message: trimmed,
 						reporterVisible: !isInternal
 					}
 				})
 				.then(unwrap);
-			detailQuery.setData(updated);
-			replyMessage = '';
-			discardPromptOpen = false;
 			if (onIssueUpdated) {
 				onIssueUpdated(updated);
 			} else {
-				void invalidateMiruQueries('admin:issues');
+				void invalidateMiruQueries('admin:issues:list:');
+				void invalidateMiruQueries('admin:issues:summary');
 			}
+			if (issueId !== targetId) return;
+			detailQuery.setData(updated);
+			replyMessage = '';
+			discardPromptOpen = false;
 			toastsStore.push({
 				title: isInternal ? 'Internal note saved' : 'Reply sent',
 				tone: 'success',
 				variant: 'compact',
-				dedupeKey: `admin:issues:reply:${item.id}`
+				dedupeKey: `admin:issues:reply:${targetId}`
 			});
 		} catch (err) {
-			replyError =
-				err instanceof MiruApiError ? err.detail : "Couldn't send reply. Please try again.";
+			if (issueId === targetId) {
+				replyError =
+					err instanceof MiruApiError ? err.detail : "Couldn't send reply. Please try again.";
+			}
 		} finally {
-			replySubmitting = false;
+			if (issueId === targetId) {
+				replySubmitting = false;
+			}
 		}
 	}
 
@@ -325,6 +356,7 @@
 
 	function openInLibrary() {
 		if (!item?.mediaAvailable || !item?.liveRatingKey) return;
+		if (isMutating || !handleBeforeClose('programmatic')) return;
 		const targetKey = item.liveRatingKey;
 		const targetServer = item.liveServerId ?? undefined;
 		const title = item.title;
@@ -354,7 +386,7 @@
 	contentClass="md:max-w-[560px]"
 >
 	{#snippet banner()}
-		{#if discardPromptOpen}
+		{#if discardPromptOpen && hasUnsavedReply}
 			<div
 				role="alert"
 				data-testid="issue-discard-reply-banner"
@@ -363,6 +395,7 @@
 				<span class="font-medium">Discard your unsaved {isInternalReplyMode ? 'note' : 'reply'}?</span>
 				<div class="flex items-center gap-1.5">
 					<Button
+						bind:ref={keepEditingBtnEl}
 						variant="ghost"
 						size="sm"
 						class="min-h-11 sm:min-h-7"
@@ -489,7 +522,7 @@
 						</dd>
 
 						{#if item.resolvedAtMs}
-							<dt class="text-fg-muted">Resolved</dt>
+							<dt class="text-fg-muted">{isDismissed ? 'Dismissed' : 'Resolved'}</dt>
 							<dd class="text-fg-primary">
 								<Timestamp at={item.resolvedAtMs} absolute />
 							</dd>
@@ -512,6 +545,7 @@
 						<IssueActionControls
 							{item}
 							busyAction={busyStatusAction}
+							disabled={replySubmitting}
 							popoverAlign="start"
 							onDecision={handleStatusDecision}
 							onPopoverOpenChange={(isOpen) => {
@@ -577,8 +611,19 @@
 			{/if}
 
 			{#if item.resolutionNote}
-				<section aria-label="Resolution note" class="rounded-xl border border-success/35 bg-success-soft/45 px-3.5 py-3 text-xs">
-					<h3 class="font-heading font-semibold text-fg-primary">Resolution note</h3>
+				<section
+					aria-label={isDismissed ? 'Dismissal note' : 'Resolution note'}
+					data-testid="issue-resolution-note"
+					class={cn(
+						'rounded-xl border px-3.5 py-3 text-xs',
+						isDismissed
+							? 'border-border bg-elevated/40'
+							: 'border-success/35 bg-success-soft/45'
+					)}
+				>
+					<h3 class="font-heading font-semibold text-fg-primary">
+						{isDismissed ? 'Dismissal note' : 'Resolution note'}
+					</h3>
 					<p class="mt-1 max-w-[68ch] leading-relaxed text-pretty break-words text-fg-secondary">
 						{item.resolutionNote}
 					</p>
@@ -730,7 +775,7 @@
 									rows="3"
 									bind:value={replyMessage}
 									maxlength={MAX_REPLY_LENGTH}
-									disabled={replySubmitting}
+									disabled={isMutating || isUnavailable}
 									oninput={() => {
 										replyError = null;
 									}}
@@ -755,9 +800,13 @@
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex items-center gap-2 text-xs text-fg-muted">
 										<span>
-											{isInternalReplyMode
-												? 'Admins only — not sent to reporter'
-												: `Sent via ${item.sourceDisplayName}`}
+											{#if isUnavailable}
+												{item.sourceDisplayName} is currently unreachable — replies are paused until the next sync.
+											{:else if isInternalReplyMode}
+												Admins only — not sent to reporter
+											{:else}
+												Sent via {item.sourceDisplayName}
+											{/if}
 										</span>
 										{#if replyMessage.length >= REPLY_COUNTER_THRESHOLD}
 											<span class="font-mono tabular-nums text-fg-secondary">
@@ -766,13 +815,13 @@
 										{/if}
 									</div>
 									<div class="flex items-center gap-2">
-										<span class="hidden text-xs text-fg-muted sm:inline" aria-hidden="true">⌘↵</span>
+										<span class="hidden text-xs text-fg-muted sm:inline" aria-hidden="true">{submitShortcutHint}</span>
 										<Button
 											type="submit"
 											variant="primary"
 											size="sm"
 											class="min-h-11 sm:min-h-8"
-											disabled={replySubmitting || replyMessage.trim().length === 0}
+											disabled={isMutating || isUnavailable || replyMessage.trim().length === 0}
 										>
 											{#if replySubmitting}
 												<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />

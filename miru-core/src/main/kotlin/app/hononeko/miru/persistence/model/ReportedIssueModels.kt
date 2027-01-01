@@ -206,6 +206,35 @@ sealed interface TrackerFindAttemptResult {
 }
 
 /**
+ * Atomic outcome of `applyTrackerStatusGeneration`, capturing the pre-lock [previousStatus] and
+ * whether [applied] actually mutated the persisted row so callers never rely on unlocked pre-reads.
+ */
+data class TrackerStatusMutationResult(
+    val record: ReportedIssueCacheRecord,
+    val previousStatus: CanonicalIssueStatus,
+    val applied: Boolean,
+)
+
+/**
+ * Atomic outcome of a locked admin triage status decision (`resolve`, `dismiss`, `reopen`) on a
+ * tracker-managed reported issue.
+ */
+sealed interface AdminTrackerStatusDecisionOutcome {
+    data object NotFound : AdminTrackerStatusDecisionOutcome
+
+    data object NotTrackerManaged : AdminTrackerStatusDecisionOutcome
+
+    data class InvalidTransition(
+        val currentStatus: CanonicalIssueStatus,
+    ) : AdminTrackerStatusDecisionOutcome
+
+    data class Applied(
+        val previousStatus: CanonicalIssueStatus,
+        val record: ReportedIssueCacheRecord,
+    ) : AdminTrackerStatusDecisionOutcome
+}
+
+/**
  * Direction of a relayed comment row in `reported_issue_tracker_messages`.
  */
 enum class ReportedIssueTrackerMessageDirection(

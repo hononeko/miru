@@ -608,7 +608,7 @@ describe('Issues page', () => {
 
 		render(IssuesPage);
 
-		const resolveBtn = await screen.findByRole('button', { name: 'Resolve' });
+		const resolveBtn = await screen.findByRole('button', { name: /Resolve/i });
 		await fireEvent.click(resolveBtn);
 
 		await waitFor(() => {
@@ -619,5 +619,8 @@ describe('Issues page', () => {
 				})
 			);
 		});
+		const toast = toastsStore.items.find((t) => t.dedupeKey === `admin:issues:decision:${item.id}`);
+		expect(toast?.title).toContain(item.title);
+		expect(toast?.action?.label).toBe('Reopen');
 	});
 });

@@ -834,6 +834,7 @@ internal fun toReportedIssueCacheRecord(
     val effectiveDetail = buildEffectiveIssueDetail(issue, fetchedDetail, existingRecord, mirrorRef, reporterActor)
     val target = issue.target
     val ext = target.externalIds
+    val lifecycle = resolveSyncedIssueLifecycle(issue, existingRecord)
     return ReportedIssueCacheRecord(
         id = existingRecord?.id ?: idGenerator(),
         sourceType = source.providerType.trim().lowercase(Locale.ROOT),
@@ -841,7 +842,7 @@ internal fun toReportedIssueCacheRecord(
         serverId = source.serverId,
         externalIssueId = issue.externalId,
         revision = issue.revision.nonBlankOrNull(),
-        status = issue.status,
+        status = lifecycle.status,
         category = issue.category,
         mediaType = target.mediaType,
         title = target.title.nonBlankOrNull() ?: meta?.title ?: existingRecord?.title,
@@ -860,7 +861,7 @@ internal fun toReportedIssueCacheRecord(
         reporterDisplayName = reporterActor?.displayName.nonBlankOrNull() ?: existingRecord?.reporterDisplayName,
         reportCount = issue.reportCount.coerceAtLeast(1),
         summaryText = issue.summaryText.nonBlankOrNull() ?: existingRecord?.summaryText,
-        resolutionNote = resolveIssueResolutionNote(issue, existingRecord),
+        resolutionNote = lifecycle.resolutionNote,
         mirroredProviderHint = mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint,
         mirroredExternalId = mirrorRef?.externalId ?: existingRecord?.mirroredExternalId,
         mirroredExternalUrl = mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl,
@@ -868,14 +869,41 @@ internal fun toReportedIssueCacheRecord(
         detail = effectiveDetail,
         reportedAtMs = issue.createdAtMs,
         updatedAtMs = maxOf(issue.updatedAtMs, existingRecord?.updatedAtMs ?: 0L),
-        resolvedAtMs = issue.resolvedAtMs,
+        resolvedAtMs = lifecycle.resolvedAtMs,
         firstSeenAtMs = existingRecord?.firstSeenAtMs ?: syncedAtMs,
         syncedAtMs = syncedAtMs,
         filingRef = existingRecord?.filingRef,
         statusGeneration = existingRecord?.statusGeneration ?: 0L,
-        trackerManaged = existingRecord?.trackerManaged ?: false,
+        trackerManaged = lifecycle.trackerManaged,
     )
 }
+
+private data class SyncedIssueLifecycle(
+    val status: CanonicalIssueStatus,
+    val resolutionNote: String?,
+    val resolvedAtMs: Long?,
+    val trackerManaged: Boolean,
+)
+
+private fun resolveSyncedIssueLifecycle(
+    issue: CanonicalMediaIssue,
+    existingRecord: ReportedIssueCacheRecord?,
+): SyncedIssueLifecycle =
+    if (existingRecord?.trackerManaged == true) {
+        SyncedIssueLifecycle(
+            status = existingRecord.status,
+            resolutionNote = existingRecord.resolutionNote,
+            resolvedAtMs = existingRecord.resolvedAtMs,
+            trackerManaged = true,
+        )
+    } else {
+        SyncedIssueLifecycle(
+            status = issue.status,
+            resolutionNote = resolveIssueResolutionNote(issue, existingRecord),
+            resolvedAtMs = issue.resolvedAtMs,
+            trackerManaged = false,
+        )
+    }
 
 private fun extractPlaybackSessionId(
     fetchedDetail: CanonicalMediaIssueDetail?,

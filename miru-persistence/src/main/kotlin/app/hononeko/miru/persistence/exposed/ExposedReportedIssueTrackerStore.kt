@@ -1,12 +1,16 @@
 package app.hononeko.miru.persistence.exposed
 
+import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueStatus
+import app.hononeko.miru.persistence.SqlBuilder
 import app.hononeko.miru.persistence.SqlDialectOps
+import app.hononeko.miru.persistence.SqlParam
 import app.hononeko.miru.persistence.buildSql
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueJsonCodec
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerFilingRecord
@@ -15,6 +19,7 @@ import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
 import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
 import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
+import app.hononeko.miru.persistence.model.TrackerStatusMutationResult
 import app.hononeko.miru.persistence.table.ReportedIssueTrackerFilingsTable
 import app.hononeko.miru.persistence.table.ReportedIssueTrackerMessagesTable
 import app.hononeko.miru.persistence.table.ReportedIssuesCacheTable
@@ -32,19 +37,20 @@ import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
+import java.sql.Types
 import java.util.Locale
 
 private const val MAX_TRACKER_ID_BATCH_CHUNK = 200
 
 /**
  * Persistence store for native `issue_tracker.v1` filing idempotency/settlement,
- * monotonic `status_generation` updates, and cursor-ordered comment relay messages (MRU-380).
+ * monotonic `status_generation` updates, atomic admin triage status decisions, and
+ * cursor-ordered comment relay messages (MRU-380).
  */
 @Suppress("TooManyFunctions")
 internal class ExposedReportedIssueTrackerStore(
     private val database: Database,
     private val readDatabase: Database,
-    private val insertIssueInTx: JdbcTransaction.(ReportedIssueCacheRecord) -> ReportedIssueCacheRecord,
 ) {
     suspend fun findByIdsForSource(
         sourceType: String,
@@ -132,14 +138,16 @@ internal class ExposedReportedIssueTrackerStore(
                     (ReportedIssueTrackerFilingsTable.sourceType eq normType) and
                         (ReportedIssueTrackerFilingsTable.sourceInstanceId eq filing.sourceInstanceId) and
                         (ReportedIssueTrackerFilingsTable.filingRef eq filing.filingRef)
-                }.single()
-                .toTrackerFilingRecord()
+                }.singleOrNull()
+                ?.toTrackerFilingRecord()
+                ?: error("Tracker filing disappeared immediately after upsert")
         }
 
     /**
      * Atomically claims `(sourceType, sourceInstanceId, filingRef)` or resolves an existing filing/issue
      * inside a single write transaction so `CreateIssue` never clobbers a `SETTLED` fence and
-     * concurrent retries never emit duplicate notifications.
+     * concurrent retries (even with distinct `filingRef`s for the same `siloIssueId`) never emit
+     * duplicate notifications.
      */
     suspend fun fileTrackerIssue(
         filing: ReportedIssueTrackerFilingRecord,
@@ -180,7 +188,8 @@ internal class ExposedReportedIssueTrackerStore(
 
     /**
      * Atomically checks an existing `filingRef` or inserts a `SETTLED` fence in a single write transaction.
-     * Short-circuits immediately when `existingFiling.state == SETTLED`.
+     * Short-circuits immediately when `existingFiling.state == SETTLED`, and transitions a deleted-issue
+     * `FILED` row to `SETTLED` before returning `NotFound`.
      */
     @Suppress("LongParameterList")
     suspend fun settleOrFindTrackerFiling(
@@ -222,16 +231,34 @@ internal class ExposedReportedIssueTrackerStore(
                         siloIssueId = siloIssueId ?: existingFiling.siloIssueId,
                     )
                 if (issue != null) {
-                    if (existingFiling.issueId != issue.id) {
+                    if (existingFiling.issueId != issue.id || existingFiling.siloIssueId != issue.externalIssueId) {
                         updateFilingIssueLink(normType, sourceInstanceId, filingRef, issue.id, issue.externalIssueId)
                     }
-                    TrackerFindAttemptResult.Found(issue, existingFiling.copy(issueId = issue.id))
+                    TrackerFindAttemptResult.Found(
+                        issue = issue,
+                        filing = existingFiling.copy(issueId = issue.id, siloIssueId = issue.externalIssueId),
+                    )
                 } else {
-                    TrackerFindAttemptResult.NotFound(existingFiling)
+                    // The previously filed issue was deleted; transition the fence to SETTLED so
+                    // a late CreateIssue cannot resurrect an issue after FindIssue returned not_found.
+                    ReportedIssueTrackerFilingsTable.update({
+                        (ReportedIssueTrackerFilingsTable.sourceType eq normType) and
+                            (ReportedIssueTrackerFilingsTable.sourceInstanceId eq sourceInstanceId) and
+                            (ReportedIssueTrackerFilingsTable.filingRef eq filingRef)
+                    }) {
+                        it[ReportedIssueTrackerFilingsTable.issueId] = null
+                        it[ReportedIssueTrackerFilingsTable.state] = ReportedIssueTrackerFilingState.SETTLED.wireValue
+                        it[ReportedIssueTrackerFilingsTable.settledAtMs] = nowMs
+                    }
+                    TrackerFindAttemptResult.NotFound(
+                        existingFiling.copy(
+                            issueId = null,
+                            state = ReportedIssueTrackerFilingState.SETTLED,
+                            settledAtMs = nowMs,
+                        ),
+                    )
                 }
             } else {
-                // Edge case: if an issue already carries this exact filing_ref (e.g. pre-seeded without a
-                // filings row), promote the fence to FILED so FindIssue remains consistent.
                 val existingByRef = findIssueByFilingRefInTx(normType, sourceInstanceId, filingRef)
                 if (existingByRef != null) {
                     ReportedIssueTrackerFilingsTable.update({
@@ -272,13 +299,99 @@ internal class ExposedReportedIssueTrackerStore(
                     append(
                         "UPDATE reported_issues_cache SET updated_at_ms = " +
                             dialect.greatest("updated_at_ms", ":updatedAtMs") +
-                            ", synced_at_ms = :syncedAtMs WHERE id = :issueId",
+                            ", synced_at_ms = " +
+                            dialect.greatest("synced_at_ms", ":syncedAtMs") +
+                            " WHERE id = :issueId",
                     )
                     bind("updatedAtMs", updatedAtMs)
                     bind("syncedAtMs", syncedAtMs)
                     bind("issueId", issueId)
                 }.executeUpdate(this, dialect)
             rows > 0
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun applyAdminTrackerStatusDecision(
+        issueId: String,
+        nextStatus: CanonicalIssueStatus,
+        resolutionNote: String?,
+        authorLabel: String,
+        activityId: String,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, AdminTrackerStatusDecisionOutcome> =
+        database.exposedQuery("reported_issue_apply_admin_decision") {
+            val dialect = SqlDialectOps.forTransaction(this)
+            val existing =
+                dialect
+                    .applyForUpdate(
+                        ReportedIssuesCacheTable
+                            .selectAll()
+                            .where { ReportedIssuesCacheTable.id eq issueId },
+                    ).singleOrNull()
+                    ?.toReportedIssueCacheRecord()
+                    ?: return@exposedQuery AdminTrackerStatusDecisionOutcome.NotFound
+
+            if (!existing.trackerManaged) {
+                return@exposedQuery AdminTrackerStatusDecisionOutcome.NotTrackerManaged
+            }
+            val validTransition =
+                when (nextStatus) {
+                    CanonicalIssueStatus.RESOLVED,
+                    CanonicalIssueStatus.DISMISSED,
+                    -> existing.status == CanonicalIssueStatus.OPEN
+                    CanonicalIssueStatus.OPEN -> existing.status != CanonicalIssueStatus.OPEN
+                }
+            if (!validTransition) {
+                return@exposedQuery AdminTrackerStatusDecisionOutcome.InvalidTransition(existing.status)
+            }
+
+            val statusEntry =
+                CanonicalIssueActivity(
+                    id = activityId,
+                    kind = "status_change",
+                    audience = "reporter",
+                    authorRole = "admin",
+                    authorName = authorLabel,
+                    body = resolutionNote.orEmpty(),
+                    statusFrom = existing.status.wireValue,
+                    statusTo = nextStatus.wireValue,
+                    createdAtMs = nowMs,
+                )
+            val nextResolutionNote =
+                if (nextStatus == CanonicalIssueStatus.OPEN) {
+                    null
+                } else {
+                    resolutionNote ?: existing.resolutionNote
+                }
+            val nextResolvedAtMs =
+                if (nextStatus == CanonicalIssueStatus.OPEN) {
+                    null
+                } else {
+                    existing.resolvedAtMs ?: nowMs
+                }
+            val nextDetail = existing.detail.copy(activity = existing.detail.activity + statusEntry)
+
+            ReportedIssuesCacheTable.update({ ReportedIssuesCacheTable.id eq issueId }) {
+                it[ReportedIssuesCacheTable.status] = nextStatus.wireValue
+                it[ReportedIssuesCacheTable.resolutionNote] = nextResolutionNote
+                it[ReportedIssuesCacheTable.resolvedAtMs] = nextResolvedAtMs
+                it[ReportedIssuesCacheTable.updatedAtMs] = maxOf(existing.updatedAtMs, nowMs)
+                it[ReportedIssuesCacheTable.syncedAtMs] = maxOf(existing.syncedAtMs, nowMs)
+                it[ReportedIssuesCacheTable.detailJson] = ReportedIssueJsonCodec.encodeDetail(nextDetail)
+            }
+
+            val updated =
+                ReportedIssuesCacheTable
+                    .selectAll()
+                    .where { ReportedIssuesCacheTable.id eq issueId }
+                    .singleOrNull()
+                    ?.toReportedIssueCacheRecord()
+                    ?: return@exposedQuery AdminTrackerStatusDecisionOutcome.NotFound
+
+            AdminTrackerStatusDecisionOutcome.Applied(
+                previousStatus = existing.status,
+                record = updated,
+            )
         }
 
     @Suppress("LongParameterList")
@@ -290,7 +403,7 @@ internal class ExposedReportedIssueTrackerStore(
         generation: Long,
         updatedAtMs: Long,
         resolvedAtMs: Long?,
-    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> =
+    ): Either<MiruError.PersistenceError, TrackerStatusMutationResult?> =
         database.exposedQuery("reported_issue_apply_status_generation") {
             val dialect = SqlDialectOps.forTransaction(this)
             val normType = sourceType.trim().lowercase(Locale.ROOT)
@@ -321,7 +434,11 @@ internal class ExposedReportedIssueTrackerStore(
                     else -> false
                 }
             if (!shouldApply) {
-                return@exposedQuery existing
+                return@exposedQuery TrackerStatusMutationResult(
+                    record = existing,
+                    previousStatus = existing.status,
+                    applied = false,
+                )
             }
 
             // Preserve Miru's DISMISSED status when Silo echoes "resolved" (issue_tracker.v1 only has open/resolved).
@@ -338,7 +455,7 @@ internal class ExposedReportedIssueTrackerStore(
                 if (effectiveStatus == CanonicalIssueStatus.OPEN) {
                     null
                 } else {
-                    resolvedAtMs ?: existing.resolvedAtMs ?: updatedAtMs
+                    existing.resolvedAtMs ?: resolvedAtMs ?: updatedAtMs
                 }
             val nextDetail =
                 if (effectiveStatus != existing.status) {
@@ -359,32 +476,41 @@ internal class ExposedReportedIssueTrackerStore(
                     existing.detail
                 }
 
-            ReportedIssuesCacheTable.update({
-                val base =
-                    (ReportedIssuesCacheTable.id eq issueId) and
-                        (ReportedIssuesCacheTable.sourceType eq normType) and
-                        (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId)
-                if (generation > 0L) {
-                    base and (ReportedIssuesCacheTable.statusGeneration less generation)
-                } else {
-                    base and (ReportedIssuesCacheTable.statusGeneration eq 0L)
+            val updatedRows =
+                ReportedIssuesCacheTable.update({
+                    val base =
+                        (ReportedIssuesCacheTable.id eq issueId) and
+                            (ReportedIssuesCacheTable.sourceType eq normType) and
+                            (ReportedIssuesCacheTable.sourceInstanceId eq sourceInstanceId)
+                    if (generation > 0L) {
+                        base and (ReportedIssuesCacheTable.statusGeneration less generation)
+                    } else {
+                        base and (ReportedIssuesCacheTable.statusGeneration eq 0L)
+                    }
+                }) {
+                    it[ReportedIssuesCacheTable.status] = effectiveStatus.wireValue
+                    it[ReportedIssuesCacheTable.statusGeneration] = nextGeneration
+                    it[ReportedIssuesCacheTable.updatedAtMs] = maxOf(existing.updatedAtMs, updatedAtMs)
+                    it[ReportedIssuesCacheTable.resolvedAtMs] = nextResolvedAtMs
+                    it[ReportedIssuesCacheTable.resolutionNote] = nextResolutionNote
+                    it[ReportedIssuesCacheTable.detailJson] = ReportedIssueJsonCodec.encodeDetail(nextDetail)
+                    it[ReportedIssuesCacheTable.syncedAtMs] = maxOf(existing.syncedAtMs, updatedAtMs)
+                    it[ReportedIssuesCacheTable.trackerManaged] = true
                 }
-            }) {
-                it[ReportedIssuesCacheTable.status] = effectiveStatus.wireValue
-                it[ReportedIssuesCacheTable.statusGeneration] = nextGeneration
-                it[ReportedIssuesCacheTable.updatedAtMs] = maxOf(existing.updatedAtMs, updatedAtMs)
-                it[ReportedIssuesCacheTable.resolvedAtMs] = nextResolvedAtMs
-                it[ReportedIssuesCacheTable.resolutionNote] = nextResolutionNote
-                it[ReportedIssuesCacheTable.detailJson] = ReportedIssueJsonCodec.encodeDetail(nextDetail)
-                it[ReportedIssuesCacheTable.syncedAtMs] = updatedAtMs
-                it[ReportedIssuesCacheTable.trackerManaged] = true
-            }
 
-            ReportedIssuesCacheTable
-                .selectAll()
-                .where { ReportedIssuesCacheTable.id eq issueId }
-                .singleOrNull()
-                ?.toReportedIssueCacheRecord()
+            val refreshed =
+                ReportedIssuesCacheTable
+                    .selectAll()
+                    .where { ReportedIssuesCacheTable.id eq issueId }
+                    .singleOrNull()
+                    ?.toReportedIssueCacheRecord()
+                    ?: return@exposedQuery null
+
+            TrackerStatusMutationResult(
+                record = refreshed,
+                previousStatus = existing.status,
+                applied = updatedRows > 0,
+            )
         }
 
     suspend fun findTrackerMessageBySiloId(
@@ -419,16 +545,14 @@ internal class ExposedReportedIssueTrackerStore(
             }
             val dialect = SqlDialectOps.forTransaction(this)
             val normType = message.sourceType.trim().lowercase(Locale.ROOT)
+            // Targeted ON CONFLICT works identically on both SQLite 3.24+ and PostgreSQL, preserving
+            // foreign-key and unrelated UNIQUE errors (unlike SQLite INSERT OR IGNORE).
             val inserted =
                 buildSql(dialect) {
                     val cols =
                         "external_message_id, issue_id, source_type, source_instance_id, direction, " +
                             "silo_message_id, silo_seq, author_role, author_label, body, reporter_visible, created_at_ms"
-                    if (dialect.isPostgres) {
-                        append("INSERT INTO reported_issue_tracker_messages ($cols) VALUES (")
-                    } else {
-                        append("INSERT OR IGNORE INTO reported_issue_tracker_messages ($cols) VALUES (")
-                    }
+                    append("INSERT INTO reported_issue_tracker_messages ($cols) VALUES (")
                     param(message.externalMessageId)
                     append(", ")
                     param(message.issueId)
@@ -452,10 +576,7 @@ internal class ExposedReportedIssueTrackerStore(
                     param(message.reporterVisible)
                     append(", ")
                     param(message.createdAtMs)
-                    append(")")
-                    if (dialect.isPostgres) {
-                        append(" ON CONFLICT (issue_id, silo_message_id) WHERE silo_message_id IS NOT NULL DO NOTHING")
-                    }
+                    append(") ON CONFLICT (issue_id, silo_message_id) WHERE silo_message_id IS NOT NULL DO NOTHING")
                 }.executeUpdate(this, dialect)
 
             if (inserted > 0) {
@@ -463,8 +584,9 @@ internal class ExposedReportedIssueTrackerStore(
                     ReportedIssueTrackerMessagesTable
                         .selectAll()
                         .where { ReportedIssueTrackerMessagesTable.externalMessageId eq message.externalMessageId }
-                        .single()
-                        .toTrackerMessageRecord()
+                        .singleOrNull()
+                        ?.toTrackerMessageRecord()
+                        ?: error("Inserted tracker message disappeared immediately after insert")
                 created to true
             } else {
                 val existing =
@@ -473,17 +595,19 @@ internal class ExposedReportedIssueTrackerStore(
                         .where {
                             (ReportedIssueTrackerMessagesTable.issueId eq message.issueId) and
                                 (ReportedIssueTrackerMessagesTable.siloMessageId eq siloMsgId)
-                        }.single()
-                        .toTrackerMessageRecord()
+                        }.singleOrNull()
+                        ?.toTrackerMessageRecord()
+                        ?: error("Conflicting tracker message for silo_message_id '$siloMsgId' was concurrently deleted")
                 existing to false
             }
         }
 
-    suspend fun getMaxTrackerMessageCursorId(): Either<MiruError.PersistenceError, Long?> =
+    suspend fun getMaxTrackerMessageCursorId(issueId: String): Either<MiruError.PersistenceError, Long?> =
         readDatabase.exposedReadQuery("reported_issue_tracker_message_max_cursor") {
             val dialect = SqlDialectOps.forDatabase(readDatabase)
             buildSql(dialect) {
-                append("SELECT MAX(cursor_id) AS max_id FROM reported_issue_tracker_messages")
+                append("SELECT MAX(cursor_id) AS max_id FROM reported_issue_tracker_messages WHERE issue_id = :issueId")
+                bind("issueId", issueId)
             }.query(this, dialect) { rs ->
                 if (rs.next()) (rs.getObject("max_id") as? Number)?.toLong() else null
             }
@@ -528,6 +652,7 @@ internal class ExposedReportedIssueTrackerStore(
         message: ReportedIssueTrackerMessageRecord,
     ): ReportedIssueTrackerMessageRecord {
         val normType = message.sourceType.trim().lowercase(Locale.ROOT)
+        val cleanSiloMsgId = message.siloMessageId?.trim()?.takeIf(String::isNotEmpty)
         val generatedCursorId =
             ReportedIssueTrackerMessagesTable.insert {
                 it[externalMessageId] = message.externalMessageId
@@ -535,7 +660,7 @@ internal class ExposedReportedIssueTrackerStore(
                 it[sourceType] = normType
                 it[sourceInstanceId] = message.sourceInstanceId
                 it[direction] = message.direction.wireValue
-                it[siloMessageId] = message.siloMessageId
+                it[siloMessageId] = cleanSiloMsgId
                 it[siloSeq] = message.siloSeq
                 it[authorRole] = message.authorRole
                 it[authorLabel] = message.authorLabel
@@ -543,7 +668,7 @@ internal class ExposedReportedIssueTrackerStore(
                 it[reporterVisible] = message.reporterVisible
                 it[createdAtMs] = message.createdAtMs
             }[ReportedIssueTrackerMessagesTable.cursorId]
-        return message.copy(cursorId = generatedCursorId, sourceType = normType)
+        return message.copy(cursorId = generatedCursorId, sourceType = normType, siloMessageId = cleanSiloMsgId)
     }
 
     private fun JdbcTransaction.insertTrackerFilingIfAbsent(
@@ -554,11 +679,7 @@ internal class ExposedReportedIssueTrackerStore(
             val cols =
                 "source_type, source_instance_id, server_id, filing_ref, " +
                     "issue_id, silo_issue_id, state, settled_at_ms, created_at_ms"
-            if (dialect.isPostgres) {
-                append("INSERT INTO reported_issue_tracker_filings ($cols) VALUES (")
-            } else {
-                append("INSERT OR IGNORE INTO reported_issue_tracker_filings ($cols) VALUES (")
-            }
+            append("INSERT INTO reported_issue_tracker_filings ($cols) VALUES (")
             param(filing.sourceType)
             append(", ")
             param(filing.sourceInstanceId)
@@ -576,10 +697,7 @@ internal class ExposedReportedIssueTrackerStore(
             nullableLongParam(filing.settledAtMs)
             append(", ")
             param(filing.createdAtMs)
-            append(")")
-            if (dialect.isPostgres) {
-                append(" ON CONFLICT (source_type, source_instance_id, filing_ref) DO NOTHING")
-            }
+            append(") ON CONFLICT (source_type, source_instance_id, filing_ref) DO NOTHING")
         }.executeUpdate(this, dialect)
 
     private fun JdbcTransaction.lockTrackerFiling(
@@ -597,8 +715,9 @@ internal class ExposedReportedIssueTrackerStore(
                             (ReportedIssueTrackerFilingsTable.sourceInstanceId eq sourceInstanceId) and
                             (ReportedIssueTrackerFilingsTable.filingRef eq filingRef)
                     },
-            ).single()
-            .toTrackerFilingRecord()
+            ).singleOrNull()
+            ?.toTrackerFilingRecord()
+            ?: error("Conflicting tracker filing '$filingRef' was concurrently deleted")
 
     private fun JdbcTransaction.resolveExistingFilingForCreate(
         dialect: SqlDialectOps,
@@ -619,14 +738,20 @@ internal class ExposedReportedIssueTrackerStore(
                 siloIssueId = candidateIssue.externalIssueId,
             )
         if (existingIssue != null) {
-            if (existingFiling.issueId != existingIssue.id) {
+            if (existingFiling.issueId != existingIssue.id || existingFiling.siloIssueId != existingIssue.externalIssueId) {
                 updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, existingIssue.id, existingIssue.externalIssueId)
             }
-            return TrackerFilingAttemptResult.Existing(existingIssue, existingFiling.copy(issueId = existingIssue.id))
+            return TrackerFilingAttemptResult.Existing(
+                issue = existingIssue,
+                filing = existingFiling.copy(issueId = existingIssue.id, siloIssueId = existingIssue.externalIssueId),
+            )
         }
-        val created = insertIssueInTx(candidateIssue)
-        updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, created.id, created.externalIssueId)
-        return TrackerFilingAttemptResult.Created(created, existingFiling.copy(issueId = created.id))
+        return insertOrLinkIssueForWonFiling(
+            dialect = dialect,
+            normType = normType,
+            filing = existingFiling,
+            candidateIssue = candidateIssue,
+        )
     }
 
     private fun JdbcTransaction.completeWonFilingClaim(
@@ -635,6 +760,58 @@ internal class ExposedReportedIssueTrackerStore(
         filing: ReportedIssueTrackerFilingRecord,
         candidateIssue: ReportedIssueCacheRecord,
     ): TrackerFilingAttemptResult {
+        val existingByRef = findIssueByFilingRefInTx(normType, filing.sourceInstanceId, filing.filingRef)
+        if (existingByRef != null) {
+            updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, existingByRef.id, existingByRef.externalIssueId)
+            return TrackerFilingAttemptResult.Existing(
+                issue = existingByRef,
+                filing =
+                    filing.copy(
+                        sourceType = normType,
+                        issueId = existingByRef.id,
+                        siloIssueId = existingByRef.externalIssueId,
+                        state = ReportedIssueTrackerFilingState.FILED,
+                    ),
+            )
+        }
+        return insertOrLinkIssueForWonFiling(
+            dialect = dialect,
+            normType = normType,
+            filing = filing.copy(sourceType = normType, state = ReportedIssueTrackerFilingState.FILED),
+            candidateIssue = candidateIssue,
+        )
+    }
+
+    private fun JdbcTransaction.insertOrLinkIssueForWonFiling(
+        dialect: SqlDialectOps,
+        normType: String,
+        filing: ReportedIssueTrackerFilingRecord,
+        candidateIssue: ReportedIssueCacheRecord,
+    ): TrackerFilingAttemptResult {
+        val insertedIssue = insertIssueIfAbsentInTx(dialect, candidateIssue)
+        if (insertedIssue > 0) {
+            val created =
+                ReportedIssuesCacheTable
+                    .selectAll()
+                    .where { ReportedIssuesCacheTable.id eq candidateIssue.id }
+                    .singleOrNull()
+                    ?.toReportedIssueCacheRecord()
+                    ?: error("Inserted tracker issue '${candidateIssue.id}' disappeared immediately after insert")
+            updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, created.id, created.externalIssueId)
+            return TrackerFilingAttemptResult.Created(
+                issue = created,
+                filing =
+                    filing.copy(
+                        sourceType = normType,
+                        issueId = created.id,
+                        siloIssueId = created.externalIssueId,
+                        state = ReportedIssueTrackerFilingState.FILED,
+                    ),
+            )
+        }
+
+        // Another transaction already inserted (source_type, source_instance_id, external_issue_id);
+        // lock it, monotonically attach tracker_managed / filing_ref, and return Existing (no duplicate notifications).
         val existingByExternal =
             dialect
                 .applyForUpdate(
@@ -647,34 +824,132 @@ internal class ExposedReportedIssueTrackerStore(
                         },
                 ).singleOrNull()
                 ?.toReportedIssueCacheRecord()
+                ?: error("Conflicting tracker issue '${candidateIssue.externalIssueId}' was concurrently deleted")
 
-        if (existingByExternal != null) {
-            val effectiveFilingRef = existingByExternal.filingRef ?: filing.filingRef
-            ReportedIssuesCacheTable.update({ ReportedIssuesCacheTable.id eq existingByExternal.id }) {
-                it[ReportedIssuesCacheTable.filingRef] = effectiveFilingRef
-                it[ReportedIssuesCacheTable.trackerManaged] = true
-                it[ReportedIssuesCacheTable.syncedAtMs] = candidateIssue.syncedAtMs
-            }
-            val refreshed =
-                ReportedIssuesCacheTable
-                    .selectAll()
-                    .where { ReportedIssuesCacheTable.id eq existingByExternal.id }
-                    .single()
-                    .toReportedIssueCacheRecord()
-            updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, refreshed.id, refreshed.externalIssueId)
-            return TrackerFilingAttemptResult.Existing(
-                issue = refreshed,
-                filing = filing.copy(sourceType = normType, issueId = refreshed.id, state = ReportedIssueTrackerFilingState.FILED),
-            )
+        val effectiveFilingRef = existingByExternal.filingRef ?: filing.filingRef
+        ReportedIssuesCacheTable.update({ ReportedIssuesCacheTable.id eq existingByExternal.id }) {
+            it[ReportedIssuesCacheTable.filingRef] = effectiveFilingRef
+            it[ReportedIssuesCacheTable.trackerManaged] = true
+            it[ReportedIssuesCacheTable.syncedAtMs] = maxOf(existingByExternal.syncedAtMs, candidateIssue.syncedAtMs)
         }
-
-        val created = insertIssueInTx(candidateIssue)
-        updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, created.id, created.externalIssueId)
-        return TrackerFilingAttemptResult.Created(
-            issue = created,
-            filing = filing.copy(sourceType = normType, issueId = created.id, state = ReportedIssueTrackerFilingState.FILED),
+        val refreshed =
+            ReportedIssuesCacheTable
+                .selectAll()
+                .where { ReportedIssuesCacheTable.id eq existingByExternal.id }
+                .singleOrNull()
+                ?.toReportedIssueCacheRecord()
+                ?: error("Updated tracker issue '${existingByExternal.id}' disappeared")
+        updateFilingIssueLink(normType, filing.sourceInstanceId, filing.filingRef, refreshed.id, refreshed.externalIssueId)
+        return TrackerFilingAttemptResult.Existing(
+            issue = refreshed,
+            filing =
+                filing.copy(
+                    sourceType = normType,
+                    issueId = refreshed.id,
+                    siloIssueId = refreshed.externalIssueId,
+                    state = ReportedIssueTrackerFilingState.FILED,
+                ),
         )
     }
+
+    private fun JdbcTransaction.insertIssueIfAbsentInTx(
+        dialect: SqlDialectOps,
+        record: ReportedIssueCacheRecord,
+    ): Int =
+        buildSql(dialect) {
+            append(
+                """
+                INSERT INTO reported_issues_cache (
+                    id, source_type, source_instance_id, server_id, external_issue_id,
+                    revision, status, category, media_type, title,
+                    episode_title, year, season_number, episode_number, tmdb_id,
+                    tvdb_id, imdb_id, source_content_id, source_series_id, media_entity_id,
+                    miru_user_id, miru_account_id, reporter_display_name, report_count, summary_text,
+                    resolution_note, mirrored_provider_hint, mirrored_external_id, mirrored_external_url, playback_session_id,
+                    detail_json, reported_at_ms, updated_at_ms, resolved_at_ms, first_seen_at_ms,
+                    synced_at_ms, filing_ref, status_generation, tracker_managed
+                ) VALUES (
+                """.trimIndent(),
+            )
+            param(record.id)
+            append(", ")
+            param(record.sourceType)
+            append(", ")
+            param(record.sourceInstanceId)
+            append(", ")
+            nullableStringParam(record.serverId)
+            append(", ")
+            param(record.externalIssueId)
+            append(", ")
+            nullableStringParam(record.revision?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            param(record.status.wireValue)
+            append(", ")
+            param(record.category.wireValue)
+            append(", ")
+            param(record.mediaType.wireValue)
+            append(", ")
+            nullableStringParam(record.title)
+            append(", ")
+            nullableStringParam(record.episodeTitle)
+            append(", ")
+            nullableIntParam(record.year)
+            append(", ")
+            nullableIntParam(record.seasonNumber)
+            append(", ")
+            nullableIntParam(record.episodeNumber)
+            append(", ")
+            nullableLongParam(record.tmdbId)
+            append(", ")
+            nullableLongParam(record.tvdbId)
+            append(", ")
+            nullableStringParam(record.imdbId?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            nullableStringParam(record.sourceContentId?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            nullableStringParam(record.sourceSeriesId?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            nullableLongParam(record.mediaEntityId)
+            append(", ")
+            nullableStringParam(record.miruUserId)
+            append(", ")
+            nullableStringParam(record.miruAccountId)
+            append(", ")
+            nullableStringParam(record.reporterDisplayName)
+            append(", ")
+            param(record.reportCount.coerceAtLeast(0))
+            append(", ")
+            nullableStringParam(record.summaryText)
+            append(", ")
+            nullableStringParam(record.resolutionNote)
+            append(", ")
+            nullableStringParam(record.mirroredProviderHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty))
+            append(", ")
+            nullableStringParam(record.mirroredExternalId?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            nullableStringParam(CanonicalExternalUrl.normalizeDeepLinkUrl(record.mirroredExternalUrl))
+            append(", ")
+            nullableStringParam(record.playbackSessionId?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            param(ReportedIssueJsonCodec.encodeDetail(record.detail))
+            append(", ")
+            param(record.reportedAtMs)
+            append(", ")
+            param(record.updatedAtMs)
+            append(", ")
+            nullableLongParam(record.resolvedAtMs)
+            append(", ")
+            param(record.firstSeenAtMs)
+            append(", ")
+            param(record.syncedAtMs)
+            append(", ")
+            nullableStringParam(record.filingRef?.trim()?.takeIf(String::isNotEmpty))
+            append(", ")
+            param(record.statusGeneration.coerceAtLeast(0L))
+            append(", ")
+            param(record.trackerManaged)
+            append(") ON CONFLICT (source_type, source_instance_id, external_issue_id) DO NOTHING")
+        }.executeUpdate(this, dialect)
 
     private fun JdbcTransaction.updateFilingIssueLink(
         normType: String,
@@ -740,6 +1015,9 @@ internal class ExposedReportedIssueTrackerStore(
             .firstOrNull()
             ?.toReportedIssueCacheRecord()
 }
+
+private fun SqlBuilder.nullableIntParam(value: Int?): SqlBuilder =
+    if (value != null) param(value) else param(SqlParam.NullVal(Types.INTEGER))
 
 private fun ResultRow.toTrackerFilingRecord(): ReportedIssueTrackerFilingRecord =
     ReportedIssueTrackerFilingRecord(

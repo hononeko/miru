@@ -2176,7 +2176,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resolve a reported issue upstream (or via native issue_tracker.v1 state) with an optional note (admin only, leader only) */
+        /** Resolve a tracker-managed reported issue with an optional note (admin only, leader only) */
         post: operations["resolveReportedIssue"];
         delete?: never;
         options?: never;
@@ -2193,7 +2193,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Dismiss a reported issue upstream (or via native issue_tracker.v1 state) with an optional note (admin only, leader only) */
+        /** Dismiss a tracker-managed reported issue with an optional note (admin only, leader only) */
         post: operations["dismissReportedIssue"];
         delete?: never;
         options?: never;
@@ -2227,7 +2227,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Post an admin reply or internal tracker note on a reported issue (admin only, leader only) */
+        /** Post an admin reply or internal tracker note on a tracker-managed reported issue (admin only, leader only) */
         post: operations["replyReportedIssue"];
         delete?: never;
         options?: never;
@@ -18109,7 +18109,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            /** @description Issue is not tracker-managed, invalid status transition, or feature disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18118,7 +18118,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Standby follower or upstream unavailable */
+            /** @description Standby follower instance */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18189,7 +18189,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            /** @description Issue is not tracker-managed, invalid status transition, or feature disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18198,7 +18198,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Standby follower or upstream unavailable */
+            /** @description Standby follower instance */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18265,7 +18265,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Issue conflict, ETag mismatch, invalid transition, or feature disabled */
+            /** @description Issue is not tracker-managed, invalid status transition, or feature disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18274,7 +18274,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Standby follower or upstream unavailable */
+            /** @description Standby follower instance */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18345,7 +18345,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Issue conflict, unsupported reply mode, or feature disabled */
+            /** @description Issue is not tracker-managed, unsupported reply mode, or feature disabled */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -18354,7 +18354,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Standby follower or upstream unavailable */
+            /** @description Standby follower instance */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18396,6 +18396,15 @@ export interface operations {
             };
             /** @description Endpoint lacks reported_issues topic or server binding */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues feature disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18449,6 +18458,15 @@ export interface operations {
             };
             /** @description Endpoint lacks reported_issues topic or server binding */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues feature disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18518,6 +18536,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Reported issues feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Standby follower instance */
             503: {
                 headers: {
@@ -18580,6 +18607,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Reported issues feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     setTrackerIssueStatus: {
@@ -18627,6 +18663,15 @@ export interface operations {
             };
             /** @description Endpoint lacks reported_issues topic or server binding */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues feature disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18696,6 +18741,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Reported issues feature disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     postTrackerIssueMessage: {
@@ -18743,6 +18797,15 @@ export interface operations {
             };
             /** @description Endpoint lacks reported_issues topic or server binding */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Reported issues feature disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

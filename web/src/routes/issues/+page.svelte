@@ -511,17 +511,28 @@
 			}
 			const title =
 				kind === 'resolve'
-					? 'Issue resolved'
+					? `Resolved ${item.title}`
 					: kind === 'dismiss'
-						? 'Issue dismissed'
-						: 'Issue reopened';
+						? `Dismissed ${item.title}`
+						: `Reopened ${item.title}`;
 			toastsStore.push({
 				tone: 'success',
 				variant: 'compact',
 				title,
+				action:
+					kind === 'resolve' && updated.item.allowedDecisions.includes('reopen')
+						? {
+								label: 'Reopen',
+								icon: 'undo',
+								onclick: () => void handleRowDecision(updated.item, 'reopen')
+							}
+						: null,
 				dedupeKey: `admin:issues:decision:${item.id}`
 			});
-			void tick().then(() => invalidateMiruQueries('admin:issues'));
+			void tick().then(() => {
+				void invalidateMiruQueries('admin:issues:list:');
+				void invalidateMiruQueries('admin:issues:summary');
+			});
 			return { ok: true, detail: updated };
 		} catch (err) {
 			const msg =
@@ -549,7 +560,8 @@
 		if (selectedIssueId === detail.item.id) {
 			selectedFallbackItem = detail.item;
 		}
-		void invalidateMiruQueries('admin:issues');
+		void invalidateMiruQueries('admin:issues:list:');
+		void invalidateMiruQueries('admin:issues:summary');
 	}
 </script>
 
@@ -736,7 +748,12 @@
 				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
 			>
 				<span>{issuesQuery.error}</span>
-				<Button variant="outline" size="sm" onclick={() => void issuesQuery.refetch()}>
+				<Button
+					variant="outline"
+					size="sm"
+					class="min-h-11 sm:min-h-8"
+					onclick={() => void issuesQuery.refetch()}
+				>
 					<RotateCw class="h-3.5 w-3.5" aria-hidden="true" />
 					Try again
 				</Button>
@@ -810,7 +827,7 @@
 							}}
 							aria-label="Search issues by title, reporter, or summary"
 							placeholder="Search title, reporter, or summary…"
-							class="h-11 w-full rounded-lg border border-input-border bg-surface pr-10 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-9 sm:pr-9"
+							class="h-11 w-full rounded-lg border border-input-border bg-surface pr-10 pl-8 text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-9 sm:pr-9 sm:text-xs"
 						/>
 						{#if searchInput}
 							<button

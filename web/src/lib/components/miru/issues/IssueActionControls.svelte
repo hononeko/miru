@@ -7,6 +7,7 @@
 	import type { ReportedIssueItemDto } from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Popover, { type PopoverAlign } from '$components/ui/Popover.svelte';
+	import { isApplePlatform } from '$lib/actions/searchShortcut';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 	import {
 		hasIssueDecision,
@@ -19,6 +20,7 @@
 	type Props = {
 		item: ReportedIssueItemDto;
 		busyAction?: StatusActionKind | null;
+		disabled?: boolean;
 		compact?: boolean;
 		/** When true, clicking Resolve submits immediately in one click without opening a note popover. */
 		quickResolve?: boolean;
@@ -34,6 +36,7 @@
 	let {
 		item,
 		busyAction = null,
+		disabled = false,
 		compact = false,
 		quickResolve = false,
 		popoverAlign = 'end',
@@ -42,19 +45,24 @@
 		class: className = ''
 	}: Props = $props();
 
+	const submitShortcutHint = isApplePlatform() ? '⌘↵' : 'Ctrl+Enter';
+
 	let resolveOpen = $state(false);
 	let resolveNote = $state('');
 	let resolveError = $state<string | null>(null);
 	let dismissOpen = $state(false);
 	let dismissNote = $state('');
 	let dismissError = $state<string | null>(null);
-	let trackedItemId = $state<string | null>(null);
+	let trackedItemId: string | null = null;
+
+	const isBusy = $derived(busyAction !== null);
 
 	function notifyPopoverState(nextResolve: boolean, nextDismiss: boolean) {
 		onPopoverOpenChange?.(nextResolve || nextDismiss);
 	}
 
 	function setResolveOpen(next: boolean) {
+		if (!next && isBusy) return;
 		if (resolveOpen === next) return;
 		resolveOpen = next;
 		if (!next) resolveError = null;
@@ -62,6 +70,7 @@
 	}
 
 	function setDismissOpen(next: boolean) {
+		if (!next && isBusy) return;
 		if (dismissOpen === next) return;
 		dismissOpen = next;
 		if (!next) dismissError = null;
@@ -92,17 +101,17 @@
 		}
 	});
 
-	const isBusy = $derived(busyAction !== null);
 	const canResolve = $derived(hasIssueDecision(item, 'resolve'));
 	const canDismiss = $derived(hasIssueDecision(item, 'dismiss'));
 	const canReopen = $derived(hasIssueDecision(item, 'reopen'));
 	const isUnavailable = $derived(item.sourceAccessMode === 'UNAVAILABLE');
+	const isDisabled = $derived(isBusy || disabled || isUnavailable);
 	const hasAnyAction = $derived(canResolve || canDismiss || canReopen);
 	const showUnavailableNotice = $derived(!compact && isUnavailable && hasAnyAction);
 	const btnSizeClass = $derived(compact ? 'min-h-11 sm:min-h-8' : 'min-h-11 sm:min-h-9');
 
 	async function submitResolve() {
-		if (isBusy) return;
+		if (isDisabled) return;
 		resolveError = null;
 		const trimmed = resolveNote.trim();
 		const res = await onDecision('resolve', trimmed || undefined);
@@ -110,12 +119,14 @@
 			resolveError = res.error;
 			return;
 		}
-		setResolveOpen(false);
+		resolveOpen = false;
+		resolveError = null;
 		resolveNote = '';
+		notifyPopoverState(false, dismissOpen);
 	}
 
 	async function submitDismiss() {
-		if (isBusy) return;
+		if (isDisabled) return;
 		dismissError = null;
 		const trimmed = dismissNote.trim();
 		const res = await onDecision('dismiss', trimmed || undefined);
@@ -123,8 +134,10 @@
 			dismissError = res.error;
 			return;
 		}
-		setDismissOpen(false);
+		dismissOpen = false;
+		dismissError = null;
 		dismissNote = '';
+		notifyPopoverState(resolveOpen, false);
 	}
 
 	function handleTextareaKeydown(event: KeyboardEvent, submit: () => Promise<void>) {
@@ -149,7 +162,7 @@
 					<Button
 						variant="primary"
 						size="sm"
-						disabled={isBusy || isUnavailable}
+						disabled={isDisabled}
 						class={cn('gap-1.5', btnSizeClass)}
 						onclick={() => void onDecision('resolve')}
 					>
@@ -159,6 +172,7 @@
 						{:else}
 							<Check class="h-3.5 w-3.5" aria-hidden="true" />
 							<span>Resolve</span>
+							{#if compact}<span class="sr-only"> {item.title}</span>{/if}
 						{/if}
 					</Button>
 				{:else}
@@ -166,6 +180,8 @@
 						open={resolveOpen}
 						onOpenChange={setResolveOpen}
 						onOpenAutoFocus={handlePopoverOpenAutoFocus}
+						escapeKeydownBehavior={isBusy ? 'ignore' : 'close'}
+						interactOutsideBehavior={isBusy ? 'ignore' : 'close'}
 						side="bottom"
 						align={popoverAlign}
 						ariaLabel={`Resolve issue for ${item.title}`}
@@ -175,7 +191,7 @@
 							<button
 								{...props}
 								type="button"
-								disabled={isBusy || isUnavailable}
+								disabled={isDisabled}
 								class={cn(buttonVariants({ variant: 'primary', size: 'sm' }), 'gap-1.5', btnSizeClass)}
 							>
 								{#if busyAction === 'resolve'}
@@ -184,6 +200,7 @@
 								{:else}
 									<Check class="h-3.5 w-3.5" aria-hidden="true" />
 									<span>Resolve</span>
+									{#if compact}<span class="sr-only"> {item.title}</span>{/if}
 								{/if}
 							</button>
 						{/snippet}
@@ -220,31 +237,34 @@
 									{resolveError}
 								</p>
 							{/if}
-							<div class="flex items-center justify-end gap-2">
-								<Button
-									variant="ghost"
-									size="sm"
-									class="min-h-11 sm:min-h-8"
-									disabled={isBusy}
-									onclick={() => setResolveOpen(false)}
-								>
-									Cancel
-								</Button>
-								<Button
-									type="submit"
-									variant="primary"
-									size="sm"
-									class="min-h-11 sm:min-h-8"
-									disabled={isBusy}
-								>
-									{#if busyAction === 'resolve'}
-										<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-										<span>Resolving…</span>
-									{:else}
-										<Check class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Confirm resolve</span>
-									{/if}
-								</Button>
+							<div class="flex items-center justify-between gap-2">
+								<span class="hidden text-xs text-fg-muted sm:inline" aria-hidden="true">{submitShortcutHint}</span>
+								<div class="ml-auto flex items-center gap-2">
+									<Button
+										variant="ghost"
+										size="sm"
+										class="min-h-11 sm:min-h-8"
+										disabled={isBusy}
+										onclick={() => setResolveOpen(false)}
+									>
+										Cancel
+									</Button>
+									<Button
+										type="submit"
+										variant="primary"
+										size="sm"
+										class="min-h-11 sm:min-h-8"
+										disabled={isBusy}
+									>
+										{#if busyAction === 'resolve'}
+											<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+											<span>Resolving…</span>
+										{:else}
+											<Check class="h-3.5 w-3.5" aria-hidden="true" />
+											<span>Confirm resolve</span>
+										{/if}
+									</Button>
+								</div>
 							</div>
 						</form>
 					</Popover>
@@ -256,6 +276,8 @@
 					open={dismissOpen}
 					onOpenChange={setDismissOpen}
 					onOpenAutoFocus={handlePopoverOpenAutoFocus}
+					escapeKeydownBehavior={isBusy ? 'ignore' : 'close'}
+					interactOutsideBehavior={isBusy ? 'ignore' : 'close'}
 					side="bottom"
 					align={popoverAlign}
 					ariaLabel={`Dismiss issue for ${item.title}`}
@@ -265,7 +287,7 @@
 						<button
 							{...props}
 							type="button"
-							disabled={isBusy || isUnavailable}
+							disabled={isDisabled}
 							class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'gap-1.5 bg-surface', btnSizeClass)}
 						>
 							{#if busyAction === 'dismiss'}
@@ -274,6 +296,7 @@
 							{:else}
 								<X class="h-3.5 w-3.5" aria-hidden="true" />
 								<span>Dismiss</span>
+								{#if compact}<span class="sr-only"> {item.title}</span>{/if}
 							{/if}
 						</button>
 					{/snippet}
@@ -310,31 +333,34 @@
 								{dismissError}
 							</p>
 						{/if}
-						<div class="flex items-center justify-end gap-2">
-							<Button
-								variant="ghost"
-								size="sm"
-								class="min-h-11 sm:min-h-8"
-								disabled={isBusy}
-								onclick={() => setDismissOpen(false)}
-							>
-								Cancel
-							</Button>
-							<Button
-								type="submit"
-								variant="destructive"
-								size="sm"
-								class="min-h-11 sm:min-h-8"
-								disabled={isBusy}
-							>
-								{#if busyAction === 'dismiss'}
-									<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-									<span>Dismissing…</span>
-								{:else}
-									<X class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Confirm dismiss</span>
-								{/if}
-							</Button>
+						<div class="flex items-center justify-between gap-2">
+							<span class="hidden text-xs text-fg-muted sm:inline" aria-hidden="true">{submitShortcutHint}</span>
+							<div class="ml-auto flex items-center gap-2">
+								<Button
+									variant="ghost"
+									size="sm"
+									class="min-h-11 sm:min-h-8"
+									disabled={isBusy}
+									onclick={() => setDismissOpen(false)}
+								>
+									Cancel
+								</Button>
+								<Button
+									type="submit"
+									variant="destructive"
+									size="sm"
+									class="min-h-11 sm:min-h-8"
+									disabled={isBusy}
+								>
+									{#if busyAction === 'dismiss'}
+										<LoaderCircle class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+										<span>Dismissing…</span>
+									{:else}
+										<X class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Confirm dismiss</span>
+									{/if}
+								</Button>
+							</div>
 						</div>
 					</form>
 				</Popover>
@@ -344,7 +370,7 @@
 				<Button
 					variant="outline"
 					size="sm"
-					disabled={isBusy || isUnavailable}
+					disabled={isDisabled}
 					class={cn('bg-surface', btnSizeClass)}
 					onclick={() => void onDecision('reopen')}
 				>
@@ -354,6 +380,7 @@
 					{:else}
 						<RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>Reopen</span>
+						{#if compact}<span class="sr-only"> {item.title}</span>{/if}
 					{/if}
 				</Button>
 			{/if}

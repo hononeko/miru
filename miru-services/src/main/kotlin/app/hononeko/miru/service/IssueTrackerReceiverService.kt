@@ -106,6 +106,32 @@ class IssueTrackerReceiverService(
             val filingRef = resolveFilingRef(input.filingRef, siloIssueId).bind()
             validateCreateInputBounds(input).bind()
 
+            // Fast-path fence check before loading media graph / user accounts on idempotent replays.
+            val existingFiling =
+                reportedIssueRepository
+                    .findTrackerFiling(scope.sourceType, scope.sourceInstanceId, filingRef)
+                    .bind()
+            if (existingFiling != null) {
+                if (existingFiling.state == ReportedIssueTrackerFilingState.SETTLED) {
+                    return@either IssueTrackerCreateResult(
+                        outcome = "held",
+                        message = "Filing reference '$filingRef' was already settled by FindIssue.",
+                        nothingFiled = true,
+                    )
+                }
+                val linked =
+                    existingFiling.issueId?.let { reportedIssueRepository.findById(it).bind() }
+                        ?: reportedIssueRepository.findByFilingRef(scope.sourceType, scope.sourceInstanceId, filingRef).bind()
+                if (linked != null) {
+                    return@either IssueTrackerCreateResult(
+                        outcome = "found",
+                        externalId = linked.id,
+                        externalUrl = buildIssueExternalUrl(scope.receiverBaseUrl, linked.id),
+                        status = toTrackerWireStatus(linked.status),
+                    )
+                }
+            }
+
             val nowMs = clock()
             val mediaType = CanonicalMediaType.parse(input.targetKind)
             val extIds = extractTrackerExternalIds(input)
@@ -392,15 +418,8 @@ class IssueTrackerReceiverService(
                     fieldErrors = mapOf("generation" to "must be non-negative"),
                 )
             }
-            val before =
-                reportedIssueRepository
-                    .findByIdsForSource(scope.sourceType, scope.sourceInstanceId, listOf(normalizedId))
-                    .bind()
-                    .firstOrNull()
-                    ?: return@either IssueTrackerSetStatusResult(outcome = "missing")
-
             val nowMs = clock()
-            val updated =
+            val mutation =
                 reportedIssueRepository
                     .applyTrackerStatusGeneration(
                         sourceType = scope.sourceType,
@@ -413,18 +432,18 @@ class IssueTrackerReceiverService(
                     ).bind()
                     ?: return@either IssueTrackerSetStatusResult(outcome = "missing")
 
-            if (before.status != updated.status) {
+            if (mutation.applied && mutation.previousStatus != mutation.record.status) {
                 ensureSourceStatusAndAdjustCounts(
                     scope = scope,
-                    previousStatus = before.status,
-                    nextStatus = updated.status,
+                    previousStatus = mutation.previousStatus,
+                    nextStatus = mutation.record.status,
                     nowMs = nowMs,
                 ).bind()
             }
 
             IssueTrackerSetStatusResult(
                 outcome = "done",
-                status = toTrackerWireStatus(updated.status),
+                status = toTrackerWireStatus(mutation.record.status),
             )
         }
 
@@ -444,17 +463,25 @@ class IssueTrackerReceiverService(
                     ?: return@either IssueTrackerPostMessageResult(outcome = "missing")
 
             val siloMessageId = input.siloMessageId.trim()
-            if (siloMessageId.isEmpty() || siloMessageId.length > MAX_SILO_ISSUE_ID_LENGTH) {
+            if (
+                siloMessageId.isEmpty() ||
+                siloMessageId.length > MAX_SILO_ISSUE_ID_LENGTH ||
+                containsDisallowedControlChar(siloMessageId)
+            ) {
                 return@either IssueTrackerPostMessageResult(
                     outcome = "rejected",
-                    message = "silo_message_id must be between 1 and $MAX_SILO_ISSUE_ID_LENGTH characters.",
+                    message = "silo_message_id must be between 1 and $MAX_SILO_ISSUE_ID_LENGTH valid characters.",
                 )
             }
             val body = input.body.trim()
-            if (body.isEmpty() || body.length > MAX_TRACKER_MESSAGE_BODY) {
+            if (
+                body.isEmpty() ||
+                body.length > MAX_TRACKER_MESSAGE_BODY ||
+                containsDisallowedControlChar(body, allowMultiline = true)
+            ) {
                 return@either IssueTrackerPostMessageResult(
                     outcome = "rejected",
-                    message = "Message body must be between 1 and $MAX_TRACKER_MESSAGE_BODY characters.",
+                    message = "Message body must be between 1 and $MAX_TRACKER_MESSAGE_BODY valid characters.",
                 )
             }
             val rawAuthorRole = input.authorRole.trim().lowercase(Locale.ROOT)
@@ -469,10 +496,12 @@ class IssueTrackerReceiverService(
                         )
                 }
             val rawAuthorLabel = input.authorDisplayName?.trim()?.takeIf(String::isNotEmpty)
-            if (rawAuthorLabel != null && rawAuthorLabel.length > MAX_TRACKER_AUTHOR_LABEL_LENGTH) {
+            if (rawAuthorLabel != null &&
+                (rawAuthorLabel.length > MAX_TRACKER_AUTHOR_LABEL_LENGTH || containsDisallowedControlChar(rawAuthorLabel))
+            ) {
                 return@either IssueTrackerPostMessageResult(
                     outcome = "rejected",
-                    message = "authorDisplayName must be at most $MAX_TRACKER_AUTHOR_LABEL_LENGTH characters.",
+                    message = "authorDisplayName must be at most $MAX_TRACKER_AUTHOR_LABEL_LENGTH valid characters.",
                 )
             }
 
@@ -554,7 +583,7 @@ class IssueTrackerReceiverService(
                 }
 
             if (afterCursorId > 0L) {
-                val maxCursorId = reportedIssueRepository.getMaxTrackerMessageCursorId().bind() ?: 0L
+                val maxCursorId = reportedIssueRepository.getMaxTrackerMessageCursorId(issue.id).bind() ?: 0L
                 if (afterCursorId > maxCursorId) {
                     return@either IssueTrackerGetMessagesResult(
                         outcome = "cursor_expired",
@@ -610,6 +639,11 @@ class IssueTrackerReceiverService(
                             "Inbound webhook endpoint '${endpoint.name}' must be bound to a specific media server source.",
                         ),
                     )
+            ensure(sourceType == "silo") {
+                MiruError.Forbidden(
+                    "Native issue tracker receiver only accepts endpoints bound to a Silo server (got '$sourceType').",
+                )
+            }
             val sourceInstanceId =
                 endpoint.sourceInstanceId?.trim()?.takeIf(String::isNotEmpty)
                     ?: raise(
@@ -661,7 +695,7 @@ class IssueTrackerReceiverService(
                             serverId = scope.serverId,
                             reportingEnabled = true,
                             accessMode = CanonicalAccessMode.FULL,
-                            effectiveDecisions = TRACKER_MANAGED_ISSUE_DECISIONS,
+                            effectiveDecisions = emptySet(),
                             openCount = if (nextStatus == CanonicalIssueStatus.OPEN) 1 else 0,
                             resolvedCount = if (nextStatus == CanonicalIssueStatus.RESOLVED) 1 else 0,
                             dismissedCount = if (nextStatus == CanonicalIssueStatus.DISMISSED) 1 else 0,
@@ -736,10 +770,14 @@ class IssueTrackerReceiverService(
     private fun validateSiloIssueId(raw: String): Either<MiruError.ValidationError, String> =
         either {
             val trimmed = raw.trim()
-            ensure(trimmed.isNotEmpty() && trimmed.length <= MAX_SILO_ISSUE_ID_LENGTH) {
+            ensure(
+                trimmed.isNotEmpty() &&
+                    trimmed.length <= MAX_SILO_ISSUE_ID_LENGTH &&
+                    !containsDisallowedControlChar(trimmed),
+            ) {
                 MiruError.ValidationError(
-                    message = "siloIssueId must be between 1 and $MAX_SILO_ISSUE_ID_LENGTH characters",
-                    fieldErrors = mapOf("siloIssueId" to "must be 1..$MAX_SILO_ISSUE_ID_LENGTH characters"),
+                    message = "siloIssueId must be between 1 and $MAX_SILO_ISSUE_ID_LENGTH valid characters",
+                    fieldErrors = mapOf("siloIssueId" to "must be 1..$MAX_SILO_ISSUE_ID_LENGTH valid characters"),
                 )
             }
             trimmed
@@ -751,10 +789,10 @@ class IssueTrackerReceiverService(
     ): Either<MiruError.ValidationError, String> =
         either {
             val candidate = rawFilingRef?.trim()?.takeIf(String::isNotEmpty) ?: siloIssueId
-            ensure(candidate.length <= MAX_FILING_REF_LENGTH) {
+            ensure(candidate.length <= MAX_FILING_REF_LENGTH && !containsDisallowedControlChar(candidate)) {
                 MiruError.ValidationError(
-                    message = "filingRef must be at most $MAX_FILING_REF_LENGTH characters",
-                    fieldErrors = mapOf("filingRef" to "must be at most $MAX_FILING_REF_LENGTH characters"),
+                    message = "filingRef must be at most $MAX_FILING_REF_LENGTH valid characters",
+                    fieldErrors = mapOf("filingRef" to "must be at most $MAX_FILING_REF_LENGTH valid characters"),
                 )
             }
             candidate
@@ -763,34 +801,48 @@ class IssueTrackerReceiverService(
     @Suppress("CyclomaticComplexMethod")
     private fun validateCreateInputBounds(input: IssueTrackerCreateInput): Either<MiruError.ValidationError, Unit> =
         either {
-            ensure(input.message.trim().length <= MAX_TRACKER_MESSAGE_BODY) {
+            val trimmedMessage = input.message.trim()
+            ensure(
+                trimmedMessage.length <= MAX_TRACKER_MESSAGE_BODY &&
+                    !containsDisallowedControlChar(trimmedMessage, allowMultiline = true),
+            ) {
                 MiruError.ValidationError(
-                    message = "message must be at most $MAX_TRACKER_MESSAGE_BODY characters",
-                    fieldErrors = mapOf("message" to "must be at most $MAX_TRACKER_MESSAGE_BODY characters"),
+                    message = "message must be at most $MAX_TRACKER_MESSAGE_BODY valid characters",
+                    fieldErrors = mapOf("message" to "must be at most $MAX_TRACKER_MESSAGE_BODY valid characters"),
                 )
             }
-            ensure((input.title?.trim()?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH) {
+            val trimmedTitle = input.title?.trim()
+            ensure((trimmedTitle?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH && !containsDisallowedControlChar(trimmedTitle)) {
                 MiruError.ValidationError(
-                    message = "title must be at most $MAX_TRACKER_TITLE_LENGTH characters",
-                    fieldErrors = mapOf("title" to "must be at most $MAX_TRACKER_TITLE_LENGTH characters"),
+                    message = "title must be at most $MAX_TRACKER_TITLE_LENGTH valid characters",
+                    fieldErrors = mapOf("title" to "must be at most $MAX_TRACKER_TITLE_LENGTH valid characters"),
                 )
             }
-            ensure((input.episodeTitle?.trim()?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH) {
+            val trimmedEpTitle = input.episodeTitle?.trim()
+            ensure((trimmedEpTitle?.length ?: 0) <= MAX_TRACKER_TITLE_LENGTH && !containsDisallowedControlChar(trimmedEpTitle)) {
                 MiruError.ValidationError(
-                    message = "episodeTitle must be at most $MAX_TRACKER_TITLE_LENGTH characters",
-                    fieldErrors = mapOf("episodeTitle" to "must be at most $MAX_TRACKER_TITLE_LENGTH characters"),
+                    message = "episodeTitle must be at most $MAX_TRACKER_TITLE_LENGTH valid characters",
+                    fieldErrors = mapOf("episodeTitle" to "must be at most $MAX_TRACKER_TITLE_LENGTH valid characters"),
                 )
             }
-            ensure((input.versionLabel?.trim()?.length ?: 0) <= MAX_TRACKER_VERSION_LABEL_LENGTH) {
+            val trimmedVerLabel = input.versionLabel?.trim()
+            ensure(
+                (trimmedVerLabel?.length ?: 0) <= MAX_TRACKER_VERSION_LABEL_LENGTH &&
+                    !containsDisallowedControlChar(trimmedVerLabel),
+            ) {
                 MiruError.ValidationError(
-                    message = "versionLabel must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH characters",
-                    fieldErrors = mapOf("versionLabel" to "must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH characters"),
+                    message = "versionLabel must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH valid characters",
+                    fieldErrors = mapOf("versionLabel" to "must be at most $MAX_TRACKER_VERSION_LABEL_LENGTH valid characters"),
                 )
             }
-            ensure((input.playbackSessionId?.trim()?.length ?: 0) <= MAX_TRACKER_SESSION_ID_LENGTH) {
+            val trimmedSessionId = input.playbackSessionId?.trim()
+            ensure(
+                (trimmedSessionId?.length ?: 0) <= MAX_TRACKER_SESSION_ID_LENGTH &&
+                    !containsDisallowedControlChar(trimmedSessionId),
+            ) {
                 MiruError.ValidationError(
-                    message = "playbackSessionId must be at most $MAX_TRACKER_SESSION_ID_LENGTH characters",
-                    fieldErrors = mapOf("playbackSessionId" to "must be at most $MAX_TRACKER_SESSION_ID_LENGTH characters"),
+                    message = "playbackSessionId must be at most $MAX_TRACKER_SESSION_ID_LENGTH valid characters",
+                    fieldErrors = mapOf("playbackSessionId" to "must be at most $MAX_TRACKER_SESSION_ID_LENGTH valid characters"),
                 )
             }
             ensure(input.ids.size <= MAX_TRACKER_EXTERNAL_IDS_COUNT && input.episodeIds.size <= MAX_TRACKER_EXTERNAL_IDS_COUNT) {
@@ -802,15 +854,29 @@ class IssueTrackerReceiverService(
             val allExternalEntries = input.ids.entries.asSequence() + input.episodeIds.entries.asSequence()
             ensure(
                 allExternalEntries.all { (k, v) ->
-                    k.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH && v.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH
+                    k.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH &&
+                        v.length <= MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH &&
+                        !containsDisallowedControlChar(k) &&
+                        !containsDisallowedControlChar(v)
                 },
             ) {
                 MiruError.ValidationError(
-                    message = "external id entries must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH characters",
-                    fieldErrors = mapOf("ids" to "keys and values must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH characters"),
+                    message = "external id entries must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH valid characters",
+                    fieldErrors = mapOf("ids" to "keys and values must be at most $MAX_TRACKER_EXTERNAL_ID_VALUE_LENGTH valid characters"),
                 )
             }
         }
+
+    private fun containsDisallowedControlChar(
+        raw: String?,
+        allowMultiline: Boolean = false,
+    ): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        return raw.any { ch ->
+            ch == '\u0000' ||
+                (ch.isISOControl() && (!allowMultiline || (ch != '\n' && ch != '\r' && ch != '\t')))
+        }
+    }
 
     private fun buildCanonicalVersion(
         versionLabel: String?,

@@ -935,10 +935,10 @@ internal class ExposedReportedIssueContextQueries(
         activeSources: Set<Pair<String, String>>?,
         trackerOnlySources: Set<Pair<String, String>>,
     ) {
-        if (activeSources == null && trackerOnlySources.isEmpty()) return
+        if (activeSources == null) return
         append(" AND (")
         var wroteClause = false
-        activeSources.orEmpty().forEach { (srcType, srcInstanceId) ->
+        activeSources.forEach { (srcType, srcInstanceId) ->
             if (wroteClause) append(" OR ")
             wroteClause = true
             append("(LOWER(ri.source_type) = ")

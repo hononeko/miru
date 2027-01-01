@@ -8,6 +8,7 @@ import app.hononeko.miru.issues.CanonicalIssueActivity
 import app.hononeko.miru.issues.CanonicalIssueDecisionKind
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.issues.CanonicalIssueStatus
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
@@ -261,51 +262,48 @@ class ReportedIssueTriageService(
                 return@either queryService.getIssueDetail(principal, existing.id).bind()
             }
 
-            val latest = reportedIssueRepository.findById(existing.id).bind() ?: existing
             val nextStatus =
                 when (kind) {
                     CanonicalIssueDecisionKind.RESOLVE -> CanonicalIssueStatus.RESOLVED
                     CanonicalIssueDecisionKind.DISMISS -> CanonicalIssueStatus.DISMISSED
                     CanonicalIssueDecisionKind.REOPEN -> CanonicalIssueStatus.OPEN
-                    CanonicalIssueDecisionKind.REPLY -> latest.status
+                    CanonicalIssueDecisionKind.REPLY -> existing.status
                 }
-            val statusEntry =
-                CanonicalIssueActivity(
-                    id = "tracker-status-${idGenerator()}",
-                    kind = "status_change",
-                    audience = "reporter",
-                    authorRole = "admin",
-                    authorName = authorLabel,
-                    body = validatedNote.orEmpty(),
-                    statusFrom = latest.status.wireValue,
-                    statusTo = nextStatus.wireValue,
-                    createdAtMs = nowMs,
-                )
-            val updatedRecord =
-                latest.copy(
-                    status = nextStatus,
-                    resolutionNote =
-                        if (nextStatus == CanonicalIssueStatus.OPEN) {
-                            null
-                        } else {
-                            validatedNote ?: latest.resolutionNote
-                        },
-                    resolvedAtMs =
-                        if (nextStatus == CanonicalIssueStatus.OPEN) {
-                            null
-                        } else {
-                            latest.resolvedAtMs ?: nowMs
-                        },
-                    updatedAtMs = maxOf(latest.updatedAtMs, nowMs),
-                    syncedAtMs = nowMs,
-                    detail = latest.detail.copy(activity = latest.detail.activity + statusEntry),
-                )
+            val applied =
+                when (
+                    val outcome =
+                        reportedIssueRepository
+                            .applyAdminTrackerStatusDecision(
+                                issueId = existing.id,
+                                nextStatus = nextStatus,
+                                resolutionNote = validatedNote,
+                                authorLabel = authorLabel,
+                                activityId = "tracker-status-${idGenerator()}",
+                                nowMs = nowMs,
+                            ).bind()
+                ) {
+                    AdminTrackerStatusDecisionOutcome.NotFound ->
+                        raise(MiruError.NotFound("Reported issue", existing.id))
+                    AdminTrackerStatusDecisionOutcome.NotTrackerManaged ->
+                        raise(
+                            MiruError.Conflict(
+                                "Inline triage and replies require the native Silo issue tracker plugin (silo-plugin-miru).",
+                            ),
+                        )
+                    is AdminTrackerStatusDecisionOutcome.InvalidTransition ->
+                        raise(
+                            MiruError.Conflict(
+                                "Action '${kind.wireValue}' is not allowed for a '${outcome.currentStatus.wireValue}' issue",
+                            ),
+                        )
+                    is AdminTrackerStatusDecisionOutcome.Applied -> outcome
+                }
 
-            val persisted = reportedIssueRepository.upsertOne(updatedRecord).bind()
+            val persisted = applied.record
             adjustTrackerSourceCounts(
                 sourceType = persisted.sourceType,
                 sourceInstanceId = persisted.sourceInstanceId,
-                previousStatus = latest.status,
+                previousStatus = applied.previousStatus,
                 nextStatus = persisted.status,
             ).bind()
             onMutationCompleted()

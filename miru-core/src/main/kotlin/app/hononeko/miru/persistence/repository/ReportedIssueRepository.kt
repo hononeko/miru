@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.issues.CanonicalIssueStatus
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.ReportedIssueCacheRecord
 import app.hononeko.miru.persistence.model.ReportedIssueCorrelatedPlayRecord
 import app.hononeko.miru.persistence.model.ReportedIssueEntityMetadata
@@ -13,6 +14,7 @@ import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageDirection
 import app.hononeko.miru.persistence.model.ReportedIssueTrackerMessageRecord
 import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
 import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
+import app.hononeko.miru.persistence.model.TrackerStatusMutationResult
 import arrow.core.Either
 
 /**
@@ -202,11 +204,27 @@ interface ReportedIssueRepository {
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(true)
 
     /**
+     * Atomically locks [issueId], verifies `trackerManaged == true` and valid state transition to
+     * [nextStatus], updates status/resolutionNote/resolvedAtMs/activity, and returns the outcome.
+     */
+    @Suppress("LongParameterList")
+    suspend fun applyAdminTrackerStatusDecision(
+        issueId: String,
+        nextStatus: CanonicalIssueStatus,
+        resolutionNote: String?,
+        authorLabel: String,
+        activityId: String,
+        nowMs: Long,
+    ): Either<MiruError.PersistenceError, AdminTrackerStatusDecisionOutcome> =
+        Either.Right(AdminTrackerStatusDecisionOutcome.NotFound)
+
+    /**
      * Atomically applies a tracker status change only when [generation] is strictly greater than
      * the persisted `status_generation` (or when `generation == 0`, no generation was accepted yet,
      * and no local admin status mutation has occurred).
-     * Returns the resulting persisted record (unchanged if [generation] is stale/already accepted),
-     * or `null` when no issue with [issueId] exists for `(sourceType, sourceInstanceId)`.
+     * Returns [TrackerStatusMutationResult] with pre-lock [TrackerStatusMutationResult.previousStatus]
+     * and whether the update was applied, or `null` when no issue with [issueId] exists for
+     * `(sourceType, sourceInstanceId)`.
      */
     @Suppress("LongParameterList")
     suspend fun applyTrackerStatusGeneration(
@@ -217,7 +235,7 @@ interface ReportedIssueRepository {
         generation: Long,
         updatedAtMs: Long,
         resolvedAtMs: Long?,
-    ): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> = Either.Right(null)
+    ): Either<MiruError.PersistenceError, TrackerStatusMutationResult?> = Either.Right(null)
 
     suspend fun findTrackerMessageBySiloId(
         issueId: String,
@@ -237,7 +255,7 @@ interface ReportedIssueRepository {
     ): Either<MiruError.PersistenceError, Pair<ReportedIssueTrackerMessageRecord, Boolean>> =
         insertTrackerMessage(message).map { it to true }
 
-    suspend fun getMaxTrackerMessageCursorId(): Either<MiruError.PersistenceError, Long?> = Either.Right(null)
+    suspend fun getMaxTrackerMessageCursorId(issueId: String): Either<MiruError.PersistenceError, Long?> = Either.Right(null)
 
     suspend fun findTrackerMessagesAfterCursor(
         issueId: String,

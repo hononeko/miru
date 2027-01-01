@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.canonical.CanonicalMediaType
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.issues.CanonicalIssueCategory
 import app.hononeko.miru.issues.CanonicalIssueDecisionKind
 import app.hononeko.miru.issues.CanonicalIssueFile
@@ -12,6 +13,7 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedReportedIssueRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
+import app.hononeko.miru.persistence.model.AdminTrackerStatusDecisionOutcome
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -34,6 +36,7 @@ import app.hononeko.miru.persistence.model.TrackerFilingAttemptResult
 import app.hononeko.miru.persistence.model.TrackerFindAttemptResult
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.funSpec
 import io.kotest.matchers.collections.shouldContainExactly
@@ -41,6 +44,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 
 private const val RI_DAY_MS = 86_400_000L
 
@@ -831,9 +835,11 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = 20_000L,
                     ).shouldBeRight()
                     .shouldNotBeNull()
-            gen2.status shouldBe CanonicalIssueStatus.RESOLVED
-            gen2.statusGeneration shouldBe 2L
-            gen2.resolvedAtMs shouldBe 20_000L
+            gen2.applied shouldBe true
+            gen2.previousStatus shouldBe CanonicalIssueStatus.OPEN
+            gen2.record.status shouldBe CanonicalIssueStatus.RESOLVED
+            gen2.record.statusGeneration shouldBe 2L
+            gen2.record.resolvedAtMs shouldBe 20_000L
 
             val staleGen1 =
                 repo
@@ -847,8 +853,9 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = null,
                     ).shouldBeRight()
                     .shouldNotBeNull()
-            staleGen1.status shouldBe CanonicalIssueStatus.RESOLVED
-            staleGen1.statusGeneration shouldBe 2L
+            staleGen1.applied shouldBe false
+            staleGen1.record.status shouldBe CanonicalIssueStatus.RESOLVED
+            staleGen1.record.statusGeneration shouldBe 2L
 
             val gen3 =
                 repo
@@ -862,9 +869,11 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = null,
                     ).shouldBeRight()
                     .shouldNotBeNull()
-            gen3.status shouldBe CanonicalIssueStatus.OPEN
-            gen3.statusGeneration shouldBe 3L
-            gen3.resolvedAtMs.shouldBeNull()
+            gen3.applied shouldBe true
+            gen3.previousStatus shouldBe CanonicalIssueStatus.RESOLVED
+            gen3.record.status shouldBe CanonicalIssueStatus.OPEN
+            gen3.record.statusGeneration shouldBe 3L
+            gen3.record.resolvedAtMs.shouldBeNull()
 
             // Cursor-ordered comment relay + silo_message_id lookup
             val inboundMsg =
@@ -1049,7 +1058,7 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             repo.findById("ri-v93-live-1").shouldBeRight().shouldNotBeNull()
 
             // 4. Advance generation to 4 and verify stale REST upsertBatch preserves trackerManaged, filingRef, and gen 4
-            val gen4 =
+            val gen4Result =
                 repo
                     .applyTrackerStatusGeneration(
                         sourceType = "silo",
@@ -1061,6 +1070,8 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = 20_000L,
                     ).shouldBeRight()
                     .shouldNotBeNull()
+            val gen4 = gen4Result.record
+            gen4Result.applied shouldBe true
             gen4.statusGeneration shouldBe 4L
             gen4.detail.activity.any { it.kind == "status_change" && it.statusTo == "resolved" } shouldBe true
 
@@ -1077,19 +1088,21 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = null,
                     ).shouldBeRight()
                     .shouldNotBeNull()
-            equalGen.status shouldBe CanonicalIssueStatus.RESOLVED
+            equalGen.applied shouldBe false
+            equalGen.record.status shouldBe CanonicalIssueStatus.RESOLVED
 
-            // Stale REST snapshot cannot wipe trackerManaged, filingRef, or newer gen 4 status
+            // Stale REST snapshot (both gen 0 and equal gen 4) cannot wipe trackerManaged, filingRef, or tracker status
             repo
                 .upsertBatch(
                     listOf(
                         gen4.copy(
                             status = CanonicalIssueStatus.OPEN,
-                            statusGeneration = 0L,
+                            statusGeneration = 4L,
                             filingRef = null,
                             trackerManaged = false,
                             updatedAtMs = 15_000L,
                             resolvedAtMs = null,
+                            resolutionNote = null,
                         ),
                     ),
                 ).shouldBeRight()
@@ -1098,6 +1111,7 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             afterStaleBatch.filingRef shouldBe "f-live-1"
             afterStaleBatch.statusGeneration shouldBe 4L
             afterStaleBatch.status shouldBe CanonicalIssueStatus.RESOLVED
+            afterStaleBatch.resolutionNote shouldBe "Initial note"
             afterStaleBatch.updatedAtMs shouldBe 20_000L
 
             // Reopen via gen 5 clears resolutionNote
@@ -1113,6 +1127,7 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
                         resolvedAtMs = null,
                     ).shouldBeRight()
                     .shouldNotBeNull()
+                    .record
             gen5.status shouldBe CanonicalIssueStatus.OPEN
             gen5.resolutionNote.shouldBeNull()
 
@@ -1205,7 +1220,8 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             nullIns1 shouldBe true
             nullIns2 shouldBe true
             (nullMsg2.cursorId > nullMsg1.cursorId) shouldBe true
-            repo.getMaxTrackerMessageCursorId().shouldBeRight() shouldBe nullMsg2.cursorId
+            repo.getMaxTrackerMessageCursorId("ri-v93-live-1").shouldBeRight() shouldBe nullMsg2.cursorId
+            repo.getMaxTrackerMessageCursorId("ri-v93-other-issue").shouldBeRight().shouldBeNull()
 
             // 7. touchIssueUpdatedAt bumps updatedAtMs without clobbering status or generation
             repo.touchIssueUpdatedAt("ri-v93-live-1", updatedAtMs = 40_000L, syncedAtMs = 40_000L).shouldBeRight() shouldBe true
@@ -1216,5 +1232,235 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
             // 8. Deleting server cascades tracker filings
             serverRepo.delete(serverId).shouldBeRight()
             repo.findTrackerFiling("silo", serverId, "f-live-1").shouldBeRight().shouldBeNull()
+        }
+
+        test("V92/V93 admin atomic decisions, DISMISSED preservation, FK error handling, filing_ref uniqueness, and deleted-issue fence") {
+            val handle = handleProvider()
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val repo = ExposedReportedIssueRepository(handle)
+
+            val serverId = "ri-v93-pass2-srv"
+            serverRepo
+                .upsert(
+                    MediaServerRecord(
+                        id = serverId,
+                        name = "Silo Pass2",
+                        serverType = "SILO",
+                        machineId = "ri-v93-pass2-mach",
+                        baseUrl = "http://silo-v93-p2.local",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            // Seed one non-tracker issue and one tracker-managed issue (gen=0)
+            val restOnly =
+                repo
+                    .upsertOne(
+                        ReportedIssueCacheRecord(
+                            id = "ri-p2-rest",
+                            sourceType = "silo",
+                            sourceInstanceId = serverId,
+                            serverId = serverId,
+                            externalIssueId = "ext-p2-rest",
+                            status = CanonicalIssueStatus.OPEN,
+                            category = CanonicalIssueCategory.AUDIO,
+                            mediaType = CanonicalMediaType.MOVIE,
+                            title = "REST Movie",
+                            reportedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            firstSeenAtMs = 1_000L,
+                            syncedAtMs = 1_000L,
+                            trackerManaged = false,
+                        ),
+                    ).shouldBeRight()
+            val filed =
+                repo
+                    .fileTrackerIssue(
+                        filing =
+                            ReportedIssueTrackerFilingRecord(
+                                sourceType = "silo",
+                                sourceInstanceId = serverId,
+                                serverId = serverId,
+                                filingRef = "f-p2-1",
+                                siloIssueId = "ext-p2-tracked",
+                                state = ReportedIssueTrackerFilingState.FILED,
+                                createdAtMs = 2_000L,
+                            ),
+                        candidateIssue =
+                            ReportedIssueCacheRecord(
+                                id = "ri-p2-tracked",
+                                sourceType = "silo",
+                                sourceInstanceId = serverId,
+                                serverId = serverId,
+                                externalIssueId = "ext-p2-tracked",
+                                status = CanonicalIssueStatus.OPEN,
+                                category = CanonicalIssueCategory.VIDEO,
+                                mediaType = CanonicalMediaType.MOVIE,
+                                title = "Tracked Movie",
+                                reportedAtMs = 2_000L,
+                                updatedAtMs = 2_000L,
+                                firstSeenAtMs = 2_000L,
+                                syncedAtMs = 2_000L,
+                                filingRef = "f-p2-1",
+                                statusGeneration = 0L,
+                                trackerManaged = true,
+                            ),
+                    ).shouldBeRight()
+            filed.shouldBeInstanceOf<TrackerFilingAttemptResult.Created>()
+
+            // Non-tracker and missing issues rejected atomically
+            repo
+                .applyAdminTrackerStatusDecision(
+                    issueId = "missing-id",
+                    nextStatus = CanonicalIssueStatus.DISMISSED,
+                    resolutionNote = null,
+                    authorLabel = "Admin",
+                    activityId = "act-dismiss-missing",
+                    nowMs = 5_000L,
+                ).shouldBeRight() shouldBe AdminTrackerStatusDecisionOutcome.NotFound
+            repo
+                .applyAdminTrackerStatusDecision(
+                    issueId = restOnly.id,
+                    nextStatus = CanonicalIssueStatus.DISMISSED,
+                    resolutionNote = null,
+                    authorLabel = "Admin",
+                    activityId = "act-dismiss-rest",
+                    nowMs = 5_000L,
+                ).shouldBeRight() shouldBe AdminTrackerStatusDecisionOutcome.NotTrackerManaged
+
+            // Admin dismisses gen=0 tracker issue
+            val dismissedOutcome =
+                repo
+                    .applyAdminTrackerStatusDecision(
+                        issueId = "ri-p2-tracked",
+                        nextStatus = CanonicalIssueStatus.DISMISSED,
+                        resolutionNote = "Duplicate report",
+                        authorLabel = "Admin",
+                        activityId = "act-dismiss-1",
+                        nowMs = 5_000L,
+                    ).shouldBeRight()
+                    .shouldBeInstanceOf<AdminTrackerStatusDecisionOutcome.Applied>()
+            dismissedOutcome.previousStatus shouldBe CanonicalIssueStatus.OPEN
+            dismissedOutcome.record.status shouldBe CanonicalIssueStatus.DISMISSED
+            dismissedOutcome.record.resolutionNote shouldBe "Duplicate report"
+            dismissedOutcome.record.resolvedAtMs shouldBe 5_000L
+
+            // Duplicate dismiss is rejected as InvalidTransition
+            repo
+                .applyAdminTrackerStatusDecision(
+                    issueId = "ri-p2-tracked",
+                    nextStatus = CanonicalIssueStatus.DISMISSED,
+                    resolutionNote = null,
+                    authorLabel = "Admin",
+                    activityId = "act-dismiss-2",
+                    nowMs = 6_000L,
+                ).shouldBeRight()
+                .shouldBeInstanceOf<AdminTrackerStatusDecisionOutcome.InvalidTransition>()
+                .currentStatus shouldBe CanonicalIssueStatus.DISMISSED
+
+            // REST sync with equal statusGeneration=0 preserves DISMISSED status & note
+            repo
+                .upsertBatch(
+                    listOf(
+                        dismissedOutcome.record.copy(
+                            status = CanonicalIssueStatus.OPEN,
+                            resolutionNote = null,
+                            resolvedAtMs = null,
+                            statusGeneration = 0L,
+                            trackerManaged = false,
+                        ),
+                    ),
+                ).shouldBeRight()
+            val afterRestSync = repo.findById("ri-p2-tracked").shouldBeRight().shouldNotBeNull()
+            afterRestSync.status shouldBe CanonicalIssueStatus.DISMISSED
+            afterRestSync.resolutionNote shouldBe "Duplicate report"
+            afterRestSync.resolvedAtMs shouldBe 5_000L
+
+            // Incoming gen=0 is blocked after local admin mutation
+            val blockedGen0 =
+                repo
+                    .applyTrackerStatusGeneration(
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        issueId = "ri-p2-tracked",
+                        status = CanonicalIssueStatus.OPEN,
+                        generation = 0L,
+                        updatedAtMs = 7_000L,
+                        resolvedAtMs = null,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            blockedGen0.applied shouldBe false
+            blockedGen0.record.status shouldBe CanonicalIssueStatus.DISMISSED
+
+            // Incoming gen=1 "resolved" echo preserves DISMISSED and original resolvedAtMs (5_000L)
+            val echoGen1 =
+                repo
+                    .applyTrackerStatusGeneration(
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        issueId = "ri-p2-tracked",
+                        status = CanonicalIssueStatus.RESOLVED,
+                        generation = 1L,
+                        updatedAtMs = 9_000L,
+                        resolvedAtMs = 9_000L,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            echoGen1.applied shouldBe true
+            echoGen1.record.status shouldBe CanonicalIssueStatus.DISMISSED
+            echoGen1.record.resolvedAtMs shouldBe 5_000L
+            echoGen1.record.statusGeneration shouldBe 1L
+
+            // insertOrGetTrackerMessage with invalid issue FK surfaces Either.Left(PersistenceError) (not NoSuchElementException)
+            repo
+                .insertOrGetTrackerMessage(
+                    ReportedIssueTrackerMessageRecord(
+                        externalMessageId = "m-fk-bad",
+                        issueId = "non-existent-issue-id",
+                        sourceType = "silo",
+                        sourceInstanceId = serverId,
+                        direction = ReportedIssueTrackerMessageDirection.INBOUND,
+                        siloMessageId = "silo-fk-bad",
+                        authorRole = "reporter",
+                        body = "Should fail FK cleanly",
+                        createdAtMs = 10_000L,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.PersistenceError>()
+
+            // V93 partial unique index permits multiple NULL filing_refs and rejects duplicate non-null filing_ref
+            repo
+                .upsertOne(
+                    restOnly.copy(
+                        id = "ri-p2-null-ref-2",
+                        externalIssueId = "ext-p2-null-2",
+                        filingRef = null,
+                    ),
+                ).shouldBeRight()
+            repo
+                .upsertOne(
+                    restOnly.copy(
+                        id = "ri-p2-dup-ref",
+                        externalIssueId = "ext-p2-dup-ref",
+                        filingRef = "f-p2-1",
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.PersistenceError>()
+
+            // Deleting tracked issue + calling settleOrFindTrackerFiling transitions FILED -> SETTLED
+            repo.deleteById("ri-p2-tracked").shouldBeRight() shouldBe true
+            val settledAfterDelete =
+                repo
+                    .settleOrFindTrackerFiling("silo", serverId, serverId, "f-p2-1", "ext-p2-tracked", 12_000L)
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<TrackerFindAttemptResult.NotFound>()
+            settledAfterDelete.filing.state shouldBe ReportedIssueTrackerFilingState.SETTLED
+            settledAfterDelete.filing.settledAtMs shouldBe 12_000L
+
+            // deleteBySourceType cleans up tracker filings too
+            repo.deleteBySourceType("silo").shouldBeRight()
+            repo.findTrackerFiling("silo", serverId, "f-p2-1").shouldBeRight().shouldBeNull()
+
+            serverRepo.delete(serverId).shouldBeRight()
         }
     }

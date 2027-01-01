@@ -48,8 +48,28 @@ describe('IssueRowCard', () => {
 			}
 		});
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Resolve Dune' }));
 		expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-row-1' }), 'resolve', undefined);
+		expect(onSelect).not.toHaveBeenCalled();
+	});
+
+	it('submits Dismiss popover note without opening the detail sheet', async () => {
+		const onSelect = vi.fn();
+		const onDecision = vi.fn().mockResolvedValue({ ok: true });
+		render(IssueRowCard, {
+			props: {
+				item: makeIssue(),
+				onSelect,
+				onDecision
+			}
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss Dune' }));
+		const noteInput = await screen.findByPlaceholderText(/Explain why this report was dismissed/i);
+		await fireEvent.input(noteInput, { target: { value: 'Duplicate' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Confirm dismiss/i }));
+
+		expect(onDecision).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-row-1' }), 'dismiss', 'Duplicate');
 		expect(onSelect).not.toHaveBeenCalled();
 	});
 

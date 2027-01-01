@@ -557,8 +557,18 @@ class ReportedIssueTriageAndTrackerTest :
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.NotFound>()
 
-            // Bound scope rejects deleted server or mismatched server type
+            // Bound scope rejects deleted server, mismatched server type, or non-Silo server even if serverType matches
             coEvery { serverRepo.findById("deleted-srv") } returns null.right()
+            coEvery { serverRepo.findById("srv-plex-1") } returns
+                MediaServerRecord(
+                    id = "srv-plex-1",
+                    name = "Home Plex",
+                    serverType = "PLEX",
+                    machineId = "mach-plex-1",
+                    baseUrl = "http://plex.local",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ).right()
             receiver
                 .testConnection(verifiedTrackerWebhook(serverId = "deleted-srv"))
                 .shouldBeLeft()
@@ -567,5 +577,40 @@ class ReportedIssueTriageAndTrackerTest :
                 .testConnection(verifiedTrackerWebhook(sourceType = "plex"))
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Forbidden>()
+            receiver
+                .testConnection(verifiedTrackerWebhook(serverId = "srv-plex-1", sourceType = "plex"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // NUL byte / disallowed control characters rejected in createIssue & postMessage
+            receiver
+                .createIssue(verified, createInput.copy(filingRef = "filing-nul", title = "Bad\u0000Title"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            receiver
+                .postMessage(
+                    verified,
+                    externalId,
+                    IssueTrackerPostMessageInput(
+                        siloMessageId = "silo-msg-nul",
+                        authorRole = "reporter",
+                        body = "Bad\u0000body",
+                    ),
+                ).shouldBeRight()
+                .outcome shouldBe "rejected"
+
+            // Per-issue cursor_expired isolation: a second issue with zero messages expires cursor=1
+            // even though the first issue has higher cursor IDs
+            val secondIssue =
+                receiver
+                    .createIssue(
+                        verified,
+                        createInput.copy(siloIssueId = "silo-iss-88", filingRef = "filing-88"),
+                    ).shouldBeRight()
+            val secondExternalId = secondIssue.externalId.shouldNotBeNull()
+            val isolatedCursor =
+                receiver.getMessages(verified, secondExternalId, cursor = "1", limit = 10).shouldBeRight()
+            isolatedCursor.outcome shouldBe "cursor_expired"
+            isolatedCursor.resumeCursor shouldBe "0"
         }
     })

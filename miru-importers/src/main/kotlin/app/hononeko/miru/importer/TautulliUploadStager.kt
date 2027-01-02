@@ -39,7 +39,7 @@ class TautulliUploadStager(
     maxChunkBytes: Long = TAUTULLI_MAX_CHUNK_BYTES,
     maxActiveStagedUploads: Int = TautulliImportJobManager.MAX_ACTIVE_STAGED_UPLOADS,
     uploadIdleTtlMs: Long = TautulliImportJobManager.UPLOAD_IDLE_TTL_MS,
-    clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = System::currentTimeMillis,
     idGenerator: () -> String = { UUID.randomUUID().toString() },
     stateLock: Any = Any(),
     isStopped: () -> Boolean = { false },
@@ -112,7 +112,7 @@ class TautulliUploadStager(
     fun bindActiveJob(
         uploadId: String,
         jobId: String,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = clock(),
     ) = store.bindActiveJob(uploadId, jobId, nowMs)
 
     suspend fun completeUploadJob(
@@ -124,7 +124,7 @@ class TautulliUploadStager(
     fun releaseActiveJob(
         uploadId: String,
         jobId: String,
-        nowMs: Long = System.currentTimeMillis(),
+        nowMs: Long = clock(),
     ) = store.releaseActiveJob(uploadId, jobId, nowMs)
 
     fun purgeExpiredUploads() = store.purgeExpiredUploads()

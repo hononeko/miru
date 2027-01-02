@@ -1467,4 +1467,41 @@ describe('Profile Personal Hub (/profile)', () => {
 		await fireEvent.click(linkMoreBtn);
 		expect(await screen.findByTestId('self-link-qc-code')).toBeTruthy();
 	});
+
+	it('waits for in-flight initial preferences load before fetching highlights (DF-M7)', async () => {
+		preferencesStore.loadedAccountId = null;
+		preferencesStore.loading = true;
+		preferencesStore.loadFailed = false;
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/users/{id}') {
+				return ok(makeUserDetailResponse());
+			}
+			return ok(makeHighlightsResponse({ patterns: samplePatterns.slice(0, 1) }));
+		}) as never);
+
+		render(ProfilePage);
+		await new Promise((r) => setTimeout(r, 15));
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/highlights/current', expect.anything());
+
+		// Preferences finish loading with user's configured timezone -> fetches exactly once with that tz
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
+		preferencesStore.loadedAccountId = linkedUserPrincipal.accountId;
+		preferencesStore.loading = false;
+
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/stats/highlights/current',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ tz: 'Asia/Tokyo' })
+					})
+				})
+			);
+		});
+		const highlightCalls = (getSpy.mock.calls as unknown as Array<[string]>).filter(
+			([p]) => p === '/api/v1/stats/highlights/current'
+		);
+		expect(highlightCalls).toHaveLength(1);
+	});
 });

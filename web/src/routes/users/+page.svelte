@@ -68,6 +68,7 @@
 	import {
 		miruFlip,
 		modalBanner,
+		prefersReducedMotion,
 		streamCardIn,
 		streamCardOut
 	} from '$lib/motion';
@@ -313,12 +314,14 @@
 		}
 	});
 
-	function getLinkedProfiles(user: UserSummaryDto): LinkedUserProfileDto[] {
+	const serverOrderIds = $derived(serversStore.servers.map((s) => s.id));
+
+	function buildLinkedProfiles(
+		user: UserSummaryDto,
+		orderIds: ReadonlyArray<string>
+	): LinkedUserProfileDto[] {
 		if (user.linkedProfiles && user.linkedProfiles.length > 0) {
-			return sortByServerOrder(
-				user.linkedProfiles,
-				serversStore.servers.map((s) => s.id)
-			);
+			return sortByServerOrder(user.linkedProfiles, orderIds);
 		}
 		return [
 			{
@@ -335,6 +338,19 @@
 				trackingIgnored: user.trackingIgnored ?? false
 			}
 		];
+	}
+
+	const linkedProfilesByUserId = $derived.by(() => {
+		const orderIds = serverOrderIds;
+		const map = new Map<string, LinkedUserProfileDto[]>();
+		for (const u of users) {
+			map.set(u.id, buildLinkedProfiles(u, orderIds));
+		}
+		return map;
+	});
+
+	function getLinkedProfiles(user: UserSummaryDto): LinkedUserProfileDto[] {
+		return linkedProfilesByUserId.get(user.id) ?? buildLinkedProfiles(user, serverOrderIds);
 	}
 
 	const ignoredPeopleCount = $derived.by(
@@ -405,6 +421,24 @@
 	type UnifiedEntry =
 		| { kind: 'viewer'; key: string; user: UserSummaryDto; account: AccountResponse | null }
 		| { kind: 'account'; key: string; account: AccountResponse };
+
+	function sameUnifiedEntries(
+		a: ReadonlyArray<UnifiedEntry>,
+		b: ReadonlyArray<UnifiedEntry>
+	): boolean {
+		if (a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i += 1) {
+			const x = a[i];
+			const y = b[i];
+			if (x.key !== y.key || x.kind !== y.kind) return false;
+			if (x.kind === 'viewer') {
+				if (y.kind !== 'viewer' || x.user !== y.user || x.account !== y.account) return false;
+			} else if (y.kind !== 'account' || x.account !== y.account) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	const filteredEntries = $derived.by<UnifiedEntry[]>(() => {
 		const q = query.trim().toLowerCase();
@@ -504,6 +538,8 @@
 		return entries;
 	});
 
+	let displayedEntries = $state.raw<UnifiedEntry[]>(untrack(() => filteredEntries));
+
 	const cardElements = new Map<string, HTMLElement>();
 	let usersGridEl = $state<HTMLDivElement | null>(null);
 
@@ -531,6 +567,9 @@
 	 * true pre-update slot before delegating to `streamCardOut`.
 	 */
 	function userCardOut(node: Element, params: { key: string; duration?: number }) {
+		if (prefersReducedMotion()) {
+			return { duration: 0 };
+		}
 		const prev = cardTransitionState.prevRects.get(params.key);
 		if (prev && usersGridEl && node instanceof HTMLElement) {
 			const gridRect = usersGridEl.getBoundingClientRect();
@@ -554,32 +593,46 @@
 	}
 
 	$effect.pre(() => {
-		const nextKeys = new Set(filteredEntries.map((entry) => entry.key));
-		const nextRects = new Map<string, { left: number; top: number; width: number; height: number }>();
-		if (usersGridEl) {
-			const gridRect = usersGridEl.getBoundingClientRect();
+		const next = filteredEntries;
+		const gridEl = usersGridEl;
+		const nextKeys = new Set(next.map((entry) => entry.key));
+
+		if (!gridEl) {
+			cardTransitionState.prevRects = new Map();
+			cardTransitionState.hasExiting = false;
+			cardTransitionState.prevKeys = nextKeys;
+		} else {
+			const exitingKeys: string[] = [];
 			for (const key of cardTransitionState.prevKeys) {
-				const el = cardElements.get(key);
-				if (!el) continue;
-				const r = el.getBoundingClientRect();
-				nextRects.set(key, {
-					left: r.left - gridRect.left,
-					top: r.top - gridRect.top,
-					width: r.width,
-					height: r.height
-				});
+				if (!nextKeys.has(key)) {
+					exitingKeys.push(key);
+				}
 			}
-		}
-		let exiting = false;
-		for (const key of cardTransitionState.prevKeys) {
-			if (!nextKeys.has(key)) {
-				exiting = true;
-				break;
+			const nextRects = new Map<string, { left: number; top: number; width: number; height: number }>();
+			if (exitingKeys.length > 0 && !prefersReducedMotion()) {
+				const gridRect = gridEl.getBoundingClientRect();
+				for (const key of exitingKeys) {
+					const el = cardElements.get(key);
+					if (!el) continue;
+					const r = el.getBoundingClientRect();
+					nextRects.set(key, {
+						left: r.left - gridRect.left,
+						top: r.top - gridRect.top,
+						width: r.width,
+						height: r.height
+					});
+				}
 			}
+			cardTransitionState.prevRects = nextRects;
+			cardTransitionState.hasExiting = exitingKeys.length > 0;
+			cardTransitionState.prevKeys = nextKeys;
 		}
-		cardTransitionState.prevRects = nextRects;
-		cardTransitionState.hasExiting = exiting;
-		cardTransitionState.prevKeys = nextKeys;
+
+		untrack(() => {
+			if (!sameUnifiedEntries(displayedEntries, next)) {
+				displayedEntries = next;
+			}
+		});
 	});
 
 	const staleServerIds = $derived.by(() => {
@@ -595,14 +648,39 @@
 		return streamsStore.streams.filter((s) => s.serverId === selectedServerId);
 	});
 
+	const activeStreamsByUserId = $derived.by(() => {
+		const byUser = new Map<string, ActiveStreamDto[]>();
+		for (const stream of liveStreamsForServer) {
+			const uid = stream.user.id;
+			const bucket = byUser.get(uid);
+			if (bucket) {
+				bucket.push(stream);
+			} else {
+				byUser.set(uid, [stream]);
+			}
+		}
+		return byUser;
+	});
+
 	function getUserActiveStreams(
 		user: UserSummaryDto,
 		profiles: LinkedUserProfileDto[]
 	): ActiveStreamDto[] {
-		const ids = new Set<string>([user.id]);
-		if (user.accountId) ids.add(user.accountId);
-		for (const p of profiles) ids.add(p.userId);
-		return liveStreamsForServer.filter((s) => ids.has(s.user.id));
+		if (activeStreamsByUserId.size === 0) return [];
+		const matched: ActiveStreamDto[] = [];
+		const seenIds = new Set<string>();
+		const collect = (id: string | null | undefined) => {
+			if (!id || seenIds.has(id)) return;
+			seenIds.add(id);
+			const bucket = activeStreamsByUserId.get(id);
+			if (bucket) {
+				for (const stream of bucket) matched.push(stream);
+			}
+		};
+		collect(user.id);
+		collect(user.accountId);
+		for (const p of profiles) collect(p.userId);
+		return matched;
 	}
 
 	function getUserStreamBadge(user: UserSummaryDto, profiles: LinkedUserProfileDto[]) {
@@ -1337,7 +1415,7 @@
 							in:streamCardIn={{ duration: 200, delay: 75 }}
 							out:streamCardOut={{ duration: 110 }}
 						>
-							{#each filteredEntries as entry (entry.key)}
+							{#each displayedEntries as entry (entry.key)}
 								<div
 									{@attach trackCardEl(entry.key)}
 									class="h-full"

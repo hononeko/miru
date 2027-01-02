@@ -8,7 +8,8 @@ import type {
 	ReportedIssueSourceInfoDto
 } from '$api/types';
 import Toaster from '$components/ui/Toaster.svelte';
-import { clearRouteCache } from '$lib/routeCache';
+import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { toastsStore } from '$stores/toasts.svelte';
@@ -921,6 +922,144 @@ describe('Issues page', () => {
 		await waitFor(() => {
 			expect(screen.queryByText('No open issues')).toBeNull();
 			expect(screen.getByTestId('issues-list').textContent).toContain('Dune: Part Two');
+		});
+	});
+
+	it('preserves global summary on filtered lists, maps upstream-disabled sources to hasSources=false, and invalidates summary on post-navigation Reopen toast', async () => {
+		writeRouteCache(queryKeys.adminIssuesSummary(), {
+			hasSources: true,
+			configuredSourceCount: 2,
+			enabledSourceCount: 1,
+			openCount: 5,
+			resolvedCount: 1,
+			dismissedCount: 0,
+			totalCount: 6
+		});
+
+		// 1. Filtered list (?q=Severance) must NOT poison the cached global summary
+		window.history.replaceState({}, '', '/issues?q=Severance');
+		reactivePageState.url.href = 'http://localhost/issues?q=Severance';
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: {
+				items: [makeItem()],
+				totalCount: 1,
+				page: 1,
+				pageSize: 25,
+				counts: { openCount: 1, resolvedCount: 0, dismissedCount: 0, totalCount: 1 },
+				sources: [makeSource()],
+				unconfiguredSources: []
+			} satisfies ReportedIssueListResponse,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const filteredRender = render(IssuesPage);
+		await screen.findByRole('button', { name: 'Severance' });
+		expect(readRouteCache(queryKeys.adminIssuesSummary())).toEqual({
+			hasSources: true,
+			configuredSourceCount: 2,
+			enabledSourceCount: 1,
+			openCount: 5,
+			resolvedCount: 1,
+			dismissedCount: 0,
+			totalCount: 6
+		});
+		filteredRender.unmount();
+
+		// 2. Unfiltered list with an upstream-disabled source sets hasSources=false while preserving configuredSourceCount
+		window.history.replaceState({}, '', '/issues');
+		reactivePageState.url.href = 'http://localhost/issues';
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: {
+				items: [],
+				totalCount: 0,
+				page: 1,
+				pageSize: 25,
+				counts: { openCount: 0, resolvedCount: 0, dismissedCount: 0, totalCount: 0 },
+				sources: [makeSource({ reportingEnabled: true, accessMode: 'DISABLED' })],
+				unconfiguredSources: []
+			} satisfies ReportedIssueListResponse,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const disabledRender = render(IssuesPage);
+		await screen.findByTestId('issues-disabled-callout');
+		expect(readRouteCache(queryKeys.adminIssuesSummary())).toEqual({
+			hasSources: false,
+			configuredSourceCount: 2,
+			enabledSourceCount: 0,
+			openCount: 0,
+			resolvedCount: 0,
+			dismissedCount: 0,
+			totalCount: 0
+		});
+		disabledRender.unmount();
+
+		// 3. Clicking Reopen on the undo toast AFTER navigating away from /issues invalidates admin:issues:summary
+		clearRouteCache();
+		const trackerItem = makeItem({
+			id: 'iss-post-nav-reopen',
+			title: 'Silo',
+			trackerManaged: true,
+			supportsInternalNotes: true,
+			allowedDecisions: ['resolve', 'dismiss', 'reply']
+		});
+		const resolvedDetail = makeDetail(
+			makeItem({
+				...trackerItem,
+				status: 'resolved',
+				allowedDecisions: ['reopen', 'reply']
+			})
+		);
+		const reopenedDetail = makeDetail(trackerItem);
+
+		let isOpen = true;
+		vi.spyOn(api, 'GET').mockImplementation((async () => ({
+			data: {
+				items: isOpen ? [trackerItem] : [],
+				totalCount: isOpen ? 1 : 0,
+				page: 1,
+				pageSize: 25,
+				counts: {
+					openCount: isOpen ? 1 : 0,
+					resolvedCount: isOpen ? 0 : 1,
+					dismissedCount: 0,
+					totalCount: 1
+				},
+				sources: [makeSource()],
+				unconfiguredSources: []
+			} satisfies ReportedIssueListResponse,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		})) as never);
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}/resolve') {
+				isOpen = false;
+				return { data: resolvedDetail, error: undefined, response: new Response(null, { status: 200 }) };
+			}
+			isOpen = true;
+			return { data: reopenedDetail, error: undefined, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const pageRender = render(IssuesPage);
+		render(Toaster);
+
+		await screen.findByRole('button', { name: 'Silo' });
+		await fireEvent.click(screen.getByRole('button', { name: /Resolve/i }));
+
+		const toaster = screen.getByTestId('miru-toaster');
+		const reopenBtn = await within(toaster).findByRole('button', { name: 'Reopen' });
+		await waitFor(() => {
+			expect(readRouteCache(queryKeys.adminIssuesSummary())).toMatchObject({ openCount: 0 });
+		});
+
+		// Navigate away (/issues unmounts), then click Reopen on the still-visible toast
+		pageRender.unmount();
+		await fireEvent.click(reopenBtn);
+		expect(await within(toaster).findByText('Reopened Silo')).toBeTruthy();
+		await waitFor(() => {
+			expect(readRouteCache(queryKeys.adminIssuesSummary())).toBeNull();
 		});
 	});
 });

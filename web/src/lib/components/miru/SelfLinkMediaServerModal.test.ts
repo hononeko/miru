@@ -1004,4 +1004,115 @@ describe('SelfLinkMediaServerModal', () => {
 		});
 		expect(within(forbiddenDialog).queryByRole('button', { name: 'Try again' })).toBeNull();
 	});
+
+	it('resumes polling without deadlocking on visibilitychange mid-poll and suppresses stale copy-failure announcements', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+		const now = Date.now();
+
+		// First clipboard write (auto-copy) stays pending and rejects AFTER manual copy succeeds
+		let rejectAutoCopy!: (err: Error) => void;
+		const autoCopyPromise = new Promise<void>((_, reject) => {
+			rejectAutoCopy = reject;
+		});
+		const writeText = vi
+			.fn()
+			.mockReturnValueOnce(autoCopyPromise)
+			.mockResolvedValueOnce(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+
+		let pollCalls = 0;
+		let firstPollSignal: AbortSignal | undefined;
+		vi.spyOn(api, 'POST').mockImplementation((async (
+			url: string,
+			init?: { signal?: AbortSignal }
+		) => {
+			if (url === '/api/v1/auth/me/media-links/start') {
+				return ok({
+					attemptId: 'att-jf-vis',
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					flowType: 'QUICK_CONNECT',
+					code: '777888',
+					authUrl: null,
+					verificationUrl: null,
+					expiresAtMs: now + 180_000,
+					pollIntervalSeconds: 2
+				});
+			}
+			pollCalls += 1;
+			if (pollCalls === 1) {
+				firstPollSignal = init?.signal;
+				return await new Promise<never>((_, reject) => {
+					init?.signal?.addEventListener('abort', () => {
+						reject(new DOMException('Aborted', 'AbortError'));
+					});
+				});
+			}
+			return ok({
+				attemptId: 'att-jf-vis',
+				status: 'CONFIRM_REQUIRED',
+				expiresAtMs: now + 170_000,
+				candidate: {
+					mediaUserId: 'u-elena',
+					serverId: 'srv-jf',
+					username: 'elena',
+					displayName: 'Elena'
+				},
+				candidates: [
+					{
+						mediaUserId: 'u-elena',
+						serverId: 'srv-jf',
+						username: 'elena',
+						displayName: 'Elena'
+					}
+				],
+				pinProtectedProfilesExcluded: false
+			});
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(ok({}));
+
+		render(SelfLinkMediaServerModal, {
+			props: {
+				open: true,
+				options: [jfOption]
+			}
+		});
+
+		const dialog = screen.getByRole('dialog');
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('self-link-qc-code').textContent?.replace(/\s+/g, '')).toBe('777888');
+		});
+
+		// Manual copy succeeds before auto-copy rejects -> stale rejection must not announce "Copy failed"
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Copy code' }));
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledTimes(2);
+		});
+		rejectAutoCopy(new Error('Auto-copy blocked'));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(dialog.textContent).not.toContain('Copy failed');
+
+		// Advance to trigger poll #1 (stays in-flight), then fire visibilitychange -> must abort poll #1 and dispatch poll #2
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(pollCalls).toBe(1);
+		expect(firstPollSignal?.aborted).toBe(false);
+
+		Object.defineProperty(document, 'visibilityState', {
+			value: 'visible',
+			configurable: true
+		});
+		document.dispatchEvent(new Event('visibilitychange'));
+
+		await waitFor(() => {
+			expect(firstPollSignal?.aborted).toBe(true);
+			expect(pollCalls).toBe(2);
+			expect(within(dialog).getByTestId('self-link-confirm-card')).toBeTruthy();
+		});
+	});
 });

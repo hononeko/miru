@@ -73,17 +73,84 @@ describe('createClipboardFeedback', () => {
 		const slowCopy = feedback.copy('url', 'slow', 'Slow copied.', 'Slow failed.');
 		const failedCopy = await feedback.copy('secret', 'fast', 'Fast copied.', 'Manual copy required.');
 		expect(failedCopy).toBe(false);
+		expect(feedback.failedKey).toBe('secret');
 		expect(feedback.error).toBe('Manual copy required.');
 
 		// Stale first copy resolving afterwards must not clobber newer state
 		resolveSlow();
 		expect(await slowCopy).toBe(false);
 		expect(feedback.copiedKey).toBeNull();
+		expect(feedback.failedKey).toBe('secret');
 		expect(feedback.error).toBe('Manual copy required.');
 
 		// Error auto-clears after configured timeout
 		vi.advanceTimersByTime(3_000);
 		expect(feedback.error).toBeNull();
+		expect(feedback.failedKey).toBeNull();
+
+		// markCopied sets copiedKey and resets after custom duration
+		feedback.markCopied('url', 'Code copied', 500);
+		expect(feedback.copiedKey).toBe('url');
+		expect(feedback.announcement).toBe('Code copied');
+		vi.advanceTimersByTime(500);
+		expect(feedback.copiedKey).toBeNull();
 		feedback.dispose();
+	});
+
+	it('persists failure state when errorResetDelayMs is 0 and clears it via markCopied', async () => {
+		vi.useFakeTimers();
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText: vi.fn().mockRejectedValue(new Error('Denied')) },
+			configurable: true
+		});
+
+		const feedback = createClipboardFeedback<'code'>(1_000, 0);
+		expect(await feedback.copy('code', 'ABC-123', 'Copied.', 'Manual copy required.')).toBe(false);
+		expect(feedback.failedKey).toBe('code');
+		expect(feedback.error).toBe('Manual copy required.');
+
+		vi.advanceTimersByTime(60_000);
+		expect(feedback.failedKey).toBe('code');
+		expect(feedback.error).toBe('Manual copy required.');
+
+		feedback.markCopied('code', 'Code copied.', 500);
+		expect(feedback.copiedKey).toBe('code');
+		expect(feedback.failedKey).toBeNull();
+		expect(feedback.error).toBeNull();
+		feedback.dispose();
+	});
+
+	it('mounts execCommand fallback textarea inside the focused dialog instead of document.body', async () => {
+		Object.defineProperty(navigator, 'clipboard', {
+			value: undefined,
+			configurable: true
+		});
+		const dialog = document.createElement('div');
+		dialog.setAttribute('role', 'dialog');
+		const trigger = document.createElement('button');
+		dialog.appendChild(trigger);
+		document.body.appendChild(dialog);
+		trigger.focus();
+
+		let mountedParent: Node | null = null;
+		const execSpy = vi.fn(() => {
+			const active = document.activeElement;
+			mountedParent = active?.parentNode ?? null;
+			return true;
+		});
+		Object.defineProperty(document, 'execCommand', {
+			value: execSpy,
+			configurable: true
+		});
+
+		const feedback = createClipboardFeedback<'code'>(1_000);
+		const ok = await feedback.copy('code', 'XYZ-999', 'Copied.', 'Failed.');
+		expect(ok).toBe(true);
+		expect(mountedParent).toBe(dialog);
+		expect(document.activeElement).toBe(trigger);
+		expect(dialog.querySelector('textarea')).toBeNull();
+
+		feedback.dispose();
+		dialog.remove();
 	});
 });

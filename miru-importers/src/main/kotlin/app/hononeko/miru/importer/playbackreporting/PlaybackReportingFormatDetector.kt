@@ -27,7 +27,7 @@ private const val UTF8_MAX_CONTINUATION_TAIL = 3
 
 /**
  * Sniffs Jellyfin Playback Reporting input files (gzip detection, SQLite magic header vs UTF-8 TSV)
- * and provides zip-bomb-safe gzip decompression shared by staging, direct upload, and CLI paths.
+ * and provides zip-bomb-safe gzip decompression for direct file and CLI import paths.
  */
 object PlaybackReportingFormatDetector {
     fun isGzipFile(file: Path): Boolean {
@@ -138,13 +138,10 @@ object PlaybackReportingFormatDetector {
         source: Path,
         destination: Path,
         maxUncompressedBytes: Long,
-        isCancelled: () -> Boolean = { false },
-        onCancelledError: () -> MiruError = { MiruError.Conflict("Upload was cancelled") },
     ): Either<MiruError, Long> =
         withContext(Dispatchers.IO) {
             either {
                 var totalUncompressed = 0L
-                var cancelled = false
                 var exceeded = false
                 val buffer = ByteArray(DECOMPRESS_BUFFER_SIZE)
                 Either
@@ -154,10 +151,6 @@ object PlaybackReportingFormatDetector {
                                 Files.newOutputStream(destination).use { output ->
                                     while (true) {
                                         currentCoroutineContext().ensureActive()
-                                        if (isCancelled()) {
-                                            cancelled = true
-                                            break
-                                        }
                                         val read = gzipInput.read(buffer)
                                         if (read < 0) break
                                         if (read == 0) continue
@@ -182,7 +175,6 @@ object PlaybackReportingFormatDetector {
                             throw ex
                         }
                     }.bind()
-                ensure(!cancelled) { onCancelledError() }
                 ensure(!exceeded) {
                     playbackReportingUploadTooLarge(maxUncompressedBytes, receivedBytes = totalUncompressed)
                 }

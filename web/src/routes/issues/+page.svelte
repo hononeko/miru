@@ -21,7 +21,8 @@
 	import type {
 		ReportedIssueDetailResponse,
 		ReportedIssueItemDto,
-		ReportedIssueListResponse
+		ReportedIssueListResponse,
+		ReportedIssueSummaryResponse
 	} from '$api/types';
 	import IssueDetailSheet from '$components/miru/issues/IssueDetailSheet.svelte';
 	import IssueRowCard from '$components/miru/issues/IssueRowCard.svelte';
@@ -57,7 +58,8 @@
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
-		queryKeys
+		queryKeys,
+		setMiruQueryData
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -266,6 +268,22 @@
 		`${status}|${sourceParam}|${serverIdParam}|${category}|${debouncedSearch}|${sort}|${currentPage}`
 	);
 
+	function syncIssuesSummaryCache(response: ReportedIssueListResponse) {
+		if (!response.counts) return;
+		const enabledSourceCount = response.sources.filter(
+			(src) => src.reportingEnabled && src.accessMode !== 'DISABLED'
+		).length;
+		setMiruQueryData<ReportedIssueSummaryResponse>(queryKeys.adminIssuesSummary(), (prev) => ({
+			hasSources: enabledSourceCount > 0,
+			configuredSourceCount: prev?.configuredSourceCount ?? response.sources.length,
+			enabledSourceCount,
+			openCount: response.counts.openCount,
+			resolvedCount: response.counts.resolvedCount,
+			dismissedCount: response.counts.dismissedCount,
+			totalCount: response.counts.totalCount
+		}));
+	}
+
 	const issuesQuery = createMiruQuery<IssuesQueryPayload>(() => {
 		const isAdmin = authStore.isAdmin;
 		const featureEnabled = capabilitiesStore.loaded && capabilitiesStore.reportedIssuesEnabled;
@@ -276,6 +294,7 @@
 		const q = debouncedSearch || undefined;
 		const currentSort = sort;
 		const pageNum = currentPage;
+		const unfiltered = !currentSource && !currentServerId && !currentCategory && !q;
 		const sig = filterSignature;
 		return {
 			key: isAdmin && featureEnabled ? queryKeys.adminIssuesList(sig) : null,
@@ -302,6 +321,11 @@
 					})
 					.then(unwrap);
 				return { response, listKey: sig };
+			},
+			onSuccess: ({ response }) => {
+				if (unfiltered) {
+					syncIssuesSummaryCache(response);
+				}
 			}
 		};
 	});
@@ -510,6 +534,9 @@
 					pageSize: PAGE_SIZE
 				}
 			);
+			if (nextResponse !== prev.response && !hasActiveFilters) {
+				syncIssuesSummaryCache(nextResponse);
+			}
 			return nextResponse === prev.response ? prev : { ...prev, response: nextResponse };
 		});
 	}
@@ -523,7 +550,9 @@
 		if (busyActions[item.id]) {
 			return { ok: false, error: 'Action already in progress.' };
 		}
-		busyActions = { ...busyActions, [item.id]: kind };
+		if (!destroyed) {
+			busyActions = { ...busyActions, [item.id]: kind };
+		}
 		const showPendingToast =
 			kind === 'reopen' &&
 			(options?.fromToast || !items.some((candidate) => candidate.id === item.id));
@@ -584,9 +613,13 @@
 						: null,
 				dedupeKey: `admin:issues:decision:${item.id}`
 			});
+			const shouldInvalidateSummary = hasActiveFilters || destroyed;
 			void tick().then(() => {
 				applyIssueMutationToCurrentList(updated.item, item.status);
-				void invalidateMiruQueries('admin:issues:list:', 'admin:issues:summary');
+				void invalidateMiruQueries(
+					'admin:issues:list:',
+					...(shouldInvalidateSummary ? [queryKeys.adminIssuesSummary()] : [])
+				);
 			});
 			return { ok: true, detail: updated };
 		} catch (err) {
@@ -616,7 +649,10 @@
 			selectedFallbackItem = detail.item;
 		}
 		applyIssueMutationToCurrentList(detail.item, previousStatus);
-		void invalidateMiruQueries('admin:issues:list:', 'admin:issues:summary');
+		void invalidateMiruQueries(
+			'admin:issues:list:',
+			...(hasActiveFilters || destroyed ? [queryKeys.adminIssuesSummary()] : [])
+		);
 	}
 </script>
 

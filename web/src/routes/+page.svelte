@@ -438,7 +438,7 @@
 						: 'vod';
 		return {
 			key: `${queryKeys.liveRecent(sid)}:${filterKey}`,
-			enabled: !authStore.isUnlinkedUser && showRecent,
+			enabled: !authStore.isUnlinkedUser && showRecent && !capabilitiesStore.awaitingInitialLoad,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load recent plays',
 			fetcher: (signal) =>
@@ -505,7 +505,9 @@
 
 	const recentPlays = $derived(recentPlaysQuery.data ?? []);
 	const hasLoadedRecent = $derived(recentPlaysQuery.hasLoaded);
-	const loadingRecent = $derived(recentPlaysQuery.loading);
+	const loadingRecent = $derived(
+		recentPlaysQuery.loading || (capabilitiesStore.awaitingInitialLoad && !hasLoadedRecent)
+	);
 	const refreshingRecent = $derived(recentPlaysQuery.refreshing);
 	const recentError = $derived(recentPlaysQuery.error);
 

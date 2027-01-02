@@ -12,7 +12,6 @@
 	import { MiruApiError } from '$api/client';
 	import type {
 		AdminServerStatusDto,
-		SparseNativePlayCountResponse,
 		StreamystatsImportJobResponse,
 		StreamystatsImportProgress,
 		StreamystatsImportReport,
@@ -30,7 +29,7 @@
 	import { AsyncImportController } from '$lib/asyncImportController.svelte';
 	import { formatBytes } from '$lib/format/numbers';
 	import { modalBanner } from '$lib/motion';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { createSparseNativePlayCountQuery } from '$lib/query/sparsePlayCountQuery.svelte';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
 		cancelStreamystatsImportJob,
@@ -43,7 +42,6 @@
 		validateStreamystatsImportFile,
 		type StreamystatsUploadProgress
 	} from '$lib/streamystatsUpload';
-	import { fetchServerSparseNativePlayCount } from '$lib/tautulliUpload';
 
 	interface Props {
 		servers: ReadonlyArray<AdminServerStatusDto>;
@@ -75,19 +73,8 @@
 	let importReport = $state.raw<StreamystatsImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 
-	const sparseCountQuery = createMiruQuery<SparseNativePlayCountResponse>(() => {
-		const targetId = selectedImportServerId;
-		return {
-			key: targetId ? queryKeys.adminImportServerSparseCount(targetId) : null,
-			enabled: Boolean(targetId),
-			keepPreviousData: false,
-			clearOnError: true,
-			cache: false,
-			fetcher: (signal) => fetchServerSparseNativePlayCount(targetId, signal)
-		};
-	});
-
-	const sparseNativePlayCount = $derived(sparseCountQuery.data?.sparseNativePlayCount ?? 0);
+	const sparseCountQuery = createSparseNativePlayCountQuery(() => selectedImportServerId);
+	const sparseNativePlayCount = $derived(sparseCountQuery.count);
 
 	const importSubmitting = $derived(jobController.submitting || inspecting || cancelling);
 	const activeRunDryRun = $derived(jobController.activeRunDryRun);
@@ -173,7 +160,10 @@
 			: null
 	);
 
+	let sparseCountStaleFromInspect = $state(false);
+
 	const activeSparseCount = $derived.by(() => {
+		if (sparseCountStaleFromInspect) return sparseNativePlayCount;
 		const fromInspect = inspectResult?.miruServers?.find(
 			(s) => s.id === selectedImportServerId
 		)?.sparseNativePlayCount;
@@ -219,6 +209,7 @@
 		if (nextFile !== stagedUploadFile) {
 			void clearStagedUpload();
 			inspectResult = null;
+			sparseCountStaleFromInspect = false;
 		}
 		if (nextFile !== selectedImportFile) {
 			importReport = null;
@@ -260,6 +251,7 @@
 			const uploadId = await ensureStagedUpload(selectedImportFile, controller.signal);
 			const result = await inspectStreamystatsUpload(uploadId, controller.signal);
 			inspectResult = result;
+			sparseCountStaleFromInspect = false;
 			if (
 				result.suggestedMiruServerId &&
 				jellyfinImportServers.some((s) => s.id === result.suggestedMiruServerId)
@@ -352,6 +344,7 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
+				sparseCountStaleFromInspect = true;
 				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
@@ -398,6 +391,7 @@
 					? `Import cancelled after saving ${importedSoFar.toLocaleString()} play${importedSoFar === 1 ? '' : 's'}. Re-running skips already imported plays automatically.`
 					: 'Upload and import cancelled.';
 			if (!wasDryRun && importedSoFar > 0) {
+				sparseCountStaleFromInspect = true;
 				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}

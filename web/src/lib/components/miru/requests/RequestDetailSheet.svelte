@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Film from '@lucide/svelte/icons/film';
@@ -91,6 +92,23 @@
 	});
 
 	const item = $derived(detailQuery.data?.item ?? fallbackItem ?? null);
+
+	let lastAppliedFallbackItem: MediaRequestItemDto | null = null;
+	$effect(() => {
+		const fb = fallbackItem;
+		const activeId = requestId;
+		if (!fb || !activeId || fb.id !== activeId) {
+			lastAppliedFallbackItem = null;
+			return;
+		}
+		if (fb === lastAppliedFallbackItem) return;
+		lastAppliedFallbackItem = fb;
+		untrack(() => {
+			if (detailQuery.data && detailQuery.data.item.id === fb.id && detailQuery.data.item !== fb) {
+				detailQuery.setData((prev) => (prev ? { ...prev, item: fb } : prev));
+			}
+		});
+	});
 	const sourceInfo = $derived(
 		item
 			? (sources.find(

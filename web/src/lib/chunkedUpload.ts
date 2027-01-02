@@ -40,8 +40,11 @@ export interface ExecuteChunkedUploadOptions<TFinalize> {
 const GZIP_MAGIC_BYTE_1 = 0x1f;
 const GZIP_MAGIC_BYTE_2 = 0x8b;
 
-async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-	const payload = await res.json().catch(() => null);
+async function parseJsonOrThrow<T>(res: Response, signal?: AbortSignal): Promise<T> {
+	const payload = await res.json().catch(() => {
+		throwIfAborted(signal);
+		return null;
+	});
 	if (!res.ok) {
 		const problem =
 			payload && typeof payload === 'object' ? (payload as Partial<ProblemDetails>) : undefined;
@@ -74,7 +77,7 @@ async function putChunk(
 		body,
 		signal
 	});
-	await parseJsonOrThrow<unknown>(res);
+	await parseJsonOrThrow<unknown>(res, signal);
 }
 
 /**
@@ -114,6 +117,10 @@ export async function executeChunkedUpload<TFinalize>({
 	let uploadedBytes = 0;
 
 	try {
+		throwIfAborted(signal);
+		if (!Number.isFinite(maxChunkBytes) || maxChunkBytes <= 0) {
+			throw new Error('Server returned an invalid chunk size.');
+		}
 		if (canStreamCompress) {
 			onProgress?.({
 				phase: 'compressing',

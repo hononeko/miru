@@ -245,8 +245,8 @@ class TautulliImportJobManager(
 
     /** Re-enables staged uploads, sweeps crash-orphaned staging files, and ensures an active scope. */
     override fun start() {
-        registry.start()
         sweepOrphanedStagedFiles()
+        registry.start()
     }
 
     /** Deletes any `miru-tautulli-staged-*` files in staging directory not owned by an active staged upload. */

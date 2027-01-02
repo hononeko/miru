@@ -151,6 +151,7 @@
 				serversStore.refresh(true),
 				invalidateMiruQueries(
 					'admin:console',
+					'admin:guardrails',
 					'admin:bundles',
 					'admin:integrations:servers',
 					'admin:requests:',

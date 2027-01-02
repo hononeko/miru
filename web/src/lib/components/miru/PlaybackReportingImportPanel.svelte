@@ -29,7 +29,8 @@
 	import { formatBytes } from '$lib/format/numbers';
 	import { isValidIanaTimeZone } from '$lib/format/timezones';
 	import { modalBanner } from '$lib/motion';
-	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { type ChunkedUploadProgress } from '$lib/chunkedUpload';
+	import { createSparseNativePlayCountQuery } from '$lib/query/sparsePlayCountQuery.svelte';
 	import {
 		cancelPlaybackReportingImportJob,
 		deleteStagedPlaybackReportingUpload,
@@ -39,10 +40,6 @@
 		validatePlaybackReportingFile
 	} from '$lib/playbackReportingUpload';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import {
-		fetchServerSparseNativePlayCount,
-		type TautulliUploadProgress
-	} from '$lib/tautulliUpload';
 	import { cn } from '$lib/utils';
 
 	interface Props {
@@ -67,7 +64,7 @@
 	let stagedUploadFile = $state<File | null>(null);
 	let detectedFormat = $state<PlaybackReportingFormat | null>(null);
 	let cancelling = $state(false);
-	let uploadProgress = $state<TautulliUploadProgress | null>(null);
+	let uploadProgress = $state<ChunkedUploadProgress | null>(null);
 	let jobProgress = $state<PlaybackReportingImportProgress | null>(null);
 	let importReport = $state.raw<PlaybackReportingImportReport | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
@@ -136,16 +133,8 @@
 		return notes.length > 0 ? ` (${notes.join(', ')})` : '';
 	});
 
-	const sparseCountQuery = createMiruQuery(() => ({
-		key: selectedServerId ? queryKeys.adminImportSparseCount(selectedServerId) : null,
-		enabled: Boolean(selectedServerId),
-		cache: false,
-		keepPreviousData: false,
-		clearOnError: true,
-		fetcher: (signal) => fetchServerSparseNativePlayCount(selectedServerId, signal)
-	}));
-
-	const sparseNativePlayCount = $derived(sparseCountQuery.data?.sparseNativePlayCount ?? 0);
+	const sparseCountQuery = createSparseNativePlayCountQuery(() => selectedServerId);
+	const sparseNativePlayCount = $derived(sparseCountQuery.count);
 
 	$effect(() => {
 		onActivityChange?.(importSubmitting || stagedUploadId !== null);
@@ -339,7 +328,7 @@
 		}
 	}
 
-	function formatUploadStatus(progress: TautulliUploadProgress): string {
+	function formatUploadStatus(progress: ChunkedUploadProgress): string {
 		const pct = progress.percent !== null ? ` ${progress.percent}%` : '';
 		if (progress.phase === 'compressing') return `Compressing file…${pct}`;
 		if (progress.phase === 'finalizing') return 'Verifying format and decompressing…';

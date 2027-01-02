@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, tick, untrack } from 'svelte';
+	import { onDestroy, onMount, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { pushState, replaceState } from '$app/navigation';
 	import { page } from '$app/state';
@@ -23,6 +23,7 @@
 		MediaRequestListResponse,
 		MediaRequestQueueSort,
 		MediaRequestQueueViewFilter,
+		MediaRequestSummaryResponse,
 		ZombieRequestMediaType
 	} from '$api/types';
 	import RequestDetailSheet from '$components/miru/requests/RequestDetailSheet.svelte';
@@ -62,8 +63,10 @@
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
-		queryKeys
+		queryKeys,
+		setMiruQueryData
 	} from '$lib/query/createMiruQuery.svelte';
+	import { readRouteCache } from '$lib/routeCache';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -171,10 +174,28 @@
 	}
 
 	const initialParams = readUrlParams();
+	const initialHasActiveFilters =
+		initialParams.sourceFilter !== 'all' ||
+		initialParams.mediaTypeFilter !== 'all' ||
+		initialParams.requesterId.length > 0 ||
+		initialParams.q.length > 0;
+	const cachedRequestsSummary =
+		!initialParams.hasExplicitView &&
+		!initialParams.requestId &&
+		!initialHasActiveFilters &&
+		initialParams.view === 'needs_approval'
+			? readRouteCache<MediaRequestSummaryResponse>(queryKeys.adminRequestsSummary())
+			: null;
+	const initialSmartLandedView: MediaRequestQueueViewFilter = cachedRequestsSummary
+		? selectSmartLandingView(cachedRequestsSummary)
+		: initialParams.view;
 
-	let view = $state<MediaRequestQueueViewFilter>(initialParams.view);
+	let view = $state<MediaRequestQueueViewFilter>(initialSmartLandedView);
 	let hasAppliedSmartLanding = $state(
-		initialParams.hasExplicitView || Boolean(initialParams.requesterId) || Boolean(initialParams.requestId)
+		initialParams.hasExplicitView ||
+			Boolean(initialParams.requesterId) ||
+			Boolean(initialParams.requestId) ||
+			cachedRequestsSummary !== null
 	);
 	let sort = $state<MediaRequestQueueSort>(initialParams.sort);
 	let sourceFilter = $state<string>(initialParams.sourceFilter);
@@ -204,8 +225,16 @@
 	>({});
 	let mobileFiltersOpen = $state(false);
 	let dismissedUnconfigured = $state<string[]>(readDismissedUnconfigured());
+	let destroyed = false;
+
+	onMount(() => {
+		if (cachedRequestsSummary !== null && initialSmartLandedView !== 'needs_approval') {
+			syncUrl({ view: initialSmartLandedView }, 'replace');
+		}
+	});
 
 	onDestroy(() => {
+		destroyed = true;
 		for (const entry of Object.values(pendingApprovals)) {
 			clearTimeout(entry.timer);
 		}
@@ -267,8 +296,13 @@
 		return () => window.removeEventListener('popstate', onPopState);
 	});
 
+	let urlObserverReady = false;
 	$effect(() => {
 		const urlSearch = readPageUrlSearch();
+		if (!urlObserverReady) {
+			urlObserverReady = true;
+			return;
+		}
 		if (urlSearch === lastPageSearch) return;
 		lastPageSearch = urlSearch;
 		untrack(() => {
@@ -371,6 +405,7 @@
 		const q = debouncedSearch || undefined;
 		const pageNum = currentPage;
 		const { source, serverId } = parsedSourceFilter;
+		const unfiltered = !source && !serverId && !mType && !currentRequesterId && !q;
 		const sig = filterSignature;
 		return {
 			key: isAdmin && featureEnabled ? queryKeys.adminRequestsList(sig) : null,
@@ -398,6 +433,26 @@
 					})
 					.then(unwrap);
 				return { response, listKey: sig };
+			},
+			onSuccess: ({ response }) => {
+				if (unfiltered && response.counts) {
+					const enabledSourceCount = response.sources.filter(
+						(src) => src.requestsEnabled && src.accessMode !== 'DISABLED'
+					).length;
+					setMiruQueryData<MediaRequestSummaryResponse>(
+						queryKeys.adminRequestsSummary(),
+						(prev) => ({
+							hasSources: response.sources.length > 0,
+							configuredSourceCount: prev?.configuredSourceCount ?? response.sources.length,
+							enabledSourceCount,
+							needsApproval: response.counts.needsApproval,
+							inProgress: response.counts.inProgress,
+							failed: response.counts.failed,
+							done: response.counts.done,
+							total: response.counts.total
+						})
+					);
+				}
 			}
 		};
 	});
@@ -597,6 +652,28 @@
 		);
 	}
 
+	function invalidatePostDecisionRequestData(
+		options: {
+			detailId?: string | null;
+			includeSummary?: boolean;
+		} = {}
+	): Promise<void> {
+		const prefixes: string[] = [
+			'admin:requests:list:',
+			'libraries:zombie-requests',
+			'stats:request-funnel',
+			'stats:request-funnel-requesters',
+			'stats:request-funnel-me'
+		];
+		if (options.detailId) {
+			prefixes.push(queryKeys.adminRequestDetail(options.detailId));
+		}
+		if (options.includeSummary) {
+			prefixes.push(queryKeys.adminRequestsSummary());
+		}
+		return invalidateMiruQueries(...prefixes);
+	}
+
 	async function triggerSync() {
 		if (syncing) return;
 		syncing = true;
@@ -705,7 +782,8 @@
 
 			const removedOnCancel =
 				kind === 'cancel' && item.sourceType.trim().toLowerCase() === 'seerr';
-			if (selectedRequestId === item.id) {
+			const keepDetailOpen = !destroyed && selectedRequestId === item.id && !removedOnCancel;
+			if (!destroyed && selectedRequestId === item.id) {
 				if (removedOnCancel) {
 					closeDetail();
 				} else {
@@ -731,11 +809,20 @@
 			// Clear busy state immediately now that the upstream mutation succeeded so
 			// the departing card doesn't flash a spinner/label during its exit animation,
 			// and let any open confirmation popover unmount on this tick before refetching.
-			const itemId = item.id;
-			const nextBusy = { ...busyActions };
-			delete nextBusy[itemId];
-			busyActions = nextBusy;
-			void tick().then(() => invalidateAllRequestData());
+			if (!destroyed) {
+				const itemId = item.id;
+				const nextBusy = { ...busyActions };
+				delete nextBusy[itemId];
+				busyActions = nextBusy;
+			}
+			const detailIdToRefresh = keepDetailOpen ? item.id : null;
+			const shouldInvalidateSummary = hasActiveFilters || destroyed;
+			void tick().then(() =>
+				invalidatePostDecisionRequestData({
+					detailId: detailIdToRefresh,
+					includeSummary: shouldInvalidateSummary
+				})
+			);
 			return { ok: true, item: updated };
 		} catch (err) {
 			const detail = err instanceof MiruApiError ? err.detail : 'Try again in a moment.';

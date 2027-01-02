@@ -68,6 +68,11 @@ export class CapabilitiesStore {
 	readonly reportedIssuesEnabled = $derived(this.features.reportedIssues);
 	readonly mediaRequestTriageEnabled = $derived(this.features.mediaRequestTriage);
 
+	/** True while the initial capabilities fetch is in flight before feature flags resolve. */
+	get awaitingInitialLoad(): boolean {
+		return this.loading && !this.loaded;
+	}
+
 	private inflight: Promise<void> | null = null;
 	/** Bumped by reset() so an in-flight request finishing after logout/reset is ignored. */
 	private generation = 0;

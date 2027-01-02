@@ -18,6 +18,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
+	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -100,7 +101,6 @@
 
 	let localTranscodeScope = $state<TranscodeCausesScope>('video_transcode');
 	let localUserPickedTranscodeScope = $state(false);
-	let overviewLoadedAtMs = $state<number | null>(null);
 
 	const transcodeCausesScope = $derived<TranscodeCausesScope>(
 		controlledTranscodeScope ?? localTranscodeScope
@@ -120,12 +120,8 @@
 
 	const heatmapRange = $derived<HeatmapRange>(controlledHeatmapRange ?? localHeatmapRange);
 
-	const awaitingPreferences = $derived(
-		preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed
-	);
-	let rangeTabsAnimate = $state(
-		!(preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed)
-	);
+	const awaitingPreferences = $derived(preferencesStore.awaitingInitialLoad);
+	let rangeTabsAnimate = $state(!preferencesStore.awaitingInitialLoad);
 
 	$effect(() => {
 		if (awaitingPreferences) {
@@ -177,6 +173,7 @@
 		return {
 			key: queryKeys.historyOverview(r, m, sid, tz),
 			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fallbackError: 'Couldn’t load overview stats.',
 			fetcher: (signal) =>
 				api
@@ -191,10 +188,7 @@
 						},
 						signal
 					})
-					.then(unwrap),
-			onSuccess: () => {
-				overviewLoadedAtMs = Date.now();
-			}
+					.then(unwrap)
 		};
 	});
 
@@ -205,6 +199,7 @@
 		return {
 			key: queryKeys.historyClients(r, m, sid),
 			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fallbackError: 'Couldn’t load client and codec stats.',
 			fetcher: (signal) =>
 				api
@@ -230,6 +225,7 @@
 		return {
 			key: showTranscodeCauses ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
 			enabled: showTranscodeCauses && !authStore.isUnlinkedUser && !awaitingPreferences,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			keepPreviousData: true,
 			fallbackError: 'Couldn’t load transcode root causes.',
 			fetcher: (signal) =>
@@ -257,6 +253,7 @@
 		return {
 			key: queryKeys.historyHeatmap(hr, m, sid, tz),
 			enabled: !authStore.isUnlinkedUser && !awaitingPreferences,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/heatmap', {
@@ -298,9 +295,9 @@
 	);
 
 	const hasNewerLiveActivity = $derived(
-		overviewLoadedAtMs !== null &&
-			streamsStore.lastUpdatedAtMs !== null &&
-			streamsStore.lastUpdatedAtMs > overviewLoadedAtMs + 5_000 &&
+		overviewQuery.dataUpdatedAtMs !== null &&
+			streamsStore.lastStoppedAtMs !== null &&
+			streamsStore.lastStoppedAtMs > overviewQuery.dataUpdatedAtMs + 5_000 &&
 			!overviewQuery.fetching
 	);
 

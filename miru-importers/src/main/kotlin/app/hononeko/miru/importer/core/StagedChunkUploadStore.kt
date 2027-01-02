@@ -6,7 +6,6 @@ import app.hononeko.miru.importer.port.ImportChunkReader
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -114,9 +113,6 @@ class StagedChunkUploadStore(
         var receivedBytes: Long = 0L
 
         @Volatile
-        var uncompressedBytes: Long = 0L
-
-        @Volatile
         var ready: Boolean = false
 
         @Volatile
@@ -162,54 +158,51 @@ class StagedChunkUploadStore(
 
             purgeExpiredUploads()
 
+            // Fast-path cap check before touching the filesystem so rejected requests don't churn temp files.
+            synchronized(stateLock) {
+                ensure(!isStopped()) { MiruError.Conflict("${spec.displayLabel} import manager is shutting down") }
+                ensure(uploads.size < maxActiveStagedUploads) { maxActiveUploadsError() }
+            }
+
             val uploadId = idGenerator()
-            val nowMs = clock()
-            val expiresAtMs = nowMs + uploadIdleTtlMs
+            val expiresAtMs = clock() + uploadIdleTtlMs
 
-            val tempFile =
-                withContext(Dispatchers.IO) {
-                    Either
-                        .catch {
-                            Files.createDirectories(stagingDir)
-                            val suffix = if (parsedEncoding == UploadEncoding.GZIP) spec.gzipSuffix else spec.plainSuffix
-                            Files.createTempFile(stagingDir, "${spec.filePrefix}$uploadId-", suffix)
-                        }.mapLeft { ex ->
-                            MiruError.InternalError(
-                                "Failed to create ${spec.displayLabel} staged upload file: ${ex.message ?: "I/O error"}",
-                                ex,
-                            )
+            var tempFile: Path? = null
+            var registered = false
+            try {
+                val createdPath = createTempStagingFile(uploadId, parsedEncoding).bind()
+                tempFile = createdPath
+
+                val entry =
+                    StagedUploadEntry(
+                        uploadId = uploadId,
+                        encoding = parsedEncoding,
+                        gzFile = if (parsedEncoding == UploadEncoding.GZIP) createdPath else null,
+                        plainFile = if (parsedEncoding == UploadEncoding.IDENTITY) createdPath else null,
+                        expiresAtMs = expiresAtMs,
+                    )
+
+                registered =
+                    synchronized(stateLock) {
+                        if (isStopped() || uploads.size >= maxActiveStagedUploads) {
+                            false
+                        } else {
+                            uploads[uploadId] = entry
+                            true
                         }
-                }.bind()
-
-            val entry =
-                StagedUploadEntry(
-                    uploadId = uploadId,
-                    encoding = parsedEncoding,
-                    gzFile = if (parsedEncoding == UploadEncoding.GZIP) tempFile else null,
-                    plainFile = if (parsedEncoding == UploadEncoding.IDENTITY) tempFile else null,
-                    expiresAtMs = expiresAtMs,
-                )
-
-            val registered =
-                synchronized(stateLock) {
-                    if (isStopped() || uploads.size >= maxActiveStagedUploads) {
-                        false
-                    } else {
-                        uploads[uploadId] = entry
-                        true
+                    }
+                if (!registered) {
+                    if (isStopped()) {
+                        raise(MiruError.Conflict("${spec.displayLabel} import manager is shutting down"))
+                    }
+                    raise(maxActiveUploadsError())
+                }
+            } finally {
+                if (!registered && tempFile != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleteFileQuietly(tempFile)
                     }
                 }
-            if (!registered) {
-                deleteFileQuietly(tempFile)
-                if (isStopped()) {
-                    raise(MiruError.Conflict("${spec.displayLabel} import manager is shutting down"))
-                }
-                raise(
-                    MiruError.Conflict(
-                        "Maximum of $maxActiveStagedUploads active ${spec.displayLabel} staged uploads reached; " +
-                            "complete or cancel an existing upload first.",
-                    ),
-                )
             }
 
             StagedUploadCreated(
@@ -241,8 +234,27 @@ class StagedChunkUploadStore(
             entry.mutex.withLock {
                 val targetPath = validateChunkAppendState(entry, uploadId, chunkIndex, declaredLength).bind()
                 val previousBytes = entry.receivedBytes
-                val outcome = streamChunkToFile(entry, targetPath, previousBytes, reader)
-                applyChunkWriteOutcome(entry, uploadId, chunkIndex, previousBytes, outcome).bind()
+                var committed = false
+                var deleteOnRollback = false
+                try {
+                    val outcome = streamChunkToFile(entry, targetPath, previousBytes, reader)
+                    if (outcome is ChunkWriteOutcome.Error && outcome.deleteUpload) {
+                        deleteOnRollback = true
+                    }
+                    val result = applyChunkWriteOutcome(entry, uploadId, chunkIndex, previousBytes, outcome)
+                    committed = true
+                    result.bind()
+                } finally {
+                    if (!committed) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            if (deleteOnRollback) {
+                                removeAndDeleteEntry(entry)
+                            } else {
+                                truncateFileQuietly(targetPath, previousBytes)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -276,6 +288,9 @@ class StagedChunkUploadStore(
         either {
             when (outcome) {
                 is ChunkWriteOutcome.Success -> {
+                    ensure(!entry.deleted && uploads[uploadId] === entry) {
+                        MiruError.NotFound(spec.resourceName, uploadId)
+                    }
                     entry.receivedBytes = previousBytes + outcome.bytesWritten
                     entry.expectedChunkIndex += 1
                     entry.expiresAtMs = clock() + uploadIdleTtlMs
@@ -314,33 +329,73 @@ class StagedChunkUploadStore(
                     )
                 }
 
-                if (entry.encoding == UploadEncoding.GZIP) {
-                    decompressAndSwap(entry).bind()
+                var decompressedPath: Path? = null
+                var transferred = false
+                try {
+                    val candidatePath =
+                        if (entry.encoding == UploadEncoding.GZIP) {
+                            val gzPath = entry.gzFile ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
+                            val target = createTempStagingFile(entry.uploadId, UploadEncoding.IDENTITY).bind()
+                            decompressedPath = target
+                            val decompressResult = decompressGzipUpload(entry, gzPath, target)
+                            if (decompressResult is Either.Left) {
+                                removeAndDeleteEntry(entry)
+                                raise(decompressResult.value)
+                            }
+                            target
+                        } else {
+                            entry.plainFile ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
+                        }
+
+                    val validationResult = validate(candidatePath)
+                    if (validationResult is Either.Left) {
+                        removeAndDeleteEntry(entry)
+                        raise(validationResult.value)
+                    }
+                    val metadata = (validationResult as Either.Right<T>).value
+
+                    val fileSize =
+                        readFileSize(candidatePath).fold(
+                            ifLeft = { err ->
+                                removeAndDeleteEntry(entry)
+                                raise(err)
+                            },
+                            ifRight = { it },
+                        )
+                    if (fileSize > maxUncompressedBytes) {
+                        removeAndDeleteEntry(entry)
+                        raise(spec.uploadTooLarge(maxUncompressedBytes, fileSize))
+                    }
+
+                    ensure(!entry.deleted && uploads[uploadId] === entry) {
+                        MiruError.NotFound(spec.resourceName, uploadId)
+                    }
+
+                    if (decompressedPath != null) {
+                        val oldGz = entry.gzFile
+                        entry.plainFile = decompressedPath
+                        entry.gzFile = null
+                        transferred = true
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            deleteFileQuietly(oldGz)
+                        }
+                    }
+
+                    entry.ready = true
+                    entry.expiresAtMs = clock() + uploadIdleTtlMs
+
+                    StagedUploadFinalized(
+                        uploadId = uploadId,
+                        uncompressedBytes = fileSize,
+                        metadata = metadata,
+                    )
+                } finally {
+                    if (!transferred && decompressedPath != null) {
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            deleteFileQuietly(decompressedPath)
+                        }
+                    }
                 }
-
-                val stagedPath = entry.plainFile ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
-                val validationResult = validate(stagedPath)
-                if (validationResult is Either.Left) {
-                    removeAndDeleteEntry(entry)
-                    raise(validationResult.value)
-                }
-                val metadata = (validationResult as Either.Right<T>).value
-
-                val fileSize = withContext(Dispatchers.IO) { Files.size(stagedPath) }
-                if (fileSize > maxUncompressedBytes) {
-                    removeAndDeleteEntry(entry)
-                    raise(spec.uploadTooLarge(maxUncompressedBytes, fileSize))
-                }
-
-                entry.ready = true
-                entry.uncompressedBytes = fileSize
-                entry.expiresAtMs = clock() + uploadIdleTtlMs
-
-                StagedUploadFinalized(
-                    uploadId = uploadId,
-                    uncompressedBytes = fileSize,
-                    metadata = metadata,
-                )
             }
         }
 
@@ -354,33 +409,45 @@ class StagedChunkUploadStore(
     ): Either<MiruError, Unit> =
         either {
             val entry = uploads[uploadId] ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
-            entry.deleted = true
-            val incompleteJob = entry.activeJobId?.let { cancelActiveJob(it) }
+            withContext(NonCancellable) {
+                val activeJobId =
+                    entry.mutex.withLock {
+                        entry.deleted = true
+                        val jobId = entry.activeJobId
+                        if (jobId == null) {
+                            removeAndDeleteEntry(entry)
+                        }
+                        jobId
+                    } ?: return@withContext
 
-            if (incompleteJob != null) {
-                val gzFile = entry.gzFile
-                val plainFile = entry.plainFile
-                entry.mutex.withLock {
-                    entry.deleted = true
-                    entry.activeJobId = null
-                    entry.gzFile = null
-                    entry.plainFile = null
-                    uploads.remove(entry.uploadId, entry)
-                }
-                incompleteJob.invokeOnCompletion {
-                    deleteFileQuietly(gzFile)
-                    deleteFileQuietly(plainFile)
-                }
-            } else {
-                entry.mutex.withLock {
-                    removeAndDeleteEntry(entry)
+                val incompleteJob = cancelActiveJob(activeJobId)
+                if (incompleteJob != null) {
+                    val gzFile: Path?
+                    val plainFile: Path?
+                    entry.mutex.withLock {
+                        entry.deleted = true
+                        entry.activeJobId = null
+                        gzFile = entry.gzFile
+                        plainFile = entry.plainFile
+                        entry.gzFile = null
+                        entry.plainFile = null
+                        uploads.remove(entry.uploadId, entry)
+                    }
+                    incompleteJob.invokeOnCompletion {
+                        deleteFileQuietly(gzFile)
+                        deleteFileQuietly(plainFile)
+                    }
+                } else {
+                    entry.mutex.withLock {
+                        removeAndDeleteEntry(entry)
+                    }
                 }
             }
         }
 
     /**
      * Locks [uploadId], verifies it is finalized and idle, and executes [block] with its staged
-     * file path so a job can be registered atomically against the upload.
+     * file path so a job or inspection can run atomically against the upload.
      */
     suspend fun <T> withReadyUpload(
         uploadId: String,
@@ -391,7 +458,7 @@ class StagedChunkUploadStore(
             val entry = uploads[uploadId] ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
             entry.mutex.withLock {
                 ensure(!entry.deleted && uploads[uploadId] === entry) { MiruError.NotFound(spec.resourceName, uploadId) }
-                ensure(entry.ready) { MiruError.Conflict("Upload '$uploadId' must be finalized before starting an import") }
+                ensure(entry.ready) { MiruError.Conflict("Upload '$uploadId' must be finalized before continuing") }
                 ensure(entry.activeJobId == null) { MiruError.Conflict("An import job is already running for upload '$uploadId'") }
                 val stagedPath = entry.plainFile ?: raise(MiruError.NotFound(spec.resourceName, uploadId))
                 block(stagedPath).bind()
@@ -442,14 +509,14 @@ class StagedChunkUploadStore(
         }
     }
 
-    /** Purges idle expired staged uploads and deletes their temporary files. */
+    /** Purges idle expired or deleted staged uploads and deletes their temporary files. */
     fun purgeExpiredUploads() {
         val nowMs = clock()
         for (entry in uploads.values.toList()) {
-            if (entry.activeJobId != null || nowMs < entry.expiresAtMs) continue
+            if (entry.activeJobId != null || (!entry.deleted && nowMs < entry.expiresAtMs)) continue
             if (entry.mutex.tryLock()) {
                 try {
-                    if (!entry.deleted && entry.activeJobId == null && clock() >= entry.expiresAtMs) {
+                    if (entry.activeJobId == null && (entry.deleted || clock() >= entry.expiresAtMs)) {
                         removeAndDeleteEntry(entry)
                     }
                 } finally {
@@ -526,6 +593,42 @@ class StagedChunkUploadStore(
         }
     }
 
+    private suspend fun createTempStagingFile(
+        uploadId: String,
+        encoding: UploadEncoding,
+    ): Either<MiruError, Path> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    Files.createDirectories(stagingDir)
+                    val suffix = if (encoding == UploadEncoding.GZIP) spec.gzipSuffix else spec.plainSuffix
+                    Files.createTempFile(stagingDir, "${spec.filePrefix}$uploadId-", suffix)
+                }.mapLeft { ex ->
+                    MiruError.InternalError(
+                        "Failed to create ${spec.displayLabel} staged upload file: ${ex.message ?: "I/O error"}",
+                        ex,
+                    )
+                }
+        }
+
+    private suspend fun readFileSize(path: Path): Either<MiruError, Long> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch { Files.size(path) }
+                .mapLeft { ex ->
+                    MiruError.InternalError(
+                        "Failed to read ${spec.displayLabel} staged upload size: ${ex.message ?: "I/O error"}",
+                        ex,
+                    )
+                }
+        }
+
+    private fun maxActiveUploadsError(): MiruError.Conflict =
+        MiruError.Conflict(
+            "Maximum of $maxActiveStagedUploads active ${spec.displayLabel} staged uploads reached; " +
+                "complete or cancel an existing upload first.",
+        )
+
     private fun validateDeclaredLength(
         entry: StagedUploadEntry,
         declaredLength: Long?,
@@ -543,41 +646,6 @@ class StagedChunkUploadStore(
             if (total > maxUncompressedBytes) {
                 removeAndDeleteEntry(entry)
                 raise(spec.uploadTooLarge(maxUncompressedBytes, total))
-            }
-        }
-
-    private suspend fun decompressAndSwap(entry: StagedUploadEntry): Either<MiruError, Unit> =
-        either {
-            val gzPath = entry.gzFile ?: raise(MiruError.NotFound(spec.resourceName, entry.uploadId))
-            val decompressedPath =
-                withContext(Dispatchers.IO) {
-                    Either
-                        .catch {
-                            Files.createTempFile(stagingDir, "${spec.filePrefix}${entry.uploadId}-", spec.plainSuffix)
-                        }.mapLeft { ex ->
-                            MiruError.InternalError(
-                                "Failed to create decompressed ${spec.displayLabel} staging file: ${ex.message ?: "I/O error"}",
-                                ex,
-                            )
-                        }
-                }.bind()
-            var transferred = false
-            try {
-                val decompressResult = decompressGzipUpload(entry, gzPath, decompressedPath)
-                if (decompressResult is Either.Left) {
-                    removeAndDeleteEntry(entry)
-                    raise(decompressResult.value)
-                }
-                entry.plainFile = decompressedPath
-                entry.gzFile = null
-                transferred = true
-                deleteFileQuietly(gzPath)
-            } finally {
-                if (!transferred) {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        deleteFileQuietly(decompressedPath)
-                    }
-                }
             }
         }
 
@@ -603,7 +671,7 @@ class StagedChunkUploadStore(
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
             try {
                 FileChannel
-                    .open(targetPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+                    .open(targetPath, StandardOpenOption.WRITE)
                     .use { fileChannel ->
                         fileChannel.position(previousBytes)
                         while (!reader.isClosedForRead) {
@@ -625,6 +693,7 @@ class StagedChunkUploadStore(
                             }
                             val cumulative = previousBytes + chunkBytes
                             if (cumulative > maxUncompressedBytes) {
+                                fileChannel.truncate(previousBytes)
                                 return@withContext ChunkWriteOutcome.Error(
                                     error = spec.uploadTooLarge(maxUncompressedBytes, cumulative),
                                     deleteUpload = true,
@@ -649,19 +718,8 @@ class StagedChunkUploadStore(
                 } else {
                     ChunkWriteOutcome.Success(chunkBytes)
                 }
-            } catch (ex: CancellationException) {
-                withContext(NonCancellable + Dispatchers.IO) {
-                    Either
-                        .catch {
-                            FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
-                        }.fold(ifLeft = {}, ifRight = {})
-                }
-                throw ex
             } catch (ex: IOException) {
-                Either
-                    .catch {
-                        FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
-                    }.fold(ifLeft = {}, ifRight = {})
+                truncateFileQuietly(targetPath, previousBytes)
                 ChunkWriteOutcome.Error(
                     error =
                         MiruError.InternalError(
@@ -683,14 +741,25 @@ class StagedChunkUploadStore(
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
             try {
                 Files.newInputStream(gzPath).buffered().use { rawInput ->
-                    GZIPInputStream(rawInput, STREAM_BUFFER_SIZE).use { gzipInput ->
+                    val gzipInput =
+                        try {
+                            GZIPInputStream(rawInput, STREAM_BUFFER_SIZE)
+                        } catch (ex: IOException) {
+                            return@withContext Either.Left(invalidGzipError(ex))
+                        }
+                    gzipInput.use { stream ->
                         Files.newOutputStream(decompressedPath).use { output ->
                             while (true) {
                                 currentCoroutineContext().ensureActive()
                                 if (entry.deleted) {
                                     return@withContext Either.Left(MiruError.NotFound(spec.resourceName, entry.uploadId))
                                 }
-                                val read = gzipInput.read(buffer)
+                                val read =
+                                    try {
+                                        stream.read(buffer)
+                                    } catch (ex: IOException) {
+                                        return@withContext Either.Left(invalidGzipError(ex))
+                                    }
                                 if (read < 0) break
                                 if (read == 0) continue
 
@@ -715,17 +784,21 @@ class StagedChunkUploadStore(
                 } else {
                     Either.Right(totalUncompressed)
                 }
-            } catch (ex: CancellationException) {
-                throw ex
             } catch (ex: IOException) {
                 Either.Left(
-                    MiruError.ValidationError(
-                        message = "Invalid gzip-compressed ${spec.displayLabel} upload: ${ex.message ?: "corrupt gzip stream"}",
-                        fieldErrors = mapOf("file" to "must be a valid gzip stream"),
+                    MiruError.InternalError(
+                        "Failed to write decompressed ${spec.displayLabel} staging file: ${ex.message ?: "I/O error"}",
+                        ex,
                     ),
                 )
             }
         }
+
+    private fun invalidGzipError(ex: IOException): MiruError.ValidationError =
+        MiruError.ValidationError(
+            message = "Invalid gzip-compressed ${spec.displayLabel} upload: ${ex.message ?: "corrupt gzip stream"}",
+            fieldErrors = mapOf("file" to "must be a valid gzip stream"),
+        )
 
     private fun chunkTooLargeError(): MiruError.PayloadTooLarge {
         val limit = formatBinarySize(maxChunkBytes)
@@ -744,6 +817,16 @@ class StagedChunkUploadStore(
         entry.gzFile = null
         entry.plainFile = null
         uploads.remove(entry.uploadId, entry)
+    }
+
+    private fun truncateFileQuietly(
+        path: Path,
+        size: Long,
+    ) {
+        Either
+            .catch {
+                FileChannel.open(path, StandardOpenOption.WRITE).use { it.truncate(size) }
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun deleteFileQuietly(path: Path?) {

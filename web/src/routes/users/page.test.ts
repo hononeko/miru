@@ -1351,4 +1351,33 @@ describe('Users page', () => {
 			expect(badge.closest('[data-badge="status"]')).toBeTruthy();
 		}
 	});
+
+	it('skips getBoundingClientRect layout measurements when filtering leaves all cards visible (DF-M11)', async () => {
+		const alice = makeUser('alice', false, 10, { displayName: 'Alice' });
+		const alicia = makeUser('alicia', false, 5, { displayName: 'Alicia' });
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/streams') {
+				return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [alice, alicia] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alice' });
+		await screen.findByRole('heading', { name: 'Alicia' });
+
+		const grid = screen.getByTestId('users-grid');
+		const gridRectSpy = vi.spyOn(grid, 'getBoundingClientRect');
+		const aliceWrapper = screen.getByRole('heading', { name: 'Alice' }).closest('article')!.parentElement!;
+		const aliceRectSpy = vi.spyOn(aliceWrapper, 'getBoundingClientRect');
+
+		// Typing "ali" keeps both Alice and Alicia visible (0 exiting cards) -> zero forced layout reads
+		const filterInput = screen.getByRole('searchbox', { name: 'Filter users' });
+		await fireEvent.input(filterInput, { target: { value: 'ali' } });
+		expect(gridRectSpy).not.toHaveBeenCalled();
+		expect(aliceRectSpy).not.toHaveBeenCalled();
+	});
 });

@@ -246,7 +246,11 @@
 		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
 		return {
 			key: queryKeys.wrapped(year, metric, scopeKey, tz),
-			enabled: wrappedSeason && !authStore.loading && !authStore.isUnlinkedUser,
+			enabled:
+				wrappedSeason &&
+				!authStore.loading &&
+				!preferencesStore.awaitingInitialLoad &&
+				!authStore.isUnlinkedUser,
 			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
 			keepPreviousData: (prev, next) => wrappedScopeFromKey(prev) === wrappedScopeFromKey(next),
 			clearOnError: false,
@@ -269,7 +273,7 @@
 	});
 
 	const wrapped = $derived(wrappedQuery.data);
-	const loading = $derived(wrappedQuery.loading);
+	const loading = $derived(wrappedQuery.loading || preferencesStore.awaitingInitialLoad);
 	const refreshing = $derived(wrappedQuery.refreshing);
 	const fetching = $derived(wrappedQuery.fetching);
 	const error = $derived(wrappedQuery.error);

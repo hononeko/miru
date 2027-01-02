@@ -91,6 +91,8 @@ export class StreamsStore {
 	status = $state<SseStatus>('offline');
 	serverName = $state<string | null>(null);
 	lastUpdatedAtMs = $state<number | null>(null);
+	/** Timestamp of the most recent completed/stopped stream observed via SSE (for history freshness banners). */
+	lastStoppedAtMs = $state<number | null>(null);
 	/** When the last event of any kind arrived, heartbeats included: how fresh what the UI shows is */
 	lastEventAtMs = $state<number | null>(null);
 
@@ -220,6 +222,7 @@ export class StreamsStore {
 			this.streams = [];
 			this.lastEventAtMs = null;
 			this.lastUpdatedAtMs = null;
+			this.lastStoppedAtMs = null;
 			this.serverName = null;
 		}
 		if (this.active) {
@@ -285,6 +288,7 @@ export class StreamsStore {
 		this.streams = [];
 		this.lastEventAtMs = null;
 		this.lastUpdatedAtMs = null;
+		this.lastStoppedAtMs = null;
 		this.openedAtMs = 0;
 		this.attempt = 0;
 		this.status = 'offline';
@@ -300,6 +304,9 @@ export class StreamsStore {
 
 	applySnapshot(payload: ActiveStreamsResponse): void {
 		const isInitialSnapshot = this.lastUpdatedAtMs === null;
+		const previousKeys = !isInitialSnapshot && this.streams.length > 0
+			? new Set(this.streams.map((s) => streamKey(s)))
+			: null;
 		const sorted = [...payload.streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
 		const sameOrderAndKeys =
 			sorted.length === this.streams.length &&
@@ -321,7 +328,17 @@ export class StreamsStore {
 			});
 		}
 		this.serverName = payload.serverName?.trim() || null;
-		this.lastUpdatedAtMs = Date.now();
+		const nowMs = Date.now();
+		this.lastUpdatedAtMs = nowMs;
+		if (previousKeys && !sameOrderAndKeys) {
+			const nextKeys = new Set(this.streams.map((s) => streamKey(s)));
+			for (const prevKey of previousKeys) {
+				if (!nextKeys.has(prevKey)) {
+					this.lastStoppedAtMs = nowMs;
+					break;
+				}
+			}
+		}
 		if (!sameOrderAndKeys || isInitialSnapshot) {
 			this.onStreamsChange?.(this.streams);
 		}
@@ -340,7 +357,9 @@ export class StreamsStore {
 	applyStopped(payload: SessionStoppedEventDto): void {
 		const targetKey = `${payload.serverId}:${payload.sessionKey}:${payload.ratingKey}`;
 		this.streams = this.streams.filter((s) => streamKey(s) !== targetKey);
-		this.lastUpdatedAtMs = Date.now();
+		const nowMs = Date.now();
+		this.lastUpdatedAtMs = nowMs;
+		this.lastStoppedAtMs = nowMs;
 		this.onStreamsChange?.(this.streams);
 	}
 

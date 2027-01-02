@@ -3,9 +3,11 @@ const DEFAULT_ERROR_RESET_DELAY_MS = 8_000;
 
 export interface ClipboardFeedback<K extends string = string> {
 	readonly copiedKey: K | null;
+	readonly failedKey: K | null;
 	readonly announcement: string;
 	readonly error: string | null;
 	copy: (key: K, value: string, announcementMessage: string, failureMessage: string) => Promise<boolean>;
+	markCopied: (key: K, announcementMessage: string, durationMs?: number) => void;
 	clear: () => void;
 	dispose: () => void;
 }
@@ -27,7 +29,13 @@ function copyViaLegacyExecCommand(value: string): boolean {
 	textarea.style.opacity = '0';
 	const previouslyFocused =
 		document.activeElement instanceof HTMLElement ? document.activeElement : null;
-	document.body.appendChild(textarea);
+	// Keep the temporary textarea inside any active dialog/popover focus scope so FocusScope
+	// does not yank focus away before document.execCommand('copy') executes.
+	const container =
+		previouslyFocused?.closest<HTMLElement>(
+			'[role="dialog"], [role="alertdialog"], dialog, [popover]'
+		) ?? document.body;
+	container.appendChild(textarea);
 	try {
 		textarea.focus({ preventScroll: true });
 		textarea.select();
@@ -50,13 +58,14 @@ function copyViaLegacyExecCommand(value: string): boolean {
  * - Alternates a trailing non-breaking space so screen readers (notably VoiceOver) re-announce repeated copies.
  * - Falls back to `document.execCommand('copy')` on plain-HTTP LAN origins where `navigator.clipboard` is unavailable.
  * - Guards against async race conditions and post-unmount timer leaks via a monotonic sequence counter.
- * - Auto-clears clipboard errors after [errorResetDelayMs] so stale error banners never stay stuck permanently.
+ * - Auto-clears clipboard errors after [errorResetDelayMs] (pass `0` to persist manual-copy fallback state until cleared or retried).
  */
 export function createClipboardFeedback<K extends string = string>(
 	resetDelayMs: number = DEFAULT_RESET_DELAY_MS,
 	errorResetDelayMs: number = DEFAULT_ERROR_RESET_DELAY_MS
 ): ClipboardFeedback<K> {
 	let copiedKey = $state<K | null>(null);
+	let failedKey = $state<K | null>(null);
 	let announcement = $state('');
 	let error = $state<string | null>(null);
 	let repeatToggle = false;
@@ -79,6 +88,7 @@ export function createClipboardFeedback<K extends string = string>(
 		seq += 1;
 		clearTimers();
 		copiedKey = null;
+		failedKey = null;
 		announcement = '';
 		error = null;
 	}
@@ -86,6 +96,31 @@ export function createClipboardFeedback<K extends string = string>(
 	function dispose() {
 		seq += 1;
 		clearTimers();
+	}
+
+	function setCopiedState(
+		callId: number,
+		key: K,
+		announcementMessage: string,
+		durationMs: number
+	) {
+		repeatToggle = !repeatToggle;
+		copiedKey = key;
+		failedKey = null;
+		error = null;
+		announcement = `${announcementMessage}${repeatToggle ? '' : '\u00A0'}`;
+		timer = setTimeout(() => {
+			if (callId !== seq) return;
+			copiedKey = null;
+			announcement = '';
+			timer = null;
+		}, durationMs);
+	}
+
+	function markCopied(key: K, announcementMessage: string, durationMs: number = resetDelayMs) {
+		const callId = ++seq;
+		clearTimers();
+		setCopiedState(callId, key, announcementMessage, durationMs);
 	}
 
 	async function copy(
@@ -97,6 +132,7 @@ export function createClipboardFeedback<K extends string = string>(
 		if (!value) return false;
 		const callId = ++seq;
 		clearTimers();
+		failedKey = null;
 		error = null;
 		try {
 			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -105,24 +141,18 @@ export function createClipboardFeedback<K extends string = string>(
 				throw new Error('Clipboard API unavailable');
 			}
 			if (callId !== seq) return false;
-			repeatToggle = !repeatToggle;
-			copiedKey = key;
-			announcement = `${announcementMessage}${repeatToggle ? '' : '\u00A0'}`;
-			timer = setTimeout(() => {
-				if (callId !== seq) return;
-				copiedKey = null;
-				announcement = '';
-				timer = null;
-			}, resetDelayMs);
+			setCopiedState(callId, key, announcementMessage, resetDelayMs);
 			return true;
 		} catch {
 			if (callId !== seq) return false;
 			copiedKey = null;
+			failedKey = key;
 			announcement = '';
 			error = failureMessage;
 			if (errorResetDelayMs > 0) {
 				errorTimer = setTimeout(() => {
 					if (callId !== seq) return;
+					failedKey = null;
 					error = null;
 					errorTimer = null;
 				}, errorResetDelayMs);
@@ -135,6 +165,9 @@ export function createClipboardFeedback<K extends string = string>(
 		get copiedKey() {
 			return copiedKey;
 		},
+		get failedKey() {
+			return failedKey;
+		},
 		get announcement() {
 			return announcement;
 		},
@@ -142,6 +175,7 @@ export function createClipboardFeedback<K extends string = string>(
 			return error;
 		},
 		copy,
+		markCopied,
 		clear,
 		dispose
 	};

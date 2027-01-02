@@ -39,9 +39,8 @@
 		type JellystatUploadProgress
 	} from '$lib/jellystatUpload';
 	import { modalBanner } from '$lib/motion';
-	import { createMiruQuery } from '$lib/query/createMiruQuery.svelte';
+	import { createSparseNativePlayCountQuery } from '$lib/query/sparsePlayCountQuery.svelte';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
-	import { fetchServerSparseNativePlayCount } from '$lib/tautulliUpload';
 
 	interface Props {
 		servers: ReadonlyArray<AdminServerStatusDto>;
@@ -158,16 +157,8 @@
 		}
 	});
 
-	const sparseCountQuery = createMiruQuery(() => ({
-		key: selectedImportServerId ? `jellystat-sparse-count:${selectedImportServerId}` : null,
-		enabled: Boolean(selectedImportServerId),
-		cache: false,
-		fetcher: (signal) => fetchServerSparseNativePlayCount(selectedImportServerId, signal)
-	}));
-
-	const sparseNativePlayCount = $derived(
-		selectedImportServerId ? (sparseCountQuery.data?.sparseNativePlayCount ?? 0) : 0
-	);
+	const sparseCountQuery = createSparseNativePlayCountQuery(() => selectedImportServerId);
+	const sparseNativePlayCount = $derived(sparseCountQuery.count);
 
 	function formatLabel(format: JellystatBackupFormat): string {
 		return format === 'JSONL' ? 'JSONL' : 'Legacy JSON';

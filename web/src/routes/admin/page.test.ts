@@ -11,7 +11,8 @@ import type {
 	TerminationAuditEntryDto
 } from '$api/types';
 import { goto, pushState } from '$app/navigation';
-import { clearRouteCache } from '$lib/routeCache';
+import { clearRouteCache, readRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -3011,6 +3012,143 @@ describe('Admin console System Status release update badge & sheet', () => {
 			expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
 		} finally {
 			capabilitiesStore.reset();
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
+
+	it('gates tab-specific admin endpoints by mounted section and narrows API key refresh (DF-M8)', async () => {
+		const originalHash = window.location.hash;
+		try {
+			window.history.replaceState(null, '', '/admin#tasks');
+			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: { servers: [], maxServers: 4, activeCount: 0, encryptionKeyConfigured: true },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/jobs') {
+					return { data: { jobs: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			render(AdminPage);
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/jobs', expect.anything());
+			});
+
+			const urlsOnTasks = (getSpy.mock.calls as unknown as Array<[string]>).map(([u]) => u);
+			expect(urlsOnTasks).not.toContain('/api/v1/admin/api-keys');
+			expect(urlsOnTasks).not.toContain('/api/v1/admin/guardrails');
+			expect(urlsOnTasks).not.toContain('/healthz');
+			expect(urlsOnTasks).not.toContain('/readyz');
+			expect(urlsOnTasks).not.toContain('/api/v1/admin/system/update');
+
+			// Switching to API Keys fetches only /api/v1/admin/api-keys (not health/guardrails)
+			await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
+			await waitFor(() => {
+				expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/api-keys', expect.anything());
+			});
+			const urlsOnApiKeys = (getSpy.mock.calls as unknown as Array<[string]>).map(([u]) => u);
+			expect(urlsOnApiKeys).not.toContain('/healthz');
+			expect(urlsOnApiKeys).not.toContain('/readyz');
+			expect(urlsOnApiKeys).not.toContain('/api/v1/admin/guardrails');
+		} finally {
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
+
+	it('does not poison admin:guardrails cache on HTTP 500 and refetches only /api/v1/admin/api-keys after revoking a key', async () => {
+		const originalHash = window.location.hash;
+		try {
+			// 1. HTTP 500 on /api/v1/admin/guardrails surfaces error without caching an empty rule list
+			window.history.replaceState(null, '', '/admin#guardrails');
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: { servers: [], maxServers: 4, activeCount: 0, encryptionKeyConfigured: true },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails') {
+					return {
+						data: undefined,
+						error: { status: 500, detail: 'Guardrail store unavailable' },
+						response: new Response(null, { status: 500 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails/audit') {
+					return {
+						data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			const firstRender = render(AdminPage);
+			await screen.findByText('Guardrail store unavailable');
+			expect(readRouteCache(queryKeys.adminGuardrails())).toBeNull();
+			firstRender.unmount();
+
+			// 2. Revoking an API key refetches ONLY /api/v1/admin/api-keys (not health/guardrails/servers)
+			clearRouteCache();
+			vi.restoreAllMocks();
+			window.history.replaceState(null, '', '/admin#api-keys');
+			let keys: ApiKeyResponse[] = [
+				{
+					id: 'key-isolated',
+					accountId: 'acc-1',
+					name: 'Isolated Key',
+					keyPrefix: 'miru_iso1',
+					role: 'ADMIN',
+					createdAtMs: 1_700_000_000_000,
+					lastUsedAtMs: null,
+					revokedAtMs: null
+				}
+			];
+			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: { servers: [], maxServers: 4, activeCount: 0, encryptionKeyConfigured: true },
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: keys }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as never);
+			const delSpy = vi.spyOn(api, 'DELETE').mockImplementation((async () => {
+				keys = keys.map((k) => ({ ...k, revokedAtMs: Date.now() }));
+				return { data: undefined, response: new Response(null, { status: 204 }) };
+			}) as never);
+
+			render(AdminPage);
+			const revokeBtn = await screen.findByRole('button', { name: 'Revoke API key Isolated Key' });
+			const callsBeforeRevoke = getSpy.mock.calls.length;
+
+			await fireEvent.click(revokeBtn);
+			const confirmDialog = await screen.findByRole('dialog', {
+				name: "Revoke API key 'Isolated Key'?"
+			});
+			const holdBtn = within(confirmDialog).getByRole('button', { name: 'Hold to revoke API key' });
+			await fireEvent.pointerDown(holdBtn, { button: 0, pointerType: 'mouse', pointerId: 1 });
+
+			await waitFor(() => expect(delSpy).toHaveBeenCalledTimes(1), { timeout: 2500 });
+			await waitFor(() =>
+				expect(screen.queryByRole('button', { name: 'Revoke API key Isolated Key' })).toBeNull()
+			);
+
+			const newGetUrls = (getSpy.mock.calls.slice(callsBeforeRevoke) as unknown as Array<[string]>).map(
+				([u]) => u
+			);
+			expect(newGetUrls).toEqual(['/api/v1/admin/api-keys']);
+		} finally {
 			window.history.replaceState(null, '', `/admin${originalHash}`);
 		}
 	});

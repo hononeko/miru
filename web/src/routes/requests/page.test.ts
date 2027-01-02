@@ -7,7 +7,8 @@ import type {
 	MediaRequestListResponse,
 	MediaRequestSyncResponse
 } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { clearRouteCache, readRouteCache, writeRouteCache } from '$lib/routeCache';
+import { queryKeys } from '$lib/query/createMiruQuery.svelte';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -1029,5 +1030,252 @@ describe('/requests route', () => {
 		expect(clearBtn.getAttribute('aria-label')).toBe(`Clear requester filter (${expectedLabel})`);
 		expect(chip.textContent).toContain(expectedLabel);
 		expect(chip.textContent).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+	});
+
+	it('uses cached summary to smart-land in one request, syncs URL on mount, and avoids redundant detail/summary refetches on row decision (DF-M9)', async () => {
+		const { replaceState } = await import('$app/navigation');
+		const replaceSpy = vi.mocked(replaceState);
+		replaceSpy.mockClear();
+
+		writeRouteCache(queryKeys.adminRequestsSummary(), {
+			hasSources: true,
+			configuredSourceCount: 1,
+			enabledSourceCount: 1,
+			needsApproval: 0,
+			inProgress: 1,
+			failed: 0,
+			done: 0,
+			total: 1
+		});
+
+		const inProgressItem = makeItem({
+			id: 'silo-ip-cached',
+			title: 'Arrival',
+			requestStatus: 'approved',
+			mediaStatus: 'processing',
+			queueView: 'in_progress',
+			availableDecisions: ['cancel']
+		});
+		const cancelledItem = makeItem({
+			...inProgressItem,
+			requestStatus: 'cancelled',
+			queueView: 'done',
+			availableDecisions: []
+		});
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async () => ({
+			data: makeListResponse({
+				items: [inProgressItem],
+				totalCount: 1,
+				counts: { needsApproval: 0, inProgress: 1, failed: 0, done: 0, total: 1 }
+			}),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		})) as never);
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: cancelledItem,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(RequestsPage);
+		await waitFor(() => {
+			expect(screen.getByText('Arrival')).toBeTruthy();
+		});
+
+		// Smart-landed directly on in_progress with zero wasted needs_approval fetch and synced URL on mount
+		const listCalls = (
+			getSpy.mock.calls as unknown as Array<[string, { params?: { query?: { view?: string } } }]>
+		).filter(([p]) => p === '/api/v1/admin/requests');
+		expect(listCalls).toHaveLength(1);
+		expect(listCalls[0][1]?.params?.query?.view).toBe('in_progress');
+		expect(replaceSpy).toHaveBeenCalledWith('/requests?view=in_progress', {});
+
+		// Cancel from the row card (sheet closed) -> does not fetch detail or summary
+		const rowCard = screen.getByTestId('request-row-card');
+		await fireEvent.click(within(rowCard).getByRole('button', { name: /^Cancel$/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Cancel request$/i }));
+
+		await waitFor(() => {
+			const callsAfter = (getSpy.mock.calls as unknown as Array<[string]>).filter(
+				([p]) => p === '/api/v1/admin/requests'
+			).length;
+			expect(callsAfter).toBeGreaterThan(1);
+		});
+		expect(
+			(getSpy.mock.calls as unknown as Array<[string]>).some(
+				([p]) => p === '/api/v1/admin/requests/{id}'
+			)
+		).toBe(false);
+		expect(
+			(getSpy.mock.calls as unknown as Array<[string]>).some(
+				([p]) => p === '/api/v1/admin/requests/summary'
+			)
+		).toBe(false);
+	});
+
+	it('preserves global summary cache on filtered lists and invalidates summary after filtered mutations', async () => {
+		writeRouteCache(queryKeys.adminRequestsSummary(), {
+			hasSources: true,
+			configuredSourceCount: 2,
+			enabledSourceCount: 1,
+			needsApproval: 3,
+			inProgress: 1,
+			failed: 0,
+			done: 2,
+			total: 6
+		});
+
+		window.history.replaceState({}, '', '/requests?view=all&q=Arrival');
+		const filteredItem = makeItem({
+			id: 'silo-filtered-1',
+			title: 'Arrival',
+			requestStatus: 'approved',
+			mediaStatus: 'processing',
+			queueView: 'in_progress',
+			availableDecisions: ['cancel']
+		});
+		const cancelledItem = makeItem({
+			...filteredItem,
+			requestStatus: 'cancelled',
+			queueView: 'done',
+			availableDecisions: []
+		});
+
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeListResponse({
+				items: [filteredItem],
+				totalCount: 1,
+				counts: { needsApproval: 0, inProgress: 1, failed: 0, done: 0, total: 1 }
+			}),
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: cancelledItem,
+			error: undefined,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(RequestsPage);
+		await screen.findByText('Arrival');
+
+		// Filtered list counts must NOT overwrite the cached global summary
+		expect(readRouteCache(queryKeys.adminRequestsSummary())).toEqual({
+			hasSources: true,
+			configuredSourceCount: 2,
+			enabledSourceCount: 1,
+			needsApproval: 3,
+			inProgress: 1,
+			failed: 0,
+			done: 2,
+			total: 6
+		});
+
+		// Mutating while filtered invalidates admin:requests:summary so the sidebar badge refreshes
+		const rowCard = screen.getByTestId('request-row-card');
+		await fireEvent.click(within(rowCard).getByRole('button', { name: /^Cancel$/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: /^Cancel request$/i }));
+
+		await waitFor(() => {
+			expect(
+				(getSpy.mock.calls as unknown as Array<[string]>).filter(
+					([p]) => p === '/api/v1/admin/requests'
+				).length
+			).toBeGreaterThan(1);
+		});
+		expect(readRouteCache(queryKeys.adminRequestsSummary())).toBeNull();
+	});
+
+	it('updates open RequestDetailSheet status and refreshes its detail timeline after delayed Approve', async () => {
+		vi.useFakeTimers();
+		try {
+			const pendingItem = makeItem({
+				id: 'silo-approve-sheet',
+				title: 'Blade Runner 2049',
+				requestStatus: 'pending',
+				mediaStatus: 'unknown',
+				queueView: 'needs_approval',
+				availableDecisions: ['approve', 'decline']
+			});
+			const approvedItem = makeItem({
+				...pendingItem,
+				requestStatus: 'approved',
+				mediaStatus: 'processing',
+				queueView: 'in_progress',
+				availableDecisions: ['cancel']
+			});
+
+			let approved = false;
+			const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+				if (path === '/api/v1/admin/requests/{id}') {
+					const detail: MediaRequestDetailResponse = {
+						item: approved ? approvedItem : pendingItem,
+						eventsSupported: true,
+						eventsError: null,
+						events: approved
+							? [
+									{
+										id: 'evt-approved',
+										type: 'approved',
+										actorUsername: 'admin',
+										message: 'Approved in Miru',
+										createdAtMs: 1_700_000_500_000
+									}
+								]
+							: []
+					};
+					return { data: detail, error: undefined, response: new Response(null, { status: 200 }) };
+				}
+				return {
+					data: makeListResponse({
+						items: approved ? [] : [pendingItem],
+						totalCount: approved ? 0 : 1,
+						counts: approved
+							? { needsApproval: 0, inProgress: 1, failed: 0, done: 0, total: 1 }
+							: { needsApproval: 1, inProgress: 0, failed: 0, done: 0, total: 1 }
+					}),
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+			vi.spyOn(api, 'POST').mockImplementation((async () => {
+				approved = true;
+				return { data: approvedItem, error: undefined, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			render(RequestsPage);
+			await waitFor(() => expect(screen.getByText('Blade Runner 2049')).toBeTruthy());
+
+			// Open detail sheet
+			const rowCard = screen.getByTestId('request-row-card');
+			await fireEvent.click(within(rowCard).getByRole('button', { name: 'Blade Runner 2049' }));
+			const dialog = await screen.findByRole('dialog');
+			await waitFor(() => {
+				expect(
+					(getSpy.mock.calls as unknown as Array<[string]>).filter(
+						([p]) => p === '/api/v1/admin/requests/{id}'
+					)
+				).toHaveLength(1);
+			});
+
+			// Click Approve inside the open sheet -> waits 3s undo delay, then executes and refreshes sheet + timeline
+			await fireEvent.click(within(dialog).getByRole('button', { name: /^Approve$/i }));
+			await vi.advanceTimersByTimeAsync(3_100);
+
+			await waitFor(() => {
+				expect(
+					(getSpy.mock.calls as unknown as Array<[string]>).filter(
+						([p]) => p === '/api/v1/admin/requests/{id}'
+					)
+				).toHaveLength(2);
+			});
+			await waitFor(() => {
+				expect(within(dialog).getByText('Approved in Miru')).toBeTruthy();
+				expect(within(dialog).queryByRole('button', { name: /^Approve$/i })).toBeNull();
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -185,6 +185,7 @@
 			invalidateMiruQueries(
 				'libraries:',
 				'admin:console',
+				'admin:guardrails',
 				'admin:bundles',
 				'admin:server-libraries:',
 				'admin:integrations:servers',
@@ -234,6 +235,7 @@
 			invalidateMiruQueries(
 				'libraries:',
 				'admin:console',
+				'admin:guardrails',
 				'admin:bundles',
 				'admin:server-libraries:',
 				'admin:integrations:servers',

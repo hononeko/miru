@@ -9,11 +9,13 @@ import type {
 	OverviewStatsResponse,
 	TranscodeCausesStatsResponse
 } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
+import { streamsStore } from '$stores/streams.svelte';
 import HistoryPage from './+page.svelte';
 
 beforeEach(() => {
@@ -1582,6 +1584,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		expect(fullSegments.map((el) => el.dataset.decisionSegment)).toEqual(['direct-play']);
 		expect(fullSegments[0].style.width).toBe('100%');
 		unmount();
+		clearRouteCache();
 
 		// 99.4% Direct Play + 0.6% Transcode (0% Direct Stream) renders only the 2 active segments
 		currentOverview = {
@@ -2881,6 +2884,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 
 		// Verify hydrating range, sort, page, overviewRange, and heatmapRange from URL on initial render
 		cleanup();
+		clearRouteCache();
 		spy.mockClear();
 		pageState.url = new URL(
 			'http://localhost/history?decision=sw_transcode&range=7d&sortBy=watched_duration&sortDir=asc&page=2&overviewRange=90d&heatmapRange=30d'
@@ -3350,13 +3354,17 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		expect(activeCauseRow.getAttribute('aria-current')).toBe('true');
 		await fireEvent.click(activeCauseRow);
 		await waitFor(() => expect(activeCauseRow.getAttribute('aria-current')).toBeNull());
+		// Staying on Analytics does not trigger a background Playback Log fetch; returning to Playback Log applies the cleared filter
+		const histCallsBeforeLogTab = (
+			spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+		).filter(([u]) => u === '/api/v1/history').length;
+		await fireEvent.click(screen.getByRole('tab', { name: 'Playback Log' }));
 		await waitFor(() => {
-			const lastHist = (
+			const histCalls = (
 				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
-			)
-				.filter(([u]) => u === '/api/v1/history')
-				.at(-1)?.[1]?.params?.query;
-			expect(lastHist?.transcodeCause).toBeUndefined();
+			).filter(([u]) => u === '/api/v1/history');
+			expect(histCalls.length).toBeGreaterThan(histCallsBeforeLogTab);
+			expect(histCalls.at(-1)?.[1]?.params?.query?.transcodeCause).toBeUndefined();
 		});
 	});
 
@@ -4111,5 +4119,100 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		await waitFor(() =>
 			expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Direct Play')
 		);
+	});
+
+	it('gates Playback Log endpoints off on ?tab=analytics, caches analytics across tab switches, and triggers freshness banner only on stopped streams (DF-M10)', async () => {
+		clearRouteCache();
+		streamsStore.lastUpdatedAtMs = null;
+		streamsStore.lastStoppedAtMs = null;
+
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return { data: makeRichOverview(), response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/clients') {
+				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/transcode-causes') {
+				const emptyCauses: TranscodeCausesStatsResponse = {
+					range: '30d',
+					fromMs: 1_700_000_000_000,
+					scope: 'video_transcode',
+					totalPlays: 0,
+					analyzedPlays: 0,
+					analyzedWatchDurationSec: 0,
+					videoTranscodePlays: 0,
+					hwTranscodePlays: 0,
+					swTranscodePlays: 0,
+					lightweightConversionPlays: 0,
+					takeaways: [],
+					causes: [],
+					clientCauses: [],
+					affectedFormats: []
+				};
+				return {
+					data: emptyCauses,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				return { data: EMPTY_HEATMAP, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return { data: { players: [], platforms: [] }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		pageState.url = new URL('http://localhost/history?tab=analytics');
+		render(HistoryPage);
+
+		await screen.findByTestId('decision-breakdown-bar');
+
+		const calledUrls = () =>
+			(spy.mock.calls as unknown as Array<[string]>).map(([u]) => u);
+		// None of the three Playback Log endpoints fire while on Analytics
+		expect(calledUrls()).not.toContain('/api/v1/history');
+		expect(calledUrls()).not.toContain('/api/v1/users');
+		expect(calledUrls()).not.toContain('/api/v1/history/filter-options');
+
+		// Active-progress updates (lastUpdatedAtMs) do NOT trigger "New plays arrived"
+		streamsStore.lastUpdatedAtMs = Date.now() + 30_000;
+		await new Promise((r) => setTimeout(r, 10));
+		expect(screen.queryByTestId('analytics-refresh-btn')).toBeNull();
+
+		// Completed stream stop (lastStoppedAtMs) DOES trigger "New plays arrived"
+		streamsStore.lastStoppedAtMs = Date.now() + 30_000;
+		expect(await screen.findByTestId('analytics-refresh-btn')).toBeTruthy();
+
+		// Switching Analytics -> Playback Log -> Analytics reuses cached analytics within TTL
+		// AND still surfaces "New plays arrived" when a stream stops after the cached remount
+		const overviewCallsBeforeSwitch = calledUrls().filter((u) => u === '/api/v1/stats/overview').length;
+		streamsStore.lastStoppedAtMs = null;
+		await fireEvent.click(screen.getByRole('tab', { name: 'Playback Log' }));
+		await waitFor(() => expect(calledUrls()).toContain('/api/v1/history'));
+		expect(calledUrls().filter((u) => u === '/api/v1/users')).toHaveLength(1);
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+		await screen.findByTestId('decision-breakdown-bar');
+		expect(calledUrls().filter((u) => u === '/api/v1/stats/overview').length).toBe(overviewCallsBeforeSwitch);
+		expect(screen.queryByTestId('analytics-refresh-btn')).toBeNull();
+
+		streamsStore.lastStoppedAtMs = Date.now() + 30_000;
+		expect(await screen.findByTestId('analytics-refresh-btn')).toBeTruthy();
+
+		// Switching back to Playback Log reuses cached /api/v1/users within ROUTE_CACHE_TTL_MS
+		await fireEvent.click(screen.getByRole('tab', { name: 'Playback Log' }));
+		await waitFor(() => expect(screen.getByRole('tab', { name: 'Playback Log' }).getAttribute('aria-selected')).toBe('true'));
+		expect(calledUrls().filter((u) => u === '/api/v1/users')).toHaveLength(1);
+
+		streamsStore.lastUpdatedAtMs = null;
+		streamsStore.lastStoppedAtMs = null;
 	});
 });

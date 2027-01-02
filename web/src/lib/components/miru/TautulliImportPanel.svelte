@@ -34,10 +34,10 @@
 	import { cn } from '$lib/utils';
 	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
+	import { createSparseNativePlayCountQuery } from '$lib/query/sparsePlayCountQuery.svelte';
 	import {
 		cancelTautulliImportJob,
 		deleteStagedTautulliUpload,
-		fetchServerSparseNativePlayCount,
 		pollTautulliImportJob,
 		startTautulliApiImportJob,
 		startTautulliImportJob,
@@ -71,8 +71,6 @@
 	let upgradeSparsePlays = $state(true);
 	let deduplicateExistingPlays = $state(true);
 	let optionsOpen = $state(false);
-	let sparseNativePlayCount = $state<number>(0);
-	let sparseCountRefreshNonce = $state(0);
 	let importReport = $state.raw<TautulliImportResponse | null>(null);
 	let reportOptionsSignature = $state<string | null>(null);
 	let warningsOpen = $state(false);
@@ -175,27 +173,8 @@
 		}
 	});
 
-	$effect(() => {
-		const targetId = selectedImportServerId;
-		void sparseCountRefreshNonce;
-		if (!targetId) {
-			sparseNativePlayCount = 0;
-			return;
-		}
-		const controller = new AbortController();
-		void fetchServerSparseNativePlayCount(targetId, controller.signal)
-			.then((res) => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = res.sparseNativePlayCount;
-				}
-			})
-			.catch(() => {
-				if (!controller.signal.aborted) {
-					sparseNativePlayCount = 0;
-				}
-			});
-		return () => controller.abort();
-	});
+	const sparseCountQuery = createSparseNativePlayCountQuery(() => selectedImportServerId);
+	const sparseNativePlayCount = $derived(sparseCountQuery.count);
 
 	function resolveImportReportServerLabel(serverId: string): string {
 		const matched = servers.find((srv) => srv.id === serverId);
@@ -272,7 +251,7 @@
 						? 'Import cancelled. Re-running skips any plays already saved.'
 						: 'Upload and import cancelled.';
 			if (!wasDryRun && importedSoFar > 0) {
-				sparseCountRefreshNonce += 1;
+				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
 		} finally {
@@ -329,7 +308,7 @@
 			importReport = completed.report ?? null;
 			reportOptionsSignature = optionsSig;
 			if (!dryRun) {
-				sparseCountRefreshNonce += 1;
+				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
 		} catch (err) {
@@ -361,7 +340,7 @@
 		if (stagedUploadId !== null && stagedUploadFile === file) {
 			return stagedUploadId;
 		}
-		clearStagedUpload();
+		void clearStagedUpload();
 		const staged = await uploadTautulliInChunks({
 			file,
 			onProgress: (progress) => {
@@ -394,7 +373,7 @@
 			});
 		} catch (err) {
 			if (alreadyStaged && err instanceof MiruApiError && err.status === 404) {
-				clearStagedUpload();
+				void clearStagedUpload();
 				const freshId = await ensureStagedUpload(file, signal);
 				return startTautulliImportJob({
 					uploadId: freshId,
@@ -445,7 +424,7 @@
 			if (!dryRun) {
 				stagedUploadId = null;
 				stagedUploadFile = null;
-				sparseCountRefreshNonce += 1;
+				void sparseCountQuery.refetch();
 				await onImportCompleted?.();
 			}
 		} catch (err) {
@@ -453,7 +432,7 @@
 				jobController.error = null;
 			} else if (err instanceof MiruApiError) {
 				if (err.status === 404 || err.status === 413 || (stage === 'upload' && err.status === 400)) {
-					clearStagedUpload();
+					void clearStagedUpload();
 				}
 				jobController.error =
 					err.status === 413 && err.title !== 'Payload Too Large'

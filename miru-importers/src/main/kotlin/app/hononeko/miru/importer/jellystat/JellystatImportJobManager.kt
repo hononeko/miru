@@ -230,8 +230,8 @@ class JellystatImportJobManager(
     override suspend fun cancelOrDeleteJob(jobId: String): Either<MiruError, Unit> = registry.cancelOrDelete(jobId)
 
     override fun start() {
-        registry.start()
         uploadStore.sweepOrphanedStagedFiles()
+        registry.start()
     }
 
     override suspend fun stop() {

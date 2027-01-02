@@ -157,6 +157,11 @@ export class PreferencesStore {
 		return this.loadedAccountId !== null;
 	}
 
+	/** True while the initial per-account preferences fetch is in flight before any response or failure. */
+	get awaitingInitialLoad(): boolean {
+		return this.loading && !this.loaded && !this.loadFailed;
+	}
+
 	private loadPromise: Promise<UserPreferencesResponse> | null = null;
 	private loadingAccountId: string | null = null;
 	private writeQueue: Promise<unknown> = Promise.resolve();

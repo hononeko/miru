@@ -69,9 +69,7 @@
 	let paginationFooterEl: HTMLDivElement | undefined = $state();
 	let pendingJumpMatchScroll = $state(false);
 
-	const awaitingPreferences = $derived(
-		preferencesStore.loading && !preferencesStore.loaded && !preferencesStore.loadFailed
-	);
+	const awaitingPreferences = $derived(preferencesStore.awaitingInitialLoad);
 
 	let jumpDateClockTick = $state(0);
 	const maxJumpDate = $derived.by(() => {
@@ -222,11 +220,14 @@
 		}
 	});
 
+	const isLogTab = $derived(filters.activeTab === 'log');
+
 	const historyUsersQuery = createMiruQuery<UserSummaryDto[]>(() => {
 		const sid = filters.selectedServerId;
 		return {
 			key: queryKeys.historyUsers(sid),
-			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			enabled: isLogTab && authStore.isAdmin && !authStore.isUnlinkedUser,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/users', {
@@ -247,7 +248,7 @@
 		const sid = filters.selectedServerId;
 		return {
 			key: queryKeys.historyFilterOptions(sid),
-			enabled: !authStore.isUnlinkedUser,
+			enabled: isLogTab && !authStore.isUnlinkedUser,
 			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fetcher: (signal) =>
 				api
@@ -369,7 +370,7 @@
 		return {
 			key,
 			cache: isDefault,
-			enabled: !authStore.isUnlinkedUser && !liveSearchParsed.impossibleMatch,
+			enabled: isLogTab && !authStore.isUnlinkedUser && !liveSearchParsed.impossibleMatch,
 			keepPreviousData: true,
 			fallbackError: 'Couldn’t load playback history.',
 			fetcher: (signal) =>
@@ -478,6 +479,7 @@
 		return {
 			key: enabled ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
 			enabled,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			keepPreviousData: true,
 			fallbackError: 'Couldn’t load transcode root causes.',
 			fetcher: (signal) =>

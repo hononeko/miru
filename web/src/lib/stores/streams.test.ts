@@ -535,4 +535,51 @@ describe('StreamsStore live connection watchdog', () => {
 
 		store.disconnect({ clearCursor: true });
 	});
+
+	it('updates lastStoppedAtMs on applyStopped and snapshot drops, not on applyStarted or applyUpdated', () => {
+		const store = new StreamsStore();
+		expect(store.lastStoppedAtMs).toBeNull();
+
+		const s1 = makeStream({ sessionKey: 's1' });
+		const s2 = makeStream({ sessionKey: 's2' });
+
+		vi.setSystemTime(10_000);
+		store.applySnapshot({ totalCount: 1, streams: [s1], summary: { ...EMPTY_SUMMARY, totalStreams: 1 } });
+		expect(store.lastStoppedAtMs).toBeNull();
+
+		vi.setSystemTime(12_000);
+		store.applyStarted({ timestampMs: 12_000, stream: s2 });
+		expect(store.lastStoppedAtMs).toBeNull();
+
+		vi.setSystemTime(15_000);
+		store.applyUpdated({
+			timestampMs: 15_000,
+			stream: { ...s2, state: 'paused' },
+			previousState: 'playing',
+			previousStreamDecision: 'transcode',
+			streamDecisionChanged: false
+		});
+		expect(store.lastStoppedAtMs).toBeNull();
+
+		vi.setSystemTime(20_000);
+		store.applyStopped({
+			timestampMs: 20_000,
+			serverId: 'srv-1',
+			sessionKey: 's1',
+			ratingKey: 'rk-1',
+			userId: 'u-1',
+			reason: 'STOPPED',
+			mergedIntoHistory: false,
+			stream: s1
+		});
+		expect(store.lastStoppedAtMs).toBe(20_000);
+
+		// Snapshot dropping s2 advances lastStoppedAtMs
+		vi.setSystemTime(30_000);
+		store.applySnapshot({ totalCount: 0, streams: [], summary: EMPTY_SUMMARY });
+		expect(store.lastStoppedAtMs).toBe(30_000);
+
+		store.disconnect();
+		expect(store.lastStoppedAtMs).toBeNull();
+	});
 });

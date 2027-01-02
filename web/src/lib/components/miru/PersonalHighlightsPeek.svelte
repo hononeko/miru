@@ -52,6 +52,7 @@
 			key: scopeKey ? queryKeys.personalHighlights(scopeKey, tz) : null,
 			enabled:
 				!authStore.loading &&
+				!preferencesStore.awaitingInitialLoad &&
 				scopeKey !== null &&
 				selectedServerId === null &&
 				preferencesStore.prefs.showDashboardHighlights,

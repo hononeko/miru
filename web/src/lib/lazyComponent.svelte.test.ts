@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 import {
 	createLazyComponent,
+	createLazyRegistry,
 	LAZY_COMPONENT_ERROR_MESSAGE,
 	type LazyComponentModule
 } from './lazyComponent.svelte';
@@ -152,5 +153,40 @@ describe('createLazyComponent', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss error' }));
 		expect(ondismiss).toHaveBeenCalledTimes(1);
+	});
+
+	it('createLazyRegistry loads registered panels by key while keeping other panels unloaded', async () => {
+		const PanelA = () => 'A';
+		const PanelB = () => 'B';
+		const loadA = vi.fn(async () => ({ default: PanelA }));
+		const loadB = vi.fn(async () => ({ default: PanelB }));
+
+		const registry = createLazyRegistry({
+			alpha: loadA,
+			beta: loadB
+		});
+
+		expect(registry.alpha.Component).toBeNull();
+		expect(registry.beta.Component).toBeNull();
+
+		await expect(registry.load('alpha')).resolves.toBe(PanelA);
+		expect(registry.alpha.Component).toBe(PanelA);
+		expect(registry.beta.Component).toBeNull();
+		expect(loadA).toHaveBeenCalledTimes(1);
+		expect(loadB).not.toHaveBeenCalled();
+
+		// Unknown keys and reserved "load" key safely resolve to null without throwing
+		const dynamicLoad = registry.load as (key: string) => Promise<unknown>;
+		await expect(dynamicLoad('nonexistent')).resolves.toBeNull();
+		await expect(dynamicLoad('load')).resolves.toBeNull();
+
+		// Even if a runtime-cast loader map passes a reserved "load" key, it is ignored
+		const loadShadow = vi.fn(async () => ({ default: () => 'Shadow' }));
+		const guarded = createLazyRegistry({
+			alpha: loadA,
+			...({ load: loadShadow } as unknown as Record<string, never>)
+		});
+		await expect((guarded.load as (key: string) => Promise<unknown>)('load')).resolves.toBeNull();
+		expect(loadShadow).not.toHaveBeenCalled();
 	});
 });

@@ -1,3 +1,5 @@
+import { untrack } from 'svelte';
+
 export type LazyComponentModule<C> = { default: C };
 export type LazyComponentLoader<C> = () => Promise<LazyComponentModule<C>>;
 
@@ -97,16 +99,20 @@ export function createLazyComponent<C>(loader: LazyComponentLoader<C>): LazyComp
 			return error;
 		},
 		load() {
-			if (Component !== null) return Promise.resolve(Component);
-			if (inFlight !== null) return inFlight;
-			if (error !== null) return Promise.resolve(null);
-			return runLoad();
+			return untrack(() => {
+				if (Component !== null) return Promise.resolve(Component);
+				if (inFlight !== null) return inFlight;
+				if (error !== null) return Promise.resolve(null);
+				return runLoad();
+			});
 		},
 		retry() {
-			if (Component !== null) return Promise.resolve(Component);
-			if (inFlight !== null) return inFlight;
-			error = null;
-			return runLoad();
+			return untrack(() => {
+				if (Component !== null) return Promise.resolve(Component);
+				if (inFlight !== null) return inFlight;
+				error = null;
+				return runLoad();
+			});
 		},
 		reset() {
 			generation += 1;
@@ -115,4 +121,36 @@ export function createLazyComponent<C>(loader: LazyComponentLoader<C>): LazyComp
 			error = null;
 		}
 	};
+}
+
+export type LazyRegistryLoaders = Record<string, LazyComponentLoader<unknown>> & {
+	load?: never;
+};
+
+export type LazyRegistry<L extends LazyRegistryLoaders> = {
+	readonly [K in Exclude<keyof L, 'load'>]: L[K] extends LazyComponentLoader<infer C>
+		? LazyComponentState<C>
+		: never;
+} & {
+	/** Loads the lazy component registered under [key]. */
+	load: <K extends Exclude<keyof L, 'load'>>(
+		key: K
+	) => Promise<L[K] extends LazyComponentLoader<infer C> ? C | null : null>;
+};
+
+/**
+ * Builds a typed registry of `createLazyComponent` entries keyed by tab/panel ID so multi-panel
+ * routers can trigger `registry.load(activeKey)` without per-panel `$effect` boilerplate.
+ */
+export function createLazyRegistry<L extends LazyRegistryLoaders>(loaders: L): LazyRegistry<L> {
+	const entryMap = new Map<string, LazyComponentState<unknown>>();
+	const registry = {} as Record<string, unknown>;
+	for (const key of Object.keys(loaders)) {
+		if (key === 'load') continue;
+		const state = createLazyComponent(loaders[key]);
+		entryMap.set(key, state);
+		registry[key] = state;
+	}
+	registry.load = (key: string) => entryMap.get(key)?.load() ?? Promise.resolve(null);
+	return registry as LazyRegistry<L>;
 }

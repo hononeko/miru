@@ -1,19 +1,15 @@
-import { api, MiruApiError, unwrap } from './api/client';
+import { api, unwrap } from './api/client';
 import type {
-	CreatePlaybackReportingUploadRequest,
 	FinalizePlaybackReportingUploadResponse,
 	PlaybackReportingImportJobResponse,
-	PlaybackReportingUploadChunkResponse,
-	ProblemDetails,
-	RunPlaybackReportingImportRequest,
-	TautulliUploadEncoding
+	RunPlaybackReportingImportRequest
 } from './api/types';
+import { DEFAULT_MAX_TRANSIENT_POLL_RETRIES, pollAsyncJob } from './asyncJobPoller';
 import {
-	DEFAULT_MAX_TRANSIENT_POLL_RETRIES,
-	pollAsyncJob,
-	throwIfAborted
-} from './asyncJobPoller';
-import { isGzipFile, type TautulliUploadProgress } from './tautulliUpload';
+	executeChunkedUpload,
+	type ChunkedUploadEncoding,
+	type ChunkedUploadProgress
+} from './chunkedUpload';
 
 export const PLAYBACK_REPORTING_IMPORT_MAX_BYTES = 1024 * 1024 * 1024;
 export const PLAYBACK_REPORTING_ALLOWED_EXTENSIONS = [
@@ -42,13 +38,13 @@ export function validatePlaybackReportingFile(
 }
 
 export interface StagedPlaybackReportingUploadResult extends FinalizePlaybackReportingUploadResponse {
-	contentEncoding: TautulliUploadEncoding;
+	contentEncoding: ChunkedUploadEncoding;
 	uploadedBytes: number;
 }
 
 export interface UploadPlaybackReportingOptions {
 	file: File;
-	onProgress?: (progress: TautulliUploadProgress) => void;
+	onProgress?: (progress: ChunkedUploadProgress) => void;
 	signal?: AbortSignal;
 }
 
@@ -58,16 +54,6 @@ export interface PollPlaybackReportingJobOptions {
 	signal?: AbortSignal;
 	intervalMs?: number;
 	maxTransientRetries?: number;
-}
-
-async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-	const payload = await res.json().catch(() => null);
-	if (!res.ok) {
-		const problem =
-			payload && typeof payload === 'object' ? (payload as Partial<ProblemDetails>) : undefined;
-		throw new MiruApiError(res.status, problem);
-	}
-	return payload as T;
 }
 
 export async function deleteStagedPlaybackReportingUpload(uploadId: string): Promise<void> {
@@ -80,227 +66,38 @@ export async function deleteStagedPlaybackReportingUpload(uploadId: string): Pro
 	}
 }
 
-async function putChunk(
-	uploadId: string,
-	chunkIndex: number,
-	body: Blob | Uint8Array<ArrayBuffer>,
-	signal?: AbortSignal
-): Promise<PlaybackReportingUploadChunkResponse> {
-	const res = await fetch(
-		`/api/v1/admin/imports/playback-reporting/uploads/${encodeURIComponent(uploadId)}/chunks/${chunkIndex}`,
-		{
-			method: 'PUT',
-			credentials: 'include',
-			headers: {
-				'Content-Type': 'application/octet-stream'
-			},
-			body,
-			signal
-		}
-	);
-	return parseJsonOrThrow<PlaybackReportingUploadChunkResponse>(res);
-}
-
 export async function uploadPlaybackReportingInChunks({
 	file,
 	onProgress,
 	signal
 }: UploadPlaybackReportingOptions): Promise<StagedPlaybackReportingUploadResult> {
-	throwIfAborted(signal);
-
-	const alreadyGzipped = await isGzipFile(file);
-	const canStreamCompress =
-		!alreadyGzipped &&
-		typeof CompressionStream !== 'undefined' &&
-		typeof file.stream === 'function';
-	const contentEncoding: TautulliUploadEncoding =
-		alreadyGzipped || canStreamCompress ? 'gzip' : 'identity';
-
-	const createBody: CreatePlaybackReportingUploadRequest = {
-		fileName: file.name,
-		contentEncoding,
-		totalSizeBytes: alreadyGzipped ? null : file.size
-	};
-
-	const session = unwrap(
-		await api.POST('/api/v1/admin/imports/playback-reporting/uploads', {
-			body: createBody,
-			signal
-		})
-	);
-	const { uploadId, maxChunkBytes } = session;
-	let uploadedBytes = 0;
-
-	try {
-		if (canStreamCompress) {
-			onProgress?.({
-				phase: 'compressing',
-				uploadedBytes: 0,
-				totalBytes: file.size,
-				percent: 0,
-				compressed: true
-			});
-			uploadedBytes = await uploadCompressedChunks({
-				file,
-				uploadId,
-				maxChunkBytes,
-				onProgress,
-				signal
-			});
-		} else {
-			onProgress?.({
-				phase: 'uploading',
-				uploadedBytes: 0,
-				totalBytes: file.size,
-				percent: 0,
-				compressed: alreadyGzipped
-			});
-			let chunkIndex = 0;
-			for (let offset = 0; offset < file.size; offset += maxChunkBytes) {
-				throwIfAborted(signal);
-				const end = Math.min(offset + maxChunkBytes, file.size);
-				await putChunk(uploadId, chunkIndex, file.slice(offset, end), signal);
-				chunkIndex += 1;
-				uploadedBytes = end;
-				const percent =
-					file.size > 0 ? Math.min(100, Math.round((uploadedBytes / file.size) * 100)) : 100;
-				onProgress?.({
-					phase: 'uploading',
-					uploadedBytes,
-					totalBytes: file.size,
-					percent,
-					compressed: alreadyGzipped
-				});
-			}
-		}
-
-		throwIfAborted(signal);
-		onProgress?.({
-			phase: 'finalizing',
-			uploadedBytes,
-			totalBytes: canStreamCompress ? null : file.size,
-			percent: 100,
-			compressed: contentEncoding === 'gzip'
-		});
-
-		const finalized = unwrap(
-			await api.POST('/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize', {
-				params: { path: { uploadId } },
-				signal
-			})
-		);
-		throwIfAborted(signal);
-		return {
-			...finalized,
-			contentEncoding,
-			uploadedBytes
-		};
-	} catch (err) {
-		await deleteStagedPlaybackReportingUpload(uploadId);
-		throw err;
-	}
-}
-
-async function uploadCompressedChunks(options: {
-	file: File;
-	uploadId: string;
-	maxChunkBytes: number;
-	onProgress?: (progress: TautulliUploadProgress) => void;
-	signal?: AbortSignal;
-}): Promise<number> {
-	const { file, uploadId, maxChunkBytes, onProgress, signal } = options;
-	let rawBytesRead = 0;
-	let uploadedBytes = 0;
-	let chunkIndex = 0;
-
-	const countingStream = new TransformStream<Uint8Array, Uint8Array>({
-		transform(chunk, controller) {
-			rawBytesRead += chunk.byteLength;
-			controller.enqueue(chunk);
-		}
+	const result = await executeChunkedUpload({
+		file,
+		createSession: async (body, reqSignal) =>
+			unwrap(
+				await api.POST('/api/v1/admin/imports/playback-reporting/uploads', {
+					body,
+					signal: reqSignal
+				})
+			),
+		chunkUrl: (uploadId, chunkIndex) =>
+			`/api/v1/admin/imports/playback-reporting/uploads/${encodeURIComponent(uploadId)}/chunks/${chunkIndex}`,
+		finalizeSession: async (uploadId, reqSignal) =>
+			unwrap(
+				await api.POST('/api/v1/admin/imports/playback-reporting/uploads/{uploadId}/finalize', {
+					params: { path: { uploadId } },
+					signal: reqSignal
+				})
+			),
+		deleteSession: deleteStagedPlaybackReportingUpload,
+		onProgress,
+		signal
 	});
-	const compressedStream = file
-		.stream()
-		.pipeThrough(
-			countingStream as unknown as TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>
-		)
-		.pipeThrough(
-			new CompressionStream('gzip') as unknown as TransformStream<
-				Uint8Array<ArrayBuffer>,
-				Uint8Array<ArrayBuffer>
-			>
-		);
-
-	const reader = compressedStream.getReader();
-	const pending: Uint8Array[] = [];
-	let pendingBytes = 0;
-
-	const drainChunk = (size: number): Uint8Array<ArrayBuffer> => {
-		const out = new Uint8Array(size);
-		let written = 0;
-		while (written < size && pending.length > 0) {
-			const head = pending[0];
-			const needed = size - written;
-			if (head.byteLength <= needed) {
-				out.set(head, written);
-				written += head.byteLength;
-				pending.shift();
-			} else {
-				out.set(head.subarray(0, needed), written);
-				written += needed;
-				pending[0] = head.subarray(needed);
-			}
-		}
-		pendingBytes -= size;
-		return out;
+	return {
+		...result.finalized,
+		contentEncoding: result.contentEncoding,
+		uploadedBytes: result.uploadedBytes
 	};
-
-	const sendChunk = async (chunkBytes: Uint8Array<ArrayBuffer>) => {
-		throwIfAborted(signal);
-		await putChunk(uploadId, chunkIndex, chunkBytes, signal);
-		chunkIndex += 1;
-		uploadedBytes += chunkBytes.byteLength;
-		const percent =
-			file.size > 0 ? Math.min(99, Math.round((rawBytesRead / file.size) * 100)) : null;
-		onProgress?.({
-			phase: 'uploading',
-			uploadedBytes,
-			totalBytes: null,
-			percent,
-			compressed: true
-		});
-	};
-
-	const onAbort = () => {
-		void reader.cancel().catch(() => {});
-	};
-	signal?.addEventListener('abort', onAbort, { once: true });
-
-	try {
-		while (true) {
-			throwIfAborted(signal);
-			const { done, value } = await reader.read();
-			throwIfAborted(signal);
-			if (done) break;
-			if (value && value.byteLength > 0) {
-				pending.push(value);
-				pendingBytes += value.byteLength;
-				while (pendingBytes >= maxChunkBytes) {
-					await sendChunk(drainChunk(maxChunkBytes));
-				}
-			}
-		}
-		if (pendingBytes > 0) {
-			await sendChunk(drainChunk(pendingBytes));
-		}
-		return uploadedBytes;
-	} catch (err) {
-		await reader.cancel().catch(() => {});
-		throw err;
-	} finally {
-		signal?.removeEventListener('abort', onAbort);
-		reader.releaseLock();
-	}
 }
 
 export async function startPlaybackReportingImportJob(options: {

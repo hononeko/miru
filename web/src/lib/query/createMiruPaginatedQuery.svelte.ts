@@ -313,6 +313,9 @@ export function createMiruPaginatedQuery<TPage, TItem, TCursor = number>(
 		get dataKey() {
 			return baseQuery.dataKey;
 		},
+		get dataUpdatedAtMs() {
+			return baseQuery.dataUpdatedAtMs;
+		},
 		get loadingMore() {
 			return loadingMore;
 		},

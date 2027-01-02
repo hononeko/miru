@@ -86,7 +86,7 @@
 		const tz = effectiveTimeZone;
 		return {
 			key: scopeKey ? queryKeys.personalHighlights(scopeKey, tz) : null,
-			enabled: !authStore.loading && scopeKey !== null,
+			enabled: !authStore.loading && !preferencesStore.awaitingInitialLoad && scopeKey !== null,
 			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			clearOnError: true,
 			fetcher: (signal) =>

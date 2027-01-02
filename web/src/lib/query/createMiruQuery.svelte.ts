@@ -44,6 +44,7 @@ export interface MiruQueryResult<T> {
 	readonly error: string | null;
 	readonly errorObject: unknown;
 	readonly dataKey: string | null;
+	readonly dataUpdatedAtMs: number | null;
 	refetch: () => Promise<T | null>;
 	setData: (updater: T | null | ((prev: T | null) => T | null)) => void;
 }
@@ -69,6 +70,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 
 	let data = $state.raw<T | null>(initCached ? initCached.value : null);
 	let dataKey = $state<string | null>(initCached ? initOpts.key : null);
+	let dataUpdatedAtMs = $state<number | null>(initCached ? initCached.writtenAtMs : null);
 	let loading = $state(initEnabled && initCached === null);
 	let refreshing = $state(false);
 	let fetching = $state(false);
@@ -107,6 +109,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 	function resetAllState() {
 		data = null;
 		dataKey = null;
+		dataUpdatedAtMs = null;
 		loading = false;
 		refreshing = false;
 		fetching = false;
@@ -129,6 +132,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 			if (cached !== null) {
 				data = cached.value;
 				dataKey = key;
+				dataUpdatedAtMs = cached.writtenAtMs;
 				hasLoaded = true;
 				loading = false;
 				isPlaceholderData = false;
@@ -158,6 +162,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 			} else {
 				data = null;
 				dataKey = null;
+				dataUpdatedAtMs = null;
 				hasLoaded = false;
 				isPlaceholderData = false;
 				loading = true;
@@ -201,6 +206,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 					const latestOpts = untrack(() => getOptions());
 					data = value;
 					dataKey = key;
+					dataUpdatedAtMs = Date.now();
 					hasLoaded = true;
 					isPlaceholderData = false;
 					error = null;
@@ -223,6 +229,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 					if (latestOpts.clearOnError) {
 						data = null;
 						dataKey = null;
+						dataUpdatedAtMs = null;
 						isPlaceholderData = false;
 					}
 					errorObject = err;
@@ -263,12 +270,14 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 			data = next;
 			if (next !== null) {
 				dataKey = updatedKey ?? activeKey ?? untrack(() => getOptions().key);
+				dataUpdatedAtMs = Date.now();
 				hasLoaded = true;
 				isPlaceholderData = false;
 				error = null;
 				errorObject = null;
 			} else {
 				dataKey = null;
+				dataUpdatedAtMs = null;
 			}
 		},
 		onInvalidate: () => {
@@ -387,6 +396,9 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 		get dataKey() {
 			return dataKey;
 		},
+		get dataUpdatedAtMs() {
+			return dataUpdatedAtMs;
+		},
 		refetch() {
 			const opts = untrack(() => getOptions());
 			const scope = untrack(() => activeRouteCacheScope());
@@ -415,6 +427,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 			data = next;
 			if (next !== null) {
 				dataKey = opts.key;
+				dataUpdatedAtMs = Date.now();
 				hasLoaded = true;
 				isPlaceholderData = false;
 				error = null;
@@ -424,6 +437,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 				}
 			} else {
 				dataKey = null;
+				dataUpdatedAtMs = null;
 				if (opts.cache !== false && opts.key !== null) {
 					deleteRouteCacheKey(opts.key);
 				}

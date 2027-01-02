@@ -29,7 +29,7 @@
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { buildAdminImportUrl, type AdminImportSource } from '$lib/admin/importSource';
-	import { createLazyComponent } from '$lib/lazyComponent.svelte';
+	import { createLazyRegistry } from '$lib/lazyComponent.svelte';
 	import { prefersReducedMotion } from '$lib/motion';
 
 	const IMPORT_SOURCE_TABS: ReadonlyArray<{ value: AdminImportSource; label: string }> = [
@@ -78,13 +78,15 @@
 		onImportCompleted
 	}: Props = $props();
 
-	const serverHistoryImportPanel = createLazyComponent(loadServerHistoryImportPanel);
-	const tautulliImportPanel = createLazyComponent(loadTautulliImportPanel);
-	const jellystatImportPanel = createLazyComponent(loadJellystatImportPanel);
-	const tracearrImportPanel = createLazyComponent(loadTracearrImportPanel);
-	const playbackReportingImportPanel = createLazyComponent(loadPlaybackReportingImportPanel);
-	const streamystatsImportPanel = createLazyComponent(loadStreamystatsImportPanel);
-	const duplicateReconciliationPanel = createLazyComponent(loadDuplicateReconciliationPanel);
+	const panels = createLazyRegistry({
+		server: loadServerHistoryImportPanel,
+		tautulli: loadTautulliImportPanel,
+		jellystat: loadJellystatImportPanel,
+		tracearr: loadTracearrImportPanel,
+		'playback-reporting': loadPlaybackReportingImportPanel,
+		streamystats: loadStreamystatsImportPanel,
+		reconcile: loadDuplicateReconciliationPanel
+	});
 
 	let importTablistEl = $state<HTMLDivElement | null>(null);
 	let importTabButtons = $state<(HTMLButtonElement | null)[]>([]);
@@ -140,51 +142,14 @@
 	});
 
 	$effect(() => {
-		if (importDefaultResolved && !visitedImportSources[importSource]) {
-			visitedImportSources = { ...visitedImportSources, [importSource]: true };
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.server) {
-			void serverHistoryImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.tautulli) {
-			void tautulliImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.jellystat) {
-			void jellystatImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.tracearr) {
-			void tracearrImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources['playback-reporting']) {
-			void playbackReportingImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.streamystats) {
-			void streamystatsImportPanel.load();
-		}
-	});
-
-	$effect(() => {
-		if (visitedImportSources.reconcile) {
-			void duplicateReconciliationPanel.load();
-		}
+		if (!importDefaultResolved) return;
+		const current = importSource;
+		untrack(() => {
+			if (!visitedImportSources[current]) {
+				visitedImportSources[current] = true;
+			}
+		});
+		void panels.load(current);
 	});
 
 	function setImportSourceActivity(source: AdminImportSource, sourceActive: boolean) {
@@ -223,13 +188,18 @@
 		importSourceExplicit = true;
 		importSource = next;
 		if (!visitedImportSources[next]) {
-			visitedImportSources = { ...visitedImportSources, [next]: true };
+			visitedImportSources[next] = true;
 		}
+		void panels.load(next);
 		if (typeof window !== 'undefined' && active) {
 			const targetUrl = buildAdminImportUrl(next, next === 'server' ? importServerRef : null);
 			if (changed) {
-				if (typeof pushState === 'function') {
-					void Promise.resolve(pushState(targetUrl, {})).catch(() => {});
+				try {
+					if (typeof pushState === 'function') {
+						void Promise.resolve(pushState(targetUrl, {})).catch(() => {});
+					}
+				} catch {
+					// Router may be inactive in isolated unit tests
 				}
 			} else {
 				syncImportUrl(targetUrl);
@@ -267,6 +237,15 @@
 		}
 	}
 </script>
+
+{#snippet loadingSkeleton(srLabel: string)}
+	<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+		<span class="sr-only">{srLabel}</span>
+		<Skeleton class="h-4 w-44" />
+		<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
+		<Skeleton tone="muted" class="h-9 w-64" />
+	</div>
+{/snippet}
 
 <div
 	role={mobilePicker ? undefined : 'tabpanel'}
@@ -342,12 +321,7 @@
 	</div>
 
 	{#if !importDefaultResolved}
-		<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-			<span class="sr-only">Loading import options…</span>
-			<Skeleton class="h-4 w-44" />
-			<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-			<Skeleton tone="muted" class="h-9 w-64" />
-		</div>
+		{@render loadingSkeleton('Loading import options…')}
 	{/if}
 
 	<div
@@ -358,8 +332,8 @@
 		class={visitedImportSources.server && importSource === 'server' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.server}
-			{#if serverHistoryImportPanel.Component}
-				{@const ServerHistoryImportPanel = serverHistoryImportPanel.Component}
+			{#if panels.server.Component}
+				{@const ServerHistoryImportPanel = panels.server.Component}
 				<ServerHistoryImportPanel
 					{servers}
 					initialServerRef={importServerRef}
@@ -368,20 +342,15 @@
 					onImportCompleted={onImportCompleted}
 					onActivityChange={(sourceActive) => setImportSourceActivity('server', sourceActive)}
 				/>
-			{:else if serverHistoryImportPanel.error}
+			{:else if panels.server.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Media Server history import"
-					error={serverHistoryImportPanel.error}
-					onretry={() => void serverHistoryImportPanel.retry()}
+					error={panels.server.error}
+					onretry={() => void panels.server.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Media Server import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Media Server import…')}
 			{/if}
 		{/if}
 	</div>
@@ -394,27 +363,22 @@
 		class={visitedImportSources.tautulli && importSource === 'tautulli' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.tautulli}
-			{#if tautulliImportPanel.Component}
-				{@const TautulliImportPanel = tautulliImportPanel.Component}
+			{#if panels.tautulli.Component}
+				{@const TautulliImportPanel = panels.tautulli.Component}
 				<TautulliImportPanel
 					{servers}
 					onImportCompleted={onImportCompleted}
 					onActivityChange={(sourceActive) => setImportSourceActivity('tautulli', sourceActive)}
 				/>
-			{:else if tautulliImportPanel.error}
+			{:else if panels.tautulli.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Tautulli import"
-					error={tautulliImportPanel.error}
-					onretry={() => void tautulliImportPanel.retry()}
+					error={panels.tautulli.error}
+					onretry={() => void panels.tautulli.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Tautulli import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Tautulli import…')}
 			{/if}
 		{/if}
 	</div>
@@ -427,27 +391,22 @@
 		class={visitedImportSources.jellystat && importSource === 'jellystat' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.jellystat}
-			{#if jellystatImportPanel.Component}
-				{@const JellystatImportPanel = jellystatImportPanel.Component}
+			{#if panels.jellystat.Component}
+				{@const JellystatImportPanel = panels.jellystat.Component}
 				<JellystatImportPanel
 					{servers}
 					onImportCompleted={onImportCompleted}
 					onActivityChange={(sourceActive) => setImportSourceActivity('jellystat', sourceActive)}
 				/>
-			{:else if jellystatImportPanel.error}
+			{:else if panels.jellystat.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Jellystat import"
-					error={jellystatImportPanel.error}
-					onretry={() => void jellystatImportPanel.retry()}
+					error={panels.jellystat.error}
+					onretry={() => void panels.jellystat.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Jellystat import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Jellystat import…')}
 			{/if}
 		{/if}
 	</div>
@@ -460,8 +419,8 @@
 		class={visitedImportSources.tracearr && importSource === 'tracearr' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.tracearr}
-			{#if tracearrImportPanel.Component}
-				{@const TracearrImportPanel = tracearrImportPanel.Component}
+			{#if panels.tracearr.Component}
+				{@const TracearrImportPanel = panels.tracearr.Component}
 				<TracearrImportPanel
 					onImportCompleted={async (report) => {
 						if (
@@ -475,20 +434,15 @@
 					}}
 					onActivityChange={(sourceActive) => setImportSourceActivity('tracearr', sourceActive)}
 				/>
-			{:else if tracearrImportPanel.error}
+			{:else if panels.tracearr.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Tracearr import"
-					error={tracearrImportPanel.error}
-					onretry={() => void tracearrImportPanel.retry()}
+					error={panels.tracearr.error}
+					onretry={() => void panels.tracearr.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Tracearr import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Tracearr import…')}
 			{/if}
 		{/if}
 	</div>
@@ -501,28 +455,23 @@
 		class={visitedImportSources['playback-reporting'] && importSource === 'playback-reporting' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources['playback-reporting']}
-			{#if playbackReportingImportPanel.Component}
-				{@const PlaybackReportingImportPanel = playbackReportingImportPanel.Component}
+			{#if panels['playback-reporting'].Component}
+				{@const PlaybackReportingImportPanel = panels['playback-reporting'].Component}
 				<PlaybackReportingImportPanel
 					{servers}
 					onImportCompleted={onImportCompleted}
 					onActivityChange={(sourceActive) =>
 						setImportSourceActivity('playback-reporting', sourceActive)}
 				/>
-			{:else if playbackReportingImportPanel.error}
+			{:else if panels['playback-reporting'].error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Playback Reporting import"
-					error={playbackReportingImportPanel.error}
-					onretry={() => void playbackReportingImportPanel.retry()}
+					error={panels['playback-reporting'].error}
+					onretry={() => void panels['playback-reporting'].retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Playback Reporting import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Playback Reporting import…')}
 			{/if}
 		{/if}
 	</div>
@@ -535,27 +484,22 @@
 		class={visitedImportSources.streamystats && importSource === 'streamystats' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.streamystats}
-			{#if streamystatsImportPanel.Component}
-				{@const StreamystatsImportPanel = streamystatsImportPanel.Component}
+			{#if panels.streamystats.Component}
+				{@const StreamystatsImportPanel = panels.streamystats.Component}
 				<StreamystatsImportPanel
 					{servers}
 					onImportCompleted={onImportCompleted}
 					onActivityChange={(sourceActive) => setImportSourceActivity('streamystats', sourceActive)}
 				/>
-			{:else if streamystatsImportPanel.error}
+			{:else if panels.streamystats.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Streamystats import"
-					error={streamystatsImportPanel.error}
-					onretry={() => void streamystatsImportPanel.retry()}
+					error={panels.streamystats.error}
+					onretry={() => void panels.streamystats.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Streamystats import…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Streamystats import…')}
 			{/if}
 		{/if}
 	</div>
@@ -568,28 +512,23 @@
 		class={visitedImportSources.reconcile && importSource === 'reconcile' ? '' : 'hidden'}
 	>
 		{#if visitedImportSources.reconcile}
-			{#if duplicateReconciliationPanel.Component}
-				{@const DuplicateReconciliationPanel = duplicateReconciliationPanel.Component}
+			{#if panels.reconcile.Component}
+				{@const DuplicateReconciliationPanel = panels.reconcile.Component}
 				<DuplicateReconciliationPanel
 					{servers}
 					onReconcileCompleted={onImportCompleted}
 					{onNavigateToBackups}
 					onActivityChange={(sourceActive) => setImportSourceActivity('reconcile', sourceActive)}
 				/>
-			{:else if duplicateReconciliationPanel.error}
+			{:else if panels.reconcile.error}
 				<LazyLoadFallback
 					variant="panel"
 					label="Duplicate Reconciliation"
-					error={duplicateReconciliationPanel.error}
-					onretry={() => void duplicateReconciliationPanel.retry()}
+					error={panels.reconcile.error}
+					onretry={() => void panels.reconcile.retry()}
 				/>
 			{:else}
-				<div role="status" aria-busy="true" class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
-					<span class="sr-only">Loading Duplicate Reconciliation…</span>
-					<Skeleton class="h-4 w-44" />
-					<Skeleton tone="muted" class="h-3.5 w-full max-w-lg" />
-					<Skeleton tone="muted" class="h-9 w-64" />
-				</div>
+				{@render loadingSkeleton('Loading Duplicate Reconciliation…')}
 			{/if}
 		{/if}
 	</div>

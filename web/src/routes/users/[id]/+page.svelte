@@ -254,7 +254,12 @@
 		const tz = effectiveTimeZone;
 		return {
 			key: id ? queryKeys.userStats(id, r, m, sid, tz) : null,
-			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
+			enabled:
+				!redirectedAfterDelete &&
+				!authStore.loading &&
+				!preferencesStore.awaitingInitialLoad &&
+				authStore.isAdmin &&
+				Boolean(id),
 			keepPreviousData: sameUserKeySegment,
 			fallbackError: 'Failed to load user statistics',
 			fetcher: (signal) =>
@@ -283,7 +288,12 @@
 		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
 		return {
 			key: id ? queryKeys.userWrapped(id, year, m, tz) : null,
-			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
+			enabled:
+				!redirectedAfterDelete &&
+				!authStore.loading &&
+				!preferencesStore.awaitingInitialLoad &&
+				authStore.isAdmin &&
+				Boolean(id),
 			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
 			keepPreviousData: sameUserKeySegment,
 			clearOnError: true,
@@ -324,13 +334,13 @@
 	);
 	const stats = $derived(statsQuery.data);
 	const detailLoading = $derived(detailQuery.loading);
-	const statsLoading = $derived(statsQuery.loading);
+	const statsLoading = $derived(statsQuery.loading || preferencesStore.awaitingInitialLoad);
 	const refreshing = $derived(detailQuery.refreshing || statsQuery.refreshing);
 	const detailError = $derived(detailQuery.error);
 	const statsError = $derived(statsQuery.error);
 
 	const wrapped = $derived(wrappedQuery.data);
-	const loadingWrapped = $derived(wrappedQuery.loading);
+	const loadingWrapped = $derived(wrappedQuery.loading || preferencesStore.awaitingInitialLoad);
 	const refreshingWrapped = $derived(wrappedQuery.refreshing);
 	const wrappedError = $derived(wrappedQuery.error);
 

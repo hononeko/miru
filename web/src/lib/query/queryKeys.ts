@@ -176,6 +176,10 @@ export const queryKeys = {
 
 	adminConsole: () => 'admin:console',
 
+	adminSystemHealth: () => 'admin:console:health',
+
+	adminApiKeys: () => 'admin:console:api-keys',
+
 	adminGuardrails: () => 'admin:guardrails',
 
 	adminServers: () => 'admin:console:servers',
@@ -236,7 +240,6 @@ export const queryKeys = {
 	adminIssuesSummary: () => 'admin:issues:summary',
 	adminIssuesList: (filterSig: string) => `admin:issues:list:${filterSig}`,
 	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`,
-	adminImportSparseCount: (serverId: string) => `admin:import-sparse-count:${serverId}`,
 	adminNotificationsPolicy: () => 'admin:notifications:policy',
 	accountNotificationPreferences: () => 'account:notifications:preferences',
 	selfLinkOptions: () => 'auth:self-link-options'

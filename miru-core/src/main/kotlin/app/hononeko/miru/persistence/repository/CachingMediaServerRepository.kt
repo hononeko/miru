@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.NameUpdate
@@ -98,9 +99,12 @@ class CachingMediaServerRepository(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
-        snapshot.invalidatingAfter { delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs) }
+        snapshot.invalidatingAfter {
+            delegate.updateSettings(id, externalUrl, slug, name, allowSelfLinking, updatedAtMs)
+        }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         snapshot.invalidatingAfter { delegate.delete(id) }

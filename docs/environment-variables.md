@@ -97,6 +97,7 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 | `MEDIA_SERVER_<KEY>_REQUEST_TIMEOUT_SECONDS` | `MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS` | Optional per-server HTTP request timeout override, in seconds. From `5` to `120`. |
 | `MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED` | `MEDIA_SERVERS_WEBSOCKET_ENABLED` | Optional per-server WebSocket toggle (`true` or `false`). |
 | `MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER` | *(generated / `miru`)* | Optional client/device identifier presented to the media server. |
+| `MEDIA_SERVER_<KEY>_ALLOW_SELF_LINKING` | `false` | Optional opt-in (`true` or `false`) allowing viewers to link their own media profiles via passwordless verification (supported for `plex` and `jellyfin`; rejected on unsupported server types). |
 
 ## Security
 

@@ -203,6 +203,7 @@ class MediaServerStatusService(
                     sortOrder = provider.sortOrder,
                     authMethods = provider.supportedAuthMethods.toList(),
                     capabilities = mediaServerRegistry.featurePolicy.effectiveCapabilities(provider.capabilities),
+                    supportsSelfLinking = provider.supportsSelfLinking,
                 )
             }
         return AdminServersListResult(
@@ -371,13 +372,8 @@ class MediaServerStatusService(
                 wsState = wsState,
             )
         val serverName = resolveRuntimeServerName(runtime, matchedRecord, healthResult)
-        val envKey =
-            runtime.envKey()
-                ?: matchedRecord?.let { mediaServerRegistry.envKeyForRecord(it) }?.takeUnless { it == "ENV" }
-        val envManaged =
-            runtime.isEnvConfigured() ||
-                (matchedRecord != null && mediaServerRegistry.isEnvManaged(matchedRecord)) ||
-                credentialSource == CredentialSource.ENV_OVERRIDE
+        val envKey = resolveRuntimeEnvKey(runtime, matchedRecord)
+        val envManaged = isRuntimeEnvManaged(runtime, matchedRecord, credentialSource)
         val hasStoredToken = matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()
         val canDisconnect = matchedRecord != null && !envManaged && (configured || hasStoredToken)
         val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
@@ -386,6 +382,7 @@ class MediaServerStatusService(
         val (resolvedVersion, resolvedPlatform) =
             resolveIdentityVersionAndPlatform(healthResult?.getOrNull() ?: runtime.lastServerIdentity())
         val (authMethod, authUsername) = resolveRuntimeAuthFields(runtime, matchedRecord, configured, hasStoredToken)
+        val (supportsSelfLinking, effectiveAllowSelfLinking) = resolveRuntimeSelfLinking(runtime, matchedRecord)
         return AdminServerStatus(
             id = resolvedId,
             slug = resolvedSlug,
@@ -414,7 +411,35 @@ class MediaServerStatusService(
             excludedLibraryCount = resolvedId?.let { excludedCounts[it] } ?: 0,
             version = resolvedVersion,
             platform = resolvedPlatform,
+            allowSelfLinking = effectiveAllowSelfLinking,
+            supportsSelfLinking = supportsSelfLinking,
         )
+    }
+
+    private fun resolveRuntimeEnvKey(
+        runtime: ManagedMediaServerRuntime,
+        matchedRecord: MediaServerRecord?,
+    ): String? =
+        runtime.envKey()
+            ?: matchedRecord?.let { mediaServerRegistry.envKeyForRecord(it) }?.takeUnless { it == "ENV" }
+
+    private fun isRuntimeEnvManaged(
+        runtime: ManagedMediaServerRuntime,
+        matchedRecord: MediaServerRecord?,
+        credentialSource: CredentialSource,
+    ): Boolean =
+        runtime.isEnvConfigured() ||
+            (matchedRecord != null && mediaServerRegistry.isEnvManaged(matchedRecord)) ||
+            credentialSource == CredentialSource.ENV_OVERRIDE
+
+    private fun resolveRuntimeSelfLinking(
+        runtime: ManagedMediaServerRuntime,
+        matchedRecord: MediaServerRecord?,
+    ): Pair<Boolean, Boolean> {
+        val supports =
+            runtime.provider?.supportsSelfLinking ?: MediaServerProviderCatalog.supportsSelfLinking(runtime.serverType)
+        val allow = runtime.configuredEnvAllowSelfLinking() ?: matchedRecord?.allowSelfLinking ?: false
+        return supports to allow
     }
 
     private fun resolveRuntimeStatusMessage(
@@ -464,6 +489,15 @@ class MediaServerStatusService(
             }
         val storedCredentials = decodeStoredCredentials(record)
         val authMethod = storedCredentials?.authMethod?.name ?: if (hasStoredToken) ServerAuthMethod.TOKEN.name else null
+        val supportsSelfLinking =
+            mediaServerRegistry.providerForType(record.serverType)?.supportsSelfLinking
+                ?: MediaServerProviderCatalog.supportsSelfLinking(record.serverType)
+        val declaredEnvAllowSelfLinking =
+            if (envManaged && envKey != null) {
+                mediaServerRegistry.declaredServers.firstOrNull { it.key.equals(envKey, ignoreCase = true) }?.allowSelfLinking
+            } else {
+                null
+            }
         return AdminServerStatus(
             id = record.id,
             slug = resolvedSlug,
@@ -494,6 +528,8 @@ class MediaServerStatusService(
             tautulliBasePath = resolveTautulliBasePath(record.serverType, resolvedSlug, record.id),
             capabilities = resolveCapabilitiesForType(record.serverType),
             excludedLibraryCount = excludedCounts[record.id] ?: 0,
+            allowSelfLinking = declaredEnvAllowSelfLinking ?: record.allowSelfLinking,
+            supportsSelfLinking = supportsSelfLinking,
         )
     }
 

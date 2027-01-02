@@ -5,7 +5,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome
 import app.hononeko.miru.persistence.model.DuplicateRemovalSpec
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
 import app.hononeko.miru.persistence.model.LibraryBundleRecord
@@ -342,12 +344,15 @@ class StatsInvalidatingMediaServerRepository(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
         if (name is NameUpdate.Set) {
-            invalidatingAfter(invalidate) { delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs) }
+            invalidatingAfter(invalidate) {
+                delegate.updateSettings(id, externalUrl, slug, name, allowSelfLinking, updatedAtMs)
+            }
         } else {
-            delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs)
+            delegate.updateSettings(id, externalUrl, slug, name, allowSelfLinking, updatedAtMs)
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
@@ -472,6 +477,7 @@ class StatsInvalidatingAuthAccountRepository(
         passwordHash: String?,
         roleMode: String?,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean?,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
         invalidatingAfter(invalidate) {
             delegate.updateAccount(
@@ -481,6 +487,7 @@ class StatsInvalidatingAuthAccountRepository(
                 passwordHash = passwordHash,
                 roleMode = roleMode,
                 updatedAtMs = updatedAtMs,
+                selfLinkLocked = selfLinkLocked,
             )
         }
 
@@ -515,6 +522,20 @@ class StatsInvalidatingAuthAccountRepository(
         invalidatingAfter(invalidate) {
             val result = delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
             if (result.getOrNull() == true) {
+                onAccountLinksChanged(accountId)
+            }
+            result
+        }
+
+    override suspend fun addSelfVerifiedMediaUserLink(
+        accountId: String,
+        mediaUserId: String,
+        serverId: String,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, SelfVerifiedLinkOutcome> =
+        invalidatingAfter(invalidate) {
+            val result = delegate.addSelfVerifiedMediaUserLink(accountId, mediaUserId, serverId, createdAtMs)
+            if (result.getOrNull() is SelfVerifiedLinkOutcome.Linked) {
                 onAccountLinksChanged(accountId)
             }
             result

@@ -50,17 +50,37 @@ data class DiscoveredPlexServer(
             "connections=${connections.size})"
 }
 
+data class PlexVerifiedUser(
+    val id: Long,
+    val username: String? = null,
+    val title: String? = null,
+    val email: String? = null,
+) {
+    override fun toString(): String =
+        "PlexVerifiedUser(id=$id, username=$username, title=$title, email=${if (email != null) "***" else "null"})"
+}
+
 /**
- * Port for Plex.tv PIN OAuth and server resource discovery.
+ * Port for Plex.tv PIN OAuth, user identity verification, and server resource discovery.
  */
 interface PlexOAuthClientPort {
-    suspend fun createPin(clientIdentifier: String): Either<MiruError, PlexPinStart>
+    suspend fun createPin(
+        clientIdentifier: String,
+        deviceName: String? = null,
+    ): Either<MiruError, PlexPinStart>
 
     suspend fun pollPin(
         pinId: Long,
         code: String,
         clientIdentifier: String,
+        deviceName: String? = null,
     ): Either<MiruError, PlexPinPollResult>
+
+    suspend fun fetchUser(
+        authToken: String,
+        clientIdentifier: String,
+        deviceName: String? = null,
+    ): Either<MiruError, PlexVerifiedUser>
 
     suspend fun fetchResources(
         authToken: String,

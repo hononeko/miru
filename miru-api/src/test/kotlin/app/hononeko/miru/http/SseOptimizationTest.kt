@@ -115,6 +115,7 @@ private class StubMediaServerRepo(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> = Either.Right(null)
 
@@ -352,13 +353,20 @@ private class MinimalNoAuthAccountRepo : AuthAccountRepository {
         passwordHash: String?,
         roleMode: String?,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean?,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> = Either.Right(null)
 
     override suspend fun delete(id: String) = Either.Right(false)
 
     override suspend fun findLinkedMediaUserIds(accountId: String) = Either.Right(emptySet<String>())
 
+    override suspend fun findLinkedMediaUserLinks(accountId: String) =
+        Either.Right(emptyList<app.hononeko.miru.persistence.model.MediaUserLinkRecord>())
+
     override suspend fun findAllMediaUserLinks() = Either.Right(emptyMap<String, String>())
+
+    override suspend fun findAllMediaUserLinkRecords() =
+        Either.Right(emptyList<app.hononeko.miru.persistence.model.MediaUserLinkRecord>())
 
     override suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?> = Either.Right(null)
 
@@ -369,6 +377,14 @@ private class MinimalNoAuthAccountRepo : AuthAccountRepository {
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(accountId: String, mediaUserIds: Set<String>, createdAtMs: Long) =
         Either.Right(false)
+
+    override suspend fun addSelfVerifiedMediaUserLink(
+        accountId: String,
+        mediaUserId: String,
+        serverId: String,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome> =
+        Either.Right(app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AccountNotFound)
 
     override suspend fun updateMediaUserLinkMode(
         id: String,

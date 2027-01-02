@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.NameUpdate
@@ -69,6 +70,7 @@ interface MediaServerWriteRepository {
         externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
         slug: SlugUpdate = SlugUpdate.Unchanged,
         name: NameUpdate = NameUpdate.Unchanged,
+        allowSelfLinking: AllowSelfLinkingUpdate = AllowSelfLinkingUpdate.Unchanged,
         updatedAtMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, MediaServerRecord?>
 

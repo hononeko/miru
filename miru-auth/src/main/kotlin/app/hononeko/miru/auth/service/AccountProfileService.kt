@@ -1,6 +1,7 @@
 package app.hononeko.miru.auth.service
 
 import app.hononeko.miru.artwork.AvatarImageValidator
+import app.hononeko.miru.auth.MediaUserLinkSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AvatarMutation
@@ -43,6 +44,15 @@ class AccountProfileService(
                     emptyList()
                 }
 
+            val linkSourceByMediaUserId =
+                if (principal.linkedMediaUserIds.isNotEmpty()) {
+                    accountRepository
+                        .findLinkedMediaUserLinks(principal.accountId)
+                        .bind()
+                        .associate { it.mediaUserId to it.linkSource }
+                } else {
+                    emptyMap()
+                }
             val resolvedDisplayName = ViewerIdentityResolver.resolveDisplayName(principal.displayName, orderedProfiles)
             val avatarUrl = ViewerIdentityResolver.accountAvatarUrl(principal.accountId, principal.avatarUpdatedAtMs)
             val linkedMediaUsers =
@@ -52,6 +62,7 @@ class AccountProfileService(
                         serverId = profile.serverId,
                         username = profile.username,
                         displayName = profile.shownName,
+                        linkSource = linkSourceByMediaUserId[profile.id] ?: MediaUserLinkSource.ADMIN_MANUAL,
                     )
                 }
 
@@ -196,8 +207,12 @@ class AccountProfileService(
                     ).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
             credentialAuthService.invalidateAccountCacheOnly(accountId)
-            val linkedIds = accountRepository.findLinkedMediaUserIds(accountId).bind()
-            AccountWithLinks(account = updated, linkedMediaUserIds = linkedIds)
+            val linkRecords = accountRepository.findLinkedMediaUserLinks(accountId).bind()
+            AccountWithLinks(
+                account = updated,
+                linkedMediaUserIds = linkRecords.mapTo(LinkedHashSet()) { it.mediaUserId },
+                linkedMediaUserSources = linkRecords.associate { it.mediaUserId to it.linkSource },
+            )
         }
 
     suspend fun uploadAccountAvatar(
@@ -223,8 +238,12 @@ class AccountProfileService(
                     ).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = id))
             credentialAuthService.invalidateAccountCacheOnly(id)
-            val links = accountRepository.findLinkedMediaUserIds(id).bind()
-            AccountWithLinks(account = updated, linkedMediaUserIds = links)
+            val linkRecords = accountRepository.findLinkedMediaUserLinks(id).bind()
+            AccountWithLinks(
+                account = updated,
+                linkedMediaUserIds = linkRecords.mapTo(LinkedHashSet()) { it.mediaUserId },
+                linkedMediaUserSources = linkRecords.associate { it.mediaUserId to it.linkSource },
+            )
         }
 
     suspend fun deleteAccountAvatar(id: String): Either<MiruError, AccountWithLinks> =
@@ -238,8 +257,12 @@ class AccountProfileService(
                     ).bind()
                     ?: raise(MiruError.NotFound(resource = "Account", id = id))
             credentialAuthService.invalidateAccountCacheOnly(id)
-            val links = accountRepository.findLinkedMediaUserIds(id).bind()
-            AccountWithLinks(account = updated, linkedMediaUserIds = links)
+            val linkRecords = accountRepository.findLinkedMediaUserLinks(id).bind()
+            AccountWithLinks(
+                account = updated,
+                linkedMediaUserIds = linkRecords.mapTo(LinkedHashSet()) { it.mediaUserId },
+                linkedMediaUserSources = linkRecords.associate { it.mediaUserId to it.linkSource },
+            )
         }
 
     /**

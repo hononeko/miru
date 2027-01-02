@@ -407,6 +407,8 @@ class ServerInstanceRuntime(
 
     override fun configuredEnvSlug(): String? = options.staticConfig?.slug
 
+    override fun configuredEnvAllowSelfLinking(): Boolean? = options.staticConfig?.allowSelfLinking
+
     override fun defaultClientIdentifier(): String? = options.defaultClientIdentifier
 
     override fun connectionState(): ConnectionState =

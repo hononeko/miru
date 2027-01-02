@@ -58,6 +58,7 @@ internal fun ResultRow.toMediaServerRecord(): MediaServerRecord =
         slug = this[MediaServersTable.slug],
         pollIntervalSeconds = this[MediaServersTable.pollIntervalSeconds],
         websocketEnabled = this[MediaServersTable.websocketEnabled],
+        allowSelfLinking = this[MediaServersTable.allowSelfLinking],
     )
 
 internal fun ResultRow.toUserRecord(): UserRecord =

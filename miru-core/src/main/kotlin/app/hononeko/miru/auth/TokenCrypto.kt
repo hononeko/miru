@@ -39,6 +39,14 @@ object TokenCrypto {
 
     fun sha256Hex(raw: String): String = sha256Hex(raw.toByteArray(Charsets.UTF_8))
 
+    fun hmacSha256Hex(
+        payload: String,
+        secret: String,
+    ): String {
+        require(secret.isNotEmpty()) { "secret must not be empty" }
+        return hexFormat.formatHex(computeHmac(payload, secret))
+    }
+
     fun signSessionToken(
         rawToken: String,
         secret: String,

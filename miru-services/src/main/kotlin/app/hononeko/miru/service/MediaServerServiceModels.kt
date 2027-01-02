@@ -35,6 +35,7 @@ data class MediaServerProviderDescriptor(
     val sortOrder: Int,
     val authMethods: List<ServerAuthMethod>,
     val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
+    val supportsSelfLinking: Boolean = false,
 )
 
 data class AdminServerStatus(
@@ -65,6 +66,9 @@ data class AdminServerStatus(
     val excludedLibraryCount: Int = 0,
     val version: String? = null,
     val platform: String? = null,
+    val allowSelfLinking: Boolean = false,
+    val supportsSelfLinking: Boolean = false,
+    val selfLinkingWarning: String? = null,
 )
 
 data class AdminServersListResult(

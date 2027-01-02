@@ -130,6 +130,7 @@ class JellyfinQuickConnectClient(
     override suspend fun initiateQuickConnect(
         baseUrl: String,
         deviceId: String,
+        deviceName: String,
     ): Either<MiruError, JellyfinQuickConnectInitiateResult> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
@@ -141,7 +142,7 @@ class JellyfinQuickConnectClient(
                         operation = "initiate Jellyfin Quick Connect",
                         notFoundResource = "Jellyfin Quick Connect resource",
                     ) {
-                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
+                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion, deviceName))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
 
@@ -165,6 +166,7 @@ class JellyfinQuickConnectClient(
         baseUrl: String,
         secret: String,
         deviceId: String,
+        deviceName: String,
     ): Either<MiruError, JellyfinQuickConnectPollOutcome> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
@@ -177,7 +179,7 @@ class JellyfinQuickConnectClient(
                         operation = "poll Jellyfin Quick Connect",
                         notFoundResource = "Jellyfin Quick Connect resource",
                     ) {
-                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
+                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion, deviceName))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                         parameter("secret", secret)
                     }.bind()
@@ -203,6 +205,7 @@ class JellyfinQuickConnectClient(
         baseUrl: String,
         secret: String,
         deviceId: String,
+        deviceName: String,
     ): Either<MiruError, JellyfinQuickConnectAuthSession> =
         either {
             val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
@@ -214,7 +217,7 @@ class JellyfinQuickConnectClient(
                         operation = "authenticate with Jellyfin Quick Connect",
                         notFoundResource = "Jellyfin Quick Connect resource",
                     ) {
-                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion))
+                        header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(null, deviceId, appVersion, deviceName))
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                         contentType(ContentType.Application.Json)
                         setBody(MiruJson.encodeToString(JellyfinQuickConnectAuthRequest(secret = secret)))
@@ -296,6 +299,7 @@ class JellyfinQuickConnectClient(
         baseUrl: String,
         accessToken: String,
         deviceId: String,
+        deviceName: String,
     ) {
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
         clientFor(normalizedBaseUrl, listOf(accessToken))
@@ -305,7 +309,7 @@ class JellyfinQuickConnectClient(
                 operation = "logout Jellyfin temporary session",
                 notFoundResource = "Jellyfin session",
             ) {
-                header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion))
+                header(HttpHeaders.Authorization, buildMediaBrowserAuthHeader(accessToken, deviceId, appVersion, deviceName))
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
             }.fold(
                 ifLeft = { err ->

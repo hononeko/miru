@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.NameUpdate
@@ -48,6 +49,7 @@ private class InMemoryServerRepo(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ) = Either.Right(null)
 

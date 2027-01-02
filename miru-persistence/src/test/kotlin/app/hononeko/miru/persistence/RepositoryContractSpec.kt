@@ -349,6 +349,7 @@ private fun FunSpecRootScope.registerAuthAndOpsContractTests(ctx: () -> Contract
     authAccountLifecycleTests(ctx)
     authAccountLinkModeTests(ctx)
     authAccountNameTests(ctx)
+    authAccountSelfLinkingTests(ctx)
     authAccountProfileTests(ctx)
     unifiedViewerProfileTests(ctx)
     wrappedPatternsPersistenceTests(ctx)
@@ -644,7 +645,8 @@ private fun FunSpecRootScope.mediaServerSlugGenerationTests(ctxProvider: () -> C
             first.toString() shouldBe
                 "MediaServerRecord(id=srv-a, slug=living-room-plex, name=Living Room Plex, serverType=PLEX, " +
                 "machineId=m-a, baseUrl=http://plex.local:32400, externalUrl=null, encryptedToken=null, " +
-                "clientIdentifier=null, pollIntervalSeconds=null, websocketEnabled=null, createdAtMs=100, updatedAtMs=100)"
+                "clientIdentifier=null, pollIntervalSeconds=null, websocketEnabled=null, allowSelfLinking=false, " +
+                "createdAtMs=100, updatedAtMs=100)"
 
             // Reconnect by machineId with new id and renamed display name preserves both id and slug.
             val reconnected =
@@ -2096,12 +2098,13 @@ private fun FunSpecRootScope.mediaPlaySummaryTests(ctxProvider: () -> ContractCo
         test("summarizes playback by ratingKey and series title with RBAC scoping") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "machine-2")).shouldBeRight()
             ctx.users.upsert(
                 sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")
                     .copy(displayName = null),
             ).shouldBeRight()
             ctx.users.upsert(
-                sampleUser(id = "u-2", serverId = "srv-1", externalUserId = "2", username = "bob")
+                sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2", username = "bob")
                     .copy(displayName = "Bob Builder"),
             ).shouldBeRight()
 
@@ -6206,10 +6209,11 @@ private fun FunSpecRootScope.authAccountNameTests(ctxProvider: () -> ContractCon
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-plex")).shouldBeRight()
             ctx.servers.upsert(sampleServer(id = "srv-jf", machineId = "machine-jf")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-other", machineId = "machine-other")).shouldBeRight()
             // Jellyfin's user was seen first, so its alias comes first.
             ctx.users.upsert(sampleUser(id = "mu-jf", serverId = "srv-jf", username = "vehkiya").copy(createdAtMs = 500L)).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "mu-plex", serverId = "srv-plex", username = "Vehkiya")).shouldBeRight()
-            ctx.users.upsert(sampleUser(id = "mu-other", serverId = "srv-plex", username = "other")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "mu-other", serverId = "srv-other", username = "other")).shouldBeRight()
             ctx.users.updateAlias("mu-plex", "Sergiu", updatedAtMs = 1_100L).shouldBeRight()
             ctx.users.updateAlias("mu-jf", "Serghei", updatedAtMs = 1_100L).shouldBeRight()
             ctx.users.updateAlias("mu-other", "Someone", updatedAtMs = 1_100L).shouldBeRight()
@@ -6280,6 +6284,119 @@ private fun FunSpecRootScope.authAccountNameTests(ctxProvider: () -> ContractCon
     }
 }
 
+private fun FunSpecRootScope.authAccountSelfLinkingTests(ctxProvider: () -> ContractContext) {
+    context("AuthAccountRepository self-service linking") {
+        test("enforces atomic outcomes, preserves aliases and SELF_VERIFIED links across AUTO relinks") {
+            val ctx = ctxProvider()
+            val plex =
+                ctx.servers
+                    .upsert(sampleServer(id = "srv-sl-plex", machineId = "mach-sl-plex").copy(allowSelfLinking = true))
+                    .shouldBeRight()
+            plex.allowSelfLinking shouldBe true
+            // Upsert on existing machineId preserves allowSelfLinking
+            ctx.servers
+                .upsert(sampleServer(id = "srv-sl-plex", machineId = "mach-sl-plex").copy(allowSelfLinking = false))
+                .shouldBeRight()
+                .allowSelfLinking shouldBe true
+            ctx.servers
+                .updateSettings(
+                    id = "srv-sl-plex",
+                    allowSelfLinking = app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate.Set(false),
+                    updatedAtMs = 2_000L,
+                ).shouldBeRight()
+                .shouldNotBeNull()
+                .allowSelfLinking shouldBe false
+
+            ctx.servers.upsert(sampleServer(id = "srv-sl-jf", machineId = "mach-sl-jf")).shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "mu-sl-plex-1", serverId = "srv-sl-plex", externalUserId = "101", username = "p1"))
+                .shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "mu-sl-plex-2", serverId = "srv-sl-plex", externalUserId = "102", username = "p2"))
+                .shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "mu-sl-jf-1", serverId = "srv-sl-jf", externalUserId = "jf-1", username = "j1"))
+                .shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "mu-sl-jf-2", serverId = "srv-sl-jf", externalUserId = "jf-2", username = "j2"))
+                .shouldBeRight()
+            ctx.users.updateAlias("mu-sl-jf-1", "Keep My Alias", updatedAtMs = 1_100L).shouldBeRight()
+
+            val accA =
+                AuthAccountRecord(
+                    id = "acc-sl-a",
+                    username = "sla",
+                    usernameNormalized = "sla",
+                    passwordHash = "hash",
+                    role = "USER",
+                    mediaUserLinkMode = "AUTO",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            val accB =
+                accA.copy(id = "acc-sl-b", username = "slb", usernameNormalized = "slb")
+            val accDisabled =
+                accA.copy(id = "acc-sl-dis", username = "sldis", usernameNormalized = "sldis", disabled = true)
+            ctx.authAccounts.insert(accA).shouldBeRight()
+            ctx.authAccounts.insert(accB).shouldBeRight()
+            ctx.authAccounts.insert(accDisabled).shouldBeRight()
+
+            // AccountNotFound & AccountDisabled
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("missing", "mu-sl-jf-1", "srv-sl-jf", 2_000L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AccountNotFound
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-dis", "mu-sl-jf-1", "srv-sl-jf", 2_000L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AccountDisabled
+
+            // SelfLinkLocked blocks self-linking until unlocked
+            ctx.authAccounts
+                .updateAccount(id = "acc-sl-a", role = "USER", disabled = false, updatedAtMs = 1_500L, selfLinkLocked = true)
+                .shouldBeRight()
+                .shouldNotBeNull()
+                .selfLinkLocked shouldBe true
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-jf-1", "srv-sl-jf", 2_000L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.SelfLinkLocked
+            ctx.authAccounts
+                .updateAccount(id = "acc-sl-a", role = "USER", disabled = false, updatedAtMs = 1_600L, selfLinkLocked = false)
+                .shouldBeRight()
+                .shouldNotBeNull()
+                .selfLinkLocked shouldBe false
+
+            // Happy path Linked: does NOT mutate existing media user alias
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-jf-1", "srv-sl-jf", 2_000L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.Linked
+            ctx.users.findById("mu-sl-jf-1").shouldBeRight()?.alias shouldBe "Keep My Alias"
+
+            // Idempotent AlreadyLinked, AlreadyOwnedByAnotherAccount, AccountAlreadyLinkedOnServer
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-jf-1", "srv-sl-jf", 2_100L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AlreadyLinked
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-b", "mu-sl-jf-1", "srv-sl-jf", 2_200L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AlreadyOwnedByAnotherAccount
+            ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-jf-2", "srv-sl-jf", 2_300L).shouldBeRight() shouldBe
+                app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.AccountAlreadyLinkedOnServer
+
+            // replaceLinkedMediaUserIdsIfAuto preserves SELF_VERIFIED on srv-sl-jf, skips mu-sl-jf-2, adds mu-sl-plex-1 as AUTO_EMAIL
+            ctx.authAccounts
+                .replaceLinkedMediaUserIdsIfAuto("acc-sl-a", setOf("mu-sl-plex-1", "mu-sl-jf-2"), createdAtMs = 3_000L)
+                .shouldBeRight() shouldBe true
+            val links = ctx.authAccounts.findLinkedMediaUserLinks("acc-sl-a").shouldBeRight()
+            links.associate { it.mediaUserId to it.linkSource } shouldBe
+                mapOf(
+                    "mu-sl-jf-1" to app.hononeko.miru.auth.MediaUserLinkSource.SELF_VERIFIED,
+                    "mu-sl-plex-1" to app.hononeko.miru.auth.MediaUserLinkSource.AUTO_EMAIL,
+                )
+            // No-op repeat returns false
+            ctx.authAccounts
+                .replaceLinkedMediaUserIdsIfAuto("acc-sl-a", setOf("mu-sl-plex-1"), createdAtMs = 3_100L)
+                .shouldBeRight() shouldBe false
+            // Removing AUTO_EMAIL keeps SELF_VERIFIED intact
+            ctx.authAccounts
+                .replaceLinkedMediaUserIdsIfAuto("acc-sl-a", emptySet(), createdAtMs = 3_200L)
+                .shouldBeRight() shouldBe true
+            ctx.authAccounts.findLinkedMediaUserLinks("acc-sl-a").shouldBeRight().map { it.mediaUserId } shouldBe listOf("mu-sl-jf-1")
+        }
+    }
+}
+
 private suspend fun verifyMediaUserLinkUniqueness(ctx: ContractContext) {
     ctx.authAccounts.replaceLinkedMediaUserIds("acc-2", setOf("mu-1", "mu-2"), createdAtMs = 2_500L).shouldBeRight()
     ctx.authAccounts.findLinkedMediaUserIds("acc-2").shouldBeRight() shouldBe setOf("mu-1", "mu-2")
@@ -6305,8 +6422,9 @@ private fun FunSpecRootScope.authAccountTests(ctxProvider: () -> ContractContext
         test("persists accounts, linked media users, and cascades on media user or account deletion") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-auth")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-auth-2", machineId = "machine-auth-2")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "mu-1", serverId = "srv-auth", externalUserId = "10", username = "alice")).shouldBeRight()
-            ctx.users.upsert(sampleUser(id = "mu-2", serverId = "srv-auth", externalUserId = "20", username = "bob")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "mu-2", serverId = "srv-auth-2", externalUserId = "20", username = "bob")).shouldBeRight()
 
             val admin =
                 AuthAccountRecord(
@@ -6343,8 +6461,9 @@ private fun FunSpecRootScope.authAccountTests(ctxProvider: () -> ContractContext
 
             verifyMediaUserLinkUniqueness(ctx)
 
-            // Deleting media server cascades to users and auth_account_media_users
+            // Deleting media servers cascades to users and auth_account_media_users
             ctx.servers.delete("srv-auth").shouldBeRight() shouldBe true
+            ctx.servers.delete("srv-auth-2").shouldBeRight() shouldBe true
             ctx.authAccounts.findLinkedMediaUserIds("acc-2").shouldBeRight() shouldBe emptySet()
 
             ctx.authAccounts.delete("acc-2").shouldBeRight() shouldBe true
@@ -6671,6 +6790,9 @@ private fun FunSpecRootScope.authSessionContextTests(ctxProvider: () -> Contract
                         updatedAtMs = 1_000L,
                     ),
                 ).shouldBeRight()
+            ctx.servers
+                .upsert(sampleServer(id = "srv-ctx-sess-2", machineId = "mach-ctx-sess-2"))
+                .shouldBeRight()
             ctx.users
                 .upsert(
                     UserRecord(
@@ -6686,7 +6808,7 @@ private fun FunSpecRootScope.authSessionContextTests(ctxProvider: () -> Contract
                 .upsert(
                     UserRecord(
                         id = "mu-ctx-a",
-                        serverId = "srv-ctx-sess",
+                        serverId = "srv-ctx-sess-2",
                         externalUserId = "ext-a",
                         username = "usera",
                         createdAtMs = 1_000L,
@@ -6857,6 +6979,9 @@ private fun FunSpecRootScope.apiKeyContextTests(ctxProvider: () -> ContractConte
                         updatedAtMs = 1_000L,
                     ),
                 ).shouldBeRight()
+            ctx.servers
+                .upsert(sampleServer(id = "srv-ctx-key-2", machineId = "mach-ctx-key-2"))
+                .shouldBeRight()
             ctx.users
                 .upsert(
                     UserRecord(
@@ -6872,7 +6997,7 @@ private fun FunSpecRootScope.apiKeyContextTests(ctxProvider: () -> ContractConte
                 .upsert(
                     UserRecord(
                         id = "mu-key-1",
-                        serverId = "srv-ctx-key",
+                        serverId = "srv-ctx-key-2",
                         externalUserId = "ext-k1",
                         username = "kuser1",
                         createdAtMs = 1_000L,

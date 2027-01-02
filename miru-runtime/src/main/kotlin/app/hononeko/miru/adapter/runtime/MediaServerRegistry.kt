@@ -123,6 +123,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun configuredEnvSlug(): String? = null
 
+    fun configuredEnvAllowSelfLinking(): Boolean? = null
+
     fun defaultClientIdentifier(): String? = null
 
     fun currentCredentialSource(): CredentialSource = CredentialSource.NOT_CONFIGURED

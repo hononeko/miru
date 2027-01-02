@@ -116,14 +116,43 @@ private class FakeAccountRepo : AuthAccountRepository {
         passwordHash: String?,
         roleMode: String?,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean?,
     ) = Either.Right(accounts[id])
 
     override suspend fun delete(id: String) = Either.Right(accounts.remove(id) != null)
 
     override suspend fun findLinkedMediaUserIds(accountId: String) = Either.Right(links[accountId].orEmpty())
 
+    override suspend fun findLinkedMediaUserLinks(accountId: String) =
+        Either.Right(
+            links[accountId].orEmpty().map { mu ->
+                app.hononeko.miru.persistence.model.MediaUserLinkRecord(
+                    accountId = accountId,
+                    mediaUserId = mu,
+                    serverId = null,
+                    linkSource = app.hononeko.miru.auth.MediaUserLinkSource.ADMIN_MANUAL,
+                    createdAtMs = 0L,
+                )
+            },
+        )
+
     override suspend fun findAllMediaUserLinks() =
         Either.Right(links.flatMap { (acc, mus) -> mus.map { it to acc } }.toMap())
+
+    override suspend fun findAllMediaUserLinkRecords() =
+        Either.Right(
+            links.flatMap { (acc, mus) ->
+                mus.map { mu ->
+                    app.hononeko.miru.persistence.model.MediaUserLinkRecord(
+                        accountId = acc,
+                        mediaUserId = mu,
+                        serverId = null,
+                        linkSource = app.hononeko.miru.auth.MediaUserLinkSource.ADMIN_MANUAL,
+                        createdAtMs = 0L,
+                    )
+                }
+            },
+        )
 
     override suspend fun findAccountIdByMediaUserId(mediaUserId: String) =
         Either.Right(links.entries.firstOrNull { mediaUserId in it.value }?.key)
@@ -136,6 +165,16 @@ private class FakeAccountRepo : AuthAccountRepository {
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(accountId: String, mediaUserIds: Set<String>, createdAtMs: Long) =
         Either.Right(true).also { links[accountId] = mediaUserIds }
+
+    override suspend fun addSelfVerifiedMediaUserLink(
+        accountId: String,
+        mediaUserId: String,
+        serverId: String,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome> {
+        links[accountId] = links[accountId].orEmpty() + mediaUserId
+        return Either.Right(app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.Linked)
+    }
 
     override suspend fun updateMediaUserLinkMode(id: String, linkMode: String, updatedAtMs: Long) = Either.Right(accounts[id])
 

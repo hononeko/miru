@@ -82,14 +82,16 @@ fun buildMediaBrowserAuthHeader(
     apiKey: String?,
     deviceId: String,
     version: String = "1.0.0",
+    deviceName: String = "Miru",
 ): String {
     val safeDeviceId = sanitizeHeaderValue(deviceId).ifBlank { "miru" }
     val safeVersion = sanitizeHeaderValue(version).ifBlank { "1.0.0" }
+    val safeDeviceName = sanitizeHeaderValue(deviceName).ifBlank { "Miru" }
     val safeToken = apiKey?.let(::sanitizeHeaderValue)?.takeIf { it.isNotBlank() }
     val params =
         buildList {
             add("Client" to "Miru")
-            add("Device" to "Miru")
+            add("Device" to safeDeviceName)
             add("DeviceId" to safeDeviceId)
             add("Version" to safeVersion)
             if (safeToken != null) add("Token" to safeToken)

@@ -569,6 +569,20 @@ tests:
         failedTemplate:
           errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore mediaServers.servers[music].password. Put these in the "miru-ext-secret" Secret instead.'
 
+  - it: rejects allowSelfLinking=true on unsupported server types
+    set:
+      mediaServers:
+        servers:
+          - key: silo_main
+            type: silo
+            url: http://silo:8080
+            token: "${TEST_TOKEN}"
+            allowSelfLinking: true
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'mediaServers.servers["silo_main"] sets allowSelfLinking=true, which is only supported for plex and jellyfin (got "silo").'
+
   - it: rejects integrations.seerr.url without integrations.seerr.apiKey when existingSecret is unset
     set:
       integrations:

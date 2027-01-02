@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.isUniqueConstraintViolation
 import app.hononeko.miru.persistence.jdbcConnection
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
@@ -113,6 +114,7 @@ class ExposedMediaServerRepository(
             it[clientIdentifier] = server.clientIdentifier
             it[pollIntervalSeconds] = server.pollIntervalSeconds
             it[websocketEnabled] = server.websocketEnabled
+            it[allowSelfLinking] = server.allowSelfLinking
             it[createdAtMs] = server.createdAtMs
             it[updatedAtMs] = server.updatedAtMs
         }
@@ -279,14 +281,28 @@ class ExposedMediaServerRepository(
             updatedAtMs = updatedAtMs,
         )
 
+    private fun hasNoSettingsChanges(
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+        name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
+    ): Boolean =
+        listOf(
+            externalUrl is ExternalUrlUpdate.Unchanged,
+            slug is SlugUpdate.Unchanged,
+            name is NameUpdate.Unchanged,
+            allowSelfLinking is AllowSelfLinkingUpdate.Unchanged,
+        ).all { it }
+
     override suspend fun updateSettings(
         id: String,
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> {
-        if (externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Unchanged && name is NameUpdate.Unchanged) {
+        if (hasNoSettingsChanges(externalUrl, slug, name, allowSelfLinking)) {
             return findById(id)
         }
         return database.exposedQuery("media_server_update_settings") {
@@ -300,6 +316,9 @@ class ExposedMediaServerRepository(
                     }
                     if (name is NameUpdate.Set) {
                         it[MediaServersTable.name] = name.value.trim()
+                    }
+                    if (allowSelfLinking is AllowSelfLinkingUpdate.Set) {
+                        it[MediaServersTable.allowSelfLinking] = allowSelfLinking.value
                     }
                     it[MediaServersTable.updatedAtMs] = updatedAtMs
                 }

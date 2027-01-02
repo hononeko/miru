@@ -60,18 +60,21 @@ interface JellyfinQuickConnectClientPort {
     suspend fun initiateQuickConnect(
         baseUrl: String,
         deviceId: String,
+        deviceName: String = JELLYFIN_MIRU_APP_NAME,
     ): Either<MiruError, JellyfinQuickConnectInitiateResult>
 
     suspend fun checkQuickConnect(
         baseUrl: String,
         secret: String,
         deviceId: String,
+        deviceName: String = JELLYFIN_MIRU_APP_NAME,
     ): Either<MiruError, JellyfinQuickConnectPollOutcome>
 
     suspend fun authenticateWithQuickConnect(
         baseUrl: String,
         secret: String,
         deviceId: String,
+        deviceName: String = JELLYFIN_MIRU_APP_NAME,
     ): Either<MiruError, JellyfinQuickConnectAuthSession>
 
     suspend fun createApiKey(
@@ -91,6 +94,7 @@ interface JellyfinQuickConnectClientPort {
         baseUrl: String,
         accessToken: String,
         deviceId: String,
+        deviceName: String = JELLYFIN_MIRU_APP_NAME,
     )
 
     suspend fun deleteApiKeyBestEffort(

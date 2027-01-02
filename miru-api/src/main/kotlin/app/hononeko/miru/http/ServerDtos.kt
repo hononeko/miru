@@ -47,6 +47,7 @@ data class MediaServerProviderDescriptorDto(
     val sortOrder: Int,
     val authMethods: List<String>,
     val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
+    val supportsSelfLinking: Boolean = false,
 )
 
 @Serializable
@@ -104,6 +105,9 @@ data class AdminServerStatusDto(
     val excludedLibraryCount: Int = 0,
     val version: String? = null,
     val platform: String? = null,
+    val allowSelfLinking: Boolean = false,
+    val supportsSelfLinking: Boolean = false,
+    val selfLinkingWarning: String? = null,
 )
 
 @Serializable
@@ -120,6 +124,7 @@ data class UpdateMediaServerRequest(
     val externalUrl: PatchField<String?> = PatchField.Absent,
     val slug: PatchField<String> = PatchField.Absent,
     val name: PatchField<String> = PatchField.Absent,
+    val allowSelfLinking: PatchField<Boolean> = PatchField.Absent,
 )
 
 @Serializable
@@ -286,6 +291,7 @@ fun MediaServerProviderDescriptor.toDto(): MediaServerProviderDescriptorDto =
         sortOrder = sortOrder,
         authMethods = authMethods.map { it.name },
         capabilities = capabilities.toDto(),
+        supportsSelfLinking = supportsSelfLinking,
     )
 
 fun MediaServerSummary.toDto(): MediaServerSummaryDto =
@@ -341,6 +347,9 @@ fun AdminServerStatus.toDto(): AdminServerStatusDto =
         excludedLibraryCount = excludedLibraryCount,
         version = version,
         platform = platform,
+        allowSelfLinking = allowSelfLinking,
+        supportsSelfLinking = supportsSelfLinking,
+        selfLinkingWarning = selfLinkingWarning,
     )
 
 fun AdminServersListResult.toResponse(): AdminServersResponse =

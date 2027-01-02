@@ -552,6 +552,285 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
 
+  /api/v1/auth/me/media-links/options:
+    get:
+      tags: [Auth]
+      operationId: getSelfLinkOptions
+      summary: List media servers currently available to the viewer for passwordless self-service linking
+      description: >-
+        Returns configured media servers opted into self-service linking that the authenticated
+        viewer does not already have a linked profile on. Performs zero upstream HTTP calls and
+        exposes no server URLs or reachability status. Returns an empty list for API-key or
+        no-auth callers, and `selfLinkLocked: true` when locked by an administrator.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Eligible servers and lock state for the current viewer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SelfLinkOptionsResponse'
+        '401':
+          description: Missing, invalid, or expired credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/auth/me/media-links/start:
+    post:
+      tags: [Auth]
+      operationId: startSelfLinkAttempt
+      summary: Start a passwordless self-service media account verification session
+      description: >-
+        Requires an interactive browser cookie session (`SESSION_COOKIE`) and an active,
+        unlocked account. Rate-limited per client IP and per account.
+      security:
+        - CookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartSelfLinkRequest'
+      responses:
+        '200':
+          description: Verification challenge created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StartSelfLinkResponse'
+        '400':
+          description: Blank or invalid serverId
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired session
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: API key caller or account has self-service linking locked by an administrator
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Server not found or not opted into self-service linking
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Authentication disabled, provider unavailable, Quick Connect disabled upstream, or viewer already linked on this server
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          description: Too many self-link start attempts or concurrent sessions
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is standing by as a follower during a rolling update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/auth/me/media-links/attempts/{attemptId}/poll:
+    post:
+      tags: [Auth]
+      operationId: pollSelfLinkAttempt
+      summary: Poll an active self-service media account verification session
+      description: >-
+        Enforces strict attempt ownership, 3-minute TTL, and server-side upstream poll throttling.
+        On provider verification, discards upstream credentials immediately and transitions to
+        `CONFIRM_REQUIRED` with one or more verified media user candidates.
+      security:
+        - CookieAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current verification attempt status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PollSelfLinkResponse'
+        '400':
+          description: Malformed attempt identifier
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired session
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive browser session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Attempt not found or owned by another account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Authentication disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is standing by as a follower during a rolling update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/auth/me/media-links/attempts/{attemptId}/confirm:
+    post:
+      tags: [Auth]
+      operationId: confirmSelfLinkAttempt
+      summary: Confirm and persist a verified self-service media account link
+      description: >-
+        Atomically links the verified media user to the caller's Miru account with provenance
+        `SELF_VERIFIED` (never overwriting existing aliases or admin/auto ownership). When only
+        one candidate was verified, the request body may be omitted or `{}`.
+      security:
+        - CookieAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmSelfLinkRequest'
+      responses:
+        '200':
+          description: Media user linked (or already linked) to the caller's account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfirmSelfLinkResponse'
+        '400':
+          description: Invalid attempt ID, malformed body, or missing mediaUserId when multiple candidates exist
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired session
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Non-cookie session, account self-link locked, or selected mediaUserId not in verified candidates
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Attempt not found or owned by another account
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Attempt expired, not yet verified, or media user/server link conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          description: Non-empty request body without Content-Type application/json
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is standing by as a follower during a rolling update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/auth/me/media-links/attempts/{attemptId}:
+    delete:
+      tags: [Auth]
+      operationId: cancelSelfLinkAttempt
+      summary: Cancel an in-progress self-service media account verification session
+      security:
+        - CookieAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Attempt canceled (or already absent)
+        '400':
+          description: Malformed attempt identifier
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Missing, invalid, or expired session
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Interactive browser session required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Authentication disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Instance is standing by as a follower during a rolling update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/auth/me/notifications/preferences:
     get:
       tags: [Auth]
@@ -14022,6 +14301,161 @@ components:
         admin set. Signing in with SSO takes one of the configured groups either way. Local accounts are
         always `MANUAL`.
 
+    MediaUserLinkSource:
+      type: string
+      enum: [AUTO_EMAIL, SELF_VERIFIED, ADMIN_MANUAL]
+      description: >-
+        Provenance of a media-user link on a Miru account. `SELF_VERIFIED` links survive automatic
+        SSO email relinks without switching the account to `MANUAL`.
+
+    SelfLinkFlowType:
+      type: string
+      enum: [QUICK_CONNECT, PLEX_PIN_OAUTH]
+      description: Passwordless verification flow presented to the viewer for a media server.
+
+    SelfLinkAttemptStatus:
+      type: string
+      enum: [PENDING, OPENED, CONFIRM_REQUIRED, LINKED, ALREADY_LINKED, CONFLICT, EXPIRED, DENIED, CANCELED, FAILED]
+
+    SelfLinkServerOptionDto:
+      type: object
+      required: [serverId, serverName, serverType, flowType]
+      properties:
+        serverId:
+          type: string
+        serverSlug:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+        serverType:
+          type: string
+        flowType:
+          $ref: '#/components/schemas/SelfLinkFlowType'
+
+    SelfLinkOptionsResponse:
+      type: object
+      required: [selfLinkLocked, servers]
+      properties:
+        selfLinkLocked:
+          type: boolean
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelfLinkServerOptionDto'
+
+    StartSelfLinkRequest:
+      type: object
+      required: [serverId]
+      properties:
+        serverId:
+          type: string
+          description: Media server ID or slug opted into self-service linking.
+
+    StartSelfLinkResponse:
+      type: object
+      required: [attemptId, serverId, serverName, serverType, flowType, expiresAtMs, pollIntervalSeconds]
+      properties:
+        attemptId:
+          type: string
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        flowType:
+          $ref: '#/components/schemas/SelfLinkFlowType'
+        code:
+          type: string
+          nullable: true
+          description: Short-lived verification code (e.g., Jellyfin Quick Connect code).
+        authUrl:
+          type: string
+          nullable: true
+          description: External browser authorization URL (e.g., Plex.tv PIN sign-in URL).
+        verificationUrl:
+          type: string
+          nullable: true
+          description: Optional verification page URL for device-code flows.
+        expiresAtMs:
+          type: integer
+          format: int64
+        pollIntervalSeconds:
+          type: integer
+          format: int32
+
+    SelfLinkCandidateDto:
+      type: object
+      required: [mediaUserId, serverId, username]
+      properties:
+        mediaUserId:
+          type: string
+        serverId:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+          nullable: true
+
+    PollSelfLinkResponse:
+      type: object
+      required: [attemptId, status, expiresAtMs, candidates, pinProtectedProfilesExcluded]
+      properties:
+        attemptId:
+          type: string
+        status:
+          $ref: '#/components/schemas/SelfLinkAttemptStatus'
+        expiresAtMs:
+          type: integer
+          format: int64
+        pollIntervalSeconds:
+          type: integer
+          format: int32
+          nullable: true
+        message:
+          type: string
+          nullable: true
+        candidate:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/SelfLinkCandidateDto'
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/SelfLinkCandidateDto'
+        pinProtectedProfilesExcluded:
+          type: boolean
+
+    ConfirmSelfLinkRequest:
+      type: object
+      properties:
+        mediaUserId:
+          type: string
+          nullable: true
+          description: Required when multiple verified candidates were returned; optional when exactly one candidate exists.
+
+    ConfirmSelfLinkResponse:
+      type: object
+      required: [attemptId, status, serverId, mediaUserId, username, linkSource]
+      properties:
+        attemptId:
+          type: string
+        status:
+          $ref: '#/components/schemas/SelfLinkAttemptStatus'
+        serverId:
+          type: string
+        mediaUserId:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+          nullable: true
+        linkSource:
+          $ref: '#/components/schemas/MediaUserLinkSource'
+
     AuthSource:
       type: string
       enum: [SESSION_COOKIE, API_KEY, NO_AUTH]
@@ -14101,6 +14535,8 @@ components:
         displayName:
           type: string
           nullable: true
+        linkSource:
+          $ref: '#/components/schemas/MediaUserLinkSource'
     PrincipalResponse:
       type: object
       required: [accountId, username, role, linkedMediaUserIds, authSource]
@@ -14205,6 +14641,10 @@ components:
           minLength: 12
           nullable: true
           description: New password for LOCAL accounts. Must satisfy the password policy.
+        selfLinkLocked:
+          type: boolean
+          nullable: true
+          description: When true, prevents the account owner from self-linking additional media profiles.
         displayName:
           type: string
           nullable: true
@@ -14355,6 +14795,9 @@ components:
           $ref: '#/components/schemas/RoleMode'
         disabled:
           type: boolean
+        selfLinkLocked:
+          type: boolean
+          description: Whether an administrator has locked self-service media account linking for this account.
         authProvider:
           type: string
           description: Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`).
@@ -14362,6 +14805,11 @@ components:
           type: array
           items:
             type: string
+        linkedMediaUserSources:
+          type: object
+          description: Map of linked media user ID to link provenance (`AUTO_EMAIL`, `SELF_VERIFIED`, `ADMIN_MANUAL`).
+          additionalProperties:
+            $ref: '#/components/schemas/MediaUserLinkSource'
         mediaUserLinkMode:
           $ref: '#/components/schemas/MediaUserLinkMode'
         emailVerified:
@@ -20599,6 +21047,16 @@ components:
           type: integer
           minimum: 0
           description: Number of library sections currently excluded from monitoring and library analytics for this server.
+        allowSelfLinking:
+          type: boolean
+          description: Whether viewers are permitted to self-link their profiles on this media server.
+        supportsSelfLinking:
+          type: boolean
+          description: Whether this server's provider supports passwordless self-service account linking.
+        selfLinkingWarning:
+          type: string
+          nullable: true
+          description: Non-blocking advisory warning returned when self-linking is enabled but upstream prerequisites appear disabled or unreachable.
 
     AdminServerLibraryDto:
       type: object
@@ -21271,6 +21729,9 @@ components:
             enum: [TOKEN, USERNAME_PASSWORD]
         capabilities:
           $ref: '#/components/schemas/MediaServerCapabilitiesDto'
+        supportsSelfLinking:
+          type: boolean
+          description: Whether this media server provider supports passwordless self-service account linking.
 
     AdminServersResponse:
       type: object
@@ -21313,6 +21774,9 @@ components:
           maxLength: 63
           pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           description: Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected).
+        allowSelfLinking:
+          type: boolean
+          description: Opt this media server in or out of passwordless self-service account linking (supported for Plex and Jellyfin).
 
     DiscoveredServerLibraryDto:
       type: object

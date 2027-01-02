@@ -14,8 +14,10 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.MediaUserLinkRecord
 import app.hononeko.miru.persistence.model.PROVIDER_NONE
 import app.hononeko.miru.persistence.model.PROVIDER_UNCLAIMED
+import app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome
 import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.table.ApiKeysTable
@@ -50,9 +52,6 @@ import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
-
-/** Stored value of `auth_accounts.media_user_link_mode` for accounts linked by email (MediaUserLinkMode.AUTO). */
-private const val AUTO_LINK_MODE = "AUTO"
 
 /** Stored value of `auth_accounts.role_mode` for accounts whose role an SSO sign-in sets from their groups. */
 private const val AUTO_ROLE_MODE = "AUTO"
@@ -103,6 +102,7 @@ class ExposedAuthAccountRepository(
                 it[avatarContentType] = account.avatarContentType
                 it[avatarSourceServerId] = account.avatarSourceServerId
                 it[avatarUpdatedAtMs] = account.avatarUpdatedAtMs
+                it[selfLinkLocked] = account.selfLinkLocked
                 it[createdAtMs] = account.createdAtMs
                 it[updatedAtMs] = account.updatedAtMs
             }
@@ -132,6 +132,7 @@ class ExposedAuthAccountRepository(
                         it[avatarContentType] = account.avatarContentType
                         it[avatarSourceServerId] = account.avatarSourceServerId
                         it[avatarUpdatedAtMs] = account.avatarUpdatedAtMs
+                        it[selfLinkLocked] = account.selfLinkLocked
                         it[createdAtMs] = account.createdAtMs
                         it[updatedAtMs] = account.updatedAtMs
                     }.insertedCount > 0
@@ -449,6 +450,7 @@ class ExposedAuthAccountRepository(
         passwordHash: String?,
         roleMode: String?,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean?,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
         database.exposedQuery("auth_account_update") {
             val updated =
@@ -460,6 +462,9 @@ class ExposedAuthAccountRepository(
                     }
                     if (roleMode != null) {
                         it[AuthAccountsTable.roleMode] = roleMode
+                    }
+                    if (selfLinkLocked != null) {
+                        it[AuthAccountsTable.selfLinkLocked] = selfLinkLocked
                     }
                     it[AuthAccountsTable.updatedAtMs] = updatedAtMs
                 }
@@ -480,49 +485,31 @@ class ExposedAuthAccountRepository(
             deleted
         }
 
+    private val linkStore =
+        ExposedAuthMediaUserLinkStore(
+            database = database,
+            readDatabase = readDatabase,
+            authInvalidationChannel = authInvalidationChannel,
+        )
+
     override suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>> =
-        readDatabase.exposedReadQuery("auth_account_find_linked_media_users") {
-            AuthAccountMediaUsersTable
-                .selectAll()
-                .where { AuthAccountMediaUsersTable.accountId eq accountId }
-                .orderBy(AuthAccountMediaUsersTable.mediaUserId to SortOrder.ASC)
-                .map { it[AuthAccountMediaUsersTable.mediaUserId] }
-                .toSet()
-        }
+        linkStore.findLinkedMediaUserIds(accountId)
+
+    override suspend fun findLinkedMediaUserLinks(accountId: String): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>> =
+        linkStore.findLinkedMediaUserLinks(accountId)
 
     override suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>> =
-        readDatabase.exposedReadQuery("auth_account_find_all_media_user_links") {
-            AuthAccountMediaUsersTable
-                .select(AuthAccountMediaUsersTable.mediaUserId, AuthAccountMediaUsersTable.accountId)
-                .orderBy(AuthAccountMediaUsersTable.mediaUserId to SortOrder.ASC)
-                .associate { row ->
-                    row[AuthAccountMediaUsersTable.mediaUserId] to row[AuthAccountMediaUsersTable.accountId]
-                }
-        }
+        linkStore.findAllMediaUserLinks()
+
+    override suspend fun findAllMediaUserLinkRecords(): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>> =
+        linkStore.findAllMediaUserLinkRecords()
 
     override suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?> =
-        readDatabase.exposedReadQuery("auth_account_find_account_by_media_user") {
-            AuthAccountMediaUsersTable
-                .select(AuthAccountMediaUsersTable.accountId)
-                .where { AuthAccountMediaUsersTable.mediaUserId eq mediaUserId }
-                .singleOrNull()
-                ?.get(AuthAccountMediaUsersTable.accountId)
-        }
+        linkStore.findAccountIdByMediaUserId(mediaUserId)
 
     override suspend fun findAccountIdsByMediaUserIds(
         mediaUserIds: Collection<String>,
-    ): Either<MiruError.PersistenceError, Map<String, String>> {
-        val uniqueIds = mediaUserIds.distinct()
-        if (uniqueIds.isEmpty()) return Either.Right(emptyMap())
-        return readDatabase.exposedReadQuery("auth_account_find_accounts_by_media_users") {
-            AuthAccountMediaUsersTable
-                .select(AuthAccountMediaUsersTable.mediaUserId, AuthAccountMediaUsersTable.accountId)
-                .where { AuthAccountMediaUsersTable.mediaUserId inList uniqueIds }
-                .associate { row ->
-                    row[AuthAccountMediaUsersTable.mediaUserId] to row[AuthAccountMediaUsersTable.accountId]
-                }
-        }
-    }
+    ): Either<MiruError.PersistenceError, Map<String, String>> = linkStore.findAccountIdsByMediaUserIds(mediaUserIds)
 
     override suspend fun replaceLinkedMediaUserIds(
         accountId: String,
@@ -530,83 +517,22 @@ class ExposedAuthAccountRepository(
         createdAtMs: Long,
         linkMode: String?,
     ): Either<MiruError.PersistenceError, Unit> =
-        database.exposedQuery("auth_account_replace_linked_media_users") {
-            // Update the account row before the links, in the same order as replaceLinkedMediaUserIdsIfAuto,
-            // so concurrent writers wait on the account row lock instead of deadlocking.
-            if (linkMode != null) {
-                AuthAccountsTable.update({ AuthAccountsTable.id eq accountId }) {
-                    it[AuthAccountsTable.mediaUserLinkMode] = linkMode
-                    it[AuthAccountsTable.updatedAtMs] = createdAtMs
-                }
-            }
-            writeLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs)
-            emitAuthInvalidation(AuthCacheInvalidationMessage.AccountLinksChanged(accountId))
-        }
+        linkStore.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode)
 
     override suspend fun replaceLinkedMediaUserIdsIfAuto(
         accountId: String,
         mediaUserIds: Set<String>,
         createdAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
-        database.exposedQuery("auth_account_replace_auto_linked_media_users") {
-            // A no-op update that matches only while the account is AUTO. It locks the account row, so an admin
-            // switching it to MANUAL either waits for this write or turns it into a no-op.
-            val stillAuto =
-                AuthAccountsTable.update({
-                    (AuthAccountsTable.id eq accountId) and (AuthAccountsTable.mediaUserLinkMode eq AUTO_LINK_MODE)
-                }) {
-                    it[AuthAccountsTable.mediaUserLinkMode] = AUTO_LINK_MODE
-                } > 0
-            if (stillAuto) {
-                writeLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs)
-                emitAuthInvalidation(AuthCacheInvalidationMessage.AccountLinksChanged(accountId))
-            }
-            stillAuto
-        }
+        linkStore.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
 
-    private fun writeLinkedMediaUserIds(
+    override suspend fun addSelfVerifiedMediaUserLink(
         accountId: String,
-        mediaUserIds: Set<String>,
+        mediaUserId: String,
+        serverId: String,
         createdAtMs: Long,
-    ) {
-        moveAliasesToAccount(accountId, mediaUserIds, createdAtMs)
-        AuthAccountMediaUsersTable.deleteWhere { AuthAccountMediaUsersTable.accountId eq accountId }
-        mediaUserIds.forEach { linkedId ->
-            AuthAccountMediaUsersTable.insert {
-                it[AuthAccountMediaUsersTable.accountId] = accountId
-                it[mediaUserId] = linkedId
-                it[AuthAccountMediaUsersTable.createdAtMs] = createdAtMs
-            }
-        }
-    }
-
-    /**
-     * A linked person goes by their account's name, so the aliases of [mediaUserIds] move to the account: the first
-     * one (by when the media user was first seen) becomes its name if it has none, and all of them are cleared, so
-     * none can come back unseen. Runs after the account row is locked, like the rest of a link change.
-     */
-    private fun moveAliasesToAccount(
-        accountId: String,
-        mediaUserIds: Set<String>,
-        updatedAtMs: Long,
-    ) {
-        if (mediaUserIds.isEmpty()) return
-        val aliased =
-            UsersTable
-                .select(UsersTable.alias)
-                .where { (UsersTable.id inList mediaUserIds) and UsersTable.alias.isNotNull() }
-                .orderBy(UsersTable.createdAtMs to SortOrder.ASC, UsersTable.id to SortOrder.ASC)
-                .mapNotNull { row -> row[UsersTable.alias]?.trim()?.takeIf { it.isNotEmpty() } }
-        if (aliased.isEmpty()) return
-        AuthAccountsTable.update({ (AuthAccountsTable.id eq accountId) and AuthAccountsTable.displayName.isNull() }) {
-            it[AuthAccountsTable.displayName] = aliased.first()
-            it[AuthAccountsTable.updatedAtMs] = updatedAtMs
-        }
-        UsersTable.update({ (UsersTable.id inList mediaUserIds) and UsersTable.alias.isNotNull() }) {
-            it[UsersTable.alias] = null
-            it[UsersTable.updatedAtMs] = updatedAtMs
-        }
-    }
+    ): Either<MiruError.PersistenceError, SelfVerifiedLinkOutcome> =
+        linkStore.addSelfVerifiedMediaUserLink(accountId, mediaUserId, serverId, createdAtMs)
 
     override suspend fun updateMediaUserLinkMode(
         id: String,
@@ -1038,6 +964,7 @@ private val lightweightAccountColumns =
         AuthAccountsTable.avatarContentType,
         AuthAccountsTable.avatarSourceServerId,
         AuthAccountsTable.avatarUpdatedAtMs,
+        AuthAccountsTable.selfLinkLocked,
         AuthAccountsTable.createdAtMs,
         AuthAccountsTable.updatedAtMs,
     )
@@ -1071,6 +998,7 @@ private fun ResultRow.toAuthAccountRecord(): AuthAccountRecord =
         avatarContentType = this[AuthAccountsTable.avatarContentType],
         avatarSourceServerId = this[AuthAccountsTable.avatarSourceServerId],
         avatarUpdatedAtMs = this[AuthAccountsTable.avatarUpdatedAtMs],
+        selfLinkLocked = this[AuthAccountsTable.selfLinkLocked],
         createdAtMs = this[AuthAccountsTable.createdAtMs],
         updatedAtMs = this[AuthAccountsTable.updatedAtMs],
     )

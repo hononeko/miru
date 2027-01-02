@@ -1,9 +1,12 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.auth.MediaUserLinkSource
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.MediaUserLinkRecord
+import app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.port.PostCommitCoroutineContext
 import app.hononeko.miru.persistence.port.PostCommitHookRegistry
@@ -119,11 +122,25 @@ class CachingAuthRepositoriesTest :
                 val active = AtomicBoolean(true)
                 val delegate = mockk<AuthAccountRepository>()
                 val links = mapOf("u-1" to "acc-1", "u-2" to "acc-1", "u-3" to "acc-2")
+                val linkRecords =
+                    listOf(
+                        MediaUserLinkRecord("acc-1", "u-1", "srv-1", MediaUserLinkSource.SELF_VERIFIED, 1L),
+                        MediaUserLinkRecord("acc-1", "u-2", "srv-2", MediaUserLinkSource.ADMIN_MANUAL, 2L),
+                        MediaUserLinkRecord("acc-2", "u-3", "srv-1", MediaUserLinkSource.AUTO_EMAIL, 3L),
+                    )
 
+                coEvery { delegate.findAllMediaUserLinkRecords() } returns linkRecords.right()
                 coEvery { delegate.findAllMediaUserLinks() } returns links.right()
                 coEvery { delegate.findAccountIdByMediaUserId("u-1") } returns "acc-1".right()
                 coEvery { delegate.findAccountIdsByMediaUserIds(listOf("u-1")) } returns mapOf("u-1" to "acc-1").right()
                 coEvery { delegate.findLinkedMediaUserIds("acc-1") } returns setOf("u-1", "u-2").right()
+                coEvery { delegate.findLinkedMediaUserLinks("acc-1") } returns linkRecords.filter { it.accountId == "acc-1" }.right()
+                coEvery {
+                    delegate.addSelfVerifiedMediaUserLink("acc-1", "u-4", "srv-3", 10L)
+                } returns SelfVerifiedLinkOutcome.Linked.right()
+                coEvery {
+                    delegate.addSelfVerifiedMediaUserLink("acc-1", "u-1", "srv-1", 10L)
+                } returns SelfVerifiedLinkOutcome.AlreadyLinked.right()
                 coEvery { delegate.replaceLinkedMediaUserIds("acc-1", setOf("u-1"), 10L, null) } returns Unit.right()
                 coEvery { delegate.replaceLinkedMediaUserIds("acc-err", emptySet(), 10L, null) } throws IllegalStateException("db")
                 coEvery { delegate.replaceLinkedMediaUserIdsIfAuto("acc-1", setOf("u-1"), 10L) } returns false.right()
@@ -140,24 +157,33 @@ class CachingAuthRepositoriesTest :
 
                 // Snapshot populated once across all read methods
                 repo.findAllMediaUserLinks().shouldBeRight() shouldBe links
+                repo.findAllMediaUserLinkRecords().shouldBeRight() shouldBe linkRecords
                 repo.findAccountIdByMediaUserId("u-1").shouldBeRight() shouldBe "acc-1"
                 repo.findAccountIdByMediaUserId("unknown").shouldBeRight() shouldBe null
                 repo.findAccountIdsByMediaUserIds(emptyList()).shouldBeRight() shouldBe emptyMap()
                 repo.findAccountIdsByMediaUserIds(listOf("u-1", "missing")).shouldBeRight() shouldBe mapOf("u-1" to "acc-1")
                 repo.findLinkedMediaUserIds("acc-1").shouldBeRight() shouldBe setOf("u-1", "u-2")
+                repo.findLinkedMediaUserLinks("acc-1").shouldBeRight() shouldBe linkRecords.filter { it.accountId == "acc-1" }
                 repo.findLinkedMediaUserIds("acc-none").shouldBeRight() shouldBe emptySet()
-                coVerify(exactly = 1) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 1) { delegate.findAllMediaUserLinkRecords() }
 
-                // No-op replaceIfAuto(false) and delete(false) do NOT invalidate snapshot
+                // No-op replaceIfAuto(false), AlreadyLinked, and delete(false) do NOT invalidate snapshot
                 repo.replaceLinkedMediaUserIdsIfAuto("acc-1", setOf("u-1"), 10L).shouldBeRight() shouldBe false
+                repo.addSelfVerifiedMediaUserLink("acc-1", "u-1", "srv-1", 10L).shouldBeRight() shouldBe
+                    SelfVerifiedLinkOutcome.AlreadyLinked
                 repo.delete("acc-noop").shouldBeRight() shouldBe false
                 repo.findAllMediaUserLinks().shouldBeRight()
-                coVerify(exactly = 1) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 1) { delegate.findAllMediaUserLinkRecords() }
+
+                // Self-verified Linked write invalidates snapshot
+                repo.addSelfVerifiedMediaUserLink("acc-1", "u-4", "srv-3", 10L).shouldBeRight() shouldBe SelfVerifiedLinkOutcome.Linked
+                repo.findAllMediaUserLinks().shouldBeRight()
+                coVerify(exactly = 2) { delegate.findAllMediaUserLinkRecords() }
 
                 // Mutating writes and Left errors invalidate snapshot
                 repo.replaceLinkedMediaUserIds("acc-1", setOf("u-1"), 10L).shouldBeRight()
                 repo.findAllMediaUserLinks().shouldBeRight()
-                coVerify(exactly = 2) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 3) { delegate.findAllMediaUserLinkRecords() }
 
                 repo.replaceLinkedMediaUserIdsIfAuto("acc-2", setOf("u-3"), 10L).shouldBeRight() shouldBe true
                 repo.replaceLinkedMediaUserIdsIfAuto("acc-left", emptySet(), 10L).shouldBeLeft()
@@ -174,9 +200,11 @@ class CachingAuthRepositoriesTest :
                 repo.findAccountIdByMediaUserId("u-1").shouldBeRight() shouldBe "acc-1"
                 repo.findAccountIdsByMediaUserIds(listOf("u-1")).shouldBeRight() shouldBe mapOf("u-1" to "acc-1")
                 repo.findLinkedMediaUserIds("acc-1").shouldBeRight() shouldBe setOf("u-1", "u-2")
+                repo.findLinkedMediaUserLinks("acc-1").shouldBeRight() shouldBe linkRecords.filter { it.accountId == "acc-1" }
                 coVerify(exactly = 1) { delegate.findAccountIdByMediaUserId("u-1") }
                 coVerify(exactly = 1) { delegate.findAccountIdsByMediaUserIds(listOf("u-1")) }
                 coVerify(exactly = 1) { delegate.findLinkedMediaUserIds("acc-1") }
+                coVerify(exactly = 1) { delegate.findLinkedMediaUserLinks("acc-1") }
             }
 
             test("coalesces concurrent cold reads via single-flight and preserves HA point-lookup bypass without table scans") {
@@ -185,12 +213,18 @@ class CachingAuthRepositoriesTest :
                     val loadCalls = AtomicInteger()
                     val gate = CompletableDeferred<Unit>()
                     val links = mapOf("u-1" to "acc-1", "u-2" to "acc-1", "u-3" to "acc-2")
+                    val linkRecords =
+                        listOf(
+                            MediaUserLinkRecord("acc-1", "u-1", "srv-1", MediaUserLinkSource.ADMIN_MANUAL, 1L),
+                            MediaUserLinkRecord("acc-1", "u-2", "srv-2", MediaUserLinkSource.ADMIN_MANUAL, 2L),
+                            MediaUserLinkRecord("acc-2", "u-3", "srv-1", MediaUserLinkSource.ADMIN_MANUAL, 3L),
+                        )
                     val delegate = mockk<AuthAccountRepository>()
 
-                    coEvery { delegate.findAllMediaUserLinks() } coAnswers {
+                    coEvery { delegate.findAllMediaUserLinkRecords() } coAnswers {
                         loadCalls.incrementAndGet()
                         gate.await()
-                        links.right()
+                        linkRecords.right()
                     }
                     coEvery { delegate.findAccountIdByMediaUserId("u-1") } returns "acc-1".right()
                     coEvery { delegate.findAccountIdsByMediaUserIds(listOf("u-1", "u-3")) } returns
@@ -251,7 +285,8 @@ class CachingAuthRepositoriesTest :
                         createdAtMs = 1L,
                         updatedAtMs = 1L,
                     )
-                coEvery { delegate.findAllMediaUserLinks() } returns mapOf("u-1" to "acc-1").right()
+                coEvery { delegate.findAllMediaUserLinkRecords() } returns
+                    listOf(MediaUserLinkRecord("acc-1", "u-1", "srv-1", MediaUserLinkSource.ADMIN_MANUAL, 1L)).right()
                 coEvery { delegate.findLinkedMediaUserIds("acc-1") } returns setOf("u-1", "u-phantom").right()
                 coEvery { delegate.findAccountIdByMediaUserId("u-phantom") } returns "acc-1".right()
                 coEvery { delegate.insert(acc) } returns acc.right()
@@ -281,12 +316,12 @@ class CachingAuthRepositoriesTest :
                     repo.findLinkedMediaUserIds("acc-1").shouldBeRight() shouldBe setOf("u-1", "u-phantom")
                     repo.findAccountIdByMediaUserId("u-phantom").shouldBeRight() shouldBe "acc-1"
                 }
-                coVerify(exactly = 0) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 0) { delegate.findAllMediaUserLinkRecords() }
 
                 // Outside TX: populates snapshot cleanly with committed state
                 repo.findAllMediaUserLinks().shouldBeRight() shouldBe mapOf("u-1" to "acc-1")
                 repo.findAccountIdByMediaUserId("u-phantom").shouldBeRight() shouldBe null
-                coVerify(exactly = 1) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 1) { delegate.findAllMediaUserLinkRecords() }
 
                 // Non-link writes pass through without invalidating snapshot
                 repo.insert(acc).shouldBeRight()
@@ -301,7 +336,7 @@ class CachingAuthRepositoriesTest :
                 repo.updateProfile("acc-1", DisplayNameMutation.Keep, AvatarMutation.Keep, 2L).shouldBeRight()
                 repo.setDisplayNameIfUnset("acc-1", "Alice", 2L).shouldBeRight()
                 repo.findAllMediaUserLinks().shouldBeRight() shouldBe mapOf("u-1" to "acc-1")
-                coVerify(exactly = 1) { delegate.findAllMediaUserLinks() }
+                coVerify(exactly = 1) { delegate.findAllMediaUserLinkRecords() }
             }
         }
     })

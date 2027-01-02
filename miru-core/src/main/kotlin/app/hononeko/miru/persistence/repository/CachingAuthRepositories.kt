@@ -5,6 +5,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.MediaUserLinkRecord
+import app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.port.isInActiveWriteTransaction
 import app.hononeko.miru.persistence.port.runAfterTransactionCommit
@@ -87,21 +89,29 @@ class CachingAuthAccountLinksRepository(
 ) : AuthAccountRepository,
     AuthAccountReadRepository by delegate {
     private data class LinksSnapshot(
+        val records: List<MediaUserLinkRecord>,
         val accountByMediaUserId: Map<String, String>,
         val mediaUsersByAccountId: Map<String, Set<String>>,
+        val linksByAccountId: Map<String, List<MediaUserLinkRecord>>,
     )
 
     private val snapshot =
         ReferenceTableSnapshot(isCacheActive = isCacheActive, ttlMs = ttlMs, clock = clock) {
-            delegate.findAllMediaUserLinks().map { links ->
+            delegate.findAllMediaUserLinkRecords().map { records ->
+                val accountByMedia = LinkedHashMap<String, String>(records.size)
                 val byAccount = HashMap<String, LinkedHashSet<String>>()
-                for ((mediaUserId, accountId) in links) {
-                    byAccount.getOrPut(accountId) { LinkedHashSet() }.add(mediaUserId)
+                val linksByAccount = HashMap<String, MutableList<MediaUserLinkRecord>>()
+                for (record in records) {
+                    accountByMedia[record.mediaUserId] = record.accountId
+                    byAccount.getOrPut(record.accountId) { LinkedHashSet() }.add(record.mediaUserId)
+                    linksByAccount.getOrPut(record.accountId) { mutableListOf() }.add(record)
                 }
                 listOf(
                     LinksSnapshot(
-                        accountByMediaUserId = links,
+                        records = records,
+                        accountByMediaUserId = accountByMedia,
                         mediaUsersByAccountId = byAccount,
+                        linksByAccountId = linksByAccount,
                     ),
                 )
             }
@@ -115,6 +125,12 @@ class CachingAuthAccountLinksRepository(
         if (!isCacheActive() || isInActiveWriteTransaction()) return null
         return snapshot.rows().map { it.single() }
     }
+
+    override suspend fun findAllMediaUserLinkRecords(): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>> =
+        loadSnapshotOrNull()?.map { it.records } ?: delegate.findAllMediaUserLinkRecords()
+
+    override suspend fun findLinkedMediaUserLinks(accountId: String): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>> =
+        loadSnapshotOrNull()?.map { it.linksByAccountId[accountId].orEmpty() } ?: delegate.findLinkedMediaUserLinks(accountId)
 
     override suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>> =
         loadSnapshotOrNull()?.map { it.accountByMediaUserId } ?: delegate.findAllMediaUserLinks()
@@ -156,6 +172,18 @@ class CachingAuthAccountLinksRepository(
     ): Either<MiruError.PersistenceError, Boolean> =
         snapshot.invalidatingAfter(shouldInvalidate = { it.fold(ifLeft = { true }, ifRight = { changed -> changed }) }) {
             delegate.replaceLinkedMediaUserIdsIfAuto(accountId, mediaUserIds, createdAtMs)
+        }
+
+    override suspend fun addSelfVerifiedMediaUserLink(
+        accountId: String,
+        mediaUserId: String,
+        serverId: String,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, SelfVerifiedLinkOutcome> =
+        snapshot.invalidatingAfter(
+            shouldInvalidate = { it.fold(ifLeft = { true }, ifRight = { outcome -> outcome is SelfVerifiedLinkOutcome.Linked }) },
+        ) {
+            delegate.addSelfVerifiedMediaUserLink(accountId, mediaUserId, serverId, createdAtMs)
         }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
@@ -237,8 +265,9 @@ class CachingAuthAccountLinksRepository(
         passwordHash: String?,
         roleMode: String?,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean?,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?> =
-        delegate.updateAccount(id, role, disabled, passwordHash, roleMode, updatedAtMs)
+        delegate.updateAccount(id, role, disabled, passwordHash, roleMode, updatedAtMs, selfLinkLocked)
 
     override suspend fun updateMediaUserLinkMode(
         id: String,

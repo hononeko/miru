@@ -71,6 +71,45 @@ class PlexOAuthClientTest :
             pin.toString() shouldNotContain "ABCD1234"
         }
 
+        test("createPin and fetchUser forward custom deviceName, build authUrl deviceName param, and redact token/email") {
+            val captured = mutableListOf<HttpRequestData>()
+            val token = "plex-user-secret-token"
+            val engine =
+                MockEngine { req ->
+                    captured += req
+                    when (req.url.encodedPath) {
+                        "/api/v2/pins" ->
+                            respond(
+                                content = """{"id":55,"code":"PIN55","expiresIn":600}""",
+                                status = HttpStatusCode.Created,
+                                headers = jsonHeaders,
+                            )
+                        "/api/v2/user" -> {
+                            req.headers["X-Plex-Token"] shouldBe token
+                            req.headers["X-Plex-Device"] shouldBe "Miru (@alice)"
+                            respond(
+                                content = """{"id":778899,"username":"aliceplex","title":"Alice P","email":"alice@example.test"}""",
+                                status = HttpStatusCode.OK,
+                                headers = jsonHeaders,
+                            )
+                        }
+                        else -> respond("not found", HttpStatusCode.NotFound)
+                    }
+                }
+            val client = PlexOAuthClient(httpClient = createPlexHttpClient(engine = engine), appVersion = "2.0.0")
+            val pin = client.createPin("miru-link-123", deviceName = "Miru (@alice)").shouldBeRight()
+            pin.authUrl shouldContain "context%5Bdevice%5D%5BdeviceName%5D=Miru%20%28%40alice%29"
+            captured.first().headers["X-Plex-Device"] shouldBe "Miru (@alice)"
+
+            val user = client.fetchUser(token, "miru-link-123", deviceName = "Miru (@alice)").shouldBeRight()
+            user.id shouldBe 778899L
+            user.username shouldBe "aliceplex"
+            user.title shouldBe "Alice P"
+            user.toString() shouldNotContain "alice@example.test"
+
+            client.fetchUser("   ", "miru-link-123").shouldBeLeft().shouldBeInstanceOf<MiruError.Unauthorized>()
+        }
+
         test("pollPin maps pending, authorized, and expired states") {
             val nowMs = 1_700_000_000_000L
             val futureIso = Instant.ofEpochMilli(nowMs + 60_000L).toString()

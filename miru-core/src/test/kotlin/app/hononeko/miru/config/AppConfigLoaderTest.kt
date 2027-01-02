@@ -1010,8 +1010,85 @@ class AppConfigLoaderTest :
             rendered shouldNotContain plex4kToken
             rendered shouldNotContain vaultSiloKey
             rendered shouldNotContain studioJfKey
+        }
 
-            // Rejects unknown suffix, invalid key, bad field values, duplicate slug/URL, and maxServers overflow
+        test("validates MEDIA_SERVER_<KEY>_ALLOW_SELF_LINKING against provider capability and boolean syntax") {
+            val ok =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "MEDIA_SERVER_HOME_TYPE" to "plex",
+                                    "MEDIA_SERVER_HOME_URL" to "http://plex:32400",
+                                    "MEDIA_SERVER_HOME_TOKEN" to TestCredentials.plexToken("self-link-plex"),
+                                    "MEDIA_SERVER_HOME_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_JF_TYPE" to "jellyfin",
+                                    "MEDIA_SERVER_JF_URL" to "http://jf:8096",
+                                    "MEDIA_SERVER_JF_TOKEN" to TestCredentials.jellyfinApiKey("self-link-jf"),
+                                    "MEDIA_SERVER_JF_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_SILO_TYPE" to "silo",
+                                    "MEDIA_SERVER_SILO_URL" to "http://silo:8080",
+                                    "MEDIA_SERVER_SILO_TOKEN" to TestCredentials.siloApiKey("self-link-silo"),
+                                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING" to "false",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            ok.mediaServers.servers.first { it.key == "HOME" }.allowSelfLinking shouldBe true
+            ok.mediaServers.servers.first { it.key == "JF" }.allowSelfLinking shouldBe true
+            ok.mediaServers.servers.first { it.key == "SILO" }.allowSelfLinking shouldBe false
+
+            // Rejects allowSelfLinking=true on unsupported providers (silo, navidrome, opensubsonic, dispatcharr)
+            val unsupported =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_MUSIC" to "true",
+                                    "ENABLE_LIVE_TV" to "true",
+                                    "MEDIA_SERVER_SILO_TYPE" to "silo",
+                                    "MEDIA_SERVER_SILO_URL" to "http://silo:8080",
+                                    "MEDIA_SERVER_SILO_TOKEN" to TestCredentials.siloApiKey("sl-silo"),
+                                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
+                                    "MEDIA_SERVER_NAVI_URL" to "http://navi:4533",
+                                    "MEDIA_SERVER_NAVI_TOKEN" to TestCredentials.token("sl-navi"),
+                                    "MEDIA_SERVER_NAVI_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_SUB_TYPE" to "opensubsonic",
+                                    "MEDIA_SERVER_SUB_URL" to "http://sub:4533",
+                                    "MEDIA_SERVER_SUB_TOKEN" to TestCredentials.token("sl-sub"),
+                                    "MEDIA_SERVER_SUB_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_TV_TYPE" to "dispatcharr",
+                                    "MEDIA_SERVER_TV_URL" to "http://tv:9191",
+                                    "MEDIA_SERVER_TV_TOKEN" to TestCredentials.token("sl-tv"),
+                                    "MEDIA_SERVER_TV_ALLOW_SELF_LINKING" to "true",
+                                    "MEDIA_SERVER_BADBOOL_TYPE" to "plex",
+                                    "MEDIA_SERVER_BADBOOL_URL" to "http://plex-bad:32400",
+                                    "MEDIA_SERVER_BADBOOL_TOKEN" to TestCredentials.plexToken("sl-bad"),
+                                    "MEDIA_SERVER_BADBOOL_ALLOW_SELF_LINKING" to "yes",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            unsupported.fieldErrors.keys shouldBe
+                setOf(
+                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING",
+                    "MEDIA_SERVER_NAVI_ALLOW_SELF_LINKING",
+                    "MEDIA_SERVER_SUB_ALLOW_SELF_LINKING",
+                    "MEDIA_SERVER_TV_ALLOW_SELF_LINKING",
+                    "MEDIA_SERVER_BADBOOL_ALLOW_SELF_LINKING",
+                )
+
+            // TokenCrypto.hmacSha256Hex is deterministic and secret-dependent
+            val h1 = app.hononeko.miru.auth.TokenCrypto.hmacSha256Hex("self-link:plex:acc-1", "secret-a")
+            val h2 = app.hononeko.miru.auth.TokenCrypto.hmacSha256Hex("self-link:plex:acc-1", "secret-a")
+            val h3 = app.hononeko.miru.auth.TokenCrypto.hmacSha256Hex("self-link:plex:acc-1", "secret-b")
+            h1 shouldBe h2
+            h1.length shouldBe 64
+            (h1 == h3) shouldBe false
+        }
+
+        test("rejects malformed keyed MEDIA_SERVER_<KEY>_* multi-server configuration") {
             val invalid =
                 AppConfigLoader
                     .load(

@@ -158,6 +158,16 @@ class AuthRateLimiterTest :
             limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeRight()
             limiter.recordPasswordChangeFailure("acc-1")
             limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeLeft().retryAfterSeconds shouldBe 60L
+
+            // Self-link start IP and account buckets are isolated from login/passwordChange/OIDC
+            limiter.checkAndConsumeSelfLinkStartIpAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeSelfLinkStartIpAttempt("203.0.113.5").shouldBeRight()
+            limiter.checkAndConsumeSelfLinkStartIpAttempt("203.0.113.5").shouldBeLeft().retryAfterSeconds shouldBe 60L
+
+            limiter.checkAndConsumeSelfLinkStartAccountAttempt("acc-1").shouldBeRight()
+            limiter.checkAndConsumeSelfLinkStartAccountAttempt("ACC-1").shouldBeRight()
+            limiter.checkAndConsumeSelfLinkStartAccountAttempt("acc-1").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.checkAndConsumeSelfLinkStartAccountAttempt("   ").shouldBeRight()
             limiter.recordPasswordChangeSuccess("acc-1")
             limiter.checkPasswordChangeAccountAllowed("acc-1").shouldBeRight()
 

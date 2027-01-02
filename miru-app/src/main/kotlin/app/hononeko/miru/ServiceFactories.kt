@@ -6,7 +6,9 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.HardenedHttpClientFactory
 import app.hononeko.miru.adapter.http.ServerOrigin
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.jellyfin.JellyfinSelfLinkVerificationProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
+import app.hononeko.miru.adapter.plex.PlexSelfLinkVerificationProvider
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
@@ -47,6 +49,7 @@ import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
 import app.hononeko.miru.persistence.exposed.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.exposed.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -72,6 +75,7 @@ import app.hononeko.miru.identity.MediaUserIdentityCache
 import app.hononeko.miru.adapter.runtime.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SelfServiceMediaLinkService
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.TautulliCompatService
@@ -315,6 +319,24 @@ internal suspend fun warnIfLegacyMusicDataPresent(
     return presence
 }
 
+internal fun createPlexOAuthClient(
+    appConfig: AppConfig,
+    plexOAuthHttpClient: LazyCloseableHttpClient,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    appVersion: String,
+): PlexOAuthClient =
+    PlexOAuthClient(
+        httpClientProvider = { plexOAuthHttpClient.client },
+        plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
+        appVersion = appVersion,
+        identityHttpClientFactory = { targetBaseUrl ->
+            createPlexHttpClient(
+                engine = mediaServerHttpEngine.engine,
+                allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(targetBaseUrl)),
+            )
+        },
+    )
+
 internal fun createPlexOAuthService(
     appConfig: AppConfig,
     plexOAuthHttpClient: LazyCloseableHttpClient,
@@ -322,22 +344,112 @@ internal fun createPlexOAuthService(
     appVersion: String,
     onboardingService: MediaServerOnboardingService,
     probeRateLimiter: AdminProbeRateLimiter,
+    oauthClient: PlexOAuthClient =
+        createPlexOAuthClient(
+            appConfig = appConfig,
+            plexOAuthHttpClient = plexOAuthHttpClient,
+            mediaServerHttpEngine = mediaServerHttpEngine,
+            appVersion = appVersion,
+        ),
 ): PlexOAuthService =
     PlexOAuthService(
-        oauthClient =
-            PlexOAuthClient(
-                httpClientProvider = { plexOAuthHttpClient.client },
-                plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
-                appVersion = appVersion,
-                identityHttpClientFactory = { targetBaseUrl ->
-                    createPlexHttpClient(
-                        engine = mediaServerHttpEngine.engine,
-                        allowedOrigins = setOfNotNull(ServerOrigin.fromHttpUrl(targetBaseUrl)),
-                    )
-                },
-            ),
+        oauthClient = oauthClient,
         onboarding = onboardingService,
         probeRateLimiter = probeRateLimiter,
+    )
+
+internal fun createSelfServiceMediaLinkService(
+    appConfig: AppConfig,
+    persistenceRuntime: app.hononeko.miru.runtime.PersistenceRuntime,
+    authRuntime: app.hononeko.miru.runtime.AuthRuntime,
+    mediaInfrastructure: app.hononeko.miru.runtime.MediaServerInfrastructure,
+    plexOAuthClient: PlexOAuthClient,
+): SelfServiceMediaLinkService {
+    val mediaServerRegistry = mediaInfrastructure.mediaServerRegistry
+    return SelfServiceMediaLinkService(
+        mediaServerRepository = persistenceRuntime.mediaServerRepository,
+        mediaServerRegistry = mediaServerRegistry,
+        userRepository = persistenceRuntime.userRepository,
+        accountRepository = persistenceRuntime.accountRepository,
+        providers =
+            listOf(
+                JellyfinSelfLinkVerificationProvider(mediaInfrastructure.jellyfinQuickConnectClient),
+                PlexSelfLinkVerificationProvider(
+                    oauthClient = plexOAuthClient,
+                    sessionSecret = appConfig.auth.sessionSecret,
+                    plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
+                ),
+            ),
+        syncServerUsers = { serverId -> mediaServerRegistry.syncUsersOf(serverId) },
+        onAccountLinksChanged = { accountId ->
+            authRuntime.authService.invalidateAccount(accountId)
+            persistenceRuntime.identityCache.invalidate()
+        },
+        onInitialLinks = { accountId ->
+            authRuntime.profileAutoImporter?.onInitialLinks(accountId)
+        },
+    )
+}
+
+@Suppress("LongParameterList")
+internal fun createMediaServerManagementService(
+    appConfig: AppConfig,
+    mediaInfrastructure: app.hononeko.miru.runtime.MediaServerInfrastructure,
+    mediaServerStatusService: app.hononeko.miru.service.MediaServerStatusService,
+    webhookBundle: app.hononeko.miru.runtime.WebhookServicesBundle,
+    mediaServerRepository: MediaServerRepository,
+    mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
+    inboundWebhookService: app.hononeko.miru.service.InboundWebhookService,
+    serverInboundWebhookService: app.hononeko.miru.service.ServerInboundWebhookService,
+    serverCompanionPluginService: app.hononeko.miru.service.ServerCompanionPluginService,
+    metricsRuntime: MetricsRuntime?,
+    authRuntime: app.hononeko.miru.runtime.AuthRuntime,
+    selfLinkCapabilityChecker: suspend (MediaServerRecord) -> String? = { null },
+): app.hononeko.miru.service.MediaServerManagementService =
+    app.hononeko.miru.service.MediaServerManagementService(
+        mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
+        mediaServerRepository = mediaServerRepository,
+        mediaServerStatusService = mediaServerStatusService,
+        encryptionKey = appConfig.security.encryptionKey,
+        onBeforeServerDisconnected = { serverType, serverId ->
+            serverInboundWebhookService.cleanupAutoConfiguredWebhooksForDisconnect(serverType, serverId)
+            serverCompanionPluginService.cleanupCompanionPairingForDisconnect(serverType, serverId)
+        },
+        onServerDisconnected = { serverId ->
+            webhookBundle.sourceRunner.onServerDisconnected(serverId)
+            metricsRuntime?.service?.onServerDisconnected(serverId)
+        },
+        onServerRemoved = { serverId ->
+            webhookBundle.sourceRunner.onServerDisconnected(serverId)
+            metricsRuntime?.service?.onServerRemoved(serverId)
+            webhookBundle.targetRepository.invalidateCache()
+            mediaInfrastructure.sectionAccessChecker.invalidateCache()
+            authRuntime.authService.invalidateAll()
+        },
+        onServerRemovedWithType = { serverType, serverId ->
+            inboundWebhookService
+                .deleteEndpointsBySource(serverType, serverId)
+                .onLeft { err ->
+                    serviceFactoryLogger.warn(
+                        "Failed cleaning up inbound webhook endpoints for removed server {}:{}: {}",
+                        serverType,
+                        serverId,
+                        err.message,
+                    )
+                }
+        },
+        onExternalUrlCleared = { serverId ->
+            mediaRequestRepository
+                .clearViewerExternalUrlByServerId(serverId, System.currentTimeMillis())
+                .onLeft { err ->
+                    serviceFactoryLogger.warn(
+                        "Failed to reset viewer external URL opt-in for server {}: {}",
+                        serverId,
+                        err.message,
+                    )
+                }
+        },
+        selfLinkCapabilityChecker = selfLinkCapabilityChecker,
     )
 
 internal fun createStreamsAndUsersService(

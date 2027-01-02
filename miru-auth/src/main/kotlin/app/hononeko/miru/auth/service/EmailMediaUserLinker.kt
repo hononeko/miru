@@ -12,6 +12,7 @@ import arrow.core.raise.either
 import org.slf4j.LoggerFactory
 import java.util.concurrent.CopyOnWriteArrayList
 import app.hononeko.miru.auth.MediaUserLinkMode
+import app.hononeko.miru.auth.MediaUserLinkSource
 
 /**
  * Links SSO accounts in [MediaUserLinkMode.AUTO] to the media users that share their verified email.
@@ -82,32 +83,53 @@ class EmailMediaUserLinker(
         allLinks: MutableMap<String, String>,
     ): Either<MiruError, LinkResult> =
         either {
-            val current = accountRepository.findLinkedMediaUserIds(account.id).bind()
-            val expected = expectedLinks(account, mediaUsers, current, allLinks)
-            if (expected == current) {
-                return@either LinkResult(current, changed = false)
+            val currentLinks = accountRepository.findLinkedMediaUserLinks(account.id).bind()
+            val currentIds = currentLinks.mapTo(LinkedHashSet()) { it.mediaUserId }
+            val usersById = mediaUsers.associateBy { it.id }
+            val preservedServerIds = HashSet<String>()
+            val currentReplaceableIds = LinkedHashSet<String>()
+            var hasNonAutoReplaceable = false
+            for (link in currentLinks) {
+                if (link.linkSource == MediaUserLinkSource.SELF_VERIFIED) {
+                    val effectiveServerId = link.serverId ?: usersById[link.mediaUserId]?.serverId
+                    if (effectiveServerId != null) {
+                        preservedServerIds += effectiveServerId
+                    }
+                } else {
+                    currentReplaceableIds += link.mediaUserId
+                    if (link.linkSource != MediaUserLinkSource.AUTO_EMAIL) {
+                        hasNonAutoReplaceable = true
+                    }
+                }
             }
-            val applied = accountRepository.replaceLinkedMediaUserIdsIfAuto(account.id, expected, clock()).bind()
+
+            val expectedAuto = expectedAutoLinks(account, mediaUsers, currentReplaceableIds, preservedServerIds, allLinks)
+            if (expectedAuto == currentReplaceableIds && !hasNonAutoReplaceable) {
+                return@either LinkResult(currentIds, changed = false)
+            }
+            val applied = accountRepository.replaceLinkedMediaUserIdsIfAuto(account.id, expectedAuto, clock()).bind()
             if (!applied) {
-                // An admin made the account MANUAL in the meantime; their links stand.
+                // An admin made the account MANUAL or a concurrent self-link made this write a no-op.
                 return@either LinkResult(accountRepository.findLinkedMediaUserIds(account.id).bind(), changed = false)
             }
+            val effectiveLinks = accountRepository.findLinkedMediaUserIds(account.id).bind()
             allLinks.entries.removeAll { it.value == account.id }
-            expected.forEach { allLinks[it] = account.id }
+            effectiveLinks.forEach { allLinks[it] = account.id }
             onAccountLinksChanged?.invoke(account.id)
             linksChangedListeners.forEach { listener -> listener(account.id) }
-            if (current.isEmpty() && expected.isNotEmpty()) {
+            if (currentIds.isEmpty() && effectiveLinks.isNotEmpty()) {
                 onInitialLinks?.invoke(account.id)
                 initialLinksListeners.forEach { listener -> listener(account.id) }
             }
-            logger.info("Updated email-linked media users for SSO account '{}' ({} linked)", account.username, expected.size)
-            LinkResult(expected, changed = true)
+            logger.info("Updated email-linked media users for SSO account '{}' ({} linked)", account.username, effectiveLinks.size)
+            LinkResult(effectiveLinks, changed = true)
         }
 
-    private fun expectedLinks(
+    private fun expectedAutoLinks(
         account: AuthAccountRecord,
         mediaUsers: List<UserRecord>,
-        current: Set<String>,
+        currentAuto: Set<String>,
+        preservedServerIds: Set<String>,
         allLinks: Map<String, String>,
     ): Set<String> {
         val verifiedEmail = account.email?.takeIf { it.isNotBlank() && account.emailVerified == true } ?: return emptySet()
@@ -116,15 +138,19 @@ class EmailMediaUserLinker(
                 .filter { it.email != null && it.email.equals(verifiedEmail, ignoreCase = true) }
                 .groupBy { it.serverId }
         // An account is linked to at most one user per server, and each media user belongs to at most
-        // one Miru account. When several users on one server share the email, Miru can't tell which is
-        // this person's: it keeps the one already linked, if any, and otherwise links none there.
+        // one Miru account. Servers that already have a SELF_VERIFIED or ADMIN_MANUAL link are preserved
+        // untouched. When several users on one server share the email, Miru keeps the one already
+        // auto-linked, if any, and otherwise links none there.
         return matchesByServer
             .mapNotNull { (serverId, users) ->
+                if (serverId in preservedServerIds) {
+                    return@mapNotNull null
+                }
                 val activeUsers = users.filter { !it.isDeactivated }
                 val candidate =
                     activeUsers.singleOrNull()?.id
-                        ?: activeUsers.map { it.id }.singleOrNull { it in current }
-                        ?: users.map { it.id }.singleOrNull { it in current }
+                        ?: activeUsers.map { it.id }.singleOrNull { it in currentAuto }
+                        ?: users.map { it.id }.singleOrNull { it in currentAuto }
                         ?: null.also {
                             if (activeUsers.size > 1) {
                                 logger.warn(

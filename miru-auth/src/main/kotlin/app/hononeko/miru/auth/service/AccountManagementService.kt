@@ -2,6 +2,7 @@ package app.hononeko.miru.auth.service
 
 import app.hononeko.miru.adapter.ViewerIdentity
 import app.hononeko.miru.auth.MediaUserLinkMode
+import app.hononeko.miru.auth.MediaUserLinkSource
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.auth.RoleMode
@@ -64,15 +65,18 @@ class AccountManagementService(
             if (accounts.isEmpty()) {
                 return@withReadTransaction emptyList()
             }
-            val linksByMediaUser = accountRepository.findAllMediaUserLinks().bind()
+            val linkRecords = accountRepository.findAllMediaUserLinkRecords().bind()
             val linksByAccountId = HashMap<String, MutableSet<String>>()
-            for ((mediaUserId, accountId) in linksByMediaUser) {
-                linksByAccountId.getOrPut(accountId) { linkedSetOf() }.add(mediaUserId)
+            val sourcesByAccountId = HashMap<String, MutableMap<String, MediaUserLinkSource>>()
+            for (record in linkRecords) {
+                linksByAccountId.getOrPut(record.accountId) { linkedSetOf() }.add(record.mediaUserId)
+                sourcesByAccountId.getOrPut(record.accountId) { linkedMapOf() }[record.mediaUserId] = record.linkSource
             }
             accounts.map { account ->
                 AccountWithLinks(
                     account = account,
                     linkedMediaUserIds = linksByAccountId[account.id]?.toSet().orEmpty(),
+                    linkedMediaUserSources = sourcesByAccountId[account.id]?.toMap().orEmpty(),
                 )
             }
         }
@@ -125,7 +129,11 @@ class AccountManagementService(
                             } else {
                                 account
                             }
-                        AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                        AccountWithLinks(
+                            account = stored,
+                            linkedMediaUserIds = normalizedLinks,
+                            linkedMediaUserSources = normalizedLinks.associateWith { MediaUserLinkSource.ADMIN_MANUAL },
+                        )
                     }.bind()
             accountProfileService.autoImportAvatarBestEffort(created, profileImport)
         }
@@ -178,7 +186,11 @@ class AccountManagementService(
                         accountRepository.insert(account).map {}.bind()
                         replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
                         val stored = accountRepository.findById(account.id).bind() ?: account
-                        AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
+                        AccountWithLinks(
+                            account = stored,
+                            linkedMediaUserIds = normalizedLinks,
+                            linkedMediaUserSources = normalizedLinks.associateWith { MediaUserLinkSource.ADMIN_MANUAL },
+                        )
                     }.bind()
             accountProfileService.autoImportAvatarBestEffort(created, profileImport)
         }
@@ -243,8 +255,12 @@ class AccountManagementService(
                                     }
                                 }.bind()
                                 ?: raise(MiruError.Conflict("Account is no longer an unclaimed profile"))
-                        val links = accountRepository.findLinkedMediaUserIds(id).bind()
-                        AccountWithLinks(account = updated, linkedMediaUserIds = links)
+                        val linkRecords = accountRepository.findLinkedMediaUserLinks(id).bind()
+                        AccountWithLinks(
+                            account = updated,
+                            linkedMediaUserIds = linkRecords.mapTo(LinkedHashSet()) { it.mediaUserId },
+                            linkedMediaUserSources = linkRecords.associate { it.mediaUserId to it.linkSource },
+                        )
                     }.bind()
 
             credentialAuthService.invalidateAccount(id)
@@ -296,6 +312,7 @@ class AccountManagementService(
             }
         }
 
+    @Suppress("LongParameterList")
     suspend fun updateAccount(
         id: String,
         actingAccountId: String,
@@ -303,6 +320,7 @@ class AccountManagementService(
         roleMode: RoleMode? = null,
         disabled: Boolean? = null,
         password: String? = null,
+        selfLinkLocked: Boolean? = null,
         displayName: String? = null,
         clearDisplayName: Boolean = false,
         clearAvatar: Boolean = false,
@@ -311,7 +329,7 @@ class AccountManagementService(
         profileImport: ProfileImportSources? = null,
     ): Either<MiruError, AccountWithLinks> =
         either {
-            val hasCoreChange = role != null || roleMode != null || disabled != null || password != null
+            val hasCoreChange = role != null || roleMode != null || disabled != null || password != null || selfLinkLocked != null
             val hasNameOrAvatarChange = displayName != null || clearDisplayName || clearAvatar
             val hasImportChange = importDisplayNameFromServerId != null || importAvatarFromServerId != null
             val hasProfileChange = hasNameOrAvatarChange || hasImportChange
@@ -319,7 +337,7 @@ class AccountManagementService(
                 MiruError.ValidationError("At least one field must be provided")
             }
 
-            val corePlan = validateAccountCorePlan(role, roleMode, disabled, password).bind()
+            val corePlan = validateAccountCorePlan(role, roleMode, disabled, password, selfLinkLocked).bind()
             val profileMutations =
                 if (hasProfileChange) {
                     accountProfileService
@@ -414,6 +432,7 @@ class AccountManagementService(
                                 accountRepository.findById(accountId).bind()
                                     ?: account.copy(mediaUserLinkMode = manual, updatedAtMs = now),
                             linkedMediaUserIds = normalizedLinks,
+                            linkedMediaUserSources = normalizedLinks.associateWith { MediaUserLinkSource.ADMIN_MANUAL },
                         ) to previousLinks.isNotEmpty()
                     }.bind()
             credentialAuthService.invalidateAccount(accountId)
@@ -451,8 +470,18 @@ class AccountManagementService(
                 } else {
                     accountRepository.findLinkedMediaUserIds(accountId).bind()
                 }
+            val linkSources =
+                accountRepository
+                    .findLinkedMediaUserLinks(accountId)
+                    .bind()
+                    .associate { it.mediaUserId to it.linkSource }
             val reloaded = accountRepository.findById(accountId).bind() ?: updated
-            val result = AccountWithLinks(account = reloaded, linkedMediaUserIds = links)
+            val result =
+                AccountWithLinks(
+                    account = reloaded,
+                    linkedMediaUserIds = links,
+                    linkedMediaUserSources = linkSources,
+                )
             if (mode == MediaUserLinkMode.AUTO && !hadPreviousLinks) {
                 accountProfileService.autoImportAvatarBestEffort(result, profileImport)
             } else {
@@ -535,7 +564,11 @@ class AccountManagementService(
             accountRepository.delete(source.id).map {}.bind()
 
             val updatedTarget = accountRepository.findById(target.id).bind() ?: target
-            AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks) to targetLinks.isNotEmpty()
+            AccountWithLinks(
+                account = updatedTarget,
+                linkedMediaUserIds = mergedLinks,
+                linkedMediaUserSources = mergedLinks.associateWith { MediaUserLinkSource.ADMIN_MANUAL },
+            ) to targetLinks.isNotEmpty()
         }
 
     private suspend fun applyAccountUpdateTransaction(
@@ -563,6 +596,7 @@ class AccountManagementService(
                             disabled = resolvedCore.nextDisabled,
                             passwordHash = newPasswordHash,
                             roleMode = resolvedCore.nextRoleMode?.name,
+                            selfLinkLocked = resolvedCore.nextSelfLinkLocked,
                             updatedAtMs = now,
                         ).bind()
                         ?: raise(MiruError.NotFound(resource = "Account", id = id))
@@ -588,8 +622,12 @@ class AccountManagementService(
                 webPushRepository?.deleteSubscriptionsForAccount(id)?.map {}?.bind()
             }
 
-            val links = accountRepository.findLinkedMediaUserIds(id).bind()
-            AccountWithLinks(account = latest, linkedMediaUserIds = links)
+            val linkRecords = accountRepository.findLinkedMediaUserLinks(id).bind()
+            AccountWithLinks(
+                account = latest,
+                linkedMediaUserIds = linkRecords.mapTo(LinkedHashSet()) { it.mediaUserId },
+                linkedMediaUserSources = linkRecords.associate { it.mediaUserId to it.linkSource },
+            )
         }
 
     private suspend fun nextSyntheticUnclaimedUsername(accountId: String): Either<MiruError, String> =
@@ -648,6 +686,7 @@ class AccountManagementService(
         roleMode: RoleMode?,
         disabled: Boolean?,
         password: String?,
+        selfLinkLocked: Boolean?,
     ): Either<MiruError.ValidationError, AccountCorePlan> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -670,7 +709,13 @@ class AccountManagementService(
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError("Invalid account update request", fieldErrors = errors)
             }
-            AccountCorePlan(parsedRole = parsedRole, roleMode = roleMode, disabled = disabled, password = password)
+            AccountCorePlan(
+                parsedRole = parsedRole,
+                roleMode = roleMode,
+                disabled = disabled,
+                password = password,
+                selfLinkLocked = selfLinkLocked,
+            )
         }
 
     private suspend fun resolveAccountCoreUpdate(
@@ -681,30 +726,36 @@ class AccountManagementService(
     ): Either<MiruError, ResolvedAccountCoreUpdate> =
         either {
             val hasCoreMutation =
-                plan.parsedRole != null || plan.roleMode != null || plan.disabled != null || plan.password != null
+                plan.parsedRole != null ||
+                    plan.roleMode != null ||
+                    plan.disabled != null ||
+                    plan.password != null ||
+                    plan.selfLinkLocked != null
             if (target.isUnclaimed()) {
                 ensure(!hasCoreMutation) {
                     MiruError.Conflict(
-                        "Unclaimed profiles cannot change role, enabled status, or password; activate the profile first",
+                        "Unclaimed profiles cannot change role, enabled status, self-linking lock, or password; activate the profile first",
                     )
                 }
                 return@either ResolvedAccountCoreUpdate(
                     nextRole = MiruRole.USER,
                     nextRoleMode = null,
                     nextDisabled = true,
+                    nextSelfLinkLocked = null,
                     roleDowngraded = false,
                 )
             }
             if (target.isNoAuth()) {
                 ensure(!hasCoreMutation) {
                     MiruError.Conflict(
-                        "The no-auth admin account cannot change role, enabled status, or password",
+                        "The no-auth admin account cannot change role, enabled status, self-linking lock, or password",
                     )
                 }
                 return@either ResolvedAccountCoreUpdate(
                     nextRole = MiruRole.ADMIN,
                     nextRoleMode = null,
                     nextDisabled = false,
+                    nextSelfLinkLocked = null,
                     roleDowngraded = false,
                 )
             }
@@ -749,6 +800,7 @@ class AccountManagementService(
                 nextRole = nextRole,
                 nextRoleMode = nextRoleMode,
                 nextDisabled = nextDisabled,
+                nextSelfLinkLocked = plan.selfLinkLocked,
                 roleDowngraded = currentRole == MiruRole.ADMIN && nextRole != MiruRole.ADMIN,
             )
         }
@@ -848,12 +900,14 @@ class AccountManagementService(
         val roleMode: RoleMode?,
         val disabled: Boolean?,
         val password: String?,
+        val selfLinkLocked: Boolean? = null,
     )
 
     private data class ResolvedAccountCoreUpdate(
         val nextRole: MiruRole,
         val nextRoleMode: RoleMode?,
         val nextDisabled: Boolean,
+        val nextSelfLinkLocked: Boolean? = null,
         val roleDowngraded: Boolean,
     )
 }

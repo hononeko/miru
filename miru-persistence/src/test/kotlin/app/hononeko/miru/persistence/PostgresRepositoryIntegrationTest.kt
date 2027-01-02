@@ -354,6 +354,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V94 and V95 backfill link_source and server_id non-destructively and enforce partial unique index from V93") {
+            assertSelfServiceAccountLinkingUpgradeFromV93(
+                SharedPostgresContainer.createDatabaseConfig("miru_self_link_upgrade_v94", maxPoolSize = 2),
+            )
+        }
+
         test("creates and drops PostgreSQL BRIN index on playback_history(stopped_at_ms) according to DATABASE_PG_BRIN_ENABLED") {
             val baseConfig =
                 SharedPostgresContainer

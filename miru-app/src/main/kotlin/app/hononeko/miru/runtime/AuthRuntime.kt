@@ -49,6 +49,7 @@ class AuthRuntime internal constructor(
     val profileImportScope: CoroutineScope,
     val sessionCleanupScope: CoroutineScope,
     val sessionCleanupService: SessionCleanupService,
+    val profileAutoImporter: AccountProfileAutoImporter? = null,
     val oidcClient: OidcClient? = null,
     val oidcAuthService: OidcAuthService? = null,
 ) : RuntimeBundle {
@@ -85,6 +86,11 @@ class AuthRuntime internal constructor(
     }
 }
 
+private data class AuthCoreComponents(
+    val composed: ComposedAuthCore<EmailMediaUserLinker>,
+    val profileAutoImporter: AccountProfileAutoImporter?,
+)
+
 private fun composeAuthCore(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
@@ -94,49 +100,53 @@ private fun composeAuthCore(
     adapterResolver: ServerAdapterResolver?,
     artworkProxyService: ArtworkProxy?,
     profileImportScope: CoroutineScope?,
-): ComposedAuthCore<EmailMediaUserLinker> {
+): AuthCoreComponents {
     val clock: () -> Long = { System.currentTimeMillis() }
-    return AuthService.compose(
-        accountRepository = persistenceRuntime.accountRepository,
-        sessionRepository = persistenceRuntime.sessionRepository,
-        apiKeyRepository = persistenceRuntime.apiKeyRepository,
-        userRepository = persistenceRuntime.userRepository,
-        passwordHasher = Argon2idPasswordHasher(),
-        authConfig = appConfig.auth,
-        clock = clock,
-        preferencesRepository = persistenceRuntime.userPreferencesRepository,
-        principalCacheTtlMs = principalCacheTtlMs,
-        principalCacheActive = principalCacheActive,
-        transactionRunner = persistenceRuntime.transactionRunner,
-        activityTouchScope = authActivityScope,
-        supportsUserIdentityProvider = { serverId ->
-            adapterResolver?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
-        },
-        webPushRepository = persistenceRuntime.webPushRepository,
-        emailLinkerFactory = { credentialAuth, accountProfiles ->
-            val profileAutoImporter =
-                if (artworkProxyService != null && profileImportScope != null) {
-                    AccountProfileAutoImporter(
-                        accountProfileService = accountProfiles,
-                        accountRepository = persistenceRuntime.accountRepository,
-                        userRepository = persistenceRuntime.userRepository,
-                        mediaServerRepository = persistenceRuntime.mediaServerRepository,
-                        profileImport = ProfileImportSources(artworkProxyService = artworkProxyService),
-                        scope = profileImportScope,
-                    )
-                } else {
-                    null
-                }
-            EmailMediaUserLinker(
-                accountRepository = persistenceRuntime.accountRepository,
-                userRepository = persistenceRuntime.userRepository,
-                authConfig = appConfig.auth,
-                clock = clock,
-                onAccountLinksChanged = { accountId -> credentialAuth.invalidateAccount(accountId) },
-                onInitialLinks = profileAutoImporter?.let { importer -> importer::onInitialLinks },
-            )
-        },
-    )
+    var createdImporter: AccountProfileAutoImporter? = null
+    val composed =
+        AuthService.compose(
+            accountRepository = persistenceRuntime.accountRepository,
+            sessionRepository = persistenceRuntime.sessionRepository,
+            apiKeyRepository = persistenceRuntime.apiKeyRepository,
+            userRepository = persistenceRuntime.userRepository,
+            passwordHasher = Argon2idPasswordHasher(),
+            authConfig = appConfig.auth,
+            clock = clock,
+            preferencesRepository = persistenceRuntime.userPreferencesRepository,
+            principalCacheTtlMs = principalCacheTtlMs,
+            principalCacheActive = principalCacheActive,
+            transactionRunner = persistenceRuntime.transactionRunner,
+            activityTouchScope = authActivityScope,
+            supportsUserIdentityProvider = { serverId ->
+                adapterResolver?.capabilitiesForServer(serverId)?.supportsUserIdentity ?: true
+            },
+            webPushRepository = persistenceRuntime.webPushRepository,
+            emailLinkerFactory = { credentialAuth, accountProfiles ->
+                val profileAutoImporter =
+                    if (artworkProxyService != null && profileImportScope != null) {
+                        AccountProfileAutoImporter(
+                            accountProfileService = accountProfiles,
+                            accountRepository = persistenceRuntime.accountRepository,
+                            userRepository = persistenceRuntime.userRepository,
+                            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+                            profileImport = ProfileImportSources(artworkProxyService = artworkProxyService),
+                            scope = profileImportScope,
+                        )
+                    } else {
+                        null
+                    }
+                createdImporter = profileAutoImporter
+                EmailMediaUserLinker(
+                    accountRepository = persistenceRuntime.accountRepository,
+                    userRepository = persistenceRuntime.userRepository,
+                    authConfig = appConfig.auth,
+                    clock = clock,
+                    onAccountLinksChanged = { accountId -> credentialAuth.invalidateAccount(accountId) },
+                    onInitialLinks = profileAutoImporter?.let { importer -> importer::onInitialLinks },
+                )
+            },
+        )
+    return AuthCoreComponents(composed = composed, profileAutoImporter = createdImporter)
 }
 
 /**
@@ -161,7 +171,7 @@ internal fun createAuthRuntime(
     var oidcClient: OidcClient? = null
     return try {
         either {
-            val composed =
+            val authCore =
                 composeAuthCore(
                     appConfig = appConfig,
                     persistenceRuntime = persistenceRuntime,
@@ -172,6 +182,7 @@ internal fun createAuthRuntime(
                     artworkProxyService = artworkProxyService,
                     profileImportScope = profileImportScope,
                 )
+            val composed = authCore.composed
 
             val bootstrapResult = runBlocking { composed.authService.bootstrapAdminIfConfigured() }
             bootstrapResult
@@ -209,6 +220,7 @@ internal fun createAuthRuntime(
                 profileImportScope = profileImportScope,
                 sessionCleanupScope = createdCleanupScope,
                 sessionCleanupService = sessionCleanupService,
+                profileAutoImporter = authCore.profileAutoImporter,
                 oidcClient = createdOidcClient,
                 oidcAuthService = oidcAuthService,
             )

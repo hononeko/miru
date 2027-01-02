@@ -21,6 +21,7 @@ object AuthAccountsTable : Table("auth_accounts") {
     val avatarContentType = text("avatar_content_type").nullable()
     val avatarSourceServerId = text("avatar_source_server_id").nullable()
     val avatarUpdatedAtMs = long("avatar_updated_at_ms").nullable()
+    val selfLinkLocked = bool("self_link_locked").default(false)
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")
 
@@ -30,6 +31,8 @@ object AuthAccountsTable : Table("auth_accounts") {
 object AuthAccountMediaUsersTable : Table("auth_account_media_users") {
     val accountId = text("account_id").references(AuthAccountsTable.id, onDelete = ReferenceOption.CASCADE)
     val mediaUserId = text("media_user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE).uniqueIndex()
+    val linkSource = text("link_source").default("ADMIN_MANUAL")
+    val serverId = text("server_id").nullable()
     val createdAtMs = long("created_at_ms")
 
     override val primaryKey = PrimaryKey(accountId, mediaUserId)

@@ -75,6 +75,47 @@ class JellyfinQuickConnectClientTest :
             downClient.fetchPublicSystemInfo("http://down.local:8096").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
         }
 
+        test("custom deviceName is forwarded in MediaBrowser Authorization header across Quick Connect calls") {
+            val authHeaders = mutableListOf<String>()
+            val client =
+                JellyfinQuickConnectClient(
+                    httpClient =
+                        createJellyfinHttpClient(
+                            MockEngine { req ->
+                                authHeaders += req.headers[HttpHeaders.Authorization].orEmpty()
+                                when (req.url.encodedPath) {
+                                    "/QuickConnect/Initiate" ->
+                                        respond("""{"Secret":"s1","Code":"112233"}""", HttpStatusCode.OK, jsonHeaders)
+                                    "/QuickConnect/Connect" ->
+                                        respond(
+                                            """{"Authenticated":true,"Secret":"s1","Code":"112233"}""",
+                                            HttpStatusCode.OK,
+                                            jsonHeaders,
+                                        )
+                                    "/Users/AuthenticateWithQuickConnect" ->
+                                        respond(
+                                            """{"AccessToken":"tok1","User":{"Id":"u1","Name":"alice",""" +
+                                                """"Policy":{"IsAdministrator":false}}}""",
+                                            HttpStatusCode.OK,
+                                            jsonHeaders,
+                                        )
+                                    "/Sessions/Logout" -> respond("", HttpStatusCode.NoContent)
+                                    else -> respond("not found", HttpStatusCode.NotFound)
+                                }
+                            },
+                        ),
+                    appVersion = "2.0.0",
+                )
+            val customDevice = "Miru (@alice)"
+            client.initiateQuickConnect("http://jf.local:8096", "dev-1", deviceName = customDevice).shouldBeRight()
+            client.checkQuickConnect("http://jf.local:8096", "s1", "dev-1", deviceName = customDevice).shouldBeRight()
+            client.authenticateWithQuickConnect("http://jf.local:8096", "s1", "dev-1", deviceName = customDevice).shouldBeRight()
+            client.logoutSessionBestEffort("http://jf.local:8096", "tok1", "dev-1", deviceName = customDevice)
+
+            authHeaders.size shouldBe 4
+            authHeaders.forEach { hdr -> hdr shouldContain """Device="Miru (@alice)"""" }
+        }
+
         test("initiateQuickConnect, checkQuickConnect, and authenticateWithQuickConnect send MediaBrowser headers and redact secrets") {
             val captured = mutableListOf<HttpRequestData>()
             val secret = "qc-secret-value-123"

@@ -6,7 +6,8 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ServerIntegrationConfigDto } from '$api/types';
 	import type { InboundWebhookComposerPreset } from '$components/miru/inboundWebhookCatalog';
-	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import ServerProviderGlyph from '$components/miru/ServerProviderGlyph.svelte';
+	import IntegrationCollapsibleCard from './IntegrationCollapsibleCard.svelte';
 	import ServerCompanionPluginSection from './ServerCompanionPluginSection.svelte';
 	import ServerInboundWebhookSection from './ServerInboundWebhookSection.svelte';
 	import Button from '$components/ui/Button.svelte';
@@ -17,6 +18,7 @@
 	import Tooltip from '$components/ui/Tooltip.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatCount } from '$lib/format/numbers';
+	import { getProviderBadgeLabel } from '$lib/providers/core';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -24,6 +26,8 @@
 
 	interface Props {
 		source: ServerIntegrationConfigDto;
+		open?: boolean;
+		onOpenChange?: (open: boolean) => void;
 		refreshing?: boolean;
 		onOpenServers?: () => void;
 		onEditServer?: (serverId: string, focusField?: 'externalUrl') => void;
@@ -34,6 +38,8 @@
 
 	let {
 		source,
+		open = $bindable(false),
+		onOpenChange,
 		refreshing = false,
 		onOpenServers,
 		onEditServer,
@@ -46,6 +52,24 @@
 	const key = $derived(`${source.sourceType}:${source.sourceInstanceId}`);
 	const toastKey = $derived(`admin:integrations:server:${key}`);
 	const headingId = $derived(`server-integration-heading-${source.sourceType}-${source.sourceInstanceId}`);
+	const panelId = $derived(`server-integration-body-${source.sourceType}-${source.sourceInstanceId}`);
+	const providerBadgeLabel = $derived(getProviderBadgeLabel(source.sourceType));
+	const integrationSummary = $derived.by(() => {
+		const parts: string[] = [];
+		if (source.supportsRequests) parts.push('media requests');
+		if (source.supportsIssues) parts.push('reported issues');
+		if (source.supportsCompanionPlugin) parts.push('companion plugin');
+		if (source.supportsInboundWebhookAutoConfig) parts.push('instant sync webhook');
+		if (parts.length === 0) return `Manage integration settings for ${source.displayName}.`;
+		if (parts.length === 1) {
+			const only = parts[0];
+			return `${only.charAt(0).toUpperCase()}${only.slice(1)} synced from ${source.displayName}.`;
+		}
+		const head = parts.slice(0, -1).join(', ');
+		const tail = parts[parts.length - 1];
+		const joined = parts.length === 2 ? `${head} and ${tail}` : `${head}, and ${tail}`;
+		return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.`;
+	});
 
 	let optimisticRequestsEnabled = $state<boolean | null>(null);
 	let optimisticIssuesEnabled = $state<boolean | null>(null);
@@ -260,77 +284,57 @@
 	}
 </script>
 
-<section
-	aria-labelledby={headingId}
-	data-testid="server-integration-card"
-	data-source-key={key}
-	class={cn(
-		'overflow-hidden rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 motion-reduce:transition-none dark:shadow-none',
-		refreshing && 'opacity-65'
-	)}
->
-	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
-		<div class="flex flex-wrap items-center gap-2">
-			<h2 id={headingId} class="font-heading text-sm font-semibold text-fg-primary">
-				{source.displayName}
-			</h2>
-			<ServerBadge serverType={source.sourceType} compact />
-			<StatusBadge tone={statusBadge.tone} confirmPulse={badgePulses.get('server-status')}>
-				{statusBadge.label}
-			</StatusBadge>
-			{#if showRequestsToggle && displayedRequestsEnabled}
-				<Tag tone="neutral" mono>
-					{formatCount(source.cachedRequestCount, 'request', 'requests')}
-				</Tag>
-			{/if}
-			{#if showIssuesToggle && displayedIssuesEnabled}
-				<Tag tone="neutral" mono>
-					{formatCount(source.cachedIssueCount, 'issue', 'issues')}
-				</Tag>
-			{/if}
-			{#if source.usesManagedRealtimeKey}
-				<Tooltip
-					side="top"
-					align="start"
-					class="max-w-[min(20rem,calc(100vw-1.5rem))]"
-				>
-					{#snippet trigger({ props })}
-						<button
-							type="button"
-							{...props}
-							aria-label="About automatic realtime key"
-							class="inline-flex cursor-pointer items-center gap-1 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							<Tag tone="neutral">
-								<span>Auto realtime key</span>
-								<Info class="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
-							</Tag>
-						</button>
-					{/snippet}
-					<p class="text-pretty">
-						Miru uses your admin key for requests, issues, webhooks, and companion plugin pairing, and keeps a separate read-only
-						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-						key for live playback updates.
-					</p>
-				</Tooltip>
-			{/if}
-		</div>
-		<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-fg-muted">
-			{#if anyVisibleToggle}
-				<span>Changes save automatically</span>
-			{/if}
-			{#if latestSyncedAtMs != null}
-				{#if anyVisibleToggle}
-					<span aria-hidden="true">·</span>
-				{/if}
-				<span>
-					Last synced <Timestamp at={latestSyncedAtMs} />
-				</span>
-			{/if}
-		</div>
-	</div>
+{#snippet serverMeta()}
+	{#if latestSyncedAtMs != null}
+		<span>
+			Last synced <Timestamp at={latestSyncedAtMs} />
+		</span>
+	{/if}
+{/snippet}
 
-	<div class="flex flex-col gap-3.5 p-4 sm:p-5">
+<IntegrationCollapsibleCard
+	{headingId}
+	{panelId}
+	title={source.displayName}
+	bind:open
+	{onOpenChange}
+	{refreshing}
+	testId="server-integration-card"
+	triggerTestId="server-integration-toggle"
+	sourceKey={key}
+	meta={latestSyncedAtMs != null ? serverMeta : undefined}
+>
+	{#snippet leadingIcon()}
+		<ServerProviderGlyph serverType={source.sourceType} class="h-4 w-4 shrink-0" />
+	{/snippet}
+
+	{#snippet badges()}
+		{#if providerBadgeLabel}
+			<Tag tone="neutral">{providerBadgeLabel}</Tag>
+		{/if}
+		<StatusBadge tone={statusBadge.tone} confirmPulse={badgePulses.get('server-status')}>
+			{statusBadge.label}
+		</StatusBadge>
+		{#if activeErrorMessage && statusBadge.tone !== 'danger'}
+			<Tag tone="danger">Sync error</Tag>
+		{/if}
+		{#if showRequestsToggle && displayedRequestsEnabled}
+			<Tag tone="neutral" mono>
+				{formatCount(source.cachedRequestCount, 'request', 'requests')}
+			</Tag>
+		{/if}
+		{#if showIssuesToggle && displayedIssuesEnabled}
+			<Tag tone="neutral" mono>
+				{formatCount(source.cachedIssueCount, 'issue', 'issues')}
+			</Tag>
+		{/if}
+	{/snippet}
+
+	{#snippet subtitle()}
+		{integrationSummary}
+	{/snippet}
+
+	<div class="flex flex-col gap-4 p-4 sm:p-5">
 		{#if showReadOnlyKeyScopeCallout}
 			<div class="flex flex-col gap-2.5 rounded-lg border border-warning/40 bg-warning-soft/50 px-3.5 py-3 text-xs text-fg-secondary sm:flex-row sm:items-center sm:justify-between sm:gap-4">
 				<div class="flex min-w-0 flex-1 items-start gap-2.5">
@@ -368,6 +372,38 @@
 
 		{#if anyVisibleToggle}
 			<div class="flex flex-col gap-2.5">
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">Features</span>
+					<div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+						{#if source.usesManagedRealtimeKey}
+							<Tooltip
+								side="top"
+								align="end"
+								class="max-w-[min(20rem,calc(100vw-1.5rem))]"
+							>
+								{#snippet trigger({ props })}
+									<button
+										type="button"
+										{...props}
+										aria-label="Auto realtime key details"
+										class="inline-flex cursor-pointer items-center gap-1 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+									>
+										<Tag tone="neutral">
+											<span>Auto realtime key</span>
+											<Info class="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+										</Tag>
+									</button>
+								{/snippet}
+								<p class="text-pretty">
+									Miru uses your admin key for requests, issues, webhooks, and companion plugin pairing, and keeps a separate read-only
+									<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+									key for live playback updates.
+								</p>
+							</Tooltip>
+						{/if}
+						<span>Changes save automatically</span>
+					</div>
+				</div>
 				{#if showRequestsToggle}
 					<div class="flex flex-col gap-2 rounded-lg bg-elevated/60 px-3.5 py-3">
 						<div class="flex items-center justify-between gap-3">
@@ -404,8 +440,8 @@
 							/>
 						</div>
 
-						<div class="flex flex-col gap-2 border-t border-border/70 pt-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-							<div class="min-w-0 flex-1">
+						<div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 border-t border-border/70 pt-2.5 sm:flex sm:items-center sm:justify-between">
+							<div class="min-w-0 sm:flex-1">
 								<label
 									for={`srv-viewer-links-${key}`}
 									id={`srv-viewer-links-label-${key}`}
@@ -434,21 +470,21 @@
 									{/if}
 								</p>
 							</div>
-							<div class="flex shrink-0 items-center gap-2">
-								{#if !source.hasExternalUrl && (onEditServer || onOpenServers)}
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										onclick={() =>
-											onEditServer
-												? onEditServer(source.serverId, 'externalUrl')
-												: onOpenServers?.()}
-										class="min-h-11 bg-surface sm:min-h-8"
-									>
-										{onEditServer ? 'Set External URL' : 'Open Servers'}
-									</Button>
-								{/if}
+							{#if !source.hasExternalUrl && (onEditServer || onOpenServers)}
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onclick={() =>
+										onEditServer
+											? onEditServer(source.serverId, 'externalUrl')
+											: onOpenServers?.()}
+									class="col-span-2 row-start-2 min-h-11 justify-self-start bg-surface sm:order-2 sm:min-h-8 sm:shrink-0"
+								>
+									{onEditServer ? 'Set External URL' : 'Open Servers'}
+								</Button>
+							{/if}
+							<div class="col-start-2 row-start-1 justify-self-end sm:order-3 sm:shrink-0">
 								<Switch
 									id={`srv-viewer-links-${key}`}
 									checked={displayedShowExternalUrlToViewers}
@@ -530,4 +566,4 @@
 			/>
 		{/if}
 	</div>
-</section>
+</IntegrationCollapsibleCard>

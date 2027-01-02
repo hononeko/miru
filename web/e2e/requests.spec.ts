@@ -62,6 +62,9 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
 		const seerrPanel = page.getByTestId('seerr-integration-panel');
 		await expect(seerrPanel).toBeVisible();
+		await expect(seerrPanel.getByTestId('seerr-integration-toggle')).toHaveAttribute('aria-expanded', 'false');
+		await seerrPanel.getByTestId('seerr-integration-toggle').click();
+		await expect(seerrPanel.getByTestId('seerr-integration-toggle')).toHaveAttribute('aria-expanded', 'true');
 
 		await seerrPanel.getByLabel('Base URL').fill(mockSeerr.baseUrl);
 		await seerrPanel.getByLabel('API Key').fill(mockSeerr.apiKey);
@@ -194,6 +197,7 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 
 		// 8. Toggle Enable requests off in Admin -> Integrations -> verify /requests hides Seerr requests & sidebar link disappears
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
+		await page.getByTestId('seerr-integration-toggle').click();
 		await expect(page.getByRole('switch', { name: /Allow inline triage actions/i })).toHaveCount(0);
 		const requestsSwitch = page.getByRole('switch', { name: /Enable requests/i });
 		await expect(requestsSwitch).toHaveAttribute('aria-checked', 'true');
@@ -210,6 +214,7 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 
 		// Re-enable requests so state stays clean for subsequent test
 		await page.goto(`${miru.baseUrl}/admin#integrations`);
+		await page.getByTestId('seerr-integration-toggle').click();
 		await page.getByRole('switch', { name: /Enable requests/i }).click();
 		await page.getByRole('button', { name: 'Save Settings' }).click();
 		await expect(page.getByText('Seerr settings saved')).toBeVisible();

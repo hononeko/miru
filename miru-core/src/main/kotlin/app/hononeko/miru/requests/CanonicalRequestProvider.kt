@@ -8,6 +8,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
+import arrow.core.raise.either
 import arrow.core.right
 
 /**
@@ -79,6 +80,14 @@ interface CanonicalRequestProvider {
 }
 
 /**
+ * Combined single-pass discovery result from [CanonicalRequestSourceRegistry.discover].
+ */
+data class CanonicalRequestDiscovery(
+    val providers: List<CanonicalRequestProvider>,
+    val availability: CanonicalSourceAvailability,
+)
+
+/**
  * Composite, non-decrypting, fault-isolated discovery port over all configured media request
  * sources (both media-server facets and enabled external integrations).
  */
@@ -91,4 +100,12 @@ interface CanonicalRequestSourceRegistry {
     ): Either<MiruError, CanonicalRequestProvider?>
 
     suspend fun availability(): Either<MiruError, CanonicalSourceAvailability>
+
+    suspend fun discover(): Either<MiruError, CanonicalRequestDiscovery> =
+        either {
+            CanonicalRequestDiscovery(
+                providers = listSources().bind(),
+                availability = availability().bind(),
+            )
+        }
 }

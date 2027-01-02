@@ -203,8 +203,9 @@ class MediaRequestQueryService(
     suspend fun getSummary(principal: MiruPrincipal): Either<MiruError, MediaRequestSummaryResult> =
         either {
             principal.requireAdmin().bind()
-            val availability = sourceRegistry.availability().bind()
-            val providers = sourceRegistry.listSources().bind()
+            val discovery = sourceRegistry.discover().bind()
+            val availability = discovery.availability
+            val providers = discovery.providers
             val sourceSettings =
                 if (providers.any { it.source.serverId != null }) {
                     mediaRequestRepository.findAllSourceSettings().bind()
@@ -250,8 +251,9 @@ class MediaRequestQueryService(
             val normalizedRequesterId = requesterId?.trim()?.takeIf(String::isNotEmpty)
             val normalizedQuery = q?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
 
-            val providers = sourceRegistry.listSources().bind()
-            val availability = sourceRegistry.availability().bind()
+            val discovery = sourceRegistry.discover().bind()
+            val providers = discovery.providers
+            val availability = discovery.availability
             val statuses = mediaRequestRepository.findAllSourceStatuses().bind()
             val settings = mediaRequestRepository.findAllSourceSettings().bind()
             val allRecords = mediaRequestRepository.findAll().bind()
@@ -390,14 +392,14 @@ class MediaRequestQueryService(
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
 
-            // Deduplicate over active cached rows only so disabled partners never leak into detail view
-            val allRecords =
-                mediaRequestRepository.findAll().bind().filter { rec ->
+            // Deduplicate over targeted active mirror candidates only so disabled partners never leak
+            val candidateRecords =
+                mediaRequestRepository.findMirrorCandidates(target).bind().filter { rec ->
                     (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
                 }
             val entry =
                 MediaRequestDeduplicator
-                    .deduplicate(allRecords)
+                    .deduplicate(candidateRecords)
                     .firstOrNull { dedup ->
                         dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
                     } ?: DeduplicatedMediaRequest(primary = target)
@@ -446,13 +448,13 @@ class MediaRequestQueryService(
                 raise(MiruError.NotFound("Media request", normalizedId))
             }
             normalizeTmdbPosterPath(target.detail.posterPath)?.let { return@either it }
-            val allRecords =
-                mediaRequestRepository.findAll().bind().filter { rec ->
+            val candidateRecords =
+                mediaRequestRepository.findMirrorCandidates(target).bind().filter { rec ->
                     (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
                 }
             val entry =
                 MediaRequestDeduplicator
-                    .deduplicate(allRecords)
+                    .deduplicate(candidateRecords)
                     .firstOrNull { dedup ->
                         dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
                     }
@@ -473,13 +475,13 @@ class MediaRequestQueryService(
             val settingsByKey =
                 settings.associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
             val activeKeys = activeRequestSourceKeys(providers, settings)
-            val allRecords =
-                mediaRequestRepository.findAll().bind().filter { rec ->
+            val candidateRecords =
+                mediaRequestRepository.findMirrorCandidates(record).bind().filter { rec ->
                     (rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId) in activeKeys
                 }
             val entry =
                 MediaRequestDeduplicator
-                    .deduplicate(allRecords)
+                    .deduplicate(candidateRecords)
                     .firstOrNull { dedup ->
                         dedup.primary.id == record.id || dedup.mirroredPartners.any { it.id == record.id }
                     } ?: DeduplicatedMediaRequest(primary = record)

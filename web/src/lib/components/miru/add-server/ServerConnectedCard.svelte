@@ -14,6 +14,8 @@
 		excludedFromServer?: number;
 		showHistoryImportHandoff: boolean;
 		showIntegrationsHandoff?: boolean;
+		showIntegrationsRequests?: boolean;
+		showIntegrationsIssues?: boolean;
 		hadExistingServersOnOpen: boolean;
 		onClose: () => void;
 	};
@@ -30,9 +32,22 @@
 		excludedFromServer,
 		showHistoryImportHandoff,
 		showIntegrationsHandoff = false,
+		showIntegrationsRequests = true,
+		showIntegrationsIssues = true,
 		hadExistingServersOnOpen,
 		onClose
 	}: Props = $props();
+
+	const integrationsHandoffPrefix = $derived.by(() => {
+		const parts: string[] = [];
+		if (showIntegrationsRequests) parts.push('requests');
+		if (showIntegrationsIssues) parts.push('reported issues');
+		parts.push('real-time webhook', 'companion plugin settings');
+		const head = parts.slice(0, -1).join(', ');
+		const tail = parts[parts.length - 1];
+		const joined = parts.length === 2 ? `${head} and ${tail}` : `${head}, and ${tail}`;
+		return `${joined.charAt(0).toUpperCase()}${joined.slice(1)}`;
+	});
 </script>
 
 <div
@@ -76,7 +91,7 @@
 
 		{#if showIntegrationsHandoff}
 			<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
-				Requests, reported issues, real-time webhook, and companion plugin settings for {serverName} are available anytime under
+				{integrationsHandoffPrefix} for {serverName} are available anytime under
 				<strong class="font-medium text-fg-primary">Admin → Integrations</strong>.
 			</p>
 		{/if}

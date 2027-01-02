@@ -18,6 +18,7 @@
 	import Zap from '@lucide/svelte/icons/zap';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		InboundWebhookTopic,
 		RemoteWebhookTestResultDto,
 		ServerInboundWebhookStatusResponse,
 		ServerIntegrationConfigDto
@@ -46,6 +47,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type ServerWebhookSourceRef = Pick<
@@ -79,6 +81,19 @@
 
 	const key = $derived(`${source.sourceType}:${source.sourceInstanceId}`);
 	const toastKey = $derived(`admin:integrations:server:inbound-webhook:${key}`);
+	const mediaRequestsFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.mediaRequestsEnabled
+	);
+	const reportedIssuesFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled
+	);
+	const catalogSyncRequired = $derived(!mediaRequestsFeatureEnabled);
+	const manualPresetTopics = $derived.by<InboundWebhookTopic[]>(() => {
+		const topics: InboundWebhookTopic[] = [];
+		if (mediaRequestsFeatureEnabled) topics.push('media_requests');
+		if (reportedIssuesFeatureEnabled && mediaRequestsFeatureEnabled) topics.push('reported_issues');
+		return topics.length > 0 ? topics : ['library_catalog'];
+	});
 	const notificationsSettingsHref = $derived.by(() => {
 		const raw = source.externalUrl?.trim();
 		if (!raw) return null;
@@ -104,6 +119,12 @@
 	let miruBaseUrl = $state(initialSafeOrigin);
 	let includeLibraryCatalog = $state(false);
 	let reconfiguring = $state(false);
+
+	$effect(() => {
+		if (catalogSyncRequired && !includeLibraryCatalog) {
+			includeLibraryCatalog = true;
+		}
+	});
 
 	let configuring = $state(false);
 	let testing = $state(false);
@@ -185,7 +206,8 @@
 		actionError = null;
 		urlError = null;
 		miruBaseUrl = endpoint.receiverBaseUrl ?? initialSafeOrigin;
-		includeLibraryCatalog = endpoint.allowedTopics.includes('library_catalog');
+		includeLibraryCatalog =
+			catalogSyncRequired || endpoint.allowedTopics.includes('library_catalog');
 		reconfiguring = true;
 		await tick();
 		baseUrlInputEl?.focus();
@@ -502,9 +524,11 @@
 				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
 			>
 				{#if status && !status.supportsAutoConfig}
-					Triggers immediate {source.displayName} syncs when requests or issues change.
-				{:else}
+					Triggers immediate {source.displayName} syncs when server events change.
+				{:else if mediaRequestsFeatureEnabled}
 					Instant media request updates via {source.displayName}’s Server Notification Channel.
+				{:else}
+					Instant library catalog sync via {source.displayName}’s Server Notification Channel.
 				{/if}
 			</p>
 		</div>
@@ -538,7 +562,11 @@
 								Instant Sync Webhook setup
 							</p>
 							<p class="leading-relaxed text-fg-muted text-pretty">
-								Connects {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) so new and updated <strong class="font-semibold text-fg-primary">media requests</strong> sync immediately.
+								{#if mediaRequestsFeatureEnabled}
+									Connects {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) so new and updated <strong class="font-semibold text-fg-primary">media requests</strong> sync immediately.
+								{:else}
+									Connects {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) so server events sync immediately.
+								{/if}
 							</p>
 						</div>
 
@@ -557,10 +585,12 @@
 							</li>
 						</ol>
 
-						<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
-							<strong class="font-semibold text-fg-secondary">Want instant reported issues?</strong>
-							Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) for instant issues, two-way triage and replies, and live catalog/session push.
-						</p>
+						{#if reportedIssuesFeatureEnabled}
+							<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
+								<strong class="font-semibold text-fg-secondary">Want instant reported issues?</strong>
+								Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) for instant issues, two-way triage and replies, and live catalog/session push.
+							</p>
+						{/if}
 					</div>
 					<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
 				</div>
@@ -575,7 +605,7 @@
 								: {
 										presetClassifier: status?.classifierKey ?? source.sourceType,
 										presetHmacScheme: 'silo_v1',
-										presetTopics: ['media_requests', 'reported_issues']
+										presetTopics: manualPresetTopics
 									}
 						)}
 					class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
@@ -903,7 +933,11 @@
 					{#if reconfiguring}
 						Updates the webhook URL or topics in {source.displayName}. Miru creates the new channel before removing the old one.
 					{:else if embeddedInConnectFlow}
-						Optional — configure now for instant media request updates, or set up webhooks and the companion plugin later in Admin → Integrations.
+						{#if mediaRequestsFeatureEnabled}
+							Optional — configure now for instant media request updates, or set up webhooks and the companion plugin later in Admin → Integrations.
+						{:else}
+							Optional — configure now for instant library catalog updates, or set up webhooks and the companion plugin later in Admin → Integrations.
+						{/if}
 					{:else}
 						Creates a Server Notification Channel in {source.displayName} and runs a delivery check automatically.
 					{/if}
@@ -990,13 +1024,17 @@
 										id={`srv-webhook-catalog-desc-${key}`}
 										class="mt-0.5 text-xs text-fg-muted text-pretty"
 									>
-										Only needed if live WebSocket catalog updates are disabled for {source.displayName}.
+										{#if catalogSyncRequired}
+											Required while media requests are disabled so {source.displayName}’s notification channel subscribes to catalog events.
+										{:else}
+											Only needed if live WebSocket catalog updates are disabled for {source.displayName}.
+										{/if}
 									</p>
 								</div>
 								<Switch
 									id={`srv-webhook-catalog-${key}`}
 									bind:checked={includeLibraryCatalog}
-									disabled={anyBusy}
+									disabled={anyBusy || catalogSyncRequired}
 									size="sm"
 									aria-labelledby={`srv-webhook-catalog-label-${key}`}
 									aria-describedby={`srv-webhook-catalog-desc-${key}`}

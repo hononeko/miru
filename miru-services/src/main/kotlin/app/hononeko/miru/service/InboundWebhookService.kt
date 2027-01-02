@@ -52,6 +52,8 @@ class InboundWebhookService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     receiptThrottleMs: Long = RECEIPT_WRITE_THROTTLE_MS,
+    private val enabledTopics: Set<InboundWebhookTopic> = InboundWebhookTopic.entries.toSet(),
+    private val seerrIntegrationEnabled: Boolean = true,
 ) {
     private val logger = LoggerFactory.getLogger(InboundWebhookService::class.java)
     private val genericClassifier: InboundWebhookClassifier =
@@ -111,7 +113,9 @@ class InboundWebhookService(
             val classifierKey = validateInboundClassifierKey(command.classifierKey, classifiersByKey.keys).bind()
             val (sourceType, sourceInstanceId) =
                 validateInboundSourceBinding(command.sourceType, command.sourceInstanceId).bind()
+            ensureSourceEnabled(sourceType).bind()
             val allowedTopics = validateInboundAllowedTopics(command.allowedTopics).bind()
+            ensureTopicsEnabled(allowedTopics).bind()
             val hmacScheme = validateInboundHmacSchemeForMode(command.authMode, command.hmacScheme).bind()
             val normalizedHeaderName = validateInboundAuthHeaderForMode(command.authMode, command.authHeaderName).bind()
             val customSecret = validateInboundCustomSecret(command.authMode, command.signingSecret).bind()
@@ -172,7 +176,12 @@ class InboundWebhookService(
                         validateInboundClassifierKey(requested, classifiersByKey.keys).bind()
                     }
                 } ?: existing.classifierKey
-            val allowedTopics = command.allowedTopics?.let { validateInboundAllowedTopics(it).bind() } ?: existing.allowedTopics
+            val allowedTopics =
+                command.allowedTopics?.let { requested ->
+                    val validated = validateInboundAllowedTopics(requested).bind()
+                    ensureTopicsEnabled(validated - existing.allowedTopics).bind()
+                    validated
+                } ?: existing.allowedTopics
             val authHeaderName =
                 if (command.authHeaderName != null) {
                     ensure(existing.authMode == InboundWebhookAuthMode.HEADER_TOKEN) {
@@ -288,6 +297,7 @@ class InboundWebhookService(
                 repository.findById(endpointId).bind()
                     ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
             val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
+            ensureTopicsEnabled(validatedTopics - existing.allowedTopics).bind()
             val validatedSecret = validateInboundCustomSecret(existing.authMode, signingSecret).bind()
             val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, validatedSecret).bind()
             val nowMs = clock()
@@ -344,6 +354,7 @@ class InboundWebhookService(
                 repository.findById(endpointId).bind()
                     ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
             val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
+            ensureTopicsEnabled(validatedTopics - existing.allowedTopics).bind()
             val validatedBaseUrl = validateOptionalReceiverBaseUrl(receiverBaseUrl).bind()
             val resolvedClassifier =
                 if (classifierKey != null) {
@@ -430,7 +441,9 @@ class InboundWebhookService(
             val classifierKey = validateInboundClassifierKey(command.classifierKey, classifiersByKey.keys).bind()
             val (sourceType, sourceInstanceId) =
                 validateInboundSourceBinding(command.sourceType, command.sourceInstanceId).bind()
+            ensureSourceEnabled(sourceType).bind()
             val allowedTopics = validateInboundAllowedTopics(command.allowedTopics).bind()
+            ensureTopicsEnabled(allowedTopics).bind()
             val hmacScheme = validateInboundHmacSchemeForMode(command.authMode, command.hmacScheme).bind()
             val normalizedHeaderName = validateInboundAuthHeaderForMode(command.authMode, command.authHeaderName).bind()
             val customSecret = validateInboundCustomSecret(command.authMode, command.signingSecret).bind()
@@ -603,6 +616,16 @@ class InboundWebhookService(
     suspend fun processVerified(verified: VerifiedInboundWebhook): Either<MiruError, InboundWebhookProcessResult> =
         either {
             val endpoint = verified.endpoint
+            val isSeerrBound =
+                endpoint.classifierKey.equals(SeerrInboundWebhookClassifier.CLASSIFIER_KEY, ignoreCase = true) ||
+                    endpoint.sourceType.equals(SeerrInboundWebhookClassifier.CLASSIFIER_KEY, ignoreCase = true)
+            if (!seerrIntegrationEnabled && isSeerrBound) {
+                return@either recordIgnoredOutcome(
+                    verified = verified,
+                    eventLabel = "seerr_integration_disabled",
+                    outcomeCode = "seerr_integration_disabled",
+                )
+            }
             val classifier = classifiersByKey[endpoint.classifierKey] ?: genericClassifier
             val classification =
                 Either
@@ -704,19 +727,14 @@ class InboundWebhookService(
     ): Either<MiruError, InboundWebhookProcessResult> =
         either {
             val endpoint = verified.endpoint
-            if (effectiveTopics.isEmpty()) {
-                receiptRecorder.recordIgnored(endpoint, verified.receivedAtMs, eventLabel)
-                metricsListener.onRequest(verified.classifierTag, InboundWebhookRequestOutcome.IGNORED)
-                return@either InboundWebhookProcessResult(
-                    outcome = InboundWebhookReceiptOutcome.IGNORED,
-                    endpointId = endpoint.id,
-                    topics = emptyList(),
-                    relayed = false,
-                )
+            val activeTopics = effectiveTopics.filter { it in enabledTopics }
+            if (activeTopics.isEmpty()) {
+                val outcomeCode = if (effectiveTopics.isNotEmpty()) "feature_disabled" else "ignored"
+                return@either recordIgnoredOutcome(verified, eventLabel, outcomeCode = outcomeCode)
             }
 
             val triggers =
-                effectiveTopics.map { topic ->
+                activeTopics.map { topic ->
                     InboundWebhookTrigger(
                         endpointId = endpoint.id,
                         topic = topic,
@@ -727,30 +745,39 @@ class InboundWebhookService(
                 }
 
             if (leadershipState.isLeader) {
+                val acceptedTopics = ArrayList<InboundWebhookTopic>(triggers.size)
                 for (trigger in triggers) {
-                    if (triggerSink.submit(trigger) == TriggerSubmissionResult.NOT_RUNNING) {
-                        receiptRecorder.recordFailureThrottled(
-                            endpoint = endpoint,
-                            receivedAtMs = verified.receivedAtMs,
-                            httpStatus = HTTP_SERVICE_UNAVAILABLE,
-                            outcomeCode = "coordinator_unavailable",
-                            errorMessage = "Trigger coordinator is starting or stopping; retry shortly.",
-                        )
-                        raise(
-                            MiruError.ServiceUnavailable(
-                                message =
-                                    "Inbound webhook trigger coordinator is starting or stopping; please retry shortly",
-                                retryAfterSeconds = RETRY_AFTER_UNAVAILABLE_SECONDS,
-                            ),
-                        )
+                    when (triggerSink.submit(trigger)) {
+                        TriggerSubmissionResult.NOT_RUNNING -> {
+                            receiptRecorder.recordFailureThrottled(
+                                endpoint = endpoint,
+                                receivedAtMs = verified.receivedAtMs,
+                                httpStatus = HTTP_SERVICE_UNAVAILABLE,
+                                outcomeCode = "coordinator_unavailable",
+                                errorMessage = "Trigger coordinator is starting or stopping; retry shortly.",
+                            )
+                            raise(
+                                MiruError.ServiceUnavailable(
+                                    message =
+                                        "Inbound webhook trigger coordinator is starting or stopping; please retry shortly",
+                                    retryAfterSeconds = RETRY_AFTER_UNAVAILABLE_SECONDS,
+                                ),
+                            )
+                        }
+
+                        TriggerSubmissionResult.NO_HANDLER -> Unit
+                        else -> acceptedTopics += trigger.topic
                     }
                 }
-                receiptRecorder.recordAccepted(endpoint, verified.receivedAtMs, eventLabel, effectiveTopics, relayed = false)
+                if (acceptedTopics.isEmpty()) {
+                    return@either recordIgnoredOutcome(verified, eventLabel, outcomeCode = "feature_disabled")
+                }
+                receiptRecorder.recordAccepted(endpoint, verified.receivedAtMs, eventLabel, acceptedTopics, relayed = false)
                 metricsListener.onRequest(verified.classifierTag, InboundWebhookRequestOutcome.ACCEPTED)
                 InboundWebhookProcessResult(
                     outcome = InboundWebhookReceiptOutcome.ACCEPTED,
                     endpointId = endpoint.id,
-                    topics = effectiveTopics,
+                    topics = acceptedTopics,
                     relayed = false,
                 )
             } else {
@@ -770,14 +797,47 @@ class InboundWebhookService(
                         ifRight = {},
                     )
                 }
-                receiptRecorder.recordAccepted(endpoint, verified.receivedAtMs, eventLabel, effectiveTopics, relayed = true)
+                receiptRecorder.recordAccepted(endpoint, verified.receivedAtMs, eventLabel, activeTopics, relayed = true)
                 metricsListener.onRequest(verified.classifierTag, InboundWebhookRequestOutcome.RELAYED)
                 InboundWebhookProcessResult(
                     outcome = InboundWebhookReceiptOutcome.ACCEPTED,
                     endpointId = endpoint.id,
-                    topics = effectiveTopics,
+                    topics = activeTopics,
                     relayed = true,
                 )
+            }
+        }
+
+    private suspend fun recordIgnoredOutcome(
+        verified: VerifiedInboundWebhook,
+        eventLabel: String?,
+        outcomeCode: String = "ignored",
+    ): InboundWebhookProcessResult {
+        receiptRecorder.recordIgnored(verified.endpoint, verified.receivedAtMs, eventLabel, outcomeCode = outcomeCode)
+        metricsListener.onRequest(verified.classifierTag, InboundWebhookRequestOutcome.IGNORED)
+        return InboundWebhookProcessResult(
+            outcome = InboundWebhookReceiptOutcome.IGNORED,
+            endpointId = verified.endpoint.id,
+            topics = emptyList(),
+            relayed = false,
+        )
+    }
+
+    private fun ensureTopicsEnabled(topics: Collection<InboundWebhookTopic>): Either<MiruError, Unit> =
+        either {
+            val disabled = topics.filterNot { it in enabledTopics }
+            if (disabled.isNotEmpty()) {
+                val label = disabled.joinToString(", ") { it.wireValue }
+                raise(MiruError.Conflict("Inbound webhook topic(s) disabled by server configuration: $label"))
+            }
+        }
+
+    private fun ensureSourceEnabled(sourceType: String?): Either<MiruError, Unit> =
+        either {
+            if (!seerrIntegrationEnabled &&
+                sourceType.equals(SeerrInboundWebhookClassifier.CLASSIFIER_KEY, ignoreCase = true)
+            ) {
+                raise(MiruError.Conflict("Seerr integration is disabled by server configuration"))
             }
         }
 

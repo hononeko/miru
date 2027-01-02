@@ -142,7 +142,7 @@ class MediaUserSyncService(
                         nowMs = nowMs,
                     )
                 val saved =
-                    if (existing != null && existing == merged) {
+                    if (existing != null && existing.copy(updatedAtMs = merged.updatedAtMs) == merged) {
                         existing
                     } else {
                         userRepository.upsert(merged).bind()

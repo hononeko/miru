@@ -39,6 +39,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 	import IssueActionControls from './IssueActionControls.svelte';
@@ -109,15 +110,16 @@
 		}
 	});
 
-	const open = $derived(issueId !== null);
+	const featureAllowed = $derived(!capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled);
+	const open = $derived(issueId !== null && featureAllowed);
 	const isMutating = $derived(replySubmitting || busyStatusAction !== null);
 	const hasUnsavedReply = $derived(replyMessage.trim().length > 0);
 
 	const detailQuery = createMiruQuery<ReportedIssueDetailResponse>(() => {
 		const id = issueId;
 		return {
-			key: id ? queryKeys.adminIssueDetail(id) : null,
-			enabled: id !== null,
+			key: id && featureAllowed ? queryKeys.adminIssueDetail(id) : null,
+			enabled: id !== null && featureAllowed,
 			cache: false,
 			keepPreviousData: false,
 			fallbackError: "Couldn't load issue details.",

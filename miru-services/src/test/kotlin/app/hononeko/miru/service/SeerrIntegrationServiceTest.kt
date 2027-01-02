@@ -65,7 +65,7 @@ private class InMemoryExternalIntegrationRepo : ExternalIntegrationRepository {
         (store.remove(type) != null).right()
 }
 
-private class InMemoryMediaRequestRepo : MediaRequestRepository {
+private open class InMemoryMediaRequestRepo : MediaRequestRepository {
     val store = LinkedHashMap<String, MediaRequestCacheRecord>()
     val statuses = LinkedHashMap<Pair<String, String>, MediaRequestSourceStatusRecord>()
     val settings = LinkedHashMap<Pair<String, String>, MediaRequestSourceSettingsRecord>()
@@ -666,5 +666,150 @@ class SeerrIntegrationServiceTest :
                 .deleteConfig(clearCache = true)
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
+        }
+
+        test("clamps response feature flags, skips disabled counts, and suppresses disabled callbacks") {
+            val extRepo = InMemoryExternalIntegrationRepo()
+            val extService =
+                ExternalIntegrationService(
+                    repository = extRepo,
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    validateSsrfDns = false,
+                    clock = { 10_000L },
+                )
+            var requestCountCalls = 0
+            val reqRepo =
+                object : InMemoryMediaRequestRepo() {
+                    override suspend fun countBySource(): Either<MiruError.PersistenceError, Map<Pair<String, String>, Long>> {
+                        requestCountCalls += 1
+                        return Either.Right(mapOf("seerr" to "int-1" to 9L))
+                    }
+                }
+            var reqEnabledCallbacks = 0
+            var issueEnabledCallbacks = 0
+            val service =
+                SeerrIntegrationService(
+                    externalIntegrationService = extService,
+                    mediaRequestRepository = reqRepo,
+                    mediaRequestClient = StubMediaRequestClient(),
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    mediaRequestsEnabledByConfig = false,
+                    reportedIssuesEnabledByConfig = true,
+                    onConfigEnabled = { reqEnabledCallbacks += 1 },
+                    onIssuesEnabled = { issueEnabledCallbacks += 1 },
+                )
+
+            val saved =
+                service
+                    .saveConfig(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = TestCredentials.apiKey(prefix = "seerr-clamp"),
+                        enabled = true,
+                        requestsEnabled = true,
+                        issuesEnabled = true,
+                    ).shouldBeRight()
+            saved.requestsEnabled shouldBe false
+            saved.issuesEnabled shouldBe true
+            saved.enabled shouldBe true
+            saved.cachedRequestCount shouldBe 0L
+            reqEnabledCallbacks shouldBe 0
+            issueEnabledCallbacks shouldBe 1
+            requestCountCalls shouldBe 0
+
+            val fetched = service.getConfig().shouldBeRight()
+            fetched.requestsEnabled shouldBe false
+            fetched.issuesEnabled shouldBe true
+            fetched.enabled shouldBe true
+            fetched.cachedRequestCount shouldBe 0L
+            requestCountCalls shouldBe 0
+        }
+
+        test("saveConfig preserves raw persisted DB feature flags when env feature flags are disabled") {
+            val extRepo = InMemoryExternalIntegrationRepo()
+            val reqRepo = InMemoryMediaRequestRepo()
+            val extService =
+                ExternalIntegrationService(
+                    repository = extRepo,
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    validateSsrfDns = false,
+                    clock = { 10_000L },
+                )
+            val fullService =
+                SeerrIntegrationService(
+                    externalIntegrationService = extService,
+                    mediaRequestRepository = reqRepo,
+                    mediaRequestClient = StubMediaRequestClient(),
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    mediaRequestsEnabledByConfig = true,
+                    reportedIssuesEnabledByConfig = true,
+                )
+            // 1. Seed initial config with requestsEnabled=true, issuesEnabled=true and baselineRequired=false
+            fullService
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    apiKey = TestCredentials.apiKey(prefix = "seerr-preserve"),
+                    enabled = true,
+                    requestsEnabled = true,
+                    issuesEnabled = true,
+                ).shouldBeRight()
+            val initialSettings = reqRepo.settings.values.single()
+            initialSettings.syncEnabled shouldBe true
+            initialSettings.baselineRequired shouldBe false
+
+            // 2. Restart with ENABLE_MEDIA_REQUESTS=false; getConfig() masks requestsEnabled=false
+            val requestsOffService =
+                SeerrIntegrationService(
+                    externalIntegrationService = extService,
+                    mediaRequestRepository = reqRepo,
+                    mediaRequestClient = StubMediaRequestClient(),
+                    encryptionKey = TEST_ENCRYPTION_KEY,
+                    mediaRequestsEnabledByConfig = false,
+                    reportedIssuesEnabledByConfig = true,
+                )
+            val masked = requestsOffService.getConfig().shouldBeRight()
+            masked.requestsEnabled shouldBe false
+            masked.issuesEnabled shouldBe true
+
+            // Saving an unrelated field (round-tripping masked requestsEnabled=false) preserves
+            // persisted DB syncEnabled=true and baselineRequired=false.
+            requestsOffService
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    externalUrl = "https://requests.example.com",
+                    enabled = true,
+                    requestsEnabled = masked.requestsEnabled,
+                    issuesEnabled = true,
+                ).shouldBeRight()
+            reqRepo.settings.values.single().syncEnabled shouldBe true
+            reqRepo.settings.values.single().baselineRequired shouldBe false
+            fullService.getConfig().shouldBeRight().requestsEnabled shouldBe true
+
+            // 3. Disable requestsEnabled in DB, then save with ENABLE_MEDIA_REQUESTS=false omitting requestsEnabled
+            fullService
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    enabled = true,
+                    requestsEnabled = false,
+                    issuesEnabled = true,
+                ).shouldBeRight()
+            val sourceId = reqRepo.settings.keys.single().second
+            reqRepo.upsertSourceStatus(
+                MediaRequestSourceStatusRecord(
+                    sourceType = "seerr",
+                    sourceInstanceId = sourceId,
+                    requestsEnabled = false,
+                    lastSyncedAtMs = 10_000L,
+                ),
+            )
+            requestsOffService
+                .saveConfig(
+                    baseUrl = "http://seerr.local:5055",
+                    externalUrl = "https://requests2.example.com",
+                    enabled = true,
+                    requestsEnabled = null,
+                    issuesEnabled = true,
+                ).shouldBeRight()
+            reqRepo.settings.values.single().syncEnabled shouldBe false
+            reqRepo.findSourceStatus("seerr", sourceId).shouldBeRight().shouldNotBeNull()
         }
     })

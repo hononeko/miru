@@ -350,11 +350,11 @@ class MediaRequestRoutesTest :
                         client.put("/api/v1/admin/requests/config/silo/$serverId") {
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"syncEnabled":true,"allowTriage":false,"showExternalUrlToViewers":true}""")
+                            setBody("""{"syncEnabled":true,"showExternalUrlToViewers":true}""")
                         }
                     putCfgRes.status shouldBe HttpStatusCode.OK
                     val updatedCfg = MiruJson.decodeFromString(MediaRequestSourceConfigDto.serializer(), putCfgRes.bodyAsText())
-                    // allowTriage is env-only (MEDIA_REQUESTS_ALLOW_TRIAGE), so body.allowTriage is ignored
+                    // allowTriage is env-only (MEDIA_REQUESTS_ALLOW_TRIAGE) and returned read-only
                     updatedCfg.allowTriage shouldBe true
                     updatedCfg.showExternalUrlToViewers shouldBe true
                     updatedCfg.accessMode shouldBe "FULL"
@@ -364,7 +364,7 @@ class MediaRequestRoutesTest :
                         .put("/api/v1/admin/requests/config/silo/$serverId") {
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"syncEnabled":true,"allowTriage":true,"showExternalUrlToViewers":false}""")
+                            setBody("""{"syncEnabled":true,"showExternalUrlToViewers":false}""")
                         }.status shouldBe HttpStatusCode.OK
 
                     // Sync as admin
@@ -484,7 +484,7 @@ class MediaRequestRoutesTest :
                         .put("/api/v1/admin/requests/config/silo/$serverId") {
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
-                            setBody("""{"syncEnabled":false,"allowTriage":true,"showExternalUrlToViewers":false}""")
+                            setBody("""{"syncEnabled":false,"showExternalUrlToViewers":false}""")
                         }.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
 

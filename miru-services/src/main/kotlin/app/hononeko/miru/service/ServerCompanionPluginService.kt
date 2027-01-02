@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.RemoteIssueTrackerUpsertRequest
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerCompanionPluginCapability
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
 import app.hononeko.miru.domain.error.UpstreamFailureReason
@@ -28,13 +29,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 private const val COMPANION_MAX_BASE_URL_LENGTH = 512
 private const val COMPANION_MAX_ENDPOINT_LABEL_LENGTH = 120
 private const val COMPANION_DEFAULT_TRACKER_NAME = "Miru"
 private const val COMPANION_SHORT_ID_PREFIX = 8
 private const val COMPANION_DISCONNECT_CLEANUP_TIMEOUT_MS = 3_000L
+private const val COMPANION_SOURCE_LOCK_STRIPES = 64
 
 data class ConflictingActiveIssueTracker(
     val id: String,
@@ -147,9 +148,10 @@ class ServerCompanionPluginService(
     private val isScopedReadOnlyKeyProvider: suspend (sourceType: String, sourceInstanceId: String) -> Boolean = { _, _ ->
         false
     },
+    private val reportedIssuesEnabled: Boolean = true,
 ) {
     private val logger = LoggerFactory.getLogger(ServerCompanionPluginService::class.java)
-    private val sourceLocks = ConcurrentHashMap<String, Mutex>()
+    private val sourceLockStripes = Array(COMPANION_SOURCE_LOCK_STRIPES) { Mutex() }
 
     private suspend fun <T> withSourceLock(
         sourceType: String,
@@ -157,8 +159,8 @@ class ServerCompanionPluginService(
         block: suspend () -> T,
     ): T {
         val lockKey = "${sourceType.trim().lowercase(Locale.ROOT)}:${sourceInstanceId.trim()}"
-        val mutex = sourceLocks.computeIfAbsent(lockKey) { Mutex() }
-        return mutex.withLock { block() }
+        val stripe = Math.floorMod(lockKey.hashCode(), sourceLockStripes.size)
+        return sourceLockStripes[stripe].withLock { block() }
     }
 
     suspend fun getStatus(
@@ -218,90 +220,95 @@ class ServerCompanionPluginService(
         sourceInstanceId: String,
         command: PairServerCompanionPluginCommand,
     ): Either<MiruError, PairServerCompanionPluginResult> =
-        withSourceLock(sourceType, sourceInstanceId) {
-            either {
-                principal.requireAdmin().bind()
-                val (server, companion) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
-                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-                val normalizedBaseUrl = validateCompanionMiruBaseUrl(command.miruBaseUrl).bind()
-                val allowedTopics = buildDesiredTopics(command).bind()
+        either {
+            principal.requireAdmin().bind()
+            ensure(!command.configureIssueTracker || reportedIssuesEnabled) {
+                MiruFeature.REPORTED_ISSUES.disabledError()
+            }
+            withSourceLock(sourceType, sourceInstanceId) {
+                either {
+                    val (server, companion) = resolveServerAndRequiredCapability(sourceType, sourceInstanceId).bind()
+                    val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                    val normalizedBaseUrl = validateCompanionMiruBaseUrl(command.miruBaseUrl).bind()
+                    val allowedTopics = buildDesiredTopics(command).bind()
 
-                val snapshot = companion.inspectCompanionPlugin().bind()
-                val installation = validateRemotePreconditions(server, snapshot, command).bind()
+                    val snapshot = companion.inspectCompanionPlugin().bind()
+                    val installation = validateRemotePreconditions(server, snapshot, command).bind()
 
-                val previousLocal = findLocalCompanionEndpoint(principal, normalizedType, server.id).bind()
-                val targetAuthMode = recommendedAuthMode(inboundWebhookService.isEncryptionKeyConfigured)
-                val prepared =
-                    prepareLocalEndpoint(
-                        principal = principal,
-                        server = server,
-                        normalizedType = normalizedType,
-                        companion = companion,
-                        previousLocal = previousLocal,
-                        targetAuthMode = targetAuthMode,
-                        allowedTopics = allowedTopics,
-                        normalizedBaseUrl = normalizedBaseUrl,
-                    ).bind()
+                    val previousLocal = findLocalCompanionEndpoint(principal, normalizedType, server.id).bind()
+                    val targetAuthMode = recommendedAuthMode(inboundWebhookService.isEncryptionKeyConfigured)
+                    val prepared =
+                        prepareLocalEndpoint(
+                            principal = principal,
+                            server = server,
+                            normalizedType = normalizedType,
+                            companion = companion,
+                            previousLocal = previousLocal,
+                            targetAuthMode = targetAuthMode,
+                            allowedTopics = allowedTopics,
+                            normalizedBaseUrl = normalizedBaseUrl,
+                        ).bind()
 
-                val remoteOutcome =
-                    applyRemotePairing(
-                        server = server,
-                        companion = companion,
-                        snapshot = snapshot,
-                        installation = installation,
-                        previousLocal = previousLocal,
-                        prepared = prepared,
-                        normalizedBaseUrl = normalizedBaseUrl,
-                        command = command,
-                    ).fold(
-                        ifLeft = { err ->
-                            rollbackLocalEndpoint(principal, prepared)
-                            raise(err)
-                        },
-                        ifRight = { it },
+                    val remoteOutcome =
+                        applyRemotePairing(
+                            server = server,
+                            companion = companion,
+                            snapshot = snapshot,
+                            installation = installation,
+                            previousLocal = previousLocal,
+                            prepared = prepared,
+                            normalizedBaseUrl = normalizedBaseUrl,
+                            command = command,
+                        ).fold(
+                            ifLeft = { err ->
+                                rollbackLocalEndpoint(principal, prepared)
+                                raise(err)
+                            },
+                            ifRight = { it },
+                        )
+
+                    if (prepared.replacedEndpointId != null) {
+                        inboundWebhookService.deleteEndpoint(principal, prepared.replacedEndpointId).onLeft { err ->
+                            logger.warn(
+                                "Could not remove replaced companion inbound endpoint {} {} {}",
+                                kv("serverId", server.id),
+                                kv("endpointId", prepared.replacedEndpointId),
+                                kv("error", err.message),
+                            )
+                        }
+                    }
+
+                    logger.info(
+                        "Paired companion plugin {} {} {} {} {}",
+                        kv("event", "server_companion_plugin_paired"),
+                        kv("actor", principal.username),
+                        kv("serverId", server.id),
+                        kv("pluginId", companion.pluginId),
+                        kv("endpointId", prepared.endpoint.id),
                     )
 
-                if (prepared.replacedEndpointId != null) {
-                    inboundWebhookService.deleteEndpoint(principal, prepared.replacedEndpointId).onLeft { err ->
-                        logger.warn(
-                            "Could not remove replaced companion inbound endpoint {} {} {}",
-                            kv("serverId", server.id),
-                            kv("endpointId", prepared.replacedEndpointId),
-                            kv("error", err.message),
-                        )
-                    }
+                    val testOutcome =
+                        if (command.sendTest) {
+                            runPairingTests(
+                                companion = companion,
+                                installation = installation,
+                                trackerConnectionId = remoteOutcome.trackerConnectionId,
+                                eventPushWrite = remoteOutcome.eventPushWrite,
+                            )
+                        } else {
+                            CompanionTestsOutcome()
+                        }
+
+                    val refreshedStatus = getStatus(principal, normalizedType, server.id).bind()
+                    PairServerCompanionPluginResult(
+                        status = refreshedStatus,
+                        trackerTestResult = testOutcome.trackerResult,
+                        trackerTestError = testOutcome.trackerError,
+                        eventPushTestResult = testOutcome.eventPushResult,
+                        eventPushTestError = testOutcome.eventPushError,
+                    )
                 }
-
-                logger.info(
-                    "Paired companion plugin {} {} {} {} {}",
-                    kv("event", "server_companion_plugin_paired"),
-                    kv("actor", principal.username),
-                    kv("serverId", server.id),
-                    kv("pluginId", companion.pluginId),
-                    kv("endpointId", prepared.endpoint.id),
-                )
-
-                val testOutcome =
-                    if (command.sendTest) {
-                        runPairingTests(
-                            companion = companion,
-                            installation = installation,
-                            trackerConnectionId = remoteOutcome.trackerConnectionId,
-                            eventPushWrite = remoteOutcome.eventPushWrite,
-                        )
-                    } else {
-                        CompanionTestsOutcome()
-                    }
-
-                val refreshedStatus = getStatus(principal, normalizedType, server.id).bind()
-                PairServerCompanionPluginResult(
-                    status = refreshedStatus,
-                    trackerTestResult = testOutcome.trackerResult,
-                    trackerTestError = testOutcome.trackerError,
-                    eventPushTestResult = testOutcome.eventPushResult,
-                    eventPushTestError = testOutcome.eventPushError,
-                )
-            }
+            }.bind()
         }
 
     suspend fun testPairing(
@@ -316,13 +323,23 @@ class ServerCompanionPluginService(
             val localEndpoint = findLocalCompanionEndpoint(principal, normalizedType, server.id).bind()
             val snapshot = companion.inspectCompanionPlugin().bind()
             val installation = snapshot.installation
-            val miruConn = selectMiruTrackerConnection(snapshot, localEndpoint?.id)
+            val rawMiruConn = selectMiruTrackerConnection(snapshot, localEndpoint?.id)
+            val miruConn = if (reportedIssuesEnabled) rawMiruConn else null
             val eventPush = installation?.eventPushConfig?.takeIf { it.enabled }
 
-            ensure(miruConn != null || eventPush != null) {
-                MiruError.NotFound(
-                    resource = "Paired companion plugin configuration for ${server.name}",
-                    id = server.id,
+            if (miruConn == null && eventPush == null) {
+                if (rawMiruConn != null && !reportedIssuesEnabled) {
+                    raise(
+                        MiruError.Conflict(
+                            "Reported issues are disabled by server configuration; issue tracker pairing cannot be tested",
+                        ),
+                    )
+                }
+                raise(
+                    MiruError.NotFound(
+                        resource = "Paired companion plugin configuration for ${server.name}",
+                        id = server.id,
+                    ),
                 )
             }
 
@@ -365,53 +382,55 @@ class ServerCompanionPluginService(
         sourceType: String,
         sourceInstanceId: String,
     ): Either<MiruError, UnpairServerCompanionPluginResult> =
-        withSourceLock(sourceType, sourceInstanceId) {
-            either {
-                principal.requireAdmin().bind()
-                val (server, companion) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
-                val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-                val localEndpoints =
-                    inboundWebhookService
-                        .findEndpointsBySource(principal, normalizedType, server.id)
-                        .bind()
-                        .filter(::isCompanionPluginEndpoint)
-                val localIds = localEndpoints.mapTo(HashSet()) { it.id }
+        either {
+            principal.requireAdmin().bind()
+            withSourceLock(sourceType, sourceInstanceId) {
+                either {
+                    val (server, companion) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
+                    val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
+                    val localEndpoints =
+                        inboundWebhookService
+                            .findEndpointsBySource(principal, normalizedType, server.id)
+                            .bind()
+                            .filter(::isCompanionPluginEndpoint)
+                    val localIds = localEndpoints.mapTo(HashSet()) { it.id }
 
-                val warnings = mutableListOf<String>()
-                var removedRemote = false
-                if (companion != null) {
-                    removedRemote =
-                        teardownRemoteCompanion(
-                            server = server,
-                            companion = companion,
-                            localEndpointIds = localIds,
-                            warnings = warnings,
+                    val warnings = mutableListOf<String>()
+                    var removedRemote = false
+                    if (companion != null) {
+                        removedRemote =
+                            teardownRemoteCompanion(
+                                server = server,
+                                companion = companion,
+                                localEndpointIds = localIds,
+                                warnings = warnings,
+                            )
+                    }
+
+                    ensure(localEndpoints.isNotEmpty() || removedRemote) {
+                        MiruError.NotFound(
+                            resource = "Paired companion plugin for ${server.name}",
+                            id = server.id,
                         )
-                }
+                    }
 
-                ensure(localEndpoints.isNotEmpty() || removedRemote) {
-                    MiruError.NotFound(
-                        resource = "Paired companion plugin for ${server.name}",
-                        id = server.id,
+                    for (endpoint in localEndpoints) {
+                        inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
+                    }
+
+                    logger.info(
+                        "Unpaired companion plugin {} {} {} {}",
+                        kv("event", "server_companion_plugin_unpaired"),
+                        kv("actor", principal.username),
+                        kv("serverId", server.id),
+                        kv("removedEndpoints", localEndpoints.size),
+                    )
+                    UnpairServerCompanionPluginResult(
+                        unpaired = true,
+                        remoteCleanupWarning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" "),
                     )
                 }
-
-                for (endpoint in localEndpoints) {
-                    inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
-                }
-
-                logger.info(
-                    "Unpaired companion plugin {} {} {} {}",
-                    kv("event", "server_companion_plugin_unpaired"),
-                    kv("actor", principal.username),
-                    kv("serverId", server.id),
-                    kv("removedEndpoints", localEndpoints.size),
-                )
-                UnpairServerCompanionPluginResult(
-                    unpaired = true,
-                    remoteCleanupWarning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" "),
-                )
-            }
+            }.bind()
         }
 
     /**
@@ -616,7 +635,7 @@ class ServerCompanionPluginService(
             pluginEnabled = installation?.enabled == true,
             pluginVersion = installation?.version?.takeIf(String::isNotEmpty),
             installationId = installation?.installationId,
-            trackerCapabilityAvailable = snapshot.trackerCapabilityAvailable,
+            trackerCapabilityAvailable = reportedIssuesEnabled && snapshot.trackerCapabilityAvailable,
             connectionCheckSupported = installation?.connectionCheckSupported == true,
             reportingEnabledOnServer = snapshot.issueSettings?.reportingEnabled,
             paired = localEndpoint != null && (issueTrackerPaired || eventPushPaired),
@@ -1001,7 +1020,7 @@ class ServerCompanionPluginService(
         either {
             val topics =
                 buildList {
-                    if (command.configureIssueTracker) {
+                    if (command.configureIssueTracker && reportedIssuesEnabled) {
                         add(InboundWebhookTopic.REPORTED_ISSUES)
                     }
                     if (command.configureEventPush) {

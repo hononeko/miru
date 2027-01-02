@@ -30,13 +30,16 @@ import app.hononeko.miru.requests.CanonicalMediaAvailabilityStatus
 import app.hononeko.miru.requests.CanonicalRequestSourceOrigin
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import arrow.core.Either
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
@@ -47,6 +50,7 @@ import java.util.Locale
 
 private const val MEDIA_REQUEST_DELETE_CHUNK_SIZE = 500
 private const val MEDIA_REQUEST_META_CHUNK_SIZE = 400
+private const val MEDIA_REQUEST_UPSERT_CHUNK_SIZE = 200
 
 class ExposedMediaRequestRepository(
     private val database: Database,
@@ -68,6 +72,52 @@ class ExposedMediaRequestRepository(
                 .orderBy(MediaRequestsCacheTable.requestedAtMs to SortOrder.DESC, MediaRequestsCacheTable.id to SortOrder.DESC)
                 .map { it.toMediaRequestCacheRecord() }
         }
+
+    override suspend fun findMirrorCandidates(
+        record: MediaRequestCacheRecord,
+    ): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> {
+        val hasIdentity = record.mediaEntityId != null || record.tmdbId != null || record.tvdbId != null
+        if (!hasIdentity) return Either.Right(listOf(record))
+        return readDatabase.exposedReadQuery("media_requests_find_mirror_candidates") {
+            val entityIds = linkedSetOf<Long>().apply { record.mediaEntityId?.let(::add) }
+            val tmdbIds = linkedSetOf<Long>().apply { record.tmdbId?.let(::add) }
+            val tvdbIds = linkedSetOf<Long>().apply { record.tvdbId?.let(::add) }
+
+            val firstPass = queryMirrorCandidatesInTx(record, entityIds, tmdbIds, tvdbIds)
+            var expanded = false
+            for (candidate in firstPass) {
+                candidate.mediaEntityId?.let { if (entityIds.add(it)) expanded = true }
+                candidate.tmdbId?.let { if (tmdbIds.add(it)) expanded = true }
+                candidate.tvdbId?.let { if (tvdbIds.add(it)) expanded = true }
+            }
+            if (!expanded) {
+                firstPass
+            } else {
+                queryMirrorCandidatesInTx(record, entityIds, tmdbIds, tvdbIds)
+            }
+        }
+    }
+
+    private fun queryMirrorCandidatesInTx(
+        record: MediaRequestCacheRecord,
+        entityIds: Set<Long>,
+        tmdbIds: Set<Long>,
+        tvdbIds: Set<Long>,
+    ): List<MediaRequestCacheRecord> =
+        MediaRequestsCacheTable
+            .selectAll()
+            .where {
+                val identityClauses =
+                    buildList<Op<Boolean>> {
+                        if (entityIds.isNotEmpty()) add(MediaRequestsCacheTable.mediaEntityId inList entityIds)
+                        if (tmdbIds.isNotEmpty()) add(MediaRequestsCacheTable.tmdbId inList tmdbIds)
+                        if (tvdbIds.isNotEmpty()) add(MediaRequestsCacheTable.tvdbId inList tvdbIds)
+                    }
+                val identityMatch = identityClauses.reduce { acc, op -> acc or op }
+                (MediaRequestsCacheTable.id eq record.id) or
+                    ((MediaRequestsCacheTable.mediaType eq record.mediaType.wireValue) and identityMatch)
+            }.orderBy(MediaRequestsCacheTable.requestedAtMs to SortOrder.DESC, MediaRequestsCacheTable.id to SortOrder.DESC)
+            .map { it.toMediaRequestCacheRecord() }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> =
         readDatabase.exposedReadQuery("media_requests_find_by_id") {
@@ -98,12 +148,62 @@ class ExposedMediaRequestRepository(
     override suspend fun upsertBatch(records: Collection<MediaRequestCacheRecord>): Either<MiruError.PersistenceError, Int> {
         if (records.isEmpty()) return Either.Right(0)
         return database.exposedQuery("media_requests_upsert_batch") {
-            var count = 0
+            val deduplicated = LinkedHashMap<Triple<String, String, String>, MediaRequestCacheRecord>(records.size)
             for (record in records) {
-                upsertRecordInTx(record)
-                count += 1
+                val normType = record.sourceType.trim().lowercase(Locale.ROOT)
+                val normalized =
+                    record.copy(
+                        sourceType = normType,
+                        mirroredProviderHint = record.mirroredProviderHint?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty),
+                        mirroredExternalId = record.mirroredExternalId?.trim()?.takeIf(String::isNotEmpty),
+                    )
+                deduplicated[Triple(normType, normalized.sourceInstanceId, normalized.externalRequestId)] = normalized
             }
-            count
+            val excludedOnUpdate = listOf(MediaRequestsCacheTable.id)
+            for (chunk in deduplicated.values.chunked(MEDIA_REQUEST_UPSERT_CHUNK_SIZE)) {
+                MediaRequestsCacheTable.batchUpsert(
+                    data = chunk,
+                    MediaRequestsCacheTable.sourceType,
+                    MediaRequestsCacheTable.sourceInstanceId,
+                    MediaRequestsCacheTable.externalRequestId,
+                    onUpdateExclude = excludedOnUpdate,
+                    shouldReturnGeneratedValues = false,
+                ) { record ->
+                    this[MediaRequestsCacheTable.id] = record.id
+                    this[MediaRequestsCacheTable.sourceType] = record.sourceType
+                    this[MediaRequestsCacheTable.sourceInstanceId] = record.sourceInstanceId
+                    this[MediaRequestsCacheTable.serverId] = record.serverId
+                    this[MediaRequestsCacheTable.externalRequestId] = record.externalRequestId
+                    this[MediaRequestsCacheTable.requestStatus] = record.requestStatus.wireValue
+                    this[MediaRequestsCacheTable.mediaStatus] = record.mediaStatus.wireValue
+                    this[MediaRequestsCacheTable.is4k] = record.is4k
+                    this[MediaRequestsCacheTable.mediaType] = record.mediaType.wireValue
+                    this[MediaRequestsCacheTable.title] = record.title
+                    this[MediaRequestsCacheTable.year] = record.year
+                    this[MediaRequestsCacheTable.seasonsJson] = MediaRequestJsonCodec.encodeSeasons(record.seasons)
+                    this[MediaRequestsCacheTable.tmdbId] = record.tmdbId
+                    this[MediaRequestsCacheTable.tvdbId] = record.tvdbId
+                    this[MediaRequestsCacheTable.ratingKey] = record.ratingKey
+                    this[MediaRequestsCacheTable.ratingKey4k] = record.ratingKey4k
+                    this[MediaRequestsCacheTable.jellyfinMediaId] = record.jellyfinMediaId
+                    this[MediaRequestsCacheTable.jellyfinMediaId4k] = record.jellyfinMediaId4k
+                    this[MediaRequestsCacheTable.mediaEntityId] = record.mediaEntityId
+                    this[MediaRequestsCacheTable.externalRequesterId] = record.externalRequesterId
+                    this[MediaRequestsCacheTable.miruUserId] = record.miruUserId
+                    this[MediaRequestsCacheTable.miruAccountId] = record.miruAccountId
+                    this[MediaRequestsCacheTable.requesterDisplayName] = record.requesterDisplayName
+                    this[MediaRequestsCacheTable.sourceOrigin] = record.sourceOrigin.wireValue
+                    this[MediaRequestsCacheTable.mirroredProviderHint] = record.mirroredProviderHint
+                    this[MediaRequestsCacheTable.mirroredExternalId] = record.mirroredExternalId
+                    this[MediaRequestsCacheTable.detailJson] = MediaRequestJsonCodec.encodeDetail(record.detail)
+                    this[MediaRequestsCacheTable.requestedAtMs] = record.requestedAtMs
+                    this[MediaRequestsCacheTable.approvedAtMs] = record.approvedAtMs
+                    this[MediaRequestsCacheTable.availableAtMs] = record.availableAtMs
+                    this[MediaRequestsCacheTable.updatedAtMs] = record.updatedAtMs
+                    this[MediaRequestsCacheTable.syncedAtMs] = record.syncedAtMs
+                }
+            }
+            deduplicated.size
         }
     }
 

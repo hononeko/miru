@@ -75,14 +75,23 @@ class ExternalIntegrationService(
             }
         }
 
-    suspend fun resolve(type: IntegrationType): Either<MiruError, ResolvedExternalIntegration?> =
+    suspend fun resolve(
+        type: IntegrationType,
+        requireEnabled: Boolean = false,
+    ): Either<MiruError, ResolvedExternalIntegration?> =
         either {
             val declared = declaredIntegrations[type]
             val record = repository.findByType(type).bind()
             if (declared != null) {
+                ensure(!requireEnabled || declared.enabled) {
+                    MiruError.Conflict("${type.displayName} integration is disabled")
+                }
                 return@either declared.toResolved(instanceId = record?.id ?: declared.defaultInstanceId)
             }
             if (record == null) return@either null
+            ensure(!requireEnabled || record.enabled) {
+                MiruError.Conflict("${type.displayName} integration is disabled")
+            }
             val decryptedSecret =
                 record.encryptedSecret?.let { ciphertext ->
                     CredentialCrypto

@@ -89,8 +89,6 @@ class MediaRequestConfigService(
         sourceType: String,
         sourceInstanceId: String,
         syncEnabled: Boolean,
-        @Suppress("UNUSED_PARAMETER")
-        allowTriage: Boolean = true,
         showExternalUrlToViewers: Boolean,
     ): Either<MiruError, MediaRequestSourceConfigItem> =
         either {

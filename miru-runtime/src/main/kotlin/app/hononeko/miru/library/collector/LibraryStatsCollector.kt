@@ -458,8 +458,11 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val entries = catalog.fetchUserLibraryAccess().bind()
             val records = buildUserLibraryAccessRecords(serverId, entries, clock())
-            libraryAccessRepository.replaceUserLibraryAccess(serverId, records).bind()
-            onLibrarySynced?.invoke()
+            val existing = libraryAccessRepository.findUserLibraryAccessByServer(serverId).getOrNull()
+            if (existing == null || !haveSameUserLibraryAccess(existing, records)) {
+                libraryAccessRepository.replaceUserLibraryAccess(serverId, records).bind()
+                onLibrarySynced?.invoke()
+            }
             records.size
         }
 
@@ -477,6 +480,10 @@ class LibraryStatsCollector(
                         ifRight = { it },
                     )
                 val records = buildUserLibraryAccessRecords(serverId, entries, clock())
+                val existing = libraryAccessRepository.findUserLibraryAccessByServer(serverId).getOrNull()
+                if (existing != null && haveSameUserLibraryAccess(existing, records)) {
+                    return@withLock
+                }
                 withBackgroundWritePriority {
                     libraryAccessRepository.replaceUserLibraryAccess(serverId, records)
                 }.onLeft { error ->

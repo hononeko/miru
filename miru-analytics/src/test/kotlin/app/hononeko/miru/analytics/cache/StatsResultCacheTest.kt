@@ -1192,10 +1192,11 @@ class StatsResultCacheTest :
                 }.shouldBeRight()
                 testScheduler.runCurrent()
 
-                // Trigger all 4 invalidation scopes
+                // Trigger all 5 invalidation scopes
                 cache.invalidatePlayback("s3", "u-1", nowMs = 2_000L)
                 cache.invalidateLibrary("s3", nowMs = 2_000L)
                 cache.invalidateUser("u-1", "s3", nowMs = 2_000L)
+                cache.invalidateRequests(nowMs = 2_000L)
                 cache.invalidateAll()
 
                 staleHits shouldContainExactly listOf("overview")
@@ -1205,6 +1206,7 @@ class StatsResultCacheTest :
                         StatsCacheInvalidationScope.PLAYBACK,
                         StatsCacheInvalidationScope.LIBRARY,
                         StatsCacheInvalidationScope.USER,
+                        StatsCacheInvalidationScope.REQUESTS,
                         StatsCacheInvalidationScope.ALL,
                     )
             }
@@ -1541,6 +1543,69 @@ class StatsResultCacheTest :
                 srv2CallerA.await().shouldBeRight().totalPlays shouldBe 99L
                 srv2CallerB.await().shouldBeRight().totalPlays shouldBe 99L
                 srv2Computes.get() shouldBe 1
+            }
+        }
+
+        test("invalidateRequests evicts request-funnel entries while keeping overview caches warm") {
+            runTest {
+                val cache = StatsResultCache(ttlMs = 60_000L)
+                val ovKey = overviewKey(serverId = "srv-1", period = "30d")
+                val funnelKey =
+                    StatsCacheKey(
+                        generation = 0L,
+                        endpoint = StatsCacheEndpoint.RequestFunnel,
+                        serverId = null,
+                        scopedUserIds = null,
+                        viewerId = null,
+                        period = "30d",
+                        metric = AnalyticsMetric.PLAYS,
+                        utcDay = 1L,
+                    )
+                var overviewComputes = 0
+                var funnelComputes = 0
+                cache.getOrCompute(ovKey, nowMs = 0L) {
+                    overviewComputes += 1
+                    Either.Right(overview(totalPlays = 5L))
+                }.shouldBeRight()
+                cache.getOrCompute(funnelKey, nowMs = 0L) {
+                    funnelComputes += 1
+                    Either.Right(
+                        app.hononeko.miru.analytics.service.RequestFunnelResult(
+                            seerrConfigured = true,
+                            seerrEnabled = true,
+                            cachedRequestCount = 1L,
+                            range = "30d",
+                            stages = app.hononeko.miru.analytics.service.RequestFunnelStages.EMPTY,
+                            totalRequestedBytes = 0L,
+                            timeToFirstPlayBuckets = emptyList(),
+                            requesterTimeToFirstPlayBuckets = emptyList(),
+                        ),
+                    )
+                }.shouldBeRight()
+
+                cache.invalidateRequests(nowMs = 1_000L)
+
+                cache.getOrCompute(ovKey.copy(generation = cache.currentGeneration()), nowMs = 1_000L) {
+                    overviewComputes += 1
+                    Either.Right(overview(totalPlays = 99L))
+                }.shouldBeRight().totalPlays shouldBe 5L
+                cache.getOrCompute(funnelKey.copy(generation = cache.currentGeneration()), nowMs = 1_000L) {
+                    funnelComputes += 1
+                    Either.Right(
+                        app.hononeko.miru.analytics.service.RequestFunnelResult(
+                            seerrConfigured = true,
+                            seerrEnabled = true,
+                            cachedRequestCount = 2L,
+                            range = "30d",
+                            stages = app.hononeko.miru.analytics.service.RequestFunnelStages.EMPTY,
+                            totalRequestedBytes = 0L,
+                            timeToFirstPlayBuckets = emptyList(),
+                            requesterTimeToFirstPlayBuckets = emptyList(),
+                        ),
+                    )
+                }.shouldBeRight().cachedRequestCount shouldBe 2L
+                overviewComputes shouldBe 1
+                funnelComputes shouldBe 2
             }
         }
     })

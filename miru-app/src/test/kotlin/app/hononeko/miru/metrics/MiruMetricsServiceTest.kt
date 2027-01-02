@@ -850,6 +850,7 @@ class MiruMetricsServiceTest :
                 service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
                 service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.LIBRARY)
                 service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.USER)
+                service.telemetry.cacheAndAnalyticsBinder.recordStatsCacheInvalidation(StatsCacheInvalidationScope.REQUESTS)
                 service.telemetry.databaseAndJobBinder.setRollupDriftPending(true)
                 service.telemetry.databaseAndJobBinder.recordRollupMaintenanceDuration(20_000_000L, rebuilt = true)
 
@@ -874,6 +875,7 @@ class MiruMetricsServiceTest :
                 out shouldContain """miru_stats_cache_invalidations_total{scope="playback"} 1.0"""
                 out shouldContain """miru_stats_cache_invalidations_total{scope="library"} 1.0"""
                 out shouldContain """miru_stats_cache_invalidations_total{scope="user"} 1.0"""
+                out shouldContain """miru_stats_cache_invalidations_total{scope="requests"} 1.0"""
                 out shouldContain """miru_rollup_drift_pending 1.0"""
                 out shouldContain """miru_rollup_maintenance_duration_seconds_count{rebuilt="true"} 1"""
 

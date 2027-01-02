@@ -106,6 +106,7 @@ class BackgroundJobRegistryTest :
                                         malformedRows = 0,
                                         durationMs = completion.durationMs,
                                         timestampMs = completion.finishedAtMs,
+                                        source = "sample",
                                     )
                                 },
                                 execute = { ctx ->
@@ -225,6 +226,7 @@ class BackgroundJobRegistryTest :
                                         reason = failure.problem.detail,
                                         durationMs = failure.durationMs,
                                         timestampMs = failure.finishedAtMs,
+                                        source = "sample",
                                     )
                                 },
                                 execute = {
@@ -331,7 +333,15 @@ class BackgroundJobRegistryTest :
                                 unexpectedErrorMessage = "boom",
                                 logLabel = "cancel test",
                                 onFailedWebhook = { f ->
-                                    WebhookEvent.ImportFailed(null, f.jobId, false, f.problem.detail, f.durationMs, f.finishedAtMs)
+                                    WebhookEvent.ImportFailed(
+                                        serverId = null,
+                                        jobId = f.jobId,
+                                        dryRun = false,
+                                        reason = f.problem.detail,
+                                        durationMs = f.durationMs,
+                                        timestampMs = f.finishedAtMs,
+                                        source = "sample",
+                                    )
                                 },
                                 execute = {
                                     started.complete(Unit)

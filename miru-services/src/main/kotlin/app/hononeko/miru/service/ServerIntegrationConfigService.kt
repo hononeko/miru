@@ -100,28 +100,44 @@ class ServerIntegrationConfigService(
             }
 
             val reqStatuses =
-                mediaRequestRepository
-                    .findAllSourceStatuses()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                if (mediaRequestsEnabledByConfig) {
+                    mediaRequestRepository
+                        .findAllSourceStatuses()
+                        .bind()
+                        .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                } else {
+                    emptyMap()
+                }
             val reqSettings =
-                mediaRequestRepository
-                    .findAllSourceSettings()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val reqCounts = mediaRequestRepository.countBySource().bind()
+                if (mediaRequestsEnabledByConfig) {
+                    mediaRequestRepository
+                        .findAllSourceSettings()
+                        .bind()
+                        .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                } else {
+                    emptyMap()
+                }
+            val reqCounts = if (mediaRequestsEnabledByConfig) mediaRequestRepository.countBySource().bind() else emptyMap()
 
             val issueStatuses =
-                reportedIssueRepository
-                    .findAllSourceStatuses()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                if (reportedIssuesEnabledByConfig) {
+                    reportedIssueRepository
+                        .findAllSourceStatuses()
+                        .bind()
+                        .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                } else {
+                    emptyMap()
+                }
             val issueSettings =
-                reportedIssueRepository
-                    .findAllSourceSettings()
-                    .bind()
-                    .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
-            val issueCounts = reportedIssueRepository.countBySource().bind()
+                if (reportedIssuesEnabledByConfig) {
+                    reportedIssueRepository
+                        .findAllSourceSettings()
+                        .bind()
+                        .associateBy { it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId }
+                } else {
+                    emptyMap()
+                }
+            val issueCounts = if (reportedIssuesEnabledByConfig) reportedIssueRepository.countBySource().bind() else emptyMap()
 
             val items =
                 allKeys.map { key ->
@@ -365,42 +381,13 @@ class ServerIntegrationConfigService(
 
         val supportsRequests = reqProvider != null && mediaRequestsEnabledByConfig
         val requestsEnabled = supportsRequests && (reqSettings?.syncEnabled ?: true)
-        val showToViewers = hasExternalUrl && (reqSettings?.showExternalUrlToViewers == true)
-        val baseReqMode =
-            reqStatus?.accessMode ?: if (reqProvider?.capabilities?.supportedDecisions.orEmpty().isEmpty()) {
-                CanonicalAccessMode.READ_ONLY
-            } else {
-                CanonicalAccessMode.FULL
-            }
-        val effectiveReqMode =
-            if (!supportsRequests) {
-                null
-            } else {
-                when {
-                    !requestsEnabled -> CanonicalAccessMode.DISABLED
-                    !allowTriageByConfig && baseReqMode == CanonicalAccessMode.FULL -> CanonicalAccessMode.READ_ONLY
-                    else -> baseReqMode
-                }
-            }
-        val baseDecisions = reqStatus?.effectiveDecisions ?: reqProvider?.capabilities?.supportedDecisions.orEmpty()
-        val effectiveDecisions =
-            if (requestsEnabled && allowTriageByConfig && effectiveReqMode == CanonicalAccessMode.FULL) {
-                baseDecisions
-            } else {
-                emptySet()
-            }
+        val showToViewers = supportsRequests && hasExternalUrl && (reqSettings?.showExternalUrlToViewers == true)
+        val (effectiveReqMode, effectiveDecisions) =
+            resolveRequestAccess(supportsRequests, requestsEnabled, reqProvider, reqStatus)
 
         val supportsIssues = issueProvider != null && reportedIssuesEnabledByConfig
         val issuesEnabled = supportsIssues && (issueSettings?.enabled ?: true)
-        val baseIssueMode = issueStatus?.accessMode ?: CanonicalAccessMode.FULL
-        val effectiveIssueMode =
-            if (!supportsIssues) {
-                null
-            } else if (!issuesEnabled) {
-                CanonicalAccessMode.DISABLED
-            } else {
-                baseIssueMode
-            }
+        val effectiveIssueMode = resolveIssueAccess(supportsIssues, issuesEnabled, issueStatus)
 
         val updatedAtMs =
             listOfNotNull(reqSettings?.updatedAtMs, issueSettings?.updatedAtMs).maxOrNull()
@@ -417,22 +404,62 @@ class ServerIntegrationConfigService(
             requestsEnabled = requestsEnabled,
             requestsAccessMode = effectiveReqMode,
             requestsEffectiveDecisions = effectiveDecisions,
-            requestsSupportedDecisions = reqProvider?.capabilities?.supportedDecisions.orEmpty(),
-            cachedRequestCount = cachedRequestCount,
-            requestsLastSyncedAtMs = reqStatus?.lastSyncedAtMs,
-            requestsLastError = reqStatus?.lastError,
+            requestsSupportedDecisions = if (supportsRequests) reqProvider.capabilities.supportedDecisions else emptySet(),
+            cachedRequestCount = if (supportsRequests) cachedRequestCount else 0L,
+            requestsLastSyncedAtMs = if (supportsRequests) reqStatus?.lastSyncedAtMs else null,
+            requestsLastError = if (supportsRequests) reqStatus?.lastError else null,
             supportsIssues = supportsIssues,
             issuesEnabled = issuesEnabled,
             issuesAccessMode = effectiveIssueMode,
-            cachedIssueCount = cachedIssueCount,
-            issuesLastSyncedAtMs = issueStatus?.lastSyncedAtMs,
-            issuesLastError = issueStatus?.lastError,
+            cachedIssueCount = if (supportsIssues) cachedIssueCount else 0L,
+            issuesLastSyncedAtMs = if (supportsIssues) issueStatus?.lastSyncedAtMs else null,
+            issuesLastError = if (supportsIssues) issueStatus?.lastError else null,
             updatedAtMs = updatedAtMs,
             usesManagedRealtimeKey = usesManagedRealtimeKeyProvider(serverId),
             supportsInboundWebhookAutoConfig = supportsInboundWebhookAutoConfigProvider(serverId),
             supportsCompanionPlugin = supportsCompanionPluginProvider(serverId),
         )
     }
+
+    private fun resolveRequestAccess(
+        supportsRequests: Boolean,
+        requestsEnabled: Boolean,
+        reqProvider: CanonicalRequestProvider?,
+        reqStatus: MediaRequestSourceStatusRecord?,
+    ): Pair<CanonicalAccessMode?, Set<CanonicalRequestDecisionKind>> {
+        if (!supportsRequests || reqProvider == null) return null to emptySet()
+        val baseReqMode =
+            reqStatus?.accessMode ?: if (reqProvider.capabilities.supportedDecisions.isEmpty()) {
+                CanonicalAccessMode.READ_ONLY
+            } else {
+                CanonicalAccessMode.FULL
+            }
+        val effectiveReqMode =
+            when {
+                !requestsEnabled -> CanonicalAccessMode.DISABLED
+                !allowTriageByConfig && baseReqMode == CanonicalAccessMode.FULL -> CanonicalAccessMode.READ_ONLY
+                else -> baseReqMode
+            }
+        val baseDecisions = reqStatus?.effectiveDecisions ?: reqProvider.capabilities.supportedDecisions
+        val effectiveDecisions =
+            if (requestsEnabled && allowTriageByConfig && effectiveReqMode == CanonicalAccessMode.FULL) {
+                baseDecisions
+            } else {
+                emptySet()
+            }
+        return effectiveReqMode to effectiveDecisions
+    }
+
+    private fun resolveIssueAccess(
+        supportsIssues: Boolean,
+        issuesEnabled: Boolean,
+        issueStatus: ReportedIssueSourceStatusRecord?,
+    ): CanonicalAccessMode? =
+        when {
+            !supportsIssues -> null
+            !issuesEnabled -> CanonicalAccessMode.DISABLED
+            else -> issueStatus?.accessMode ?: CanonicalAccessMode.FULL
+        }
 
     private data class PersistedServerSettingsResult(
         val requestSettings: MediaRequestSourceSettingsRecord?,

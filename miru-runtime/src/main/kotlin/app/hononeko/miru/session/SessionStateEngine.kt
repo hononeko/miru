@@ -6,7 +6,6 @@ import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamTechnicalInfo
-import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
@@ -82,7 +81,6 @@ class SessionStateEngine(
             userRepository = userRepository,
             idGenerator = idGenerator,
             localOwnerPolicy = localOwnerPolicy,
-            resolveIgnoredUserIds = ::resolveIgnoredUserIds,
         )
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -137,11 +135,12 @@ class SessionStateEngine(
     suspend fun recoverFromPersistence(): Either<MiruError, Unit> =
         either {
             val serverId = serverIdProvider().bind()
+            val ignoredUserIds = resolveIgnoredUserIds(serverId)
             mutex.withLock {
                 val working = snapshotWorkingStateLocked()
                 transactionRunner
                     .withReadTransaction("session_recover") {
-                        ensureRecovered(serverId, working, purgeDisallowed = false)
+                        ensureRecovered(serverId, working, purgeDisallowed = false, ignoredUserIds = ignoredUserIds)
                     }.bind()
                 commitWorkingStateLocked(working)
             }
@@ -293,6 +292,9 @@ class SessionStateEngine(
                     // transactionRunner.withTransaction("session_reconcile") with a single nowMs.
                     val serverId = serverIdProvider().bind()
                     val preLookedUpUsers = preLookupNewUsersOutsideLock(serverId, snapshots).bind()
+                    // Warm the ignored-user snapshot outside the mutex and write transaction so the
+                    // read immediately before `withTransaction` hits in-memory cache in O(1).
+                    resolveIgnoredUserIds(serverId)
 
                     mutex.withLock {
                         val hasNoPendingWork = recovered && tracked.isEmpty() && pendingDisallowedKeys.isEmpty()
@@ -304,10 +306,13 @@ class SessionStateEngine(
                             commitWorkingStateLocked(working)
                             return@withLock fastEvents
                         }
+                        // Snapshot ignored users once OUTSIDE the write transaction so ReferenceTableSnapshot
+                        // serves from memory instead of falling back to N per-session SQL scans under the write lock.
+                        val ignoredUserIds = resolveIgnoredUserIds(serverId)
                         val events =
                             transactionRunner
                                 .withTransaction("session_reconcile") {
-                                    ensureRecovered(serverId, working, purgeDisallowed = true)
+                                    ensureRecovered(serverId, working, purgeDisallowed = true, ignoredUserIds = ignoredUserIds)
                                     val nowMs = clock()
                                     val events = mutableListOf<SessionEvent>()
                                     val pendingSessionUpserts = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
@@ -337,6 +342,7 @@ class SessionStateEngine(
                                                     pendingSessionUpserts = pendingSessionUpserts,
                                                     preLookedUpUsers = preLookedUpUsers,
                                                     resolvedUserIdsInPass = resolvedUserIdsInPass,
+                                                    ignoredUserIds = ignoredUserIds,
                                                 )
                                             } else {
                                                 handleOngoingSnapshot(
@@ -346,6 +352,7 @@ class SessionStateEngine(
                                                     nowMs = nowMs,
                                                     working = working,
                                                     pendingSessionUpserts = pendingSessionUpserts,
+                                                    ignoredUserIds = ignoredUserIds,
                                                 )
                                             }
                                         if (event != null) {
@@ -365,6 +372,7 @@ class SessionStateEngine(
                                                 nowMs = nowMs,
                                                 working = working,
                                                 pendingSessionUpserts = pendingSessionUpserts,
+                                                ignoredUserIds = ignoredUserIds,
                                             )
                                         if (event != null) {
                                             events += event
@@ -830,15 +838,10 @@ class SessionStateEngine(
         serverId: String,
         working: WorkingState,
         purgeDisallowed: Boolean,
+        ignoredUserIds: Set<String>,
     ) {
         if (!working.recovered) {
             val existing = activeSessionRepository.findByServer(serverId).bind()
-            val ignoredUserIds =
-                if (existing.isEmpty()) {
-                    emptySet()
-                } else {
-                    resolveIgnoredUserIds(serverId)
-                }
             working.tracked.clear()
             working.liveTechByKey.clear()
             working.pendingDisallowedKeys.clear()
@@ -872,6 +875,7 @@ class SessionStateEngine(
     private suspend fun resolveIgnoredUserIds(serverId: String): Set<String> =
         ignoredUserIdsProvider?.invoke(serverId).orEmpty()
 
+    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.handleNewSnapshot(
         serverId: String,
         key: ActiveSessionKey,
@@ -881,6 +885,7 @@ class SessionStateEngine(
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
         preLookedUpUsers: Map<String, UserRecord?>,
         resolvedUserIdsInPass: MutableMap<String, String>,
+        ignoredUserIds: Set<String>,
     ): SessionEvent? {
         if (snapshot.state == PlaybackState.STOPPED) {
             return null
@@ -892,12 +897,15 @@ class SessionStateEngine(
                 resolvedUserIdsInPass[externalId]?.takeIf { it.isNotEmpty() } ?: return null
             } else {
                 val resolvedId =
-                    resolveNewSessionUserInTx(
-                        serverId = serverId,
-                        user = snapshot.user,
-                        preLookedUp = preLookedUpUsers[externalId],
-                        nowMs = nowMs,
-                    )
+                    with(sessionUserResolver) {
+                        resolveNewSessionUser(
+                            serverId = serverId,
+                            user = snapshot.user,
+                            preLookedUp = preLookedUpUsers[externalId],
+                            nowMs = nowMs,
+                            ignoredUserIds = ignoredUserIds,
+                        )
+                    }
                 if (resolvedId == null) {
                     resolvedUserIdsInPass[externalId] = ""
                     return null
@@ -966,6 +974,7 @@ class SessionStateEngine(
         )
     }
 
+    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.handleOngoingSnapshot(
         serverId: String,
         prev: TrackedSession,
@@ -973,8 +982,9 @@ class SessionStateEngine(
         nowMs: Long,
         working: WorkingState,
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
+        ignoredUserIds: Set<String>,
     ): SessionEvent? {
-        if (prev.record.userId in resolveIgnoredUserIds(serverId)) {
+        if (prev.record.userId in ignoredUserIds) {
             return discardIgnoredTrackedSession(serverId, prev, nowMs, working, pendingSessionUpserts)
         }
 
@@ -1027,6 +1037,7 @@ class SessionStateEngine(
         return transition.event
     }
 
+    @Suppress("LongParameterList")
     private suspend fun Raise<MiruError>.handleMissingSession(
         serverId: String,
         prev: TrackedSession,
@@ -1035,8 +1046,9 @@ class SessionStateEngine(
         nowMs: Long,
         working: WorkingState,
         pendingSessionUpserts: MutableMap<ActiveSessionKey, ActiveSessionRecord>,
+        ignoredUserIds: Set<String>,
     ): SessionEvent? {
-        if (prev.record.userId in resolveIgnoredUserIds(serverId)) {
+        if (prev.record.userId in ignoredUserIds) {
             return discardIgnoredTrackedSession(serverId, prev, nowMs, working, pendingSessionUpserts)
         }
 
@@ -1169,23 +1181,10 @@ class SessionStateEngine(
         working.sessionSetChanged = true
     }
 
-    private suspend fun Raise<MiruError>.resolveNewSessionUserInTx(
-        serverId: String,
-        user: StreamUser,
-        preLookedUp: UserRecord?,
-        nowMs: Long,
-    ): String? = with(sessionUserResolver) { resolveNewSessionUser(serverId, user, preLookedUp, nowMs) }
-
-    private fun snapshotKey(
-        serverId: String,
-        snapshot: ActiveStreamSnapshot,
-    ): ActiveSessionKey =
+    private fun snapshotKey(serverId: String, snapshot: ActiveStreamSnapshot): ActiveSessionKey =
         ActiveSessionKey(
             serverId = serverId,
-            sessionKey =
-                snapshot.sessionKey
-                    ?: snapshot.sessionId
-                    ?: "${snapshot.media.ratingKey}:${snapshot.player.machineIdentifier}",
+            sessionKey = snapshot.sessionKey ?: snapshot.sessionId ?: "${snapshot.media.ratingKey}:${snapshot.player.machineIdentifier}",
             ratingKey = snapshot.media.ratingKey,
         )
 

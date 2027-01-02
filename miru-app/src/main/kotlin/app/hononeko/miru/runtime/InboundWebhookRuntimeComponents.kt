@@ -90,6 +90,17 @@ internal fun createInboundWebhookRuntimeComponents(
         triggerRelayBus.addTriggerListener { trigger -> coordinator.submit(trigger) }
     cleanup.register("inbound-trigger-relay-unsubscribe", unregisterRelayListener)
     val rateLimiter = InboundWebhookRateLimiter()
+    val enabledTopics =
+        buildSet {
+            add(InboundWebhookTopic.LIBRARY_CATALOG)
+            add(InboundWebhookTopic.LIVE_SESSIONS)
+            if (appConfig.requests.enabled) {
+                add(InboundWebhookTopic.MEDIA_REQUESTS)
+            }
+            if (appConfig.issues.enabled) {
+                add(InboundWebhookTopic.REPORTED_ISSUES)
+            }
+        }
     val service =
         InboundWebhookService(
             repository = persistenceRuntime.inboundWebhookRepository,
@@ -99,6 +110,8 @@ internal fun createInboundWebhookRuntimeComponents(
             encryptionKey = appConfig.security.encryptionKey,
             classifiers = builtInInboundWebhookClassifiers(appConfig),
             metricsListener = metricsListener,
+            enabledTopics = enabledTopics,
+            seerrIntegrationEnabled = appConfig.integrations.seerr.enabled,
         )
     val isScopedReadOnlyKeyProvider: suspend (String, String) -> Boolean = { sourceType, sourceInstanceId ->
         isScopedReadOnlySourceKey(persistenceRuntime, sourceType, sourceInstanceId)
@@ -109,6 +122,8 @@ internal fun createInboundWebhookRuntimeComponents(
             adapterResolver = adapterResolver,
             inboundWebhookService = service,
             isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
+            mediaRequestsEnabled = appConfig.requests.enabled,
+            reportedIssuesEnabled = appConfig.issues.enabled,
         )
     val serverCompanionPluginService =
         ServerCompanionPluginService(
@@ -116,6 +131,7 @@ internal fun createInboundWebhookRuntimeComponents(
             adapterResolver = adapterResolver,
             inboundWebhookService = service,
             isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
+            reportedIssuesEnabled = appConfig.issues.enabled,
         )
     val seerrInboundWebhookService =
         integrationRuntime?.seerrWebhookSettingsPort?.let { seerrWebhookPort ->

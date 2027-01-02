@@ -26,6 +26,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.identity.ViewerIdentityResolver
 import app.hononeko.miru.identity.ViewerIdentityResolver.withShownName
 import arrow.core.Either
+import arrow.core.raise.Raise
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import app.hononeko.miru.access.MediaSectionAccessChecker
@@ -433,17 +434,24 @@ class MediaDetailsQueryService(
             )
         }
 
-    private suspend fun toArchivedTarget(
+    private suspend fun Raise<MiruError>.toArchivedTarget(
         ratingKey: String,
         latest: PlaybackHistoryRecord,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): AccessibleMediaTarget.Archived =
-        AccessibleMediaTarget.Archived(
+    ): AccessibleMediaTarget.Archived {
+        if (!featurePolicy.isSessionMediaTypeAllowed(latest.media.mediaType)) {
+            val conflict =
+                parseMediaTypeOrNull(latest.media.mediaType)?.let(::disabledMediaTypeConflict)
+                    ?: MiruError.Conflict("Media type '${latest.media.mediaType.trim().lowercase()}' is disabled")
+            raise(conflict)
+        }
+        return AccessibleMediaTarget.Archived(
             latest = latest,
             server = mediaServerRepository?.findById(latest.serverId)?.getOrNull(),
             preloadedAccess = preloadedAccess,
             fallbackRatingKey = ratingKey,
         )
+    }
 
     private suspend fun buildArchivedResponse(
         principal: MiruPrincipal,

@@ -2881,4 +2881,137 @@ describe('Admin console System Status release update badge & sheet', () => {
 			window.history.replaceState(null, '', `/admin${originalHash}`);
 		}
 	});
+
+	it('keeps Integrations tab accessible for Silo companion plugin and catalog webhook when mediaRequests and reportedIssues are disabled', async () => {
+		const originalHash = window.location.hash;
+		try {
+			capabilitiesStore.features = {
+				seerrIntegration: false,
+				tautulliCompatApi: false,
+				music: false,
+				liveTv: false,
+				notifications: true,
+				mediaRequests: false,
+				reportedIssues: false,
+				mediaRequestTriage: false
+			};
+			capabilitiesStore.loaded = true;
+			serversStore.servers = [
+				{
+					id: 'srv-silo-1',
+					name: 'Home Silo',
+					slug: 'home-silo',
+					serverType: 'silo',
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED',
+					capabilities: {
+						supportsLibraries: true,
+						supportsLibraryAccess: true,
+						supportsUserRoster: true,
+						supportsTermination: false,
+						supportsRealtime: true,
+						supportsDeepLinks: true,
+						supportsMediaChildren: true,
+						supportsMediaDetails: true,
+						supportsPlaybackProgress: true,
+						supportsUserIdentity: true,
+						historyExportMode: 'NONE',
+						supportedMediaTypes: ['movie', 'episode'],
+						supportsMediaRequests: true,
+						supportsReportedIssues: true
+					}
+				}
+			];
+			serversStore.loaded = true;
+
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: {
+							servers: [
+								{
+									id: 'srv-silo-1',
+									name: 'Home Silo',
+									slug: 'home-silo',
+									serverType: 'silo',
+									baseUrl: 'https://silo.example.com',
+									configured: true,
+									reachable: true,
+									websocketEnabled: true,
+									websocketState: 'CONNECTED',
+									statusMessage: null,
+									canDisconnect: true,
+									canRemove: false,
+									capabilities: {
+										supportsMediaRequests: true,
+										supportsReportedIssues: true
+									}
+								}
+							],
+							activeCount: 1,
+							maxServers: 10,
+							encryptionKeyConfigured: true
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/integrations/servers') {
+					return {
+						data: {
+							servers: [
+								{
+									sourceType: 'silo',
+									sourceInstanceId: 'srv-silo-1',
+									displayName: 'Home Silo',
+									serverId: 'srv-silo-1',
+									hasExternalUrl: false,
+									externalUrl: null,
+									showExternalUrlToViewers: false,
+									supportsRequests: false,
+									requestsEnabled: false,
+									supportsIssues: false,
+									issuesEnabled: false,
+									supportsCompanionPlugin: true,
+									supportsInboundWebhookAutoConfig: true,
+									updatedAtMs: null,
+									usesManagedRealtimeKey: true
+								}
+							]
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails') {
+					return { data: { rules: makeRules() }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/guardrails/audit') {
+					return { data: { items: [], totalCount: 0, limit: 20, offset: 0 }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/healthz') {
+					return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/readyz') {
+					return { data: { status: 'ready', checks: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as unknown as typeof api.GET);
+
+			render(AdminPage);
+			const integrationsTab = await screen.findByRole('tab', { name: 'Integrations' });
+			await fireEvent.click(integrationsTab);
+
+			await waitFor(() => {
+				expect(screen.getByTestId('server-integration-card')).toBeTruthy();
+			});
+			expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+		} finally {
+			capabilitiesStore.reset();
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
+	});
 });

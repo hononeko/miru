@@ -5,10 +5,12 @@ import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.canonical.CanonicalSourceAvailability
 import app.hononeko.miru.canonical.CanonicalSourceRef
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.issues.CanonicalIssueDiscovery
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.issues.CanonicalIssueSourceRegistry
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.requests.CanonicalRequestDiscovery
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import arrow.core.Either
@@ -53,7 +55,10 @@ class CompositeCanonicalRequestSourceRegistry(
         }
     }
 
-    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> {
+    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> =
+        discover().map { it.availability }
+
+    override suspend fun discover(): Either<MiruError, CanonicalRequestDiscovery> {
         val serverProviders = resolveMediaServerProviders()
         val contributions = integrationRuntime?.canonicalRequestContributions().orEmpty()
         val configuredExternal =
@@ -62,11 +67,14 @@ class CompositeCanonicalRequestSourceRegistry(
             contributions
                 .filterIsInstance<CanonicalExternalSourceContribution.Unconfigured>()
                 .map { it.source }
-        return CanonicalSourceAvailability(
-            configuredSourceCount = serverProviders.size + configuredExternal.size,
-            enabledSourceCount = serverProviders.size + configuredExternal.count { it.enabled },
-            unconfiguredEnabledIntegrations = unconfiguredExternal,
-        ).right()
+        val providers = serverProviders + configuredExternal.map { it.provider }
+        val availability =
+            CanonicalSourceAvailability(
+                configuredSourceCount = serverProviders.size + configuredExternal.size,
+                enabledSourceCount = serverProviders.size + configuredExternal.count { it.enabled },
+                unconfiguredEnabledIntegrations = unconfiguredExternal,
+            )
+        return CanonicalRequestDiscovery(providers = providers, availability = availability).right()
     }
 
     private suspend fun resolveMediaServerProviders(): List<CanonicalRequestProvider> {
@@ -116,7 +124,10 @@ class CompositeCanonicalIssueSourceRegistry(
         }
     }
 
-    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> {
+    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> =
+        discover().map { it.availability }
+
+    override suspend fun discover(): Either<MiruError, CanonicalIssueDiscovery> {
         val serverProviders = resolveMediaServerProviders()
         val contributions = integrationRuntime?.canonicalIssueContributions().orEmpty()
         val configuredExternal =
@@ -125,11 +136,14 @@ class CompositeCanonicalIssueSourceRegistry(
             contributions
                 .filterIsInstance<CanonicalExternalSourceContribution.Unconfigured>()
                 .map { it.source }
-        return CanonicalSourceAvailability(
-            configuredSourceCount = serverProviders.size + configuredExternal.size,
-            enabledSourceCount = serverProviders.size + configuredExternal.count { it.enabled },
-            unconfiguredEnabledIntegrations = unconfiguredExternal,
-        ).right()
+        val providers = serverProviders + configuredExternal.map { it.provider }
+        val availability =
+            CanonicalSourceAvailability(
+                configuredSourceCount = serverProviders.size + configuredExternal.size,
+                enabledSourceCount = serverProviders.size + configuredExternal.count { it.enabled },
+                unconfiguredEnabledIntegrations = unconfiguredExternal,
+            )
+        return CanonicalIssueDiscovery(providers = providers, availability = availability).right()
     }
 
     private suspend fun resolveMediaServerProviders(): List<CanonicalIssueProvider> {

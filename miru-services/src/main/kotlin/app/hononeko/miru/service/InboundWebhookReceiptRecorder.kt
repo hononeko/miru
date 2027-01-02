@@ -86,6 +86,7 @@ internal class InboundWebhookReceiptRecorder(
         endpoint: InboundWebhookEndpointRecord,
         receivedAtMs: Long,
         eventLabel: String?,
+        outcomeCode: String = "ignored",
     ) {
         recordThrottledSummary(endpoint.id, receivedAtMs, eventLabel)
         appendReceiptRow(
@@ -95,7 +96,7 @@ internal class InboundWebhookReceiptRecorder(
                 endpointName = endpoint.name,
                 status = InboundWebhookReceiptStatus.IGNORED,
                 httpStatus = HTTP_ACCEPTED,
-                outcomeCode = "ignored",
+                outcomeCode = outcomeCode,
                 eventLabel = eventLabel,
                 receivedAtMs = receivedAtMs,
             ),

@@ -83,9 +83,14 @@ private class InMemoryMediaRequestRepository(
     val records = LinkedHashMap<String, MediaRequestCacheRecord>()
     val statuses = LinkedHashMap<Pair<String, String>, MediaRequestSourceStatusRecord>()
     val settings = LinkedHashMap<Pair<String, String>, MediaRequestSourceSettingsRecord>()
+    var findAllCalls = 0
+    var upsertBatchCalls = 0
+    var pruneCalls = 0
 
-    override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> =
-        records.values.sortedByDescending { it.requestedAtMs }.right()
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> {
+        findAllCalls += 1
+        return records.values.sortedByDescending { it.requestedAtMs }.right()
+    }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaRequestCacheRecord?> = records[id].right()
 
@@ -102,6 +107,7 @@ private class InMemoryMediaRequestRepository(
             }.right()
 
     override suspend fun upsertBatch(records: Collection<MediaRequestCacheRecord>): Either<MiruError.PersistenceError, Int> {
+        upsertBatchCalls += 1
         records.forEach { upsertOne(it) }
         return records.size.right()
     }
@@ -126,6 +132,7 @@ private class InMemoryMediaRequestRepository(
         sourceInstanceId: String,
         activeExternalIds: Set<String>,
     ): Either<MiruError.PersistenceError, Int> {
+        pruneCalls += 1
         val normType = sourceType.lowercase(Locale.ROOT)
         val toRemove =
             records.values
@@ -1094,7 +1101,6 @@ class MediaRequestServicesTest :
                     sourceType = "seerr",
                     sourceInstanceId = "int-seerr-1",
                     syncEnabled = true,
-                    allowTriage = false,
                     showExternalUrlToViewers = false,
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
@@ -1107,7 +1113,6 @@ class MediaRequestServicesTest :
                         sourceType = "silo",
                         sourceInstanceId = "srv-silo-cfg",
                         syncEnabled = true,
-                        allowTriage = false,
                         showExternalUrlToViewers = true,
                     ).shouldBeRight()
             updatedCfg.allowTriage shouldBe true
@@ -1171,7 +1176,6 @@ class MediaRequestServicesTest :
                         sourceType = "silo",
                         sourceInstanceId = "srv-silo-cfg",
                         syncEnabled = false,
-                        allowTriage = false,
                         showExternalUrlToViewers = true,
                     ).shouldBeRight()
             pausedCfg.syncEnabled shouldBe false
@@ -1196,7 +1200,6 @@ class MediaRequestServicesTest :
                         sourceType = "silo",
                         sourceInstanceId = "srv-silo-cfg",
                         syncEnabled = true,
-                        allowTriage = true,
                         showExternalUrlToViewers = true,
                     ).shouldBeRight()
             restoredCfg.accessMode shouldBe CanonicalAccessMode.FULL
@@ -1226,7 +1229,6 @@ class MediaRequestServicesTest :
                     sourceType = "silo",
                     sourceInstanceId = "srv-silo-cfg",
                     syncEnabled = false,
-                    allowTriage = true,
                     showExternalUrlToViewers = false,
                 ).shouldBeRight()
             syncService.syncAll().shouldBeRight()
@@ -1237,7 +1239,6 @@ class MediaRequestServicesTest :
                         sourceType = "silo",
                         sourceInstanceId = "srv-silo-cfg",
                         syncEnabled = true,
-                        allowTriage = true,
                         showExternalUrlToViewers = false,
                     ).shouldBeRight()
             unpausedRo.accessMode shouldBe CanonicalAccessMode.READ_ONLY
@@ -1332,7 +1333,6 @@ class MediaRequestServicesTest :
                     sourceType = "silo",
                     sourceInstanceId = "srv-silo-cfg",
                     syncEnabled = false,
-                    allowTriage = true,
                     showExternalUrlToViewers = false,
                 ).shouldBeRight()
             val seerrOnly = queryService.listRequests(admin, viewRaw = "all").shouldBeRight()
@@ -3102,6 +3102,66 @@ class MediaRequestServicesTest :
 
             repo.records.values.map { it.externalRequestId } shouldContainExactlyInAnyOrder listOf("req-1", "req-2")
             listCallCount.get() shouldBe 2
+        }
+
+        test("syncAll skips pruning when pagination hits maxPages cap and avoids upserts or cache invalidation on 0-diff sync") {
+            val repo = InMemoryMediaRequestRepository()
+            val (mediaGraph, userRepo, accountRepo) = buildBaseMocks()
+            val provider =
+                FakeCanonicalRequestProvider(
+                    source = CanonicalSourceRef("seerr", "default", "Seerr"),
+                    statusResult = CanonicalRequestSourceStatus(enabled = true, accessMode = CanonicalAccessMode.FULL).right(),
+                    pages =
+                        mapOf(
+                            null to CanonicalPage(listOf(canonicalReq("req-1", title = "Page One")), nextCursor = "p2").right(),
+                            "p2" to CanonicalPage(listOf(canonicalReq("req-2", title = "Page Two")), nextCursor = null).right(),
+                        ),
+                )
+            var nowMs = 10_000L
+            var invalidations = 0
+            val fullSync =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(listOf(provider)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    onSyncCompleted = { invalidations += 1 },
+                    maxPages = 5,
+                    clock = { nowMs },
+                )
+
+            // Initial sync inserts both rows and invalidates once
+            fullSync.syncAll().shouldBeRight().syncedCount shouldBe 2
+            repo.records.values.map { it.externalRequestId } shouldContainExactlyInAnyOrder listOf("req-1", "req-2")
+            invalidations shouldBe 1
+
+            // Identical second sync with advancing clock: 1 findAll, 0 upsertBatch, 0 cache invalidation
+            repo.findAllCalls = 0
+            repo.upsertBatchCalls = 0
+            nowMs = 20_000L
+            fullSync.syncAll().shouldBeRight().syncedCount shouldBe 2
+            repo.findAllCalls shouldBe 1
+            repo.upsertBatchCalls shouldBe 0
+            invalidations shouldBe 1
+
+            // Truncated sync (maxPages = 1 while page 1 still has nextCursor = "p2") must NOT prune req-2
+            val cappedSync =
+                MediaRequestSyncService(
+                    sourceRegistry = FakeRequestSourceRegistry(listOf(provider)),
+                    mediaRequestRepository = repo,
+                    mediaGraphReadRepository = mediaGraph,
+                    userRepository = userRepo,
+                    authAccountRepository = accountRepo,
+                    maxPages = 1,
+                    clock = { 30_000L },
+                )
+            repo.pruneCalls = 0
+            val cappedSummary = cappedSync.syncAll().shouldBeRight()
+            cappedSummary.pagesFetched shouldBe 1
+            cappedSummary.prunedCount shouldBe 0
+            repo.pruneCalls shouldBe 0
+            repo.records.values.map { it.externalRequestId } shouldContainExactlyInAnyOrder listOf("req-1", "req-2")
         }
     })
 

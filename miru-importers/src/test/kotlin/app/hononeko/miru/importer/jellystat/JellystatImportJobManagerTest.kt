@@ -12,9 +12,12 @@ import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.exposed.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.exposed.ExposedUserRepository
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -77,7 +80,13 @@ class JellystatImportJobManagerTest :
                             historyReadRepository = ExposedHistoryReadRepository(handle),
                         )
                     val service = JellystatImporterService(importPort = port)
-                    val manager = JellystatImportJobManager(jellystatImporterService = service, stagingDir = stagingDir)
+                    val emittedWebhooks = mutableListOf<WebhookEvent>()
+                    val manager =
+                        JellystatImportJobManager(
+                            jellystatImporterService = service,
+                            stagingDir = stagingDir,
+                            webhookEmitter = WebhookEmitter { emittedWebhooks.add(it) },
+                        )
                     manager.start()
 
                     val payload =
@@ -130,6 +139,10 @@ class JellystatImportJobManagerTest :
                     }
                     commitSnap.status shouldBe JellystatImportJobStatus.COMPLETED
                     commitSnap.report.shouldNotBeNull().historyImported shouldBe 1
+
+                    val completedWebhooks = emittedWebhooks.filterIsInstance<WebhookEvent.ImportCompleted>()
+                    completedWebhooks.shouldHaveSize(2)
+                    completedWebhooks.map { it.source } shouldBe listOf("jellystat", "jellystat")
 
                     // Staged upload removed after commit
                     manager.finalizeUpload(created.uploadId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()

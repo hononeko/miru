@@ -395,8 +395,7 @@
 						requestsEnabled: submitRequestsEnabled,
 						issuesEnabled: submitIssuesEnabled,
 						externalUrl: trimmedExternalUrl || null,
-						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false,
-						allowTriage: true
+						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false
 					}
 				})
 				.then(unwrap);

@@ -8326,11 +8326,6 @@ export interface components {
             requestsEnabled?: boolean | null;
             /** @description Enable Seerr Reported Issues in Miru (falls back to `enabled` when omitted). */
             issuesEnabled?: boolean | null;
-            /**
-             * @description Deprecated and ignored; inline triage posture is controlled solely by `MEDIA_REQUESTS_ALLOW_TRIAGE`.
-             * @default true
-             */
-            allowTriage: boolean;
         };
         ServerIntegrationConfigDto: {
             sourceType: string;
@@ -8928,7 +8923,6 @@ export interface components {
         };
         UpdateMediaRequestSourceConfigRequest: {
             syncEnabled: boolean;
-            allowTriage: boolean;
             showExternalUrlToViewers: boolean;
         };
         UnconfiguredRequestSourceDto: {

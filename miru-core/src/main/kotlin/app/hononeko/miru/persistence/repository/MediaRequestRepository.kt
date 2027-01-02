@@ -23,6 +23,14 @@ import arrow.core.Either
 interface MediaRequestRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>>
 
+    /**
+     * Loads a targeted candidate superset for cross-source mirror deduplication of [record]
+     * (matching [record]'s own `id` or compatible `mediaType` + shared `mediaEntityId`/`tmdbId`/`tvdbId`).
+     */
+    suspend fun findMirrorCandidates(
+        record: MediaRequestCacheRecord,
+    ): Either<MiruError.PersistenceError, List<MediaRequestCacheRecord>> = findAll()
+
     suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaRequestCacheRecord?>
 
     suspend fun findByExternalKey(

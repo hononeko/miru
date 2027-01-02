@@ -321,6 +321,7 @@ class TautulliImportJobManager(
                             malformedRows = completion.report.malformedRows,
                             durationMs = completion.durationMs,
                             timestampMs = completion.finishedAtMs,
+                            source = "tautulli",
                         )
                     },
                     onCompletedNotification = { completion ->
@@ -356,6 +357,7 @@ class TautulliImportJobManager(
                             reason = failure.problem.detail,
                             durationMs = failure.durationMs,
                             timestampMs = failure.finishedAtMs,
+                            source = "tautulli",
                         )
                     },
                     onFailedNotification = { failure, cancelled ->

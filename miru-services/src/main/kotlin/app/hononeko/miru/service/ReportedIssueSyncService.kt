@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
+import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.canonical.CanonicalMediaType
 import app.hononeko.miru.domain.error.MiruError
@@ -228,10 +229,11 @@ class ReportedIssueSyncService(
             val actorContext = buildActorContext().bind()
             val allSourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
             val activeSourceKeys = locallyEnabledIssueSourceKeys(allProviders, allSourceSettings)
+            val initialAllRecords = reportedIssueRepository.findAll().bind()
+            val existingBySource =
+                initialAllRecords.groupBy { it.sourceType.trim().lowercase(Locale.ROOT) to it.sourceInstanceId }
             val preSyncRecordsById =
-                reportedIssueRepository
-                    .findAll()
-                    .bind()
+                initialAllRecords
                     .asSequence()
                     .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
                     .associateBy { it.id }
@@ -248,7 +250,14 @@ class ReportedIssueSyncService(
 
             val outcomes = ArrayList<ReportedIssueSourceSyncOutcome>(providers.size)
             for (provider in providers) {
-                val outcome = syncSingleSource(provider, actorContext.lookup, tracker).bind()
+                val sourceKey = provider.source.providerType.trim().lowercase(Locale.ROOT) to provider.source.instanceId
+                val outcome =
+                    syncSingleSource(
+                        provider = provider,
+                        actorLookup = actorContext.lookup,
+                        tracker = tracker,
+                        existingSourceRecords = existingBySource[sourceKey].orEmpty(),
+                    ).bind()
                 outcomes += outcome
             }
 
@@ -279,10 +288,17 @@ class ReportedIssueSyncService(
             )
         }
 
+    private data class FetchedIssuePages(
+        val issues: List<CanonicalMediaIssue>,
+        val pagesFetched: Int,
+        val truncated: Boolean,
+    )
+
     private suspend fun syncSingleSource(
         provider: CanonicalIssueProvider,
         actorLookup: CanonicalActorIdentityLookup,
         tracker: SyncIssueChangeTracker,
+        existingSourceRecords: List<ReportedIssueCacheRecord>,
     ): Either<MiruError, ReportedIssueSourceSyncOutcome> =
         either {
             val source = provider.source
@@ -347,7 +363,7 @@ class ReportedIssueSyncService(
                 return@either recordUnavailableSource(provider, existingStatus, status, unavailableError).bind()
             }
 
-            val (canonicalIssues, pagesFetched) =
+            val fetched =
                 when (val fetchResult = fetchAllPages(provider)) {
                     is Either.Left -> {
                         val err = fetchResult.value
@@ -364,10 +380,10 @@ class ReportedIssueSyncService(
                 status = status,
                 existingStatus = existingStatus,
                 sourceSettings = sourceSettings,
-                canonicalIssues = canonicalIssues,
-                pagesFetched = pagesFetched,
+                fetched = fetched,
                 actorLookup = actorLookup,
                 tracker = tracker,
+                existingSourceRecords = existingSourceRecords,
             ).bind()
         }
 
@@ -377,23 +393,16 @@ class ReportedIssueSyncService(
         status: CanonicalIssueSourceStatus,
         existingStatus: ReportedIssueSourceStatusRecord?,
         sourceSettings: ReportedIssueSourceSettingsRecord?,
-        canonicalIssues: List<CanonicalMediaIssue>,
-        pagesFetched: Int,
+        fetched: FetchedIssuePages,
         actorLookup: CanonicalActorIdentityLookup,
         tracker: SyncIssueChangeTracker,
+        existingSourceRecords: List<ReportedIssueCacheRecord>,
     ): Either<MiruError, ReportedIssueSourceSyncOutcome> =
         either {
             val source = provider.source
-            val normalizedSourceType = source.providerType.trim().lowercase(Locale.ROOT)
-            val existingByExternalId =
-                reportedIssueRepository
-                    .findAll()
-                    .bind()
-                    .asSequence()
-                    .filter {
-                        it.sourceType.equals(normalizedSourceType, ignoreCase = true) &&
-                            it.sourceInstanceId == source.instanceId
-                    }.associateBy { it.externalIssueId }
+            val canonicalIssues = fetched.issues
+            val pagesFetched = fetched.pagesFetched
+            val existingByExternalId = existingSourceRecords.associateBy { it.externalIssueId }
 
             val (fetchedDetails, detailsFetchedCount) =
                 fetchBoundedIssueDetails(
@@ -433,14 +442,28 @@ class ReportedIssueSyncService(
                     )
                 }
 
+            val changedRecords =
+                records.filter { candidate ->
+                    val existing = existingByExternalId[candidate.externalIssueId]
+                    existing == null || candidate.copy(syncedAtMs = existing.syncedAtMs) != existing
+                }
+            if (fetched.truncated) {
+                reportedIssueSyncLogger.warn(
+                    "Reported issue pagination was truncated after {} pages for {}:{}; skipping prune to prevent data loss",
+                    pagesFetched,
+                    source.providerType.trim().lowercase(Locale.ROOT),
+                    source.instanceId,
+                )
+            }
             val prunedCount =
                 persistSyncedSource(
                     provider = provider,
                     status = status,
-                    records = records,
+                    allRecords = records,
+                    recordsToUpsert = changedRecords,
                     syncedAtMs = syncedAtMs,
                     clearBaselineRequired = sourceSettings?.baselineRequired == true,
-                    skipPrune = pagesFetched >= maxPages,
+                    skipPrune = fetched.truncated,
                 ).bind()
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
@@ -475,14 +498,15 @@ class ReportedIssueSyncService(
     private suspend fun persistSyncedSource(
         provider: CanonicalIssueProvider,
         status: CanonicalIssueSourceStatus,
-        records: List<ReportedIssueCacheRecord>,
+        allRecords: List<ReportedIssueCacheRecord>,
+        recordsToUpsert: List<ReportedIssueCacheRecord>,
         syncedAtMs: Long,
         clearBaselineRequired: Boolean = false,
         skipPrune: Boolean = false,
     ): Either<MiruError, Int> =
         either {
             val source = provider.source
-            val activeExternalIds = records.mapTo(HashSet(records.size)) { it.externalIssueId }
+            val activeExternalIds = allRecords.mapTo(HashSet(allRecords.size)) { it.externalIssueId }
             val statusRecord =
                 ReportedIssueSourceStatusRecord(
                     sourceType = source.providerType,
@@ -491,16 +515,16 @@ class ReportedIssueSyncService(
                     reportingEnabled = true,
                     accessMode = status.accessMode,
                     effectiveDecisions = status.effectiveDecisions,
-                    openCount = status.open ?: records.count { it.status == CanonicalIssueStatus.OPEN },
-                    resolvedCount = status.resolved ?: records.count { it.status == CanonicalIssueStatus.RESOLVED },
-                    dismissedCount = status.dismissed ?: records.count { it.status == CanonicalIssueStatus.DISMISSED },
+                    openCount = status.open ?: allRecords.count { it.status == CanonicalIssueStatus.OPEN },
+                    resolvedCount = status.resolved ?: allRecords.count { it.status == CanonicalIssueStatus.RESOLVED },
+                    dismissedCount = status.dismissed ?: allRecords.count { it.status == CanonicalIssueStatus.DISMISSED },
                     lastSyncedAtMs = syncedAtMs,
                     lastError = null,
                 )
             transactionRunner
                 .withTransaction("reported_issues_sync_source") {
-                    if (records.isNotEmpty()) {
-                        reportedIssueRepository.upsertBatch(records).map {}.bind()
+                    if (recordsToUpsert.isNotEmpty()) {
+                        reportedIssueRepository.upsertBatch(recordsToUpsert).map {}.bind()
                     }
                     val pruned =
                         if (skipPrune) {
@@ -580,12 +604,13 @@ class ReportedIssueSyncService(
 
     private suspend fun fetchAllPages(
         provider: CanonicalIssueProvider,
-    ): Either<MiruError, Pair<List<CanonicalMediaIssue>, Int>> =
+    ): Either<MiruError, FetchedIssuePages> =
         either {
             val byId = LinkedHashMap<String, CanonicalMediaIssue>()
             val seenCursors = HashSet<String>()
             var cursor: String? = null
             var pagesFetched = 0
+            var truncated = false
 
             while (pagesFetched < maxPages) {
                 val page = provider.fetchIssuesPage(cursor = cursor, pageSize = pageSize).bind()
@@ -594,11 +619,22 @@ class ReportedIssueSyncService(
                     byId[item.externalId] = item
                 }
                 val next = page.nextCursor?.trim()?.takeIf(String::isNotEmpty) ?: break
-                if (!seenCursors.add(next)) break
+                if (!seenCursors.add(next)) {
+                    truncated = true
+                    break
+                }
+                if (pagesFetched >= maxPages) {
+                    truncated = true
+                    break
+                }
                 cursor = next
             }
 
-            byId.values.toList() to pagesFetched
+            FetchedIssuePages(
+                issues = byId.values.toList(),
+                pagesFetched = pagesFetched,
+                truncated = truncated,
+            )
         }
 
     private suspend fun buildIssueMediaEntityLookup(
@@ -862,9 +898,17 @@ internal fun toReportedIssueCacheRecord(
         reportCount = issue.reportCount.coerceAtLeast(1),
         summaryText = issue.summaryText.nonBlankOrNull() ?: existingRecord?.summaryText,
         resolutionNote = lifecycle.resolutionNote,
-        mirroredProviderHint = mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint,
-        mirroredExternalId = mirrorRef?.externalId ?: existingRecord?.mirroredExternalId,
-        mirroredExternalUrl = mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl,
+        mirroredProviderHint =
+            (mirrorRef?.providerHint ?: existingRecord?.mirroredProviderHint)
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf(String::isNotEmpty),
+        mirroredExternalId =
+            (mirrorRef?.externalId ?: existingRecord?.mirroredExternalId)
+                ?.trim()
+                ?.takeIf(String::isNotEmpty),
+        mirroredExternalUrl =
+            CanonicalExternalUrl.normalizeDeepLinkUrl(mirrorRef?.externalUrl ?: existingRecord?.mirroredExternalUrl),
         playbackSessionId = extractedPlaybackSessionId,
         detail = effectiveDetail,
         reportedAtMs = issue.createdAtMs,
@@ -872,7 +916,7 @@ internal fun toReportedIssueCacheRecord(
         resolvedAtMs = lifecycle.resolvedAtMs,
         firstSeenAtMs = existingRecord?.firstSeenAtMs ?: syncedAtMs,
         syncedAtMs = syncedAtMs,
-        filingRef = existingRecord?.filingRef,
+        filingRef = existingRecord?.filingRef.nonBlankOrNull(),
         statusGeneration = existingRecord?.statusGeneration ?: 0L,
         trackerManaged = lifecycle.trackerManaged,
     )

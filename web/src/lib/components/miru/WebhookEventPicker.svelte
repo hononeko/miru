@@ -9,14 +9,15 @@
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import {
-		ALL_WEBHOOK_EVENTS,
 		CONFIGURABLE_EVENT_KEYS,
 		WEBHOOK_EVENT_GROUPS,
 		WEBHOOK_PRESETS,
 		digitsOnly,
 		preventNonDigitKeydown,
 		preventNonDigitPaste,
+		type EventGroup,
 		type EventMeta,
 		type WebhookPreset
 	} from './webhookCatalog';
@@ -31,6 +32,7 @@
 
 	type Props = {
 		selectedEvents: WebhookEventType[];
+		legacyPreservedEvents?: ReadonlyArray<WebhookEventType>;
 		transcode4kOnly: boolean;
 		transcodeSwOnly: boolean;
 		concurrentThreshold: string;
@@ -47,6 +49,7 @@
 
 	let {
 		selectedEvents = $bindable<WebhookEventType[]>([]),
+		legacyPreservedEvents = undefined,
 		transcode4kOnly = $bindable(false),
 		transcodeSwOnly = $bindable(false),
 		concurrentThreshold = $bindable('3'),
@@ -73,6 +76,7 @@
 	let staleMediaDaysInputEl: HTMLInputElement | undefined = $state();
 
 	let initialized = false;
+	let standaloneInitialEvents = $state.raw<ReadonlyArray<WebhookEventType>>([]);
 	$effect(() => {
 		if (!initialized) {
 			initialized = true;
@@ -80,10 +84,77 @@
 			if (initialCategory === 'selected') {
 				selectedViewSnapshot = new Set(selectedEvents);
 			}
+			if (legacyPreservedEvents === undefined && capabilitiesStore.loaded) {
+				standaloneInitialEvents = [...selectedEvents];
+			}
 		}
 	});
 
 	const selectedSet = $derived(new Set(selectedEvents));
+	const effectiveLegacyPreserved = $derived(
+		legacyPreservedEvents ?? standaloneInitialEvents
+	);
+	const legacyPreservedSet = $derived(new Set(effectiveLegacyPreserved));
+	const mediaRequestsFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.mediaRequestsEnabled
+	);
+	const reportedIssuesFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled
+	);
+
+	function isGroupFeatureEnabled(groupId: string): boolean {
+		if (groupId === 'requests') return mediaRequestsFeatureEnabled;
+		if (groupId === 'issues') return reportedIssuesFeatureEnabled;
+		return true;
+	}
+
+	const availableEventGroups = $derived.by<ReadonlyArray<EventGroup>>(() => {
+		const groups: EventGroup[] = [];
+		for (const group of WEBHOOK_EVENT_GROUPS) {
+			if (isGroupFeatureEnabled(group.id)) {
+				groups.push(group);
+			} else {
+				// Anchor disabled-feature visibility to persisted legacy subscriptions (or initial
+				// selections when mounted standalone) so unchecking before save never removes focus
+				// or breaks tab switching, while preventing Create mode from leaking disabled rows.
+				const legacyVisible = group.events.filter(
+					(ev) => legacyPreservedSet.has(ev.key) || selectedSet.has(ev.key)
+				);
+				if (legacyVisible.length > 0) {
+					groups.push({ ...group, events: legacyVisible });
+				}
+			}
+		}
+		return groups;
+	});
+
+	// Keep activeCategory valid when a disabled group disappears, and prune any Create-mode
+	// selections that became disabled once capabilities resolve.
+	$effect(() => {
+		if (
+			activeCategory !== 'all' &&
+			activeCategory !== 'selected' &&
+			!availableEventGroups.some((group) => group.id === activeCategory)
+		) {
+			activeCategory = 'all';
+		}
+	});
+
+	$effect(() => {
+		if (!capabilitiesStore.loaded || effectiveLegacyPreserved.length > 0) return;
+		const allowedKeys = new Set(
+			WEBHOOK_EVENT_GROUPS.filter((group) => isGroupFeatureEnabled(group.id)).flatMap((group) =>
+				group.events.map((ev) => ev.key)
+			)
+		);
+		if (selectedEvents.some((ev) => !allowedKeys.has(ev))) {
+			selectedEvents = selectedEvents.filter((ev) => allowedKeys.has(ev));
+		}
+	});
+
+	const availableWebhookEvents = $derived<ReadonlyArray<EventMeta>>(
+		availableEventGroups.flatMap((group) => group.events)
+	);
 
 	function selectCategory(next: 'all' | 'selected' | string) {
 		if (next === 'selected') {
@@ -125,14 +196,14 @@
 	}
 
 	const categoryEvents = $derived.by<ReadonlyArray<EventMeta>>(() => {
-		if (activeCategory === 'all') return ALL_WEBHOOK_EVENTS;
+		if (activeCategory === 'all') return availableWebhookEvents;
 		if (activeCategory === 'selected') {
-			return ALL_WEBHOOK_EVENTS.filter(
+			return availableWebhookEvents.filter(
 				(ev) => selectedViewSnapshot.has(ev.key) || selectedSet.has(ev.key)
 			);
 		}
-		const group = WEBHOOK_EVENT_GROUPS.find((g) => g.id === activeCategory);
-		return group ? group.events : ALL_WEBHOOK_EVENTS;
+		const group = availableEventGroups.find((g) => g.id === activeCategory);
+		return group ? group.events : availableWebhookEvents;
 	});
 
 	const visibleEvents = $derived.by<ReadonlyArray<EventMeta>>(() => {
@@ -173,7 +244,7 @@
 	}
 
 	function countInGroup(groupId: string): number {
-		const group = WEBHOOK_EVENT_GROUPS.find((g) => g.id === groupId);
+		const group = availableEventGroups.find((g) => g.id === groupId);
 		if (!group) return 0;
 		return group.events.filter((ev) => selectedSet.has(ev.key)).length;
 	}
@@ -461,7 +532,7 @@
 			>
 				<span>All</span>
 				<span class="font-mono text-xs tabular-nums text-fg-muted">
-					{ALL_WEBHOOK_EVENTS.length}
+					{availableWebhookEvents.length}
 				</span>
 			</button>
 
@@ -487,7 +558,7 @@
 				</span>
 			</button>
 
-			{#each WEBHOOK_EVENT_GROUPS as group (group.id)}
+			{#each availableEventGroups as group (group.id)}
 				{@const count = countInGroup(group.id)}
 				<button
 					type="button"
@@ -533,7 +604,7 @@
 				>
 					<span class="truncate">All Events</span>
 					<span class="font-mono text-xs tabular-nums text-fg-muted">
-						{ALL_WEBHOOK_EVENTS.length}
+						{availableWebhookEvents.length}
 					</span>
 				</button>
 
@@ -561,7 +632,7 @@
 
 				<div class="my-1.5 border-t border-border"></div>
 
-				{#each WEBHOOK_EVENT_GROUPS as group (group.id)}
+				{#each availableEventGroups as group (group.id)}
 					{@const count = countInGroup(group.id)}
 					<button
 						type="button"
@@ -671,7 +742,7 @@
 							{/if}
 						</div>
 					{:else if showGroupedAll}
-						{#each WEBHOOK_EVENT_GROUPS as group (group.id)}
+						{#each availableEventGroups as group (group.id)}
 							<div
 								class="bg-elevated/60 px-3.5 py-1.5 font-heading text-xs font-semibold text-fg-secondary"
 							>

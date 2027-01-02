@@ -206,6 +206,7 @@ class StreamystatsImportJobManager(
                     malformedRows = completion.report.malformedRows,
                     durationMs = completion.durationMs,
                     timestampMs = completion.finishedAtMs,
+                    source = "streamystats",
                 )
             },
             onCompletedNotification = { completion ->
@@ -220,6 +221,7 @@ class StreamystatsImportJobManager(
                     reason = failure.problem.detail,
                     durationMs = failure.durationMs,
                     timestampMs = failure.finishedAtMs,
+                    source = "streamystats",
                 )
             },
             onFailedNotification = { failure, cancelled ->

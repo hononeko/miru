@@ -366,7 +366,11 @@
 
 	const headerSubtitle = $derived.by(() => {
 		if (!counts) return 'Track playback and media issues across connected sources';
-		if (sources.length === 0) return 'Connect Silo or Seerr to view reported issues in one queue';
+		if (sources.length === 0) {
+			return capabilitiesStore.seerrIntegrationEnabled
+				? 'Connect Silo or Seerr to view reported issues in one queue'
+				: 'Connect a supported server to view reported issues in one queue';
+		}
 		const open = counts.openCount;
 		if (open > 0) {
 			return `${open.toLocaleString()} open ${open === 1 ? 'issue' : 'issues'} · ${counts.totalCount.toLocaleString()} total`;
@@ -834,7 +838,9 @@
 			<EmptyState
 				icon={Flag}
 				title="No active issue sources"
-				description="Enable issues on a connected integration or connect Silo or Seerr in Admin to monitor reported media and playback issues in Miru."
+				description={capabilitiesStore.seerrIntegrationEnabled
+					? 'Enable issues on a connected integration or connect Silo or Seerr in Admin to monitor reported media and playback issues in Miru.'
+					: 'Enable issues on a connected server in Admin to monitor reported media and playback issues in Miru.'}
 				action={{
 					label: hasIntegrationsPage ? 'Open Integrations' : 'Open Servers',
 					href: hasIntegrationsPage ? '/admin#integrations' : '/admin#servers',
@@ -1168,7 +1174,9 @@
 	</div>
 
 	<IssueDetailSheet
-		issueId={selectedIssueId}
+		issueId={capabilitiesStore.loaded && capabilitiesStore.reportedIssuesEnabled
+			? selectedIssueId
+			: null}
 		fallbackItem={selectedFallbackItem}
 		onClose={closeDetail}
 		onCloseAutoFocus={handleSheetCloseAutoFocus}

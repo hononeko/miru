@@ -1,7 +1,9 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.ViewerIdentity
@@ -48,6 +50,9 @@ private const val RECENT_PLAYS_LIMIT = 10
 private const val TOP_STATS_LIMIT = 10
 private const val UNKNOWN_LABEL = "Unknown"
 private const val MAX_SERVER_ID_LENGTH = 128
+private const val GRANDPARENT_KEY_CACHE_MAX_ENTRIES = 512
+private const val GRANDPARENT_KEY_HIT_TTL_MS = 300_000L
+private const val GRANDPARENT_KEY_MISS_TTL_MS = 30_000L
 private val SHARED_LIBRARY_KEY_ORDER: Comparator<String> =
     compareBy<String>({ it.toLongOrNull() == null }, { it.toLongOrNull() ?: 0L }, { it })
 
@@ -75,6 +80,7 @@ class StreamsAndUsersService(
     private val onDiscardIgnoredUserSessions: suspend (serverId: String, userId: String) -> Either<MiruError, Int> =
         { _, _ -> Either.Right(0) },
     private val onClearSuppressedIgnoredSessions: (serverId: String) -> Unit = {},
+    private val featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ) {
     constructor(
         activeSessionRepository: ActiveSessionRepository,
@@ -93,6 +99,7 @@ class StreamsAndUsersService(
         onDiscardIgnoredUserSessions: suspend (serverId: String, userId: String) -> Either<MiruError, Int> =
             { _, _ -> Either.Right(0) },
         onClearSuppressedIgnoredSessions: (serverId: String) -> Unit = {},
+        featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
     ) : this(
         activeSessionRepository = activeSessionRepository,
         userRepository = userRepository,
@@ -111,6 +118,7 @@ class StreamsAndUsersService(
         capabilitiesForServer = capabilitiesForServer,
         onDiscardIgnoredUserSessions = onDiscardIgnoredUserSessions,
         onClearSuppressedIgnoredSessions = onClearSuppressedIgnoredSessions,
+        featurePolicy = featurePolicy,
     )
     private data class ActiveStreamsDbSnapshot(
         val serversById: Map<String, MediaServerRecord>,
@@ -299,10 +307,12 @@ class StreamsAndUsersService(
                             identityCache = identityCache,
                         ).bind()
                 }
-            val grandparentKeysByItem =
-                resolveGrandparentKeys(
-                    sessions.mapTo(HashSet(sessions.size)) { it.serverId to it.media.ratingKey },
-                )
+            val grandparentLookupKeys =
+                sessions
+                    .asSequence()
+                    .filter { MediaPlaybackSemantics.hasGrandparentHierarchy(it.media.mediaType) }
+                    .mapTo(HashSet(sessions.size)) { it.serverId to it.media.ratingKey }
+            val grandparentKeysByItem = resolveGrandparentKeys(grandparentLookupKeys)
             ActiveStreamsDbSnapshot(
                 serversById = serversById,
                 accessibleServerIds = accessibleServerIds,
@@ -380,7 +390,12 @@ class StreamsAndUsersService(
             val liveTech = liveTechOverride ?: liveTechnicalProvider()[session.key]
             val server = mediaServerRepository?.findById(session.serverId)?.getOrNull()
             val itemKey = session.serverId to session.media.ratingKey
-            val grandparentRatingKey = resolveGrandparentKeys(setOf(itemKey))[itemKey]
+            val grandparentRatingKey =
+                if (MediaPlaybackSemantics.hasGrandparentHierarchy(session.media.mediaType)) {
+                    resolveGrandparentKeys(setOf(itemKey))[itemKey]
+                } else {
+                    null
+                }
             toActiveStreamDto(
                 session = session,
                 identity = identity,
@@ -728,8 +743,14 @@ class StreamsAndUsersService(
                 }
             val grandparentLookupKeys =
                 HashSet<Pair<String, String>>(userSessions.size + recentPlays.size).apply {
-                    userSessions.forEach { add(it.serverId to it.media.ratingKey) }
-                    recentPlays.forEach { add(it.serverId to it.media.ratingKey) }
+                    userSessions
+                        .asSequence()
+                        .filter { MediaPlaybackSemantics.hasGrandparentHierarchy(it.media.mediaType) }
+                        .forEach { add(it.serverId to it.media.ratingKey) }
+                    recentPlays
+                        .asSequence()
+                        .filter { MediaPlaybackSemantics.hasGrandparentHierarchy(it.media.mediaType) }
+                        .forEach { add(it.serverId to it.media.ratingKey) }
                 }
             val grandparentKeysByItem = resolveGrandparentKeys(grandparentLookupKeys)
             val scopedServerIds =
@@ -897,12 +918,29 @@ class StreamsAndUsersService(
                 if (!capabilitiesForServer(srvId).supportsLibraryAccess) continue
                 val accessRows = accessRepo.findUserLibraryAccessByServer(srvId).bind()
                 if (accessRows.isEmpty()) continue
-                val allSectionKeys =
+                val visibleSections =
                     if (accessRows.any { it.allLibraries }) {
+                        libraryCatalogRepository?.findSectionsByServer(srvId)?.bind().orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                val disallowedSectionKeys =
+                    if (featurePolicy.isMusicEnabled) {
+                        emptySet()
+                    } else {
+                        // Include admin-excluded sections so excluded music sections never leak
+                        // through per-user restricted sectionKeys when ENABLE_MUSIC=false.
                         libraryCatalogRepository
-                            ?.findSectionsByServer(srvId)
+                            ?.findSectionsByServerIncludingExcluded(srvId)
                             ?.bind()
                             .orEmpty()
+                            .filterNot { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
+                            .mapTo(HashSet()) { it.sectionKey }
+                    }
+                val allSectionKeys =
+                    if (accessRows.any { it.allLibraries }) {
+                        visibleSections
+                            .filter { featurePolicy.isLibrarySectionTypeAllowed(it.sectionType) }
                             .map { it.sectionKey }
                             .sortedWith(SHARED_LIBRARY_KEY_ORDER)
                     } else {
@@ -913,7 +951,7 @@ class StreamsAndUsersService(
                         if (row.allLibraries) {
                             allSectionKeys
                         } else {
-                            row.sectionKeys.sortedWith(SHARED_LIBRARY_KEY_ORDER)
+                            row.sectionKeys.filterNot { it in disallowedSectionKeys }.sortedWith(SHARED_LIBRARY_KEY_ORDER)
                         }
                     result[srvId to row.externalUserId] = shared
                 }
@@ -921,11 +959,39 @@ class StreamsAndUsersService(
             result
         }
 
+    private val grandparentKeyCache =
+        BoundedTtlCache<Pair<String, String>, String?>(
+            maxEntries = GRANDPARENT_KEY_CACHE_MAX_ENTRIES,
+            defaultTtlMs = GRANDPARENT_KEY_HIT_TTL_MS,
+        )
+
     private suspend fun resolveGrandparentKeys(
         keys: Set<Pair<String, String>>,
     ): Map<Pair<String, String>, String> {
         if (keys.isEmpty()) return emptyMap()
-        return mediaGraphReadRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
+        val repo = mediaGraphReadRepository ?: return emptyMap()
+        val result = HashMap<Pair<String, String>, String>(keys.size)
+        val uncached = LinkedHashSet<Pair<String, String>>()
+        for (key in keys) {
+            val cached = grandparentKeyCache.getEntry(key)
+            if (cached != null) {
+                cached.value?.let { result[key] = it }
+            } else {
+                uncached += key
+            }
+        }
+        if (uncached.isEmpty()) return result
+        val generation = grandparentKeyCache.currentGeneration()
+        val fetched = repo.findGrandparentKeysForItems(uncached).getOrNull() ?: return result
+        for (key in uncached) {
+            val value = fetched[key]
+            val ttl = if (value != null) GRANDPARENT_KEY_HIT_TTL_MS else GRANDPARENT_KEY_MISS_TTL_MS
+            grandparentKeyCache.putIfGeneration(generation, key, value, ttlMs = ttl)
+            if (value != null) {
+                result[key] = value
+            }
+        }
+        return result
     }
 
     private suspend fun loadServersById(): Map<String, MediaServerRecord> =

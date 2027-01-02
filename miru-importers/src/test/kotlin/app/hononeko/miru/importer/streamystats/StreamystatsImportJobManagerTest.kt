@@ -117,7 +117,9 @@ class StreamystatsImportJobManagerTest :
                 realDone.status shouldBe StreamystatsImportJobStatus.COMPLETED
                 realDone.report?.historyImported shouldBe 1
                 manager.inspectUpload(up.uploadId).shouldBeLeft()
-                webhooks.filterIsInstance<WebhookEvent.ImportCompleted>().shouldHaveSize(2)
+                val completedWebhooks = webhooks.filterIsInstance<WebhookEvent.ImportCompleted>()
+                completedWebhooks.shouldHaveSize(2)
+                completedWebhooks.map { it.source } shouldBe listOf("streamystats", "streamystats")
                 notifications.shouldHaveSize(2)
 
                 manager.cancelOrDeleteJob(realJob.jobId).shouldBeRight()

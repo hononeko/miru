@@ -157,6 +157,13 @@ class ExposedWrappedSnapshotRepository(
         }
     }
 
+    override suspend fun deleteForYear(utcYear: Int): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("wrapped_snapshot_delete_for_year") {
+            WrappedInsightsSnapshotsTable.deleteWhere {
+                WrappedInsightsSnapshotsTable.utcYear eq utcYear
+            }
+        }
+
     override suspend fun deleteAll(): Either<MiruError.PersistenceError, Int> =
         database.exposedQuery("wrapped_snapshot_delete_all") {
             WrappedInsightsSnapshotsTable.deleteAll()

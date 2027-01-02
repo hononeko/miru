@@ -640,7 +640,7 @@ class InboundWebhookServiceTest :
             metricsEvents.any { it == ("custom" to InboundWebhookRequestOutcome.RELAY_FAILED) } shouldBe true
 
             // 7. Leader with stopped coordinator (NOT_RUNNING) returns 503 instead of silently dropping with 202;
-            //    NO_HANDLER (feature disabled) still returns 202 so upstream senders do not retry-storm
+            //    NO_HANDLER (feature disabled) returns IGNORED (HTTP 202 without retry-storming or false ACCEPTED receipt)
             leadership.setLeader(true)
             val receiptsBeforeNotRunning = repo.monotonicCalls.size
             val acceptedCountBefore = metricsEvents.count { it.second == InboundWebhookRequestOutcome.ACCEPTED }
@@ -651,7 +651,7 @@ class InboundWebhookServiceTest :
             metricsEvents.count { it.second == InboundWebhookRequestOutcome.ACCEPTED } shouldBe acceptedCountBefore
 
             sinkMode.set(TriggerSubmissionResult.NO_HANDLER)
-            deliver("escalate").shouldBeRight().outcome shouldBe InboundWebhookReceiptOutcome.ACCEPTED
+            deliver("escalate").shouldBeRight().outcome shouldBe InboundWebhookReceiptOutcome.IGNORED
         }
 
         test("records secret-free failure and success receipts with failure throttling while ignoring unknown UUIDs") {
@@ -932,5 +932,207 @@ class InboundWebhookServiceTest :
                     UpdateInboundWebhookCommand(classifierKey = "nonexistent"),
                 ).shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("rejects disabled topics on create/add, fails closed on disabled Seerr endpoints, and ignores NO_HANDLER without relay") {
+            val repo = InMemoryInboundWebhookRepository()
+            val submitted = mutableListOf<InboundWebhookTrigger>()
+            val relayed = mutableListOf<InboundWebhookTrigger>()
+            val fullService =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink =
+                        InboundTriggerSink { ev ->
+                            submitted += ev
+                            TriggerSubmissionResult.ACCEPTED
+                        },
+                    classifiers = listOf(GenericInboundWebhookClassifier(), SeerrInboundWebhookClassifier()),
+                )
+
+            val legacySeerr =
+                fullService
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Legacy Seerr",
+                            classifierKey = "seerr",
+                            allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.LIBRARY_CATALOG),
+                            authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        ),
+                    ).shouldBeRight()
+            val genericLegacy =
+                fullService
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Legacy Generic",
+                            classifierKey = "generic",
+                            allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                            authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        ),
+                    ).shouldBeRight()
+
+            val followerLeadership = MutableLeadershipState(initialLeader = false)
+            val gatedService =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink =
+                        InboundTriggerSink { ev ->
+                            submitted += ev
+                            TriggerSubmissionResult.NO_HANDLER
+                        },
+                    triggerRelayBus =
+                        object : TriggerRelayBus {
+                            override suspend fun publish(trigger: InboundWebhookTrigger): Either<MiruError, Unit> =
+                                Unit.also { relayed += trigger }.right()
+
+                            override fun addTriggerListener(listener: (InboundWebhookTrigger) -> Unit): () -> Unit = {}
+                        },
+                    leadershipState = followerLeadership,
+                    classifiers = listOf(GenericInboundWebhookClassifier()),
+                    enabledTopics = setOf(InboundWebhookTopic.LIBRARY_CATALOG, InboundWebhookTopic.LIVE_SESSIONS),
+                    seerrIntegrationEnabled = false,
+                )
+
+            // Rejects disabled topic on create
+            gatedService
+                .createEndpoint(
+                    admin,
+                    CreateInboundWebhookCommand(
+                        name = "Disabled Topic Hook",
+                        classifierKey = "generic",
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Rejects sourceType="seerr" on create and createManagedEndpointWithId when Seerr integration is disabled
+            gatedService
+                .createEndpoint(
+                    admin,
+                    CreateInboundWebhookCommand(
+                        name = "Seerr Bound Hook",
+                        classifierKey = "generic",
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-1",
+                        allowedTopics = listOf(InboundWebhookTopic.LIBRARY_CATALOG),
+                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            gatedService
+                .createManagedEndpointWithId(
+                    admin,
+                    "11111111-2222-4333-8444-555555555555",
+                    CreateInboundWebhookCommand(
+                        name = "Managed Seerr Hook",
+                        classifierKey = "generic",
+                        sourceType = "seerr",
+                        sourceInstanceId = "seerr-1",
+                        allowedTopics = listOf(InboundWebhookTopic.LIBRARY_CATALOG),
+                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Managed reconfigure paths also reject introducing newly disabled topics with 409
+            gatedService
+                .reconfigureEndpointWithFreshSecret(
+                    admin,
+                    genericLegacy.endpoint.id,
+                    allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.REPORTED_ISSUES),
+                    externalWebhookId = null,
+                    receiverBaseUrl = "https://miru.example.com",
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            gatedService
+                .replaceManagedEndpointConfigAndSecret(
+                    admin,
+                    genericLegacy.endpoint.id,
+                    allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.REPORTED_ISSUES),
+                    signingSecret = "silo_secret_0123456789abcdef",
+                    externalWebhookId = "ext-1",
+                    receiverBaseUrl = "https://miru.example.com",
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Preserving legacy disabled topic on update succeeds, but adding a NEW disabled topic fails with 409
+            gatedService
+                .updateEndpoint(
+                    admin,
+                    genericLegacy.endpoint.id,
+                    UpdateInboundWebhookCommand(
+                        name = "Legacy Generic Renamed",
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                    ),
+                ).shouldBeRight()
+            gatedService
+                .updateEndpoint(
+                    admin,
+                    genericLegacy.endpoint.id,
+                    UpdateInboundWebhookCommand(
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.REPORTED_ISSUES),
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Disabled Seerr endpoint fails closed instead of falling back to genericClassifier
+            val seerrVerified =
+                gatedService
+                    .authenticate(
+                        endpointId = legacySeerr.endpoint.id,
+                        rawHeaders = mapOf("Authorization" to listOf("Bearer ${legacySeerr.secret}")),
+                        rawBody = """{"notification_type":"MEDIA_PENDING"}""".toByteArray(),
+                    ).shouldBeRight()
+            val seerrProcessed = gatedService.processVerified(seerrVerified).shouldBeRight()
+            seerrProcessed.outcome shouldBe InboundWebhookReceiptOutcome.IGNORED
+            repo.receiptLog.last().outcomeCode shouldBe "seerr_integration_disabled"
+            repo.receiptLog.last().eventLabel shouldBe "seerr_integration_disabled"
+
+            // Endpoint whose allowedTopics are all disabled returns IGNORED ("feature_disabled") and never relays on follower
+            val genericVerified =
+                gatedService
+                    .authenticate(
+                        endpointId = genericLegacy.endpoint.id,
+                        rawHeaders = mapOf("Authorization" to listOf("Bearer ${genericLegacy.secret}")),
+                        rawBody = """{}""".toByteArray(),
+                    ).shouldBeRight()
+            val topicProcessed = gatedService.processVerified(genericVerified).shouldBeRight()
+            topicProcessed.outcome shouldBe InboundWebhookReceiptOutcome.IGNORED
+            topicProcessed.relayed shouldBe false
+            repo.receiptLog.last().outcomeCode shouldBe "feature_disabled"
+
+            // Leader trigger returning NO_HANDLER also results in IGNORED ("feature_disabled")
+            val catalogEndpoint =
+                gatedService
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Catalog Hook",
+                            classifierKey = "generic",
+                            allowedTopics = listOf(InboundWebhookTopic.LIBRARY_CATALOG),
+                            authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        ),
+                    ).shouldBeRight()
+            val leaderNoHandlerService =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.NO_HANDLER },
+                    leadershipState = MutableLeadershipState(initialLeader = true),
+                    classifiers = listOf(GenericInboundWebhookClassifier()),
+                    enabledTopics = setOf(InboundWebhookTopic.LIBRARY_CATALOG),
+                )
+            val catalogVerified =
+                leaderNoHandlerService
+                    .authenticate(
+                        endpointId = catalogEndpoint.endpoint.id,
+                        rawHeaders = mapOf("Authorization" to listOf("Bearer ${catalogEndpoint.secret}")),
+                        rawBody = """{}""".toByteArray(),
+                    ).shouldBeRight()
+            val noHandlerProcessed = leaderNoHandlerService.processVerified(catalogVerified).shouldBeRight()
+            noHandlerProcessed.outcome shouldBe InboundWebhookReceiptOutcome.IGNORED
+            repo.receiptLog.last().outcomeCode shouldBe "feature_disabled"
+            relayed shouldBe emptyList()
         }
     })

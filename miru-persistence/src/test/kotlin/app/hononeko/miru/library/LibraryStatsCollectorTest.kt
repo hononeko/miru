@@ -2255,6 +2255,9 @@ class LibraryStatsCollectorTest :
                     notifiedCount shouldBe 1
                     observedPriorities shouldContainExactly listOf(app.hononeko.miru.persistence.port.WritePriority.BACKGROUND)
 
+                    // Update grants so syncDeep exercises a real best-effort access write at background priority
+                    adapter.libraryAccessResult =
+                        listOf(MediaUserLibraryAccess("ext-1", allLibraries = false, sectionKeys = setOf("1"))).right()
                     collector.syncDeep().shouldBeRight()
                     notifiedCount shouldBe 2
                     observedPriorities shouldContainExactly

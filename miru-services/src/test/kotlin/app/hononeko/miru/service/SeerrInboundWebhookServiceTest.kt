@@ -784,13 +784,27 @@ class SeerrInboundWebhookServiceTest :
             noneStatus.issuesEnabled shouldBe false
             noneStatus.topicsOutOfSync shouldBe false
 
-            // Reconfigure fails closed with 409 Conflict
+            // Reconfigure, test, and secret rotation all fail closed with 409 Conflict when both env flags are off
             noneEnabledService
                 .reconfigure(admin, AutoConfigureSeerrWebhookCommand("http://miru:8080", sendTest = false))
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.Conflict>()
+            noneEnabledService
+                .testConfiguredWebhook(admin)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            noneEnabledService
+                .rotateConfiguredWebhookSecret(admin)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
 
-            // Removal still works so admins can clean up an existing webhook
+            // Non-admin is rejected with 403 Forbidden before lock/feature checks on test, rotate, and remove
+            val viewer = admin.copy(role = MiruRole.USER)
+            noneEnabledService.testConfiguredWebhook(viewer).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            noneEnabledService.rotateConfiguredWebhookSecret(viewer).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            noneEnabledService.removeConfiguredWebhook(viewer).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // Removal still works for admins so they can clean up an existing webhook
             noneEnabledService.removeConfiguredWebhook(admin).shouldBeRight().removed shouldBe true
             currentRemote.enabled shouldBe false
 

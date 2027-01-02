@@ -24,6 +24,7 @@ import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.CachingAccountNotificationPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
+import app.hononeko.miru.persistence.repository.CachingExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.CachingGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
@@ -143,6 +144,7 @@ internal class PersistenceRuntime(
     private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
     private val cachingNotificationPolicyRepository: CachingNotificationPolicyRepository? = null,
     private val cachingAccountNotificationPreferencesRepository: CachingAccountNotificationPreferencesRepository? = null,
+    private val cachingExternalIntegrationRepository: CachingExternalIntegrationRepository? = null,
     private val authCacheInvalidationBus: AuthCacheInvalidationBus? = null,
     private val reconcileOnLeaderTakeover: Boolean = false,
     private val onRollupsRebuilt: () -> Unit = {},
@@ -255,6 +257,7 @@ internal class PersistenceRuntime(
         cachingUserPreferencesRepository.invalidateCache()
         cachingNotificationPolicyRepository?.invalidateCache()
         cachingAccountNotificationPreferencesRepository?.invalidateCache()
+        cachingExternalIntegrationRepository?.invalidateCache()
         guardrailRuleRepository.invalidateCache()
         webhookTargetRepository.invalidateCache()
     }
@@ -376,6 +379,11 @@ internal fun createPersistenceRuntime(
             delegate = ExposedWebhookTargetRepository(databaseHandle),
             isCacheActive = isLeader,
         )
+    val cachingExternalIntegrationRepository =
+        CachingExternalIntegrationRepository(
+            delegate = ExposedExternalIntegrationRepository(databaseHandle),
+            isCacheActive = isLeader,
+        )
 
     return PersistenceRuntime(
         databaseHandle = databaseHandle,
@@ -405,7 +413,7 @@ internal fun createPersistenceRuntime(
         telemetryStateRepository = ExposedTelemetryStateRepository(databaseHandle),
         backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle),
         backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle),
-        externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle),
+        externalIntegrationRepository = cachingExternalIntegrationRepository,
         mediaRequestRepository = ExposedMediaRequestRepository(databaseHandle),
         reportedIssueRepository = ExposedReportedIssueRepository(databaseHandle),
         guardrailRuleRepository = guardrailRuleRepository,
@@ -423,6 +431,7 @@ internal fun createPersistenceRuntime(
         cachingUserPreferencesRepository = cachingUserPreferencesRepository,
         cachingNotificationPolicyRepository = cachingNotificationPolicyRepository,
         cachingAccountNotificationPreferencesRepository = cachingAccountNotificationPreferencesRepository,
+        cachingExternalIntegrationRepository = cachingExternalIntegrationRepository,
         authCacheInvalidationBus = authCacheInvalidationBus,
         reconcileOnLeaderTakeover = reconcileOnLeaderTakeover,
         onRollupsRebuilt = { statsCache.invalidateAll() },

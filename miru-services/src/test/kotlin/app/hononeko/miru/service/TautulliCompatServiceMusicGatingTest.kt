@@ -8,9 +8,15 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
+import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
@@ -197,5 +203,96 @@ class TautulliCompatServiceMusicGatingTest :
             capturedMediaTypes.last() shouldContain "track"
             musicEnabledSvc.libraries("home").shouldBeRight().map { it.sectionKey } shouldContainExactly listOf("1", "3")
             musicEnabledSvc.metadata("home", "rk-track").shouldBeRight().title shouldBe "Feather"
+        }
+
+        test("history and userWatchTimeStats exclude disabled music and live_tv plays") {
+            val historyRepo = mockk<HistoryReadRepository>(relaxed = true)
+            val userRepo = mockk<UserRepository>(relaxed = true)
+            val libRepo = mockk<LibraryRepository>(relaxed = true)
+            val serverRepo = mockk<MediaServerRepository>(relaxed = true)
+
+            coEvery { serverRepo.findByIdOrSlug("home") } returns plexServer.right()
+            val alice = UserRecord("u-1", "srv-plex", "ext-1", "alice", "Alice", createdAtMs = 1L, updatedAtMs = 1L)
+            coEvery { userRepo.findByIds(any()) } returns listOf(alice).right()
+            coEvery { userRepo.findByServer("srv-plex") } returns listOf(alice).right()
+            coEvery { userRepo.findByExternalId("srv-plex", "ext-1") } returns alice.right()
+            coEvery { libRepo.findGrandparentKeys("srv-plex", any()) } returns emptyMap<String, String>().right()
+
+            val moviePlay =
+                PlaybackHistoryRecord(
+                    id = "h-mov",
+                    serverId = "srv-plex",
+                    userId = "u-1",
+                    media = MediaMetadataRecord(ratingKey = "rk-mov", mediaType = "movie", title = "Dune", durationMs = 7_200_000L),
+                    viewOffsetMs = 7_000_000L,
+                    watchedDurationSec = 7_000,
+                    completionPercent = 97.0,
+                    isWatched = true,
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    player = PlayerRecord(playerName = "Web"),
+                    startedAtMs = 10_000L,
+                    stoppedAtMs = 17_000L,
+                )
+            val trackPlay =
+                moviePlay.copy(
+                    id = "h-trk",
+                    media = MediaMetadataRecord(ratingKey = "rk-trk", mediaType = "track", title = "Feather", durationMs = 200_000L),
+                )
+            val livePlay =
+                moviePlay.copy(
+                    id = "h-live",
+                    media = MediaMetadataRecord(ratingKey = "rk-live", mediaType = "live_tv", title = "News", durationMs = 1_800_000L),
+                )
+            val allPlays = listOf(moviePlay, trackPlay, livePlay)
+
+            coEvery { historyRepo.query(any()) } answers {
+                val filter = firstArg<HistoryFilter>()
+                val filtered =
+                    allPlays.filter { rec ->
+                        val typeOk = filter.mediaType == null || rec.media.mediaType == filter.mediaType
+                        val allowedOk = filter.mediaTypes == null || rec.media.mediaType in filter.mediaTypes!!
+                        typeOk && allowedOk
+                    }
+                HistoryPage(
+                    items = if (filter.limit == 0) emptyList() else filtered,
+                    totalCount = filtered.size.toLong(),
+                    limit = filter.limit,
+                    offset = filter.offset,
+                ).right()
+            }
+
+            val watchTypes = mutableListOf<Set<String>>()
+            val watchTypesSlot = slot<Set<String>>()
+            coEvery {
+                historyRepo.forEachWatchTimePlay(any(), any(), any(), any(), capture(watchTypesSlot), any())
+            } answers {
+                watchTypes += watchTypesSlot.captured
+                Unit.right()
+            }
+
+            val disabledSvc =
+                TautulliCompatService(
+                    playbackHistoryRepository = historyRepo,
+                    userRepository = userRepo,
+                    libraryRepository = libRepo,
+                    mediaServerRepository = serverRepo,
+                    featurePolicy = MediaFeaturePolicy(emptySet()),
+                )
+
+            // Unfiltered history excludes track and live_tv from both items and total
+            val page = disabledSvc.history("home", TautulliHistoryQuery()).shouldBeRight()
+            page.rows.map { it.play.id } shouldContainExactly listOf("h-mov")
+            page.filteredCount shouldBe 1L
+            page.totalCount shouldBe 1L
+
+            // Explicitly requesting disabled media_type=track returns empty cleanly
+            val trackPage = disabledSvc.history("home", TautulliHistoryQuery(mediaTypes = setOf("track"))).shouldBeRight()
+            trackPage.rows.shouldBeEmpty()
+            trackPage.filteredCount shouldBe 0L
+
+            // userWatchTimeStats omits "track" when MUSIC is disabled
+            disabledSvc.userWatchTimeStats("home", externalUserId = "ext-1").shouldBeRight()
+            watchTypes.last() shouldNotContain "track"
+            watchTypes.last() shouldContain "movie"
         }
     })

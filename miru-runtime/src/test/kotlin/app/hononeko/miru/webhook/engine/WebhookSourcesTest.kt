@@ -914,4 +914,104 @@ class WebhookSourcesTest :
             hybridHarness.handle(SessionEvent.SessionStarted("srv-disp", a3.key, 50_000L, a3), listOf(a1, a2, a3)).shouldBeEmpty()
             hybridHarness.emitter.eventsOf<WebhookEvent.StreamConcurrentLimit>().shouldBeEmpty()
         }
+
+        test("SessionWebhookSource skips DB lookups and event floods when no targets subscribe or below threshold") {
+            val emitter = RecordingWebhookEmitter()
+            var targets = emptyList<WebhookTargetRecord>()
+            var anonChecks = 0
+            var deviceChecks = 0
+            val source =
+                SessionWebhookSource(
+                    emitter = emitter,
+                    deviceSeenChecker = { _, _ ->
+                        deviceChecks += 1
+                        false
+                    },
+                    isAnonymousUserProvider = {
+                        anonChecks += 1
+                        false
+                    },
+                    enabledTargetsProvider = { targets },
+                )
+
+            val s1 =
+                testActiveSession(
+                    sessionKey = "1",
+                    ratingKey = "rk-1",
+                    streamDecision = "transcode",
+                    videoDecision = "transcode",
+                ).let { it.copy(streamTech = it.streamTech.copy(bandwidthKbps = 15_000)) }
+            // With zero targets: 0 events, 0 anonymous checks, 0 device checks, yet transcode state is tracked
+            source.onSessionEvent(SessionEvent.SessionStarted("srv-1", s1.key, 10_000L, s1), listOf(s1))
+            source.onSessionEvent(
+                SessionEvent.SessionUpdated("srv-1", s1.key, 12_000L, s1, "playing", "transcode", false),
+                listOf(s1),
+            )
+            emitter.events.shouldBeEmpty()
+            anonChecks shouldBe 0
+            deviceChecks shouldBe 0
+
+            // Enable transcode + 50 Mbps bandwidth + concurrent targets mid-stream
+            targets =
+                listOf(
+                    testWebhookTarget(
+                        id = "wh-1",
+                        events =
+                            listOf(
+                                WebhookEventType.TRANSCODE_STARTED,
+                                WebhookEventType.BANDWIDTH_THRESHOLD,
+                                WebhookEventType.STREAM_CONCURRENT_LIMIT,
+                            ),
+                        bandwidthThresholdMbps = 50,
+                        concurrentStreamThreshold = 2,
+                    ),
+                )
+            // Already transcoding at 15 Mbps (< 50 Mbps) with 1 stream: still 0 events & 0 anonChecks
+            source.onSessionEvent(
+                SessionEvent.SessionUpdated("srv-1", s1.key, 14_000L, s1, "playing", "transcode", false),
+                listOf(s1),
+            )
+            emitter.events.shouldBeEmpty()
+            anonChecks shouldBe 0
+
+            // Crossing 50 Mbps on LAN does not emit when target is bandwidthWanOnly=true
+            val heavyLan = s1.copy(streamTech = s1.streamTech.copy(bandwidthKbps = 60_000))
+            source.onSessionEvent(
+                SessionEvent.SessionUpdated("srv-1", heavyLan.key, 15_000L, heavyLan, "playing", "transcode", false),
+                listOf(heavyLan),
+            )
+            emitter.eventsOf<WebhookEvent.BandwidthThreshold>().shouldBeEmpty()
+
+            // Crossing 50 Mbps on WAN emits BandwidthThreshold
+            val heavyWan = heavyLan.copy(player = heavyLan.player.copy(location = "wan"))
+            source.onSessionEvent(
+                SessionEvent.SessionUpdated("srv-1", heavyWan.key, 16_000L, heavyWan, "playing", "transcode", false),
+                listOf(heavyWan),
+            )
+            emitter.eventsOf<WebhookEvent.BandwidthThreshold>() shouldHaveSize 1
+            anonChecks shouldBe 0
+
+            // Mixed targets (10 Mbps WAN-only + 100 Mbps total): 50 Mbps LAN / 0 WAN must NOT emit a second event
+            targets =
+                listOf(
+                    testWebhookTarget(
+                        id = "wh-wan-low",
+                        events = listOf(WebhookEventType.BANDWIDTH_THRESHOLD),
+                        bandwidthThresholdMbps = 10,
+                        bandwidthWanOnly = true,
+                    ),
+                    testWebhookTarget(
+                        id = "wh-total-high",
+                        events = listOf(WebhookEventType.BANDWIDTH_THRESHOLD),
+                        bandwidthThresholdMbps = 100,
+                        bandwidthWanOnly = false,
+                    ),
+                )
+            val mediumLan = s1.copy(streamTech = s1.streamTech.copy(bandwidthKbps = 50_000))
+            source.onSessionEvent(
+                SessionEvent.SessionUpdated("srv-1", mediumLan.key, 17_000L, mediumLan, "playing", "transcode", false),
+                listOf(mediumLan),
+            )
+            emitter.eventsOf<WebhookEvent.BandwidthThreshold>() shouldHaveSize 1
+        }
     })

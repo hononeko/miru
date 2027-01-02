@@ -765,6 +765,8 @@ class RealtimeAndSessionDecompositionTest :
                 mockk<LibraryRepository>(relaxed = true) {
                     coEvery { findSectionsByServerIncludingExcluded("srv-1") } returns
                         emptyList<app.hononeko.miru.persistence.model.LibrarySectionRecord>().right()
+                    coEvery { findUserLibraryAccessByServer("srv-1") } returns
+                        emptyList<app.hononeko.miru.persistence.model.UserLibraryAccessRecord>().right()
                     coEvery { findRecentlyAdded("srv-1", "1", 1) } returns emptyList<MediaItemCacheRecord>().right()
                     coEvery { upsertSection(any()) } returns Unit.right()
                     coEvery { upsertMediaItems(any()) } answers {

@@ -509,7 +509,11 @@
 
 	const headerSubtitle = $derived.by(() => {
 		if (!counts) return 'Review and manage media requests across connected sources';
-		if (sources.length === 0) return 'Connect Silo or Seerr to manage media requests in one queue';
+		if (sources.length === 0) {
+			return capabilitiesStore.seerrIntegrationEnabled
+				? 'Connect Silo or Seerr to manage media requests in one queue'
+				: 'Connect a supported server to manage media requests in one queue';
+		}
 		const pending = counts.needsApproval;
 		if (pending > 0) {
 			return `${pending.toLocaleString()} ${pending === 1 ? 'request' : 'requests'} awaiting approval · ${counts.total.toLocaleString()} total`;
@@ -1010,7 +1014,9 @@
 			<EmptyState
 				icon={Inbox}
 				title="No active request sources"
-				description="Enable requests on a connected integration or connect Silo or Seerr in Admin to view and manage media requests in Miru."
+				description={capabilitiesStore.seerrIntegrationEnabled
+					? 'Enable requests on a connected integration or connect Silo or Seerr in Admin to view and manage media requests in Miru.'
+					: 'Enable requests on a connected server in Admin to view and manage media requests in Miru.'}
 				action={{
 					label: hasIntegrationsPage ? 'Open Integrations' : 'Open Servers',
 					href: hasIntegrationsPage ? '/admin#integrations' : '/admin#servers',
@@ -1368,7 +1374,9 @@
 	</div>
 
 	<RequestDetailSheet
-		requestId={selectedRequestId}
+		requestId={capabilitiesStore.loaded && capabilitiesStore.mediaRequestsEnabled
+			? selectedRequestId
+			: null}
 		fallbackItem={selectedFallbackItem}
 		{sources}
 		busyAction={selectedRequestId ? (busyActions[selectedRequestId] ?? null) : null}

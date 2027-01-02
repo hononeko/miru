@@ -91,6 +91,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import java.time.LocalDate
+import java.time.Month
+import java.time.ZoneOffset
 import kotlin.time.Duration.Companion.seconds
 
 private val coreRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.CoreRuntime")
@@ -458,7 +461,7 @@ private fun buildCoreRuntime(
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
-                onSyncCompleted = { analyticsRuntime.invalidateCaches() },
+                onSyncCompleted = { analyticsRuntime.invalidateRequestCaches() },
                 userNotificationEmitter = notifications.emitter,
                 webhookEmitter = webhookBundle.rail,
                 authMode = appConfig.auth.mode,
@@ -480,7 +483,7 @@ private fun buildCoreRuntime(
                 userRepository = persistenceRuntime.userRepository,
                 authAccountRepository = persistenceRuntime.accountRepository,
                 queryService = mediaRequestQueryService,
-                onMutationCompleted = { analyticsRuntime.invalidateCaches() },
+                onMutationCompleted = { analyticsRuntime.invalidateRequestCaches() },
                 allowTriageByConfig = appConfig.requests.allowTriage,
             )
         val usesManagedRealtimeKeyProvider: (String) -> Boolean = { serverId ->
@@ -494,7 +497,7 @@ private fun buildCoreRuntime(
                 sourceRegistry = canonicalRequestSourceRegistry,
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
                 usesManagedRealtimeKeyProvider = usesManagedRealtimeKeyProvider,
-                onConfigChanged = { analyticsRuntime.invalidateCaches() },
+                onConfigChanged = { analyticsRuntime.invalidateRequestCaches() },
                 allowTriageByConfig = appConfig.requests.allowTriage,
             )
         val zombieRequestService =
@@ -552,7 +555,6 @@ private fun buildCoreRuntime(
                 sourceRegistry = canonicalIssueSourceRegistry,
                 reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
                 queryService = reportedIssueQueryService,
-                onMutationCompleted = { analyticsRuntime.invalidateCaches() },
             )
         val issueTrackerReceiverService =
             IssueTrackerReceiverService(
@@ -584,7 +586,7 @@ private fun buildCoreRuntime(
                 supportsCompanionPluginProvider = { serverId ->
                     mediaServerRegistry.adapterForServer(serverId)?.companionPlugin != null
                 },
-                onConfigChanged = { analyticsRuntime.invalidateCaches() },
+                onConfigChanged = { analyticsRuntime.invalidateRequestCaches() },
                 onRequestsEnabled = {
                     if (appConfig.requests.enabled) {
                         launchMediaRequestSyncAsync(mediaRequestSyncTriggerScope, mediaRequestSyncService)
@@ -635,6 +637,7 @@ private fun buildCoreRuntime(
                 libraryRepository = persistenceRuntime.libraryRepository,
                 transactionRunner = persistenceRuntime.transactionRunner,
                 identityCache = persistenceRuntime.identityCache,
+                featurePolicy = mediaServerRegistry.featurePolicy,
             )
         val streamControlService =
             StreamControlService(
@@ -1078,15 +1081,31 @@ private fun createCoreSyncServices(
                 },
                 ifRight = {},
             )
-            persistenceRuntime.wrappedSnapshotRepository.deleteAll().fold(
-                ifLeft = { error ->
-                    coreRuntimeLogger.warn(
-                        "Failed to invalidate wrapped snapshots after deep library sync: {}",
-                        error.message,
-                    )
-                },
-                ifRight = {},
-            )
+            val todayUtc = LocalDate.now(ZoneOffset.UTC)
+            val yearsToInvalidate =
+                buildList {
+                    add(todayUtc.year)
+                    // Western timezones (UTC-1..UTC-12) are still in year - 1 on Jan 1 UTC.
+                    if (todayUtc.month == Month.JANUARY && todayUtc.dayOfMonth == 1) {
+                        add(todayUtc.year - 1)
+                    }
+                    // Eastern timezones (UTC+1..UTC+14) are already in year + 1 on Dec 31 UTC.
+                    if (todayUtc.month == Month.DECEMBER && todayUtc.dayOfMonth == 31) {
+                        add(todayUtc.year + 1)
+                    }
+                }
+            for (year in yearsToInvalidate) {
+                persistenceRuntime.wrappedSnapshotRepository.deleteForYear(year).fold(
+                    ifLeft = { error ->
+                        coreRuntimeLogger.warn(
+                            "Failed to invalidate wrapped snapshots for {} after deep library sync: {}",
+                            year,
+                            error.message,
+                        )
+                    },
+                    ifRight = {},
+                )
+            }
         },
         excludedSectionsProvider = mediaInfrastructure.excludedSectionsProvider,
         sessionCleanupScopeOverride = authRuntime.sessionCleanupScope,

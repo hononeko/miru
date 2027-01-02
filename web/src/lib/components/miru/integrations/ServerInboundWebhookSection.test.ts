@@ -9,6 +9,7 @@ import type {
 	TestServerInboundWebhookResponse
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import ServerInboundWebhookSection from './ServerInboundWebhookSection.svelte';
 
 function makeSource(overrides: Partial<ServerIntegrationConfigDto> = {}): ServerIntegrationConfigDto {
@@ -258,5 +259,45 @@ describe('ServerInboundWebhookSection', () => {
 		expect(popover.textContent).toContain('Allow webhooks to private addresses');
 		expect(popover.textContent).toContain('Personal webhooks');
 		expect(popover.textContent).toContain('Miru Companion Plugin');
+	});
+
+	it('requires library catalog sync and updates copy when mediaRequests is disabled', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			mediaRequests: false,
+			reportedIssues: true
+		};
+		capabilitiesStore.loaded = true;
+		try {
+			vi.spyOn(api, 'GET').mockResolvedValue(okResponse(makeStatus()) as never);
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue(
+				okResponse<AutoConfigureServerInboundWebhookResponse>({
+					endpoint: makeEndpoint({ allowedTopics: ['library_catalog'] }),
+					testResult: { ok: true, httpStatus: 200, durationMs: 11, message: null },
+					testError: null
+				}) as never
+			);
+
+			render(ServerInboundWebhookSection, { props: { source: makeSource() } });
+			const urlInput = (await screen.findByLabelText(/Miru Webhook Base URL/i)) as HTMLInputElement;
+			expect(screen.getByTestId('server-webhook-subtitle').textContent).toContain(
+				'Instant library catalog sync'
+			);
+
+			await fireEvent.input(urlInput, { target: { value: 'https://miru.example.com' } });
+			await fireEvent.click(screen.getByRole('button', { name: /Auto-configure in Home Silo/i }));
+
+			await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+			expect(postSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/auto-configure',
+				expect.objectContaining({
+					body: expect.objectContaining({
+						includeLibraryCatalog: true
+					})
+				})
+			);
+		} finally {
+			capabilitiesStore.reset();
+		}
 	});
 });

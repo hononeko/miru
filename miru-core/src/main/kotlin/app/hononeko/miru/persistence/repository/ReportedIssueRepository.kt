@@ -25,6 +25,14 @@ import arrow.core.Either
 interface ReportedIssueRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>>
 
+    /**
+     * Loads a targeted candidate superset for cross-source mirror deduplication of [record]
+     * (matching [record]'s own `id`, compatible `mediaType` + shared media IDs, or mirror external IDs).
+     */
+    suspend fun findMirrorCandidates(
+        record: ReportedIssueCacheRecord,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> = findAll()
+
     suspend fun findById(id: String): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?>
 
     suspend fun findByExternalKey(

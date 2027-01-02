@@ -151,7 +151,6 @@ private fun Route.registerMediaRequestLeaderRoutes(
                             sourceType = sourceType,
                             sourceInstanceId = sourceInstanceId,
                             syncEnabled = request.syncEnabled,
-                            allowTriage = request.allowTriage,
                             showExternalUrlToViewers = request.showExternalUrlToViewers,
                         ).bind()
                         .toDto()

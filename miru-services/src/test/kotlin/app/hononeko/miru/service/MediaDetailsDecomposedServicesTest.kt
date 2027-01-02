@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.FullMediaServerAdapter
+import app.hononeko.miru.adapter.MediaFeaturePolicy
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
@@ -8,6 +9,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
@@ -444,5 +446,94 @@ class MediaDetailsDecomposedServicesTest :
             coVerify(exactly = 0) { historyRepo.summarizeSeriesByTitle(any(), any(), any()) }
             coVerify(exactly = 0) { seerrResolver.resolveForLive(any(), any(), any(), any()) }
             coVerify(exactly = 0) { seerrResolver.resolveForArchived(any(), any(), any()) }
+        }
+
+        test("MediaDetailsQueryService rejects archived track and live_tv lookups with 409 when MUSIC/LIVE_TV is disabled") {
+            val adapter = mockk<FullMediaServerAdapter>()
+            every { adapter.capabilities } returns MediaServerCapabilities(supportsMediaDetails = true)
+            every { adapter.mediaDetails } returns adapter
+            coEvery { adapter.fetchMediaDetails(any()) } returns
+                MiruError.NotFound(resource = "Media item", id = "missing").left()
+
+            fun archivedPlay(
+                ratingKey: String,
+                mediaType: String,
+            ) = PlaybackHistoryRecord(
+                id = "h-$ratingKey",
+                serverId = "srv-1",
+                userId = "u-1",
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = ratingKey,
+                        mediaType = mediaType,
+                        title = "Archived $mediaType",
+                        durationMs = 60_000L,
+                    ),
+                viewOffsetMs = 60_000L,
+                watchedDurationSec = 60,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                player = PlayerRecord(playerName = "Web"),
+                startedAtMs = 1_000L,
+                stoppedAtMs = 61_000L,
+            )
+
+            val historyRepo = mockk<HistoryReadRepository>()
+            coEvery { historyRepo.findLatestByRatingKey("rk-track", any(), any()) } returns archivedPlay("rk-track", "track").right()
+            coEvery { historyRepo.findLatestByRatingKey("rk-live", any(), any()) } returns archivedPlay("rk-live", "live_tv").right()
+            coEvery { historyRepo.summarizeAndListRecent(any(), any(), any(), any()) } returns
+                MediaPlaySummaryWithRecent(summary = MediaPlaySummary.EMPTY, recentPlays = emptyList()).right()
+
+            val libRepo =
+                object : StubLibraryRepository() {
+                    override suspend fun findMediaAvailability(
+                        keys: Set<Pair<String?, String>>,
+                    ): Either<MiruError.PersistenceError, Map<Pair<String?, String>, Boolean>> =
+                        emptyMap<Pair<String?, String>, Boolean>().right()
+                }
+            val resolver = ServerAdapterResolver.single(adapter)
+            val accessChecker =
+                MediaSectionAccessChecker(
+                    libraryAccessRepository = libRepo,
+                    libraryCatalogRepository = libRepo,
+                    adapterResolver = resolver,
+                )
+
+            val gatedService =
+                MediaDetailsQueryService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = historyRepo,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                    featurePolicy = MediaFeaturePolicy.NONE,
+                )
+            gatedService.getMediaDetails(admin, "rk-track", archivedOnly = true).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            gatedService.getMediaDetails(admin, "rk-live", archivedOnly = true).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            gatedService
+                .resolveAccessibleMediaTarget(admin, "rk-track", archivedOnly = true)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            val enabledService =
+                MediaDetailsQueryService(
+                    adapterResolver = resolver,
+                    playbackHistoryRepository = historyRepo,
+                    libraryCatalogRepository = libRepo,
+                    libraryAccessRepository = libRepo,
+                    mediaGraphReadRepository = libRepo,
+                    sectionAccessChecker = accessChecker,
+                    featurePolicy = MediaFeaturePolicy(setOf(MiruFeature.MUSIC, MiruFeature.LIVE_TV)),
+                )
+            enabledService
+                .getMediaDetails(admin, "rk-track", archivedOnly = true)
+                .shouldBeRight()
+                .shouldBeInstanceOf<MediaDetailsResult.Archived>()
+            enabledService
+                .getMediaDetails(admin, "rk-live", archivedOnly = true)
+                .shouldBeRight()
+                .shouldBeInstanceOf<MediaDetailsResult.Archived>()
         }
     })

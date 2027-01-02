@@ -145,6 +145,7 @@ sealed class StatsCacheEndpoint<T : Any>(
     private val serializer: KSerializer<T>,
     val isLibraryBacked: Boolean = false,
     val isPlaybackBacked: Boolean = !isLibraryBacked,
+    val isRequestBacked: Boolean = false,
 ) {
 
     internal fun cast(value: Any): T = type.cast(value)
@@ -241,6 +242,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         RequestFunnelResult.serializer(),
         isLibraryBacked = true,
         isPlaybackBacked = true,
+        isRequestBacked = true,
     )
 
     object RequestFunnelRequesters : StatsCacheEndpoint<RequestFunnelRequestersResult>(
@@ -249,6 +251,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         RequestFunnelRequestersResult.serializer(),
         isLibraryBacked = true,
         isPlaybackBacked = true,
+        isRequestBacked = true,
     )
 
     object PersonalRequestFunnel : StatsCacheEndpoint<PersonalRequestFunnelResult>(
@@ -257,6 +260,7 @@ sealed class StatsCacheEndpoint<T : Any>(
         PersonalRequestFunnelResult.serializer(),
         isLibraryBacked = true,
         isPlaybackBacked = true,
+        isRequestBacked = true,
     )
 }
 
@@ -333,6 +337,7 @@ enum class StatsCacheInvalidationScope(
     PLAYBACK("playback"),
     LIBRARY("library"),
     USER("user"),
+    REQUESTS("requests"),
 }
 
 fun interface StatsCacheListener {
@@ -449,6 +454,10 @@ class StatsResultCache(
                 if (serverId != null && key.serverId != null && key.serverId != serverId) return false
                 return key.scopedUserIds == null || userId in key.scopedUserIds || key.viewerId == userId
             }
+        }
+
+        data object Requests : InvalidationScope {
+            override fun matches(key: StatsCacheKey<*>): Boolean = key.endpoint.isRequestBacked
         }
     }
 
@@ -593,6 +602,21 @@ class StatsResultCache(
             nowMs = nowMs,
         )
         listener?.onInvalidation(StatsCacheInvalidationScope.USER)
+    }
+
+    /**
+     * Immediate hard scoped invalidation for media-request sync/triage/config mutations.
+     *
+     * Evicts only request-funnel entries (`RequestFunnel`, `RequestFunnelRequesters`,
+     * `PersonalRequestFunnel`) while leaving playback, wrapped, and library storage-ROI caches warm.
+     */
+    fun invalidateRequests(nowMs: Long = currentTimeMs()) {
+        applyScopedInvalidation(
+            scope = InvalidationScope.Requests,
+            hard = true,
+            nowMs = nowMs,
+        )
+        listener?.onInvalidation(StatsCacheInvalidationScope.REQUESTS)
     }
 
     /** Cancels any in-flight background SWR refresh coroutines. */

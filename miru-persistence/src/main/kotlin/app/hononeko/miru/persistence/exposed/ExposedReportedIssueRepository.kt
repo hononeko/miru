@@ -30,12 +30,15 @@ import app.hononeko.miru.persistence.table.ReportedIssueSourceStatusTable
 import app.hononeko.miru.persistence.table.ReportedIssueTrackerFilingsTable
 import app.hononeko.miru.persistence.table.ReportedIssuesCacheTable
 import arrow.core.Either
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.lowerCase
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
@@ -48,6 +51,13 @@ import java.util.Locale
 
 private const val REPORTED_ISSUE_DELETE_CHUNK_SIZE = 500
 private const val REPORTED_ISSUE_UPSERT_CHUNK_SIZE = 200
+private val TV_FAMILY_ISSUE_MEDIA_TYPES =
+    setOf(
+        CanonicalMediaType.SHOW,
+        CanonicalMediaType.SEASON,
+        CanonicalMediaType.EPISODE,
+    )
+private val TV_FAMILY_ISSUE_MEDIA_TYPE_WIRES = TV_FAMILY_ISSUE_MEDIA_TYPES.map { it.wireValue }
 
 @Suppress("TooManyFunctions")
 class ExposedReportedIssueRepository(
@@ -73,6 +83,111 @@ class ExposedReportedIssueRepository(
                 .orderBy(ReportedIssuesCacheTable.reportedAtMs to SortOrder.DESC, ReportedIssuesCacheTable.id to SortOrder.DESC)
                 .map { it.toReportedIssueCacheRecord() }
         }
+
+    override suspend fun findMirrorCandidates(
+        record: ReportedIssueCacheRecord,
+    ): Either<MiruError.PersistenceError, List<ReportedIssueCacheRecord>> =
+        readDatabase.exposedReadQuery("reported_issues_find_mirror_candidates") {
+            val compatibleTypes =
+                if (record.mediaType in TV_FAMILY_ISSUE_MEDIA_TYPES) {
+                    TV_FAMILY_ISSUE_MEDIA_TYPE_WIRES
+                } else {
+                    listOf(record.mediaType.wireValue)
+                }
+            val entityIds = linkedSetOf<Long>()
+            val tmdbIds = linkedSetOf<Long>()
+            val tvdbIds = linkedSetOf<Long>()
+            val imdbIds = linkedSetOf<String>()
+            val targetExternalIds = linkedSetOf<String>()
+            val refExternalIds = linkedSetOf<String>()
+
+            fun absorbKeys(item: ReportedIssueCacheRecord): Boolean {
+                var added = false
+                item.mediaEntityId?.let { if (entityIds.add(it)) added = true }
+                item.tmdbId?.let { if (tmdbIds.add(it)) added = true }
+                item.tvdbId?.let { if (tvdbIds.add(it)) added = true }
+                item.imdbId?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)?.let {
+                    if (imdbIds.add(it)) added = true
+                }
+                item.externalIssueId.trim().takeIf(String::isNotEmpty)?.let {
+                    if (targetExternalIds.add(it)) added = true
+                }
+                for (ref in item.allMirrorRefs()) {
+                    ref.externalId.trim().takeIf(String::isNotEmpty)?.let {
+                        if (refExternalIds.add(it)) added = true
+                    }
+                }
+                return added
+            }
+
+            absorbKeys(record)
+            val firstPass =
+                queryIssueMirrorCandidatesInTx(
+                    recordId = record.id,
+                    compatibleTypes = compatibleTypes,
+                    entityIds = entityIds,
+                    tmdbIds = tmdbIds,
+                    tvdbIds = tvdbIds,
+                    imdbIds = imdbIds,
+                    targetExternalIds = targetExternalIds,
+                    refExternalIds = refExternalIds,
+                )
+            var expanded = false
+            for (candidate in firstPass) {
+                if (absorbKeys(candidate)) expanded = true
+            }
+            if (!expanded) {
+                firstPass
+            } else {
+                queryIssueMirrorCandidatesInTx(
+                    recordId = record.id,
+                    compatibleTypes = compatibleTypes,
+                    entityIds = entityIds,
+                    tmdbIds = tmdbIds,
+                    tvdbIds = tvdbIds,
+                    imdbIds = imdbIds,
+                    targetExternalIds = targetExternalIds,
+                    refExternalIds = refExternalIds,
+                )
+            }
+        }
+
+    @Suppress("LongParameterList")
+    private fun queryIssueMirrorCandidatesInTx(
+        recordId: String,
+        compatibleTypes: List<String>,
+        entityIds: Set<Long>,
+        tmdbIds: Set<Long>,
+        tvdbIds: Set<Long>,
+        imdbIds: Set<String>,
+        targetExternalIds: Set<String>,
+        refExternalIds: Set<String>,
+    ): List<ReportedIssueCacheRecord> {
+        val matchClauses =
+            buildList<Op<Boolean>> {
+                if (entityIds.isNotEmpty()) add(ReportedIssuesCacheTable.mediaEntityId inList entityIds)
+                if (tmdbIds.isNotEmpty()) add(ReportedIssuesCacheTable.tmdbId inList tmdbIds)
+                if (tvdbIds.isNotEmpty()) add(ReportedIssuesCacheTable.tvdbId inList tvdbIds)
+                if (imdbIds.isNotEmpty()) add(ReportedIssuesCacheTable.imdbId.lowerCase() inList imdbIds)
+                if (targetExternalIds.isNotEmpty()) add(ReportedIssuesCacheTable.mirroredExternalId inList targetExternalIds)
+                if (refExternalIds.isNotEmpty()) add(ReportedIssuesCacheTable.externalIssueId inList refExternalIds)
+            }
+        return if (matchClauses.isEmpty()) {
+            ReportedIssuesCacheTable
+                .selectAll()
+                .where { ReportedIssuesCacheTable.id eq recordId }
+                .map { it.toReportedIssueCacheRecord() }
+        } else {
+            val candidateMatch = matchClauses.reduce { acc, op -> acc or op }
+            ReportedIssuesCacheTable
+                .selectAll()
+                .where {
+                    (ReportedIssuesCacheTable.id eq recordId) or
+                        ((ReportedIssuesCacheTable.mediaType inList compatibleTypes) and candidateMatch)
+                }.orderBy(ReportedIssuesCacheTable.reportedAtMs to SortOrder.DESC, ReportedIssuesCacheTable.id to SortOrder.DESC)
+                .map { it.toReportedIssueCacheRecord() }
+        }
+    }
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, ReportedIssueCacheRecord?> =
         readDatabase.exposedReadQuery("reported_issues_find_by_id") {

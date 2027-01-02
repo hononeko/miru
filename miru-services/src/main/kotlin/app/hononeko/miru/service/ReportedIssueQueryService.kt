@@ -219,7 +219,8 @@ class ReportedIssueQueryService(
     suspend fun getSummary(principal: MiruPrincipal): Either<MiruError, ReportedIssueSummaryResult> =
         either {
             principal.requireAdmin().bind()
-            val availability = sourceRegistry.availability().bind()
+            val discovery = sourceRegistry.discover().bind()
+            val availability = discovery.availability
             if (availability.configuredSourceCount == 0) {
                 return@either ReportedIssueSummaryResult(
                     hasSources = false,
@@ -228,7 +229,7 @@ class ReportedIssueQueryService(
                     counts = ReportedIssueCounts(),
                 )
             }
-            val providers = sourceRegistry.listSources().bind()
+            val providers = discovery.providers
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
             val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
             val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)
@@ -278,8 +279,9 @@ class ReportedIssueQueryService(
             val normalizedSource = sourceRaw?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
             val normalizedQuery = q?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
 
-            val providers = sourceRegistry.listSources().bind()
-            val availability = sourceRegistry.availability().bind()
+            val discovery = sourceRegistry.discover().bind()
+            val providers = discovery.providers
+            val availability = discovery.availability
             val statuses = reportedIssueRepository.findAllSourceStatuses().bind()
             val sourceSettings = reportedIssueRepository.findAllSourceSettings().bind()
             val locallyEnabledKeys = locallyEnabledIssueSourceKeys(providers, sourceSettings)
@@ -424,14 +426,14 @@ class ReportedIssueQueryService(
             if (targetKey in countsOnlyKeys && !target.trackerManaged) {
                 raise(MiruError.NotFound("Reported issue", normalizedId))
             }
-            val allRecords =
-                reportedIssueRepository.findAll().bind().filter { rec ->
+            val candidateRecords =
+                reportedIssueRepository.findMirrorCandidates(target).bind().filter { rec ->
                     val key = rec.sourceType.lowercase(Locale.ROOT) to rec.sourceInstanceId
                     key in activeKeys && (rec.trackerManaged || key !in countsOnlyKeys)
                 }
             val entry =
                 ReportedIssueDeduplicator
-                    .deduplicate(allRecords, baseUrls)
+                    .deduplicate(candidateRecords, baseUrls)
                     .firstOrNull { dedup ->
                         dedup.primary.id == target.id || dedup.mirroredPartners.any { it.id == target.id }
                     } ?: DeduplicatedReportedIssue(primary = target)
@@ -598,10 +600,10 @@ class ReportedIssueQueryService(
         input: ReportedIssueMediaLookupInput,
     ): MediaReportedIssuesContext? {
         if (!principal.isAdmin()) return null
-        val availability = sourceRegistry.availability().getOrNull() ?: return null
-        if (availability.configuredSourceCount == 0) return null
+        val discovery = sourceRegistry.discover().getOrNull() ?: return null
+        if (discovery.availability.configuredSourceCount == 0) return null
 
-        val providers = sourceRegistry.listSources().getOrNull().orEmpty()
+        val providers = discovery.providers
         val statuses = reportedIssueRepository.findAllSourceStatuses().getOrNull().orEmpty()
         val sourceSettings = reportedIssueRepository.findAllSourceSettings().getOrNull().orEmpty()
         val activeKeys = activeIssueSourceKeys(providers, sourceSettings, statuses)

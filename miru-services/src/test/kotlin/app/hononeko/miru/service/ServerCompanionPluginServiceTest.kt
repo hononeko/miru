@@ -291,8 +291,10 @@ class ServerCompanionPluginServiceTest :
             webhookCap: ServerWebhookAutoConfigCapability? = null,
             key: String? = encryptionKey,
             idSequence: (() -> String)? = null,
+            reportedIssuesEnabled: Boolean = true,
+            repoPair: Pair<InboundWebhookRepository, MutableMap<String, InboundWebhookEndpointRecord>> = inMemoryInboundRepo(),
         ): Triple<ServerCompanionPluginService, ServerInboundWebhookService, MutableMap<String, InboundWebhookEndpointRecord>> {
-            val (repo, store) = inMemoryInboundRepo()
+            val (repo, store) = repoPair
             val serverRepo =
                 mockk<MediaServerRepository> {
                     coEvery { findById("srv-silo-1") } returns siloServer.right()
@@ -324,6 +326,7 @@ class ServerCompanionPluginServiceTest :
                     mediaServerRepository = serverRepo,
                     adapterResolver = resolver,
                     inboundWebhookService = inboundService,
+                    reportedIssuesEnabled = reportedIssuesEnabled,
                 )
             val webhookService =
                 ServerInboundWebhookService(
@@ -564,5 +567,87 @@ class ServerCompanionPluginServiceTest :
             // Disconnect cleanup removes companion pairing cleanly
             companionService.cleanupCompanionPairingForDisconnect("silo", "srv-silo-1")
             store.isEmpty() shouldBe true
+        }
+
+        test("gates trackerCapabilityAvailable and rejects configureIssueTracker when reportedIssuesEnabled is false") {
+            val fake = FakeCompanionCapability(readySnapshot())
+            val (service, _, store) = buildFixture(companionCap = fake, reportedIssuesEnabled = false)
+
+            // Non-admin rejected cleanly
+            service
+                .pair(admin.copy(role = MiruRole.USER), "silo", "srv-silo-1", PairServerCompanionPluginCommand("http://miru:8080"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // Status suppresses trackerCapabilityAvailable even when upstream plugin supports it
+            val status = service.getStatus(admin, "silo", "srv-silo-1").shouldBeRight()
+            status.trackerCapabilityAvailable shouldBe false
+
+            // Pairing with configureIssueTracker=true fails with 409 Conflict without creating remote or local state
+            service
+                .pair(
+                    admin,
+                    "silo",
+                    "srv-silo-1",
+                    PairServerCompanionPluginCommand(
+                        miruBaseUrl = "http://miru:8080",
+                        configureIssueTracker = true,
+                        configureEventPush = true,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            store.isEmpty() shouldBe true
+            fake.createdTrackers shouldBe emptyList()
+
+            // Pairing event-push only succeeds and omits REPORTED_ISSUES from endpoint topics
+            val paired =
+                service
+                    .pair(
+                        admin,
+                        "silo",
+                        "srv-silo-1",
+                        PairServerCompanionPluginCommand(
+                            miruBaseUrl = "http://miru:8080",
+                            configureIssueTracker = false,
+                            configureEventPush = true,
+                        ),
+                    ).shouldBeRight()
+            paired.status.eventPushPaired shouldBe true
+            paired.status.issueTrackerPaired shouldBe false
+            paired.status.endpoint?.allowedTopics shouldContainExactlyInAnyOrder
+                listOf(InboundWebhookTopic.LIBRARY_CATALOG, InboundWebhookTopic.LIVE_SESSIONS)
+            fake.createdTrackers shouldBe emptyList()
+
+            // testPairing skips any pre-existing issue tracker when reportedIssuesEnabled=false
+            val trackerOnlyFake = FakeCompanionCapability(readySnapshot())
+            val sharedRepoPair = inMemoryInboundRepo()
+            val (fullService, _, _) =
+                buildFixture(
+                    companionCap = trackerOnlyFake,
+                    reportedIssuesEnabled = true,
+                    repoPair = sharedRepoPair,
+                )
+            fullService
+                .pair(
+                    admin,
+                    "silo",
+                    "srv-silo-1",
+                    PairServerCompanionPluginCommand(
+                        miruBaseUrl = "http://miru:8080",
+                        configureIssueTracker = true,
+                        configureEventPush = false,
+                        sendTest = false,
+                    ),
+                ).shouldBeRight()
+            val (issuesOffService, _, _) =
+                buildFixture(
+                    companionCap = trackerOnlyFake,
+                    reportedIssuesEnabled = false,
+                    repoPair = sharedRepoPair,
+                )
+            issuesOffService
+                .testPairing(admin, "silo", "srv-silo-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

@@ -1,6 +1,8 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
 import type { MediaRequestItemDto } from '$api/types';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import RequestDetailSheet from './RequestDetailSheet.svelte';
 
 vi.mock('$api/client', () => ({
@@ -60,6 +62,8 @@ function makeUnaddedSeerrItem(overrides: Partial<MediaRequestItemDto> = {}): Med
 describe('RequestDetailSheet posters', () => {
 	afterEach(() => {
 		cleanup();
+		capabilitiesStore.reset();
+		vi.mocked(api.GET).mockClear();
 	});
 
 	it('renders CSP-safe proxied request poster even when liveServerId is null', async () => {
@@ -77,5 +81,22 @@ describe('RequestDetailSheet posters', () => {
 			expect(img).not.toBeNull();
 			expect(img?.getAttribute('src')).toBe('/api/v1/admin/requests/seerr-req-4/poster?v=abc123def456&w=160');
 		});
+	});
+
+	it('does not fetch detail endpoint when capabilities loaded with mediaRequests disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, mediaRequests: false };
+		capabilitiesStore.loaded = true;
+
+		render(RequestDetailSheet, {
+			props: {
+				requestId: 'seerr-req-4',
+				onClose: vi.fn(),
+				onDecision: vi.fn()
+			}
+		});
+
+		await Promise.resolve();
+		expect(api.GET).not.toHaveBeenCalled();
+		expect(document.querySelector('[data-testid="request-detail-sheet-body"]')).toBeNull();
 	});
 });

@@ -56,6 +56,10 @@ internal class AnalyticsRuntime(
     fun invalidateCaches() {
         statsCache.invalidateAll()
     }
+
+    fun invalidateRequestCaches() {
+        statsCache.invalidateRequests()
+    }
 }
 
 internal fun createAnalyticsReadBulkhead(appConfig: AppConfig): AnalyticsReadBulkhead =

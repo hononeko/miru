@@ -24,7 +24,6 @@ import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
-import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 
@@ -80,23 +79,32 @@ class ExposedLibraryAccessRepository(
             }
 
             val sectionRows = mutableListOf<Pair<String, String>>()
-            for (record in deduplicated.values) {
-                val sortedKeys = if (record.allLibraries) emptyList() else record.sectionKeys.sorted()
-                val encodedKeys =
-                    if (record.allLibraries) {
-                        "[]"
-                    } else {
-                        MiruJson.encodeToString(sortedKeys)
+            val encodedRows =
+                deduplicated.values.map { record ->
+                    val sortedKeys = if (record.allLibraries) emptyList() else record.sectionKeys.sorted()
+                    val encodedKeys =
+                        if (record.allLibraries) {
+                            "[]"
+                        } else {
+                            MiruJson.encodeToString(sortedKeys)
+                        }
+                    for (sectionKey in sortedKeys) {
+                        sectionRows += record.externalUserId to sectionKey
                     }
-                UserLibraryAccessTable.insert {
-                    it[UserLibraryAccessTable.serverId] = serverId
-                    it[externalUserId] = record.externalUserId
-                    it[allLibraries] = record.allLibraries
-                    it[sectionKeysJson] = encodedKeys
-                    it[updatedAtMs] = record.updatedAtMs
+                    record to encodedKeys
                 }
-                for (sectionKey in sortedKeys) {
-                    sectionRows += record.externalUserId to sectionKey
+            if (encodedRows.isNotEmpty()) {
+                encodedRows.chunked(ACCESS_QUERY_CHUNK_SIZE).forEach { chunk ->
+                    UserLibraryAccessTable.batchInsert(
+                        data = chunk,
+                        shouldReturnGeneratedValues = false,
+                    ) { (record, encodedKeys) ->
+                        this[UserLibraryAccessTable.serverId] = serverId
+                        this[UserLibraryAccessTable.externalUserId] = record.externalUserId
+                        this[UserLibraryAccessTable.allLibraries] = record.allLibraries
+                        this[UserLibraryAccessTable.sectionKeysJson] = encodedKeys
+                        this[UserLibraryAccessTable.updatedAtMs] = record.updatedAtMs
+                    }
                 }
             }
             if (sectionRows.isNotEmpty()) {

@@ -20,6 +20,7 @@ import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.assertSoftly
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
@@ -34,6 +35,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 
 class SiloSelfLinkVerificationProviderTest :
     FunSpec({
@@ -206,6 +208,37 @@ class SiloSelfLinkVerificationProviderTest :
                 res.verificationUrl.shouldBeNull()
                 res.pollIntervalSeconds shouldBe 3 // default when upstream omits interval
             }
+
+            // Fallback from rejected/off-origin or oversized verificationUriComplete to safe same-origin verificationUri
+            val rejectedCompletes =
+                listOf(
+                    "https://evil.example.com/activate?user_code=FALL-1234",
+                    "https://silo.example.com/activate?" + "a".repeat(2_050),
+                )
+            for (badComplete in rejectedCompletes) {
+                coEvery { client.getCapability(server.baseUrl) } returns
+                    Either.Right(SiloDeviceLoginCapability(state = "available", sessionBinding = false))
+                coEvery {
+                    client.startDeviceLogin(
+                        baseUrl = server.baseUrl,
+                        deviceName = "Miru (@alice)",
+                        devicePlatform = SILO_DEVICE_LOGIN_DEFAULT_PLATFORM,
+                        binding = null,
+                    )
+                } returns
+                    Either.Right(
+                        SiloDeviceLoginStartResult(
+                            deviceCode = deviceCode,
+                            userCode = "FALL-1234",
+                            verificationUri = "https://silo.example.com/activate",
+                            verificationUriComplete = badComplete,
+                            expiresAtMs = null,
+                            pollIntervalSeconds = 3,
+                        ),
+                    )
+                val fallbackRes = provider.start(startReq()).shouldBeRight()
+                fallbackRes.verificationUrl shouldBe "https://silo.example.com/activate"
+            }
         }
 
         test("poll maps pending/opened/terminal outcomes and rejects foreign session types") {
@@ -375,7 +408,15 @@ class SiloSelfLinkVerificationProviderTest :
                 Either.Left(MiruError.UpstreamUnavailable("silo", "timeout"))
             provider.poll(session).shouldBeRight().shouldBeInstanceOf<SelfLinkProviderPollOutcome.Failed>()
 
-            // Verify logoutBestEffort was invoked on EVERY SINGLE ONE of the 10 approved polls above
-            coVerify(exactly = 10) { client.logoutBestEffort(server.baseUrl, accessToken) }
+            // 10. Coroutine cancellation during profile inspection still invokes logoutBestEffort via NonCancellable
+            coEvery { client.pollDeviceLogin(server.baseUrl, deviceCode, fixedBinding.bindingSecret) } returns
+                Either.Right(SiloDeviceLoginPollOutcome.Approved(accessToken = accessToken, user = alice, profileId = null))
+            coEvery { client.listProfiles(server.baseUrl, accessToken) } throws CancellationException("client disconnected")
+            shouldThrow<CancellationException> {
+                provider.poll(session)
+            }
+
+            // Verify logoutBestEffort was invoked on EVERY SINGLE ONE of the 11 approved polls above
+            coVerify(exactly = 11) { client.logoutBestEffort(server.baseUrl, accessToken) }
         }
     })

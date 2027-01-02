@@ -18,6 +18,8 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.net.URI
 
 private const val DEFAULT_POLL_INTERVAL_SECONDS = 3
@@ -201,7 +203,9 @@ class SiloSelfLinkVerificationProvider(
                 }
             }
         } finally {
-            deviceLoginClient.logoutBestEffort(baseUrl, approved.accessToken)
+            withContext(NonCancellable) {
+                deviceLoginClient.logoutBestEffort(baseUrl, approved.accessToken)
+            }
         }
 
     private suspend fun resolveProfileCandidates(
@@ -243,11 +247,10 @@ class SiloSelfLinkVerificationProvider(
         externalUrl: String?,
     ): String? {
         val trimmedExternal = externalUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val candidate =
-            verificationUriComplete?.trim()?.takeIf { it.isNotEmpty() }
-                ?: verificationUri?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return null
-        return candidate.takeIf { isSafeSameOriginVerificationUrl(it, trimmedExternal) }
+        return listOfNotNull(
+            verificationUriComplete?.trim()?.takeIf { it.isNotEmpty() },
+            verificationUri?.trim()?.takeIf { it.isNotEmpty() },
+        ).firstOrNull { isSafeSameOriginVerificationUrl(it, trimmedExternal) }
     }
 
     private fun isSafeSameOriginVerificationUrl(

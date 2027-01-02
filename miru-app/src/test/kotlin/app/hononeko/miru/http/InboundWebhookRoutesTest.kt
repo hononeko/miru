@@ -10,7 +10,9 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.IntegrationsConfig
 import app.hononeko.miru.config.SecurityConfig
+import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -35,6 +37,7 @@ import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.InboundWebhookRuntimeComponents
 import app.hononeko.miru.runtime.OperationsRouteDeps
 import app.hononeko.miru.runtime.PersistenceRuntime
+import app.hononeko.miru.runtime.builtInInboundWebhookClassifiers
 import app.hononeko.miru.runtime.createInboundWebhookRuntimeComponents
 import app.hononeko.miru.service.GenericInboundWebhookClassifier
 import app.hononeko.miru.service.InboundWebhookRateLimiter
@@ -800,5 +803,27 @@ class InboundWebhookRoutesTest :
                 components.toCloseable().close()
                 db.close()
             }
+        }
+
+        test("builtInInboundWebhookClassifiers gates Seerr classifier on ENABLE_SEERR_INTEGRATION") {
+            val baseConfig =
+                AppConfig(
+                    server = ServerConfig(host = "127.0.0.1", port = 8080),
+                    database = DatabaseConfig.Sqlite(":memory:"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = TestCredentials.sessionSecret(seed = "classifier-gate")),
+                )
+
+            val disabledKeys =
+                builtInInboundWebhookClassifiers(
+                    baseConfig.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = false))),
+                ).map { it.classifierKey }
+            disabledKeys shouldContainExactly listOf("generic", "silo")
+
+            val enabledKeys =
+                builtInInboundWebhookClassifiers(
+                    baseConfig.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true))),
+                ).map { it.classifierKey }
+            enabledKeys shouldContainExactly listOf("generic", "silo", "seerr")
         }
     })

@@ -139,10 +139,13 @@ const HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{3,64}$/;
 
 const KNOWN_EVENT_LABELS: Record<string, string> = {
 	test_ping: 'Test ping',
+	test_notification: 'Seerr test ping',
+	'seerr.test': 'Seerr test ping',
 	'silo.test': 'Silo test ping',
 	'content.added.test': 'Silo test ping',
 	'notification.created.test': 'Silo test ping',
 	generic: 'General sync nudge',
+	seerr: 'Seerr webhook',
 	silo: 'Silo webhook',
 	'generic:media_requests': 'Media requests',
 	'generic:reported_issues': 'Reported issues',
@@ -152,6 +155,17 @@ const KNOWN_EVENT_LABELS: Record<string, string> = {
 	reported_issues: 'Reported issues',
 	library_catalog: 'Library catalog',
 	live_sessions: 'Live sessions',
+	media_pending: 'Request pending',
+	media_approved: 'Request approved',
+	media_auto_approved: 'Request auto-approved',
+	media_available: 'Media available',
+	media_declined: 'Request declined',
+	media_failed: 'Request failed',
+	media_auto_requested: 'Media auto-requested',
+	issue_created: 'Issue reported',
+	issue_comment: 'Issue comment',
+	issue_resolved: 'Issue resolved',
+	issue_reopened: 'Issue reopened',
 	'request.submitted': 'Request submitted',
 	'request.approved': 'Request approved',
 	'request.declined': 'Request declined',
@@ -323,6 +337,9 @@ export function formatInboundEventLabel(eventLabel: string | null | undefined): 
 	return words ? `${words.charAt(0).toUpperCase()}${words.slice(1).toLowerCase()}` : trimmed;
 }
 
+const OPAQUE_INSTANCE_ID_PATTERN =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function formatInboundSourceLabel(
 	sourceType: string | null | undefined,
 	sourceInstanceId: string | null | undefined
@@ -330,7 +347,12 @@ export function formatInboundSourceLabel(
 	if (!sourceType) return null;
 	const provider = humanizeToken(sourceType);
 	const instance = sourceInstanceId?.trim();
-	if (!instance || instance.toLowerCase() === 'default') {
+	if (
+		!instance ||
+		instance.toLowerCase() === 'default' ||
+		instance.toLowerCase().startsWith('env:') ||
+		OPAQUE_INSTANCE_ID_PATTERN.test(instance)
+	) {
 		return `Source: ${provider}`;
 	}
 	return `Source: ${provider} (${instance})`;
@@ -371,16 +393,24 @@ export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 export function buildInboundAuthSetupCueParts(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
 		hmacScheme?: InboundWebhookHmacScheme | null;
+		classifierKey?: string | null;
 	}
 ): ReadonlyArray<InboundAuthSetupCuePart> {
 	switch (endpoint.authMode) {
 		case 'bearer_token':
+			if (endpoint.classifierKey?.trim().toLowerCase() === 'seerr') {
+				return [
+					{ text: 'Send header ' },
+					{ text: 'Authorization: Bearer <secret>', code: true },
+					{ text: ' (in Seerr’s Authorization Header field, paste ' },
+					{ text: 'Bearer <secret>', code: true },
+					{ text: ').' }
+				];
+			}
 			return [
 				{ text: 'Send header ' },
 				{ text: 'Authorization: Bearer <secret>', code: true },
-				{ text: ' (in Seerr’s Authorization Header field, paste ' },
-				{ text: 'Bearer <secret>', code: true },
-				{ text: ').' }
+				{ text: ' on each incoming request.' }
 			];
 		case 'header_token': {
 			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
@@ -415,6 +445,7 @@ export function buildInboundAuthSetupCueParts(
 export function buildInboundAuthSetupCue(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
 		hmacScheme?: InboundWebhookHmacScheme | null;
+		classifierKey?: string | null;
 	}
 ): string {
 	return buildInboundAuthSetupCueParts(endpoint)

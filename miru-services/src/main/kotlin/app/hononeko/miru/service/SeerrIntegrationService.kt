@@ -12,6 +12,7 @@ import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.ReportedIssueSourceSettingsRecord
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.ReportedIssueRepository
 import arrow.core.Either
@@ -61,7 +62,13 @@ class SeerrIntegrationService(
     private val onConfigEnabled: () -> Unit = {},
     private val onIssuesEnabled: () -> Unit = {},
     private val reportedIssueRepository: ReportedIssueRepository? = null,
+    private val inboundWebhookRepository: InboundWebhookRepository? = null,
     private val allowTriageByConfig: Boolean = true,
+    private val onBeforeDelete: suspend () -> Unit = {},
+    private val withDeleteLock: suspend (
+        suspend () -> Either<MiruError, SeerrConfigDeleteResult>,
+    ) -> Either<MiruError, SeerrConfigDeleteResult> = { block -> block() },
+    private val onAfterFirstSave: suspend (String) -> Unit = {},
 ) {
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
@@ -228,6 +235,9 @@ class SeerrIntegrationService(
                     }.bind()
             val cachedCount = countSeerrRequests(saved.id).bind()
             val cachedIssueCount = countSeerrIssues(saved.id).bind()
+            if (previousSummary == null) {
+                onAfterFirstSave(saved.id)
+            }
             onConfigChanged()
             if (savedSettings.requestsEnabled) {
                 onConfigEnabled()
@@ -255,39 +265,49 @@ class SeerrIntegrationService(
         }
 
     suspend fun deleteConfig(clearCache: Boolean = true): Either<MiruError, SeerrConfigDeleteResult> =
-        either {
-            ensure(!externalIntegrationService.isEnvManaged(IntegrationType.SEERR)) {
-                MiruError.Conflict(
-                    "Seerr integration is managed by environment variables and cannot be removed in the Admin UI",
-                )
-            }
-            val (result, clearedIssues) =
-                transactionRunner
-                    .withTransaction("seerr_delete_config") {
-                        val existingId = externalIntegrationService.get(IntegrationType.SEERR).bind()?.id
-                        val deleted = externalIntegrationService.delete(IntegrationType.SEERR).bind()
-                        if (existingId != null) {
-                            mediaRequestRepository.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId).map {}.bind()
-                            reportedIssueRepository?.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId)?.map {}?.bind()
-                        }
-                        val cleared =
-                            if (clearCache) {
-                                val unifiedCleared =
-                                    mediaRequestRepository.deleteBySourceType(IntegrationType.SEERR.wireValue).bind()
-                                mediaRequestRepository.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue).map {}.bind()
-                                val issuesCleared =
-                                    reportedIssueRepository?.deleteBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0
-                                reportedIssueRepository?.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue)?.map {}?.bind()
-                                unifiedCleared to issuesCleared
-                            } else {
-                                0 to 0
+        withDeleteLock {
+            either {
+                ensure(!externalIntegrationService.isEnvManaged(IntegrationType.SEERR)) {
+                    MiruError.Conflict(
+                        "Seerr integration is managed by environment variables and cannot be removed in the Admin UI",
+                    )
+                }
+                onBeforeDelete()
+                val (result, clearedIssues) =
+                    transactionRunner
+                        .withTransaction("seerr_delete_config") {
+                            val existingId = externalIntegrationService.get(IntegrationType.SEERR).bind()?.id
+                            val deleted = externalIntegrationService.delete(IntegrationType.SEERR).bind()
+                            if (existingId != null) {
+                                inboundWebhookRepository
+                                    ?.deleteBySource(IntegrationType.SEERR.wireValue, existingId)
+                                    ?.map {}
+                                    ?.bind()
+                                mediaRequestRepository.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId).map {}.bind()
+                                reportedIssueRepository
+                                    ?.deleteSourceSettings(IntegrationType.SEERR.wireValue, existingId)
+                                    ?.map {}
+                                    ?.bind()
                             }
-                        SeerrConfigDeleteResult(deletedConfig = deleted, clearedCachedRequests = cleared.first) to cleared.second
-                    }.bind()
-            if (result.deletedConfig || result.clearedCachedRequests > 0 || clearedIssues > 0) {
-                onConfigChanged()
+                            val cleared =
+                                if (clearCache) {
+                                    val unifiedCleared =
+                                        mediaRequestRepository.deleteBySourceType(IntegrationType.SEERR.wireValue).bind()
+                                    mediaRequestRepository.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue).map {}.bind()
+                                    val issuesCleared =
+                                        reportedIssueRepository?.deleteBySourceType(IntegrationType.SEERR.wireValue)?.bind() ?: 0
+                                    reportedIssueRepository?.deleteSourceStatusesByType(IntegrationType.SEERR.wireValue)?.map {}?.bind()
+                                    unifiedCleared to issuesCleared
+                                } else {
+                                    0 to 0
+                                }
+                            SeerrConfigDeleteResult(deletedConfig = deleted, clearedCachedRequests = cleared.first) to cleared.second
+                        }.bind()
+                if (result.deletedConfig || result.clearedCachedRequests > 0 || clearedIssues > 0) {
+                    onConfigChanged()
+                }
+                result
             }
-            result
         }
 
     suspend fun testConnection(

@@ -32,6 +32,9 @@ import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.integration.SeerrWebhookAgentSettings
+import app.hononeko.miru.integration.SeerrWebhookSettingsPort
+import app.hononeko.miru.integration.SeerrWebhookTestResult
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -46,6 +49,7 @@ import app.hononeko.miru.persistence.exposed.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.exposed.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.exposed.ExposedExternalIntegrationRepository
+import app.hononeko.miru.persistence.exposed.ExposedInboundWebhookRepository
 import app.hononeko.miru.persistence.exposed.ExposedLibraryRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaRequestRepository
 import app.hononeko.miru.persistence.exposed.ExposedMediaServerRepository
@@ -56,10 +60,16 @@ import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.requests.CanonicalRequestStatus
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.GenericInboundWebhookClassifier
+import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.SeerrInboundWebhookClassifier
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.analytics.service.LibraryQueryService
 import app.hononeko.miru.access.MediaSectionAccessChecker
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.ZombieRequestService
+import app.hononeko.miru.webhook.inbound.InboundTriggerSink
+import app.hononeko.miru.webhook.inbound.TriggerSubmissionResult
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -120,6 +130,30 @@ private class RouteTestClient(
     ): Either<MiruError, ExternalMediaRequestPage> = ExternalMediaRequestPage(1, 1, 0, emptyList()).right()
 }
 
+private class RouteTestSeerrWebhookPort(
+    var remote: SeerrWebhookAgentSettings = SeerrWebhookAgentSettings(enabled = false),
+) : SeerrWebhookSettingsPort {
+    override suspend fun getWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+    ): Either<MiruError, SeerrWebhookAgentSettings> = remote.right()
+
+    override suspend fun updateWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+    ): Either<MiruError, SeerrWebhookAgentSettings> {
+        remote = settings
+        return settings.right()
+    }
+
+    override suspend fun testWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+    ): Either<MiruError, SeerrWebhookTestResult> = SeerrWebhookTestResult(ok = true, message = "Delivered").right()
+}
+
 private val FOLLOWER_LEADERSHIP =
     object : LeadershipState {
         private val flow = MutableStateFlow(false).asStateFlow()
@@ -129,9 +163,97 @@ private val FOLLOWER_LEADERSHIP =
 
 class ExternalIntegrationRoutesTest :
     FunSpec({
+        fun createStubRequestSourceRegistry(
+            externalIntegrationRepo: ExposedExternalIntegrationRepository,
+        ): CanonicalRequestSourceRegistry =
+            object : CanonicalRequestSourceRegistry {
+                override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> {
+                    val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
+                    return if (seerr == null) {
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 0,
+                            enabledSourceCount = 0,
+                            unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
+                        ).right()
+                    } else {
+                        CanonicalSourceAvailability(
+                            configuredSourceCount = 1,
+                            enabledSourceCount = if (seerr.enabled) 1 else 0,
+                        ).right()
+                    }
+                }
+
+                override suspend fun listSources(): Either<MiruError, List<CanonicalRequestProvider>> {
+                    val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
+                        ?: return emptyList<CanonicalRequestProvider>().right()
+                    val settings = app.hononeko.miru.integration.SeerrConfigJson.parse(seerr.configJson)
+                    val provider =
+                        mockk<CanonicalRequestProvider>(relaxed = true) {
+                            every { isEnabled } returns (seerr.enabled && settings.requestsEnabled)
+                            every { source } returns
+                                app.hononeko.miru.canonical.CanonicalSourceRef(
+                                    providerType = IntegrationType.SEERR.wireValue,
+                                    instanceId = "int-1",
+                                    displayName = IntegrationType.SEERR.displayName,
+                                    externalBaseUrl = settings.externalUrl,
+                                )
+                            every { buildDeepLinkUrl(any(), any(), any(), any()) } answers {
+                                val mt =
+                                    if (secondArg<CanonicalRequestMediaType>() == CanonicalRequestMediaType.TV) {
+                                        app.hononeko.miru.integration.ExternalMediaType.TV
+                                    } else {
+                                        app.hononeko.miru.integration.ExternalMediaType.MOVIE
+                                    }
+                                app.hononeko.miru.integration.SeerrDeepLinkUrl.buildTitleUrl(
+                                    externalUrl = settings.externalUrl,
+                                    mediaType = mt,
+                                    tmdbId = thirdArg(),
+                                )
+                            }
+                        }
+                    return listOf(provider).right()
+                }
+
+                override suspend fun findSource(
+                    providerType: String,
+                    instanceId: String,
+                ): Either<MiruError, CanonicalRequestProvider?> = null.right()
+            }
+
+        fun createTestAuthService(
+            handle: app.hononeko.miru.persistence.DatabaseHandle,
+            authConfig: AuthConfig,
+        ): AuthService =
+            AuthService(
+                accountRepository = ExposedAuthAccountRepository(handle),
+                sessionRepository = ExposedAuthSessionRepository(handle),
+                apiKeyRepository = ExposedApiKeyRepository(handle),
+                userRepository = ExposedUserRepository(handle),
+                passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                authConfig = authConfig,
+                preferencesRepository = ExposedUserPreferencesRepository(handle),
+            )
+
+        fun createTestSectionAccessChecker(
+            libraryRepo: ExposedLibraryRepository,
+            userRepo: ExposedUserRepository,
+        ): MediaSectionAccessChecker =
+            MediaSectionAccessChecker(
+                libraryRepository = libraryRepo,
+                adapterResolver =
+                    ServerAdapterResolver.single(
+                        mockk<MediaServerAdapter>(relaxed = true).also {
+                            every { it.capabilities } returns MediaServerCapabilities(supportsLibraryAccess = true)
+                        },
+                        "srv-f1",
+                    ),
+                userRepository = userRepo,
+            )
+
         fun newAppEnv(
             seerrEnabled: Boolean,
             client: RouteTestClient = RouteTestClient(),
+            webhookPort: RouteTestSeerrWebhookPort = RouteTestSeerrWebhookPort(),
             maxProbesPerWindow: Int = 30,
         ): TestEnv {
             val dir = Files.createTempDirectory("miru-seerr-routes-test-")
@@ -143,16 +265,7 @@ class ExternalIntegrationRoutesTest :
                     sessionSecret = ROUTE_TEST_SESSION_SECRET,
                     allowLocalLogin = true,
                 )
-            val authService =
-                AuthService(
-                    accountRepository = ExposedAuthAccountRepository(handle),
-                    sessionRepository = ExposedAuthSessionRepository(handle),
-                    apiKeyRepository = ExposedApiKeyRepository(handle),
-                    userRepository = ExposedUserRepository(handle),
-                    passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
-                    authConfig = authConfig,
-                    preferencesRepository = ExposedUserPreferencesRepository(handle),
-                )
+            val authService = createTestAuthService(handle, authConfig)
             val appConfig =
                 AppConfig(
                     server = ServerConfig(host = "127.0.0.1", port = 8080),
@@ -174,59 +287,24 @@ class ExternalIntegrationRoutesTest :
                     encryptionKey = ROUTE_TEST_ENCRYPTION_KEY,
                     validateSsrfDns = false,
                 )
-            val sourceRegistry =
-                object : CanonicalRequestSourceRegistry {
-                    override suspend fun availability(): Either<MiruError, CanonicalSourceAvailability> {
-                        val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
-                        return if (seerr == null) {
-                            CanonicalSourceAvailability(
-                                configuredSourceCount = 0,
-                                enabledSourceCount = 0,
-                                unconfiguredEnabledIntegrations = listOf(CanonicalUnconfiguredSource("seerr", "Seerr")),
-                            ).right()
-                        } else {
-                            CanonicalSourceAvailability(
-                                configuredSourceCount = 1,
-                                enabledSourceCount = if (seerr.enabled) 1 else 0,
-                            ).right()
-                        }
-                    }
-
-                    override suspend fun listSources(): Either<MiruError, List<CanonicalRequestProvider>> {
-                        val seerr = externalIntegrationRepo.findByType(IntegrationType.SEERR).getOrNull()
-                            ?: return emptyList<CanonicalRequestProvider>().right()
-                        val settings = app.hononeko.miru.integration.SeerrConfigJson.parse(seerr.configJson)
-                        val provider =
-                            mockk<CanonicalRequestProvider>(relaxed = true) {
-                                every { isEnabled } returns (seerr.enabled && settings.requestsEnabled)
-                                every { source } returns
-                                    app.hononeko.miru.canonical.CanonicalSourceRef(
-                                        providerType = IntegrationType.SEERR.wireValue,
-                                        instanceId = "int-1",
-                                        displayName = IntegrationType.SEERR.displayName,
-                                        externalBaseUrl = settings.externalUrl,
-                                    )
-                                every { buildDeepLinkUrl(any(), any(), any(), any()) } answers {
-                                    val mt =
-                                        if (secondArg<CanonicalRequestMediaType>() == CanonicalRequestMediaType.TV) {
-                                            app.hononeko.miru.integration.ExternalMediaType.TV
-                                        } else {
-                                            app.hononeko.miru.integration.ExternalMediaType.MOVIE
-                                        }
-                                    app.hononeko.miru.integration.SeerrDeepLinkUrl.buildTitleUrl(
-                                        externalUrl = settings.externalUrl,
-                                        mediaType = mt,
-                                        tmdbId = thirdArg(),
-                                    )
-                                }
-                            }
-                        return listOf(provider).right()
-                    }
-
-                    override suspend fun findSource(
-                        providerType: String,
-                        instanceId: String,
-                    ): Either<MiruError, CanonicalRequestProvider?> = null.right()
+            val sourceRegistry = createStubRequestSourceRegistry(externalIntegrationRepo)
+            val inboundWebhookRepo = ExposedInboundWebhookRepository(handle)
+            val inboundWebhookService =
+                InboundWebhookService(
+                    repository = inboundWebhookRepo,
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
+                    encryptionKey = null,
+                    classifiers = listOf(GenericInboundWebhookClassifier(), SeerrInboundWebhookClassifier()),
+                )
+            val seerrInboundWebhookService =
+                if (seerrEnabled) {
+                    SeerrInboundWebhookService(
+                        externalIntegrationService = externalService,
+                        seerrWebhookClient = webhookPort,
+                        inboundWebhookService = inboundWebhookService,
+                    )
+                } else {
+                    null
                 }
             val seerrService =
                 if (seerrEnabled) {
@@ -235,6 +313,10 @@ class ExternalIntegrationRoutesTest :
                         mediaRequestRepository = mediaRequestRepo,
                         mediaRequestClient = client,
                         encryptionKey = ROUTE_TEST_ENCRYPTION_KEY,
+                        inboundWebhookRepository = inboundWebhookRepo,
+                        onBeforeDelete = { seerrInboundWebhookService?.cleanupForSeerrRemovalLocked() },
+                        withDeleteLock = { block -> seerrInboundWebhookService?.withExclusiveLock { block() } ?: block() },
+                        onAfterFirstSave = { newId -> seerrInboundWebhookService?.migrateEnvManagedWebhooks(newId) },
                     )
                 } else {
                     null
@@ -242,28 +324,11 @@ class ExternalIntegrationRoutesTest :
             val statsCache = StatsResultCache()
             val zombieService =
                 if (seerrEnabled) {
-                    ZombieRequestService(
-                        mediaRequestRepository = mediaRequestRepo,
-                        canonicalRequestSourceRegistry = sourceRegistry,
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        authAccountRepository = accountRepo,
-                    )
+                    ZombieRequestService(mediaRequestRepo, sourceRegistry, serverRepo, userRepo, accountRepo)
                 } else {
                     null
                 }
-            val sectionAccessChecker =
-                MediaSectionAccessChecker(
-                    libraryRepository = libraryRepo,
-                    adapterResolver =
-                        ServerAdapterResolver.single(
-                            mockk<MediaServerAdapter>(relaxed = true).also {
-                                every { it.capabilities } returns MediaServerCapabilities(supportsLibraryAccess = true)
-                            },
-                            "srv-f1",
-                        ),
-                    userRepository = userRepo,
-                )
+            val sectionAccessChecker = createTestSectionAccessChecker(libraryRepo, userRepo)
             val requestFunnelService =
                 if (seerrEnabled) {
                     RequestFunnelService(
@@ -290,11 +355,13 @@ class ExternalIntegrationRoutesTest :
                 libraryRepo = libraryRepo,
                 libraryQueryService = LibraryQueryService(libraryRepository = libraryRepo, mediaServerRepository = serverRepo),
                 seerrService = seerrService,
+                seerrInboundWebhookService = seerrInboundWebhookService,
                 zombieService = zombieService,
                 requestFunnelService = requestFunnelService,
                 statsCache = statsCache,
                 probeRateLimiter = AdminProbeRateLimiter(maxRequestsPerWindow = maxProbesPerWindow, windowMs = 60_000L),
                 client = client,
+                webhookPort = webhookPort,
             )
         }
 
@@ -1277,6 +1344,255 @@ class ExternalIntegrationRoutesTest :
                 }
             }
         }
+
+        test("Seerr inbound webhook routes enforce feature flag, RBAC, and follower 503 guards") {
+            // 1. Disabled feature flag -> 401 -> 403 -> 409 across all inbound webhook routes
+            newAppEnv(seerrEnabled = false).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val viewer = env.authService.createAccount("viewer", "Viewer-strong-password-1", role = MiruRole.USER).shouldBeRight()
+                val adminKey =
+                    env.authService.createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN).shouldBeRight().rawKey
+                val userKey = env.authService.createApiKey(viewer.account.id, "user-k", role = MiruRole.USER).shouldBeRight().rawKey
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    seerrIntegrationService = env.seerrService,
+                                    seerrInboundWebhookService = env.seerrInboundWebhookService,
+                                ),
+                        )
+                    }
+                    client.get("/api/v1/admin/integrations/seerr/inbound-webhook").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .put("/api/v1/admin/integrations/seerr/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/test") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .delete("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                }
+            }
+
+            // 2. Follower blocks all inbound webhook mutations with 503
+            newAppEnv(seerrEnabled = true).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService.createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN).shouldBeRight().rawKey
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            serverOptions = HttpServerOptions(leadershipState = FOLLOWER_LEADERSHIP),
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    seerrIntegrationService = env.seerrService,
+                                    seerrInboundWebhookService = env.seerrInboundWebhookService,
+                                ),
+                        )
+                    }
+                    client
+                        .get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.OK
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
+                        }.shouldBeProblem(HttpStatusCode.ServiceUnavailable)
+                    client
+                        .put("/api/v1/admin/integrations/seerr/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
+                        }.shouldBeProblem(HttpStatusCode.ServiceUnavailable)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/test") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.ServiceUnavailable)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.ServiceUnavailable)
+                    client
+                        .delete("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.ServiceUnavailable)
+                }
+            }
+        }
+
+        test("Seerr inbound webhook routes support auto-configure, conflict guard, reconfigure, test, rotate, and delete cleanup") {
+            val webhookPort =
+                RouteTestSeerrWebhookPort(
+                    remote =
+                        SeerrWebhookAgentSettings(
+                            enabled = true,
+                            webhookUrl = "https://discord.com/api/webhooks/1/2",
+                        ),
+                )
+            newAppEnv(seerrEnabled = true, webhookPort = webhookPort, maxProbesPerWindow = 5).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService.createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN).shouldBeRight().rawKey
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    seerrIntegrationService = env.seerrService,
+                                    seerrInboundWebhookService = env.seerrInboundWebhookService,
+                                    integrationProbeRateLimiter = env.probeRateLimiter,
+                                ),
+                        )
+                    }
+
+                    // Configure Seerr first
+                    client
+                        .put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"http://seerr.local:5055","apiKey":"seerr-key-1","enabled":true}""")
+                        }.status shouldBe HttpStatusCode.OK
+
+                    // Status detects active non-Miru webhook
+                    val statusRes = client.get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                    statusRes.status shouldBe HttpStatusCode.OK
+                    statusRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val statusDto = MiruJson.decodeFromString<SeerrInboundWebhookStatusResponse>(statusRes.bodyAsText())
+                    statusDto.configured shouldBe true
+                    statusDto.remoteEnabled shouldBe true
+                    statusDto.remoteUrlHost shouldBe "discord.com"
+                    statusDto.remoteMatchesMiru shouldBe false
+
+                    // Auto-configure without overwriteExisting -> 409 Conflict
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080","overwriteExisting":false}""")
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+
+                    // Auto-configure with overwriteExisting=true -> 201 Created
+                    val autoRes =
+                        client.post("/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080","overwriteExisting":true,"sendTest":true}""")
+                        }
+                    autoRes.status shouldBe HttpStatusCode.Created
+                    val autoDto = MiruJson.decodeFromString<AutoConfigureSeerrInboundWebhookResponse>(autoRes.bodyAsText())
+                    autoDto.endpoint.classifierKey shouldBe "seerr"
+                    autoDto.endpoint.receiverBaseUrl shouldBe "http://miru:8080"
+                    autoDto.testResult?.ok shouldBe true
+
+                    // PUT reconfigures base URL
+                    val putRes =
+                        client.put("/api/v1/admin/integrations/seerr/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"https://miru.example.com","sendTest":false}""")
+                        }
+                    putRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<AutoConfigureSeerrInboundWebhookResponse>(putRes.bodyAsText())
+                        .endpoint.receiverBaseUrl shouldBe "https://miru.example.com"
+
+                    // POST /test succeeds
+                    val testRes =
+                        client.post("/api/v1/admin/integrations/seerr/inbound-webhook/test") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    testRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<TestSeerrInboundWebhookResponse>(testRes.bodyAsText()).testResult.ok shouldBe true
+
+                    // POST /rotate-secret rotates Bearer token without exposing raw secret
+                    val rotRes =
+                        client.post("/api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    rotRes.status shouldBe HttpStatusCode.OK
+                    val rotDto = MiruJson.decodeFromString<InboundWebhookEndpointDto>(rotRes.bodyAsText())
+                    rotDto.id shouldBe autoDto.endpoint.id
+
+                    // DELETE removes local endpoint and disables Seerr's webhook
+                    val delRes =
+                        client.delete("/api/v1/admin/integrations/seerr/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    delRes.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<RemoveSeerrInboundWebhookResponse>(delRes.bodyAsText()).removed shouldBe true
+                    webhookPort.remote.enabled shouldBe false
+
+                    // Re-configure then delete the entire Seerr integration -> onBeforeDelete cleans up remote webhook too
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080","sendTest":false}""")
+                        }.status shouldBe HttpStatusCode.Created
+                    webhookPort.remote.enabled shouldBe true
+
+                    client
+                        .delete("/api/v1/admin/integrations/seerr") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.NoContent
+                    webhookPort.remote.enabled shouldBe false
+                }
+            }
+        }
+
+        test("Seerr inbound webhook GET enforces AdminProbeRateLimiter") {
+            newAppEnv(seerrEnabled = true, maxProbesPerWindow = 1).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService.createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN).shouldBeRight().rawKey
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            auth = AuthRouteDeps(authService = env.authService),
+                            integrations =
+                                IntegrationRouteDeps(
+                                    seerrIntegrationService = env.seerrService,
+                                    seerrInboundWebhookService = env.seerrInboundWebhookService,
+                                    integrationProbeRateLimiter = env.probeRateLimiter,
+                                ),
+                        )
+                    }
+                    client
+                        .get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.OK
+                    client
+                        .get("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.TooManyRequests
+                }
+            }
+        }
     }) {
     @Suppress("LongParameterList")
     private class TestEnv(
@@ -1291,11 +1607,13 @@ class ExternalIntegrationRoutesTest :
         val libraryRepo: ExposedLibraryRepository,
         val libraryQueryService: LibraryQueryService,
         val seerrService: SeerrIntegrationService?,
+        val seerrInboundWebhookService: SeerrInboundWebhookService?,
         val zombieService: ZombieRequestService?,
         val requestFunnelService: RequestFunnelService?,
         val statsCache: StatsResultCache,
         val probeRateLimiter: AdminProbeRateLimiter,
         val client: RouteTestClient,
+        val webhookPort: RouteTestSeerrWebhookPort,
     ) : AutoCloseable {
         override fun close() {
             statsCache.close()

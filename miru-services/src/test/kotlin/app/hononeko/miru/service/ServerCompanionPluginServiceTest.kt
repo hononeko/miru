@@ -96,6 +96,15 @@ class ServerCompanionPluginServiceTest :
                             false.right()
                         }
                     }
+                    coEvery { updateWithSecret(any()) } answers {
+                        val rec = firstArg<InboundWebhookEndpointRecord>()
+                        if (store.containsKey(rec.id)) {
+                            store[rec.id] = rec
+                            rec.right()
+                        } else {
+                            null.right()
+                        }
+                    }
                     coEvery { rotateSecret(any(), any(), any(), any(), any()) } answers {
                         val id = arg<String>(0)
                         val existing = store[id]

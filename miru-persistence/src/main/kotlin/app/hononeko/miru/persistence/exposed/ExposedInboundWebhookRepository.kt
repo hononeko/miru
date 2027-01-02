@@ -129,6 +129,39 @@ class ExposedInboundWebhookRepository(
             } > 0
         }
 
+    override suspend fun updateWithSecret(
+        record: InboundWebhookEndpointRecord,
+    ): Either<MiruError.PersistenceError, InboundWebhookEndpointRecord?> =
+        database.exposedQuery("inbound_webhook_update_with_secret") {
+            val encodedTopics = encodeAllowedTopics(record.allowedTopics)
+            val updated =
+                InboundWebhookEndpointsTable.update({ InboundWebhookEndpointsTable.id eq record.id }) {
+                    it[name] = record.name
+                    it[classifierKey] = record.classifierKey
+                    it[sourceType] = record.sourceType
+                    it[sourceInstanceId] = record.sourceInstanceId
+                    it[allowedTopics] = encodedTopics
+                    it[hmacScheme] = record.hmacScheme.wireValue
+                    it[authHeaderName] = record.authHeaderName
+                    it[secretHash] = record.secretHash
+                    it[encryptedSecret] = record.encryptedSecret
+                    it[secretPrefix] = record.secretPrefix
+                    it[externalWebhookId] = record.externalWebhookId
+                    it[receiverBaseUrl] = record.receiverBaseUrl
+                    it[enabled] = record.enabled
+                    it[updatedAtMs] = record.updatedAtMs
+                }
+            if (updated == 0) {
+                null
+            } else {
+                InboundWebhookEndpointsTable
+                    .selectAll()
+                    .where { InboundWebhookEndpointsTable.id eq record.id }
+                    .singleOrNull()
+                    ?.toInboundWebhookEndpointRecord()
+            }
+        }
+
     override suspend fun rotateSecret(
         id: String,
         secretHash: String?,

@@ -13,9 +13,12 @@ import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.SeerrInboundWebhookClassifier
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.SiloInboundWebhookClassifier
+import app.hononeko.miru.webhook.inbound.InboundWebhookClassifier
 import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
@@ -28,6 +31,7 @@ internal data class InboundWebhookRuntimeComponents(
     val service: InboundWebhookService,
     val serverInboundWebhookService: ServerInboundWebhookService,
     val serverCompanionPluginService: ServerCompanionPluginService,
+    val seerrInboundWebhookService: SeerrInboundWebhookService? = null,
     val triggerRelayBus: TriggerRelayBus,
     val unregisterRelayListener: () -> Unit,
 ) {
@@ -65,6 +69,7 @@ internal fun createInboundWebhookRuntimeComponents(
     sessionReconcileTrigger: SessionReconcileTrigger,
     mediaRequestSyncService: MediaRequestSyncService,
     reportedIssueSyncService: ReportedIssueSyncService,
+    integrationRuntime: IntegrationRuntime? = null,
     leadershipState: LeadershipState,
     triggerRelayBus: TriggerRelayBus,
     metricsTelemetry: MiruMetricsTelemetry?,
@@ -92,11 +97,7 @@ internal fun createInboundWebhookRuntimeComponents(
             triggerRelayBus = triggerRelayBus,
             leadershipState = leadershipState,
             encryptionKey = appConfig.security.encryptionKey,
-            classifiers =
-                listOf(
-                    GenericInboundWebhookClassifier(),
-                    SiloInboundWebhookClassifier(),
-                ),
+            classifiers = builtInInboundWebhookClassifiers(appConfig),
             metricsListener = metricsListener,
         )
     val isScopedReadOnlyKeyProvider: suspend (String, String) -> Boolean = { sourceType, sourceInstanceId ->
@@ -116,16 +117,36 @@ internal fun createInboundWebhookRuntimeComponents(
             inboundWebhookService = service,
             isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
         )
+    val seerrInboundWebhookService =
+        integrationRuntime?.seerrWebhookSettingsPort?.let { seerrWebhookPort ->
+            SeerrInboundWebhookService(
+                externalIntegrationService = integrationRuntime.externalIntegrationService,
+                seerrWebhookClient = seerrWebhookPort,
+                inboundWebhookService = service,
+                mediaRequestsEnabled = appConfig.requests.enabled,
+                reportedIssuesEnabled = appConfig.issues.enabled,
+            )
+        }
     return InboundWebhookRuntimeComponents(
         coordinator = coordinator,
         rateLimiter = rateLimiter,
         service = service,
         serverInboundWebhookService = serverInboundWebhookService,
         serverCompanionPluginService = serverCompanionPluginService,
+        seerrInboundWebhookService = seerrInboundWebhookService,
         triggerRelayBus = triggerRelayBus,
         unregisterRelayListener = unregisterRelayListener,
     )
 }
+
+internal fun builtInInboundWebhookClassifiers(appConfig: AppConfig): List<InboundWebhookClassifier> =
+    buildList {
+        add(GenericInboundWebhookClassifier())
+        add(SiloInboundWebhookClassifier())
+        if (appConfig.integrations.seerr.enabled) {
+            add(SeerrInboundWebhookClassifier())
+        }
+    }
 
 @Suppress("LongParameterList")
 private fun registerInboundWebhookHandlers(

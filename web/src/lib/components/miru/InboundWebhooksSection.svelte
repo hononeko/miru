@@ -36,6 +36,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import InboundWebhookReceiptsCard from './InboundWebhookReceiptsCard.svelte';
 	import InboundWebhookRow from './InboundWebhookRow.svelte';
 	import InboundWebhookSecretBanner from './InboundWebhookSecretBanner.svelte';
@@ -250,8 +251,17 @@
 	}
 
 	function invalidateServerWebhookStatus(endpoint: Pick<InboundWebhookEndpointDto, 'sourceType'>) {
-		if (endpoint.sourceType) {
-			void invalidateMiruQueries('admin:integrations:servers:inbound-webhook:');
+		const sourceType = endpoint.sourceType?.trim().toLowerCase();
+		if (!sourceType) return;
+		if (sourceType === 'seerr') {
+			if (capabilitiesStore.seerrIntegrationEnabled) {
+				void invalidateMiruQueries('admin:integrations:seerr:inbound-webhook');
+			}
+		} else {
+			void invalidateMiruQueries(
+				'admin:integrations:servers:inbound-webhook:',
+				'admin:integrations:servers:companion-plugin:'
+			);
 		}
 	}
 
@@ -458,7 +468,11 @@
 					{/if}
 				</div>
 				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-					Accept authenticated push webhooks from Silo, Seerr, or external automations to trigger immediate syncs instead of waiting for scheduled polls.
+					{#if capabilitiesStore.seerrIntegrationEnabled}
+						Accept authenticated push webhooks from Silo, Seerr, or external automations to trigger immediate syncs instead of waiting for scheduled polls.
+					{:else}
+						Accept authenticated push webhooks from Silo or external automations to trigger immediate syncs instead of waiting for scheduled polls.
+					{/if}
 				</p>
 			</div>
 			{#if !(hasLoaded && endpoints.length === 0 && !revealedSecret)}
@@ -579,7 +593,9 @@
 				<EmptyState
 					compact
 					title="No inbound webhooks yet"
-					description="Create a receiver URL so Silo, Seerr, or external scripts can notify Miru as soon as requests, issues, or libraries change."
+					description={capabilitiesStore.seerrIntegrationEnabled
+						? 'Create a receiver URL so Silo, Seerr, or external scripts can notify Miru as soon as requests, issues, or libraries change.'
+						: 'Create a receiver URL so Silo or external scripts can notify Miru as soon as requests, issues, or libraries change.'}
 					action={{
 						label: 'Add Inbound Webhook',
 						onclick: openCreateModal

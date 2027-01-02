@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
-import type { SeerrConfigResponse, ServerIntegrationConfigDto } from '$api/types';
+import type {
+	SeerrConfigResponse,
+	SeerrInboundWebhookStatusResponse,
+	ServerIntegrationConfigDto
+} from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -26,6 +30,26 @@ function makeSeerrConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrCon
 		updatedAtMs: null,
 		cachedRequestCount: 0,
 		cachedIssueCount: 0,
+		...overrides
+	};
+}
+
+function makeSeerrInboundStatus(
+	overrides: Partial<SeerrInboundWebhookStatusResponse> = {}
+): SeerrInboundWebhookStatusResponse {
+	return {
+		configured: true,
+		seerrInstanceId: 'seerr-1',
+		requestsEnabled: true,
+		issuesEnabled: true,
+		endpoint: undefined,
+		managedRemotely: false,
+		remoteEnabled: false,
+		remoteConfigured: false,
+		remoteMatchesMiru: false,
+		remoteUrlHost: null,
+		remoteProbeError: null,
+		topicsOutOfSync: false,
 		...overrides
 	};
 }
@@ -101,10 +125,18 @@ describe('IntegrationsPanel', () => {
 
 	it('renders standalone Seerr card without triage toggle or header Sync now, validates inputs, tests, and saves', async () => {
 		const onOpenTasks = vi.fn();
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeSeerrConfig(),
-			response: new Response(null, { status: 200 })
-		} as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus(),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeSeerrConfig(),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
 			data: { ok: true, version: '2.5.1', message: 'Connected to Seerr v2.5.1' },
 			response: new Response(null, { status: 200 })
@@ -211,23 +243,31 @@ describe('IntegrationsPanel', () => {
 	});
 
 	it('renders env-managed Seerr in read-only mode, hides encryption key warning, and tests with empty payload', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeSeerrConfig({
-				configured: true,
-				envManaged: true,
-				baseUrl: 'http://seerr.svc:5055',
-				externalUrl: 'https://requests.example.com',
-				showExternalUrlToViewers: true,
-				requestsEnabled: true,
-				issuesEnabled: false,
-				enabled: true,
-				hasApiKey: true,
-				encryptionKeyConfigured: false,
-				cachedRequestCount: 15,
-				cachedIssueCount: 0
-			}),
-			response: new Response(null, { status: 200 })
-		} as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus({ issuesEnabled: false }),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeSeerrConfig({
+					configured: true,
+					envManaged: true,
+					baseUrl: 'http://seerr.svc:5055',
+					externalUrl: 'https://requests.example.com',
+					showExternalUrlToViewers: true,
+					requestsEnabled: true,
+					issuesEnabled: false,
+					enabled: true,
+					hasApiKey: true,
+					encryptionKeyConfigured: false,
+					cachedRequestCount: 15,
+					cachedIssueCount: 0
+				}),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
 			data: { ok: true, version: '2.6.0', message: 'Connected to Seerr v2.6.0' },
 			response: new Response(null, { status: 200 })
@@ -259,26 +299,33 @@ describe('IntegrationsPanel', () => {
 	});
 
 	it('updates existing Seerr settings without re-entering API key and removes with consequence copy', async () => {
-		const getSpy = vi
-			.spyOn(api, 'GET')
-			.mockResolvedValueOnce({
-				data: makeSeerrConfig({
-					configured: true,
-					baseUrl: 'http://seerr.local:5055',
-					enabled: true,
-					requestsEnabled: true,
-					issuesEnabled: true,
-					hasApiKey: true,
-					updatedAtMs: 1_750_000_000_000,
-					cachedRequestCount: 42,
-					cachedIssueCount: 3
-				}),
+		let seerrGetCalls = 0;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus(),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			seerrGetCalls += 1;
+			return {
+				data:
+					seerrGetCalls === 1
+						? makeSeerrConfig({
+								configured: true,
+								baseUrl: 'http://seerr.local:5055',
+								enabled: true,
+								requestsEnabled: true,
+								issuesEnabled: true,
+								hasApiKey: true,
+								updatedAtMs: 1_750_000_000_000,
+								cachedRequestCount: 42,
+								cachedIssueCount: 3
+							})
+						: makeSeerrConfig(),
 				response: new Response(null, { status: 200 })
-			} as never)
-			.mockResolvedValueOnce({
-				data: makeSeerrConfig(),
-				response: new Response(null, { status: 200 })
-			} as never);
+			};
+		}) as never);
 		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
 			data: makeSeerrConfig({
 				configured: true,
@@ -329,7 +376,11 @@ describe('IntegrationsPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr integration' }));
-		expect(await screen.findByText(/clears 42 cached requests and 3 cached issues from Miru/i)).toBeTruthy();
+		expect(
+			await screen.findByText(
+				/clears 42 cached requests and 3 cached issues from Miru, removes any paired inbound webhook/i
+			)
+		).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr' }));
 
 		await waitFor(
@@ -337,7 +388,11 @@ describe('IntegrationsPanel', () => {
 				expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
 					params: { query: { clearCache: true } }
 				});
-				expect(getSpy).toHaveBeenCalledTimes(2);
+				expect(seerrGetCalls).toBe(2);
+				expect(getSpy).toHaveBeenCalledWith(
+					'/api/v1/admin/integrations/seerr',
+					expect.anything()
+				);
 				expect(toastsStore.items.some((t) => t.title === 'Seerr removed & cache cleared')).toBe(
 					true
 				);
@@ -489,19 +544,27 @@ describe('IntegrationsPanel', () => {
 			mediaRequests: true,
 			reportedIssues: false
 		};
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeSeerrConfig({
-				configured: true,
-				baseUrl: 'http://seerr.local:5055',
-				externalUrl: 'https://requests.example.com',
-				showExternalUrlToViewers: true,
-				enabled: true,
-				requestsEnabled: true,
-				issuesEnabled: true,
-				hasApiKey: true
-			}),
-			response: new Response(null, { status: 200 })
-		} as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus(),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeSeerrConfig({
+					configured: true,
+					baseUrl: 'http://seerr.local:5055',
+					externalUrl: 'https://requests.example.com',
+					showExternalUrlToViewers: true,
+					enabled: true,
+					requestsEnabled: true,
+					issuesEnabled: true,
+					hasApiKey: true
+				}),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
 			data: makeSeerrConfig({
 				configured: true,
@@ -550,18 +613,26 @@ describe('IntegrationsPanel', () => {
 	});
 
 	it('renders the Seerr inbound webhook setup guide popover with deep link when externalUrl is configured', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: makeSeerrConfig({
-				configured: true,
-				enabled: true,
-				requestsEnabled: true,
-				issuesEnabled: true,
-				baseUrl: 'http://seerr.local:5055',
-				externalUrl: 'https://requests.example.com',
-				hasApiKey: true
-			}),
-			response: new Response(null, { status: 200 })
-		} as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus(),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeSeerrConfig({
+					configured: true,
+					enabled: true,
+					requestsEnabled: true,
+					issuesEnabled: true,
+					baseUrl: 'http://seerr.local:5055',
+					externalUrl: 'https://requests.example.com',
+					hasApiKey: true
+				}),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 
 		render(IntegrationsPanel, {
 			props: {
@@ -577,8 +648,7 @@ describe('IntegrationsPanel', () => {
 		await fireEvent.click(trigger);
 
 		const popover = await screen.findByTestId('seerr-webhook-setup-guide-popover');
-		expect(popover.textContent).toContain('Seerr webhook setup');
-		expect(popover.textContent).toContain('Authorization Header');
+		expect(popover.textContent).toContain('Seerr Instant Sync Webhook');
 		const link = within(popover).getByRole('link', {
 			name: /Settings → Notifications → Webhook/i
 		});
@@ -593,6 +663,12 @@ describe('IntegrationsPanel', () => {
 			if (path === '/api/v1/admin/integrations/servers') {
 				return {
 					data: { servers: [silo] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/integrations/seerr/inbound-webhook') {
+				return {
+					data: makeSeerrInboundStatus(),
 					response: new Response(null, { status: 200 })
 				};
 			}

@@ -388,6 +388,14 @@ export type SeerrConfigResponse = Schemas['SeerrConfigResponse'];
 export type UpsertSeerrConfigRequest = Schemas['UpsertSeerrConfigRequest'];
 export type TestSeerrConnectionRequest = Schemas['TestSeerrConnectionRequest'];
 export type ExternalIntegrationTestResponse = Schemas['ExternalIntegrationTestResponse'];
+export type SeerrWebhookTestResultDto = Schemas['SeerrWebhookTestResultDto'];
+export type SeerrInboundWebhookStatusResponse = Schemas['SeerrInboundWebhookStatusResponse'];
+export type AutoConfigureSeerrInboundWebhookRequest =
+	Schemas['AutoConfigureSeerrInboundWebhookRequest'];
+export type AutoConfigureSeerrInboundWebhookResponse =
+	Schemas['AutoConfigureSeerrInboundWebhookResponse'];
+export type TestSeerrInboundWebhookResponse = Schemas['TestSeerrInboundWebhookResponse'];
+export type RemoveSeerrInboundWebhookResponse = Schemas['RemoveSeerrInboundWebhookResponse'];
 export type ServerIntegrationConfigDto = Schemas['ServerIntegrationConfigDto'];
 export type ServerIntegrationsConfigResponse = Schemas['ServerIntegrationsConfigResponse'];
 export type UpdateServerIntegrationConfigRequest = Schemas['UpdateServerIntegrationConfigRequest'];

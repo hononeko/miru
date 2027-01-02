@@ -64,9 +64,7 @@
 		serverSources.some((src) => src.supportsInboundWebhookAutoConfig)
 	);
 	const showStripInboundWebhookLink = $derived(
-		Boolean(onOpenInboundWebhooks) &&
-			!hasAutoConfigWebhookCard &&
-			(!seerrIntegrationEnabled || seerrState.configured === false)
+		Boolean(onOpenInboundWebhooks) && !hasAutoConfigWebhookCard && !seerrIntegrationEnabled
 	);
 	const serversLoading = $derived(showMediaServerIntegrations && serverIntegrationsQuery.loading);
 	const serversRefreshing = $derived(
@@ -137,6 +135,7 @@
 		}
 		if (seerrIntegrationEnabled && seerrCardRef) {
 			tasks.push(seerrCardRef.refetch());
+			tasks.push(invalidateMiruQueries('admin:integrations:seerr:inbound-webhook'));
 		}
 		await Promise.all(tasks);
 	}
@@ -319,7 +318,7 @@
 				<SeerrIntegrationCard
 					bind:this={seerrCardRef}
 					bind:open={seerrExpanded}
-					onOpenInboundWebhooks={onOpenInboundWebhooks ? () => onOpenInboundWebhooks() : undefined}
+					{onOpenInboundWebhooks}
 					onStateChange={(state) => (seerrState = state)}
 				/>
 			{/if}

@@ -21,6 +21,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import {
 		formatInboundAuthBadge,
 		formatInboundAuthModeName,
@@ -100,13 +101,17 @@
 	let skipReturnFocusOnClose = false;
 
 	const isEdit = $derived(editingEndpoint !== null);
+	const hasSeerrClassifier = $derived(availableClassifiers.includes('seerr'));
+	const seerrEnabled = $derived(capabilitiesStore.seerrIntegrationEnabled);
 	const needsUncopiedReplaceConfirm = $derived(!isEdit && Boolean(uncopiedSecretWebhookName));
 	const modalTitle = $derived(
 		editingEndpoint ? `Edit Inbound Webhook · ${editingEndpoint.name}` : 'Add Inbound Webhook'
 	);
 	const modalDescription = $derived.by(() => {
 		if (!editingEndpoint) {
-			return 'Create a receiver URL and one-time secret so Silo, Seerr, or custom scripts can trigger immediate syncs.';
+			return seerrEnabled
+				? 'Create a receiver URL and one-time secret so Silo, Seerr, or custom scripts can trigger immediate syncs.'
+				: 'Create a receiver URL and one-time secret so Silo or custom scripts can trigger immediate syncs.';
 		}
 		if (editingEndpoint.authMode === 'header_token') {
 			return 'Update name, topics, custom header name, or enabled state without rotating the secret.';
@@ -147,12 +152,16 @@
 		INBOUND_AUTH_MODE_OPTIONS.find((opt) => opt.value === authMode) ?? INBOUND_AUTH_MODE_OPTIONS[0]
 	);
 
-	const classifierOptions = $derived<ReadonlyArray<SelectOption<string>>>(
-		(availableClassifiers.length > 0 ? availableClassifiers : ['generic']).map((key) => ({
+	const classifierOptions = $derived.by<ReadonlyArray<SelectOption<string>>>(() => {
+		const baseKeys = availableClassifiers.length > 0 ? [...availableClassifiers] : ['generic'];
+		if (editingEndpoint && !baseKeys.includes(editingEndpoint.classifierKey)) {
+			baseKeys.push(editingEndpoint.classifierKey);
+		}
+		return baseKeys.map((key) => ({
 			value: key,
 			label: formatInboundClassifierLabel(key)
-		}))
-	);
+		}));
+	});
 
 	const hmacSchemeOptions = $derived<ReadonlyArray<SelectOption<InboundWebhookHmacScheme>>>(
 		INBOUND_HMAC_SCHEME_OPTIONS.map((opt) => ({
@@ -613,7 +622,9 @@
 				type="text"
 				required
 				maxlength={120}
-				placeholder="e.g. Seerr Sync or Homelab Automation"
+				placeholder={seerrEnabled
+					? 'e.g. Seerr Sync or Homelab Automation'
+					: 'e.g. Silo Sync or Homelab Automation'}
 				aria-invalid={nameError ? 'true' : undefined}
 				aria-describedby={nameError ? 'inbound-webhook-name-error' : undefined}
 				bind:value={name}
@@ -714,7 +725,11 @@
 					}}
 				/>
 				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
-					Tells Miru how to parse incoming payloads. Choose Silo for Silo webhooks or the Miru Companion plugin; keep Generic for Seerr or custom scripts.
+					{#if hasSeerrClassifier}
+						Tells Miru how to parse incoming payloads. Choose Seerr for Seerr webhooks, Silo for Silo webhooks or the Miru Companion plugin, or Generic for custom scripts.
+					{:else}
+						Tells Miru how to parse incoming payloads. Choose Silo for Silo webhooks or the Miru Companion plugin, or Generic for custom scripts.
+					{/if}
 				</p>
 			</div>
 		{/if}

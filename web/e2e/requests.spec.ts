@@ -72,10 +72,25 @@ test.describe('Unified media requests queue, triage, analytics & RBAC', () => {
 		await seerrPanel.getByRole('switch', { name: /Show.*Open in Seerr.*links to non-admin viewers/i }).click();
 
 		await seerrPanel.getByRole('button', { name: 'Test Connection' }).click();
-		await expect(seerrPanel.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v2.3.0');
+		await expect(seerrPanel.getByTestId('seerr-test-result')).toContainText('Connected to Seerr v3.3.0');
 
 		await seerrPanel.getByRole('button', { name: 'Save Settings' }).click();
 		await expect(page.getByText('Seerr settings saved')).toBeVisible();
+
+		// 1b. One-click Seerr Instant Sync Webhook auto-config -> live Bearer TEST_NOTIFICATION round-trip -> rotate -> remove
+		const seerrWebhookSection = seerrPanel.getByTestId('seerr-inbound-webhook-section');
+		await expect(seerrWebhookSection).toBeVisible();
+		await seerrWebhookSection.getByRole('button', { name: 'Auto-configure in Seerr' }).click();
+		await expect(seerrWebhookSection.getByTestId('seerr-webhook-test-result')).toContainText(
+			'Test notification delivered from Seerr'
+		);
+		await expect(seerrWebhookSection).toContainText('Auto-configured');
+		await expect(seerrWebhookSection).toContainText('Bearer');
+		await expect(seerrWebhookSection).toContainText('Seerr test ping');
+
+		await seerrWebhookSection.getByRole('button', { name: 'Remove' }).click();
+		await page.getByRole('button', { name: 'Remove webhook', exact: true }).click();
+		await expect(seerrWebhookSection.getByTestId('seerr-webhook-autoconfig-form')).toBeVisible();
 
 		// Wait for the automatic baseline sync triggered by saveConfig(enabled=true) to populate cache
 		await expect

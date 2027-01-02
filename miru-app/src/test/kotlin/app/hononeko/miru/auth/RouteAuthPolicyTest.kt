@@ -417,6 +417,18 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["POST /api/v1/admin/integrations/seerr/test"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["GET /api/v1/admin/integrations/seerr/inbound-webhook"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["PUT /api/v1/admin/integrations/seerr/inbound-webhook"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["DELETE /api/v1/admin/integrations/seerr/inbound-webhook"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["POST /api/v1/admin/integrations/seerr/inbound-webhook/auto-configure"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["POST /api/v1/admin/integrations/seerr/inbound-webhook/test"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["POST /api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["GET /api/v1/admin/integrations/servers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN)

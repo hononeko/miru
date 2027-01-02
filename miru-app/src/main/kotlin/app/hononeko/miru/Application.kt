@@ -27,7 +27,6 @@ import app.hononeko.miru.http.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.http.auth.verifyApiRouteLeadershipPolicies
 import app.hononeko.miru.http.authRoutes
 import app.hononeko.miru.http.backupRoutes
-import app.hononeko.miru.http.externalIntegrationRoutes
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
 import app.hononeko.miru.http.inboundWebhookRoutes
@@ -41,9 +40,6 @@ import app.hononeko.miru.http.jellyfinQuickConnectRoutes
 import app.hononeko.miru.http.libraryBundleRoutes
 import app.hononeko.miru.http.libraryRoutes
 import app.hononeko.miru.http.mediaDetailsRoutes
-import app.hononeko.miru.http.mediaRequestAnalyticsRoutes
-import app.hononeko.miru.http.mediaRequestRoutes
-import app.hononeko.miru.http.reportedIssueRoutes
 import app.hononeko.miru.http.metricsRoutes
 import app.hononeko.miru.http.notificationRoutes
 import app.hononeko.miru.http.openApiRoutes
@@ -107,6 +103,7 @@ import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.runtime.wireAuthCacheInvalidationListeners
 import app.hononeko.miru.service.InboundWebhookRateLimiter
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
 import arrow.core.Either
@@ -368,6 +365,7 @@ internal fun createServerRuntime(
             cleanup.registerBundle(analyticsRuntime)
             val requestSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
             val issueSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+            val seerrInboundWebhookServiceRef = java.util.concurrent.atomic.AtomicReference<SeerrInboundWebhookService?>(null)
             val integrationRuntime =
                 createIntegrationRuntime(
                     appConfig = appConfig,
@@ -379,6 +377,7 @@ internal fun createServerRuntime(
                     onCacheInvalidated = { statsCache.invalidateAll() },
                     onRequestSourceActivated = { requestSyncTrigger.get()?.invoke() },
                     onIssueSourceActivated = { issueSyncTrigger.get()?.invoke() },
+                    seerrInboundWebhookServiceProvider = { seerrInboundWebhookServiceRef.get() },
                 )
             cleanup.registerBundle(integrationRuntime)
 
@@ -430,6 +429,7 @@ internal fun createServerRuntime(
             cleanup.registerBundle(coreRuntime)
             requestSyncTrigger.set { coreRuntime.triggerMediaRequestSyncAsync() }
             issueSyncTrigger.set { coreRuntime.triggerReportedIssueSyncAsync() }
+            seerrInboundWebhookServiceRef.set(coreRuntime.seerrInboundWebhookService)
 
             val importRuntime =
                 createImportRuntime(
@@ -1064,46 +1064,12 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             userNotificationEmitter = notificationEmitter,
         )
     }
-    if (integrations.integrationRuntime != null) {
-        integrations.integrationRuntime.registerRoutes(this, leadershipState)
-        mediaRequestAnalyticsRoutes(
-            zombieRequestService = integrations.zombieRequestService,
-            requestFunnelService = integrations.requestFunnelService,
-        )
-    } else {
-        externalIntegrationRoutes(
-            seerrIntegrationService = integrations.seerrIntegrationService,
-            zombieRequestService = integrations.zombieRequestService,
-            requestFunnelService = integrations.requestFunnelService,
-            probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
-            leadershipState = leadershipState,
-        )
-    }
-    integrations.mountServerIntegrationRoutes(this, auth.adminProbeRateLimiter, leadershipState)
-    val reqQuery = integrations.mediaRequestQueryService
-    val reqTriage = integrations.mediaRequestTriageService
-    val reqSync = integrations.mediaRequestSyncService
-    if (reqQuery != null && reqTriage != null && reqSync != null) {
-        mediaRequestRoutes(
-            queryService = reqQuery,
-            triageService = reqTriage,
-            syncService = reqSync,
-            configService = integrations.mediaRequestConfigService,
-            leadershipState = leadershipState,
-            requestPosterProxy = media.artworkProxyService,
-        )
-    }
-    val issueQuery = integrations.reportedIssueQueryService
-    val issueSync = integrations.reportedIssueSyncService
-    if (issueQuery != null && issueSync != null) {
-        reportedIssueRoutes(
-            queryService = issueQuery,
-            syncService = issueSync,
-            triageService = integrations.reportedIssueTriageService,
-            probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
-            leadershipState = leadershipState,
-        )
-    }
+    integrations.mountAllRoutes(
+        route = this,
+        fallbackProbeRateLimiter = auth.adminProbeRateLimiter,
+        leadershipState = leadershipState,
+        requestPosterProxy = media.artworkProxyService,
+    )
 }
 
 private fun Application.installResponseCompression() {

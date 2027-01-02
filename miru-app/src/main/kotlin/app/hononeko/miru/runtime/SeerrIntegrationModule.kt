@@ -10,6 +10,7 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.integration.SeerrConfigJson
 import app.hononeko.miru.integration.SeerrConfigSpec
+import app.hononeko.miru.integration.SeerrWebhookSettingsPort
 import app.hononeko.miru.integration.seerr.KtorSeerrClient
 import app.hononeko.miru.integration.seerr.SeerrCanonicalIssueProvider
 import app.hononeko.miru.integration.seerr.SeerrCanonicalRequestProvider
@@ -19,6 +20,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.SeerrIntegrationService
 import arrow.core.Either
 import arrow.core.raise.either
@@ -34,6 +36,8 @@ class SeerrActivatedIntegration(
     private val externalIntegrationService: ExternalIntegrationService? = null,
     private val concreteSeerrClient: KtorSeerrClient? = seerrClient as? KtorSeerrClient,
     private val allowTriageByConfig: Boolean = true,
+    val seerrWebhookSettingsPort: SeerrWebhookSettingsPort? = concreteSeerrClient,
+    private val seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { null },
 ) : ActivatedExternalIntegration {
     override val type: IntegrationType = IntegrationType.SEERR
 
@@ -145,6 +149,7 @@ class SeerrActivatedIntegration(
     ) {
         route.seerrAdminIntegrationRoutes(
             seerrIntegrationService = seerrIntegrationService,
+            seerrInboundWebhookServiceProvider = seerrInboundWebhookServiceProvider,
             probeRateLimiter = probeRateLimiter,
             leadershipState = leadershipState,
         )
@@ -171,7 +176,20 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     onConfigEnabled = context.onRequestSourceActivated,
                     onIssuesEnabled = context.onIssueSourceActivated,
                     reportedIssueRepository = context.repositories.reportedIssueRepository,
+                    inboundWebhookRepository = context.repositories.inboundWebhookRepository,
                     allowTriageByConfig = context.appConfig.requests.allowTriage,
+                    onBeforeDelete = { context.seerrInboundWebhookServiceProvider()?.cleanupForSeerrRemovalLocked() },
+                    withDeleteLock = { block ->
+                        val webhookService = context.seerrInboundWebhookServiceProvider()
+                        if (webhookService != null) {
+                            webhookService.withExclusiveLock { block() }
+                        } else {
+                            block()
+                        }
+                    },
+                    onAfterFirstSave = { newInstanceId ->
+                        context.seerrInboundWebhookServiceProvider()?.migrateEnvManagedWebhooks(newInstanceId)
+                    },
                 )
             }
 
@@ -182,6 +200,8 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
             externalIntegrationService = context.externalIntegrationService,
             concreteSeerrClient = seerrClient,
             allowTriageByConfig = context.appConfig.requests.allowTriage,
+            seerrWebhookSettingsPort = seerrClient,
+            seerrInboundWebhookServiceProvider = context.seerrInboundWebhookServiceProvider,
         )
     }
 

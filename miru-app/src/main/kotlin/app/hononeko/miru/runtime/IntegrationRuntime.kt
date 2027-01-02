@@ -7,11 +7,13 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.integration.SeerrWebhookSettingsPort
 import app.hononeko.miru.issues.CanonicalIssueProvider
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -21,6 +23,7 @@ import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.access.MediaSectionAccessChecker
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.SeerrIntegrationService
 import io.ktor.server.routing.Route
 
@@ -67,6 +70,9 @@ class IntegrationRuntime(
     val seerrClient: MediaRequestClientPort?
         get() = seerr?.seerrClient
 
+    val seerrWebhookSettingsPort: SeerrWebhookSettingsPort?
+        get() = seerr?.seerrWebhookSettingsPort
+
     val seerrIntegrationService: SeerrIntegrationService?
         get() = seerr?.seerrIntegrationService
 
@@ -91,6 +97,7 @@ class IntegrationRuntime(
     }
 }
 
+@Suppress("LongParameterList")
 internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
@@ -102,6 +109,7 @@ internal fun createIntegrationRuntime(
     onCacheInvalidated: () -> Unit = {},
     onRequestSourceActivated: () -> Unit = {},
     onIssueSourceActivated: () -> Unit = {},
+    seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { null },
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime =
     createIntegrationRuntime(
@@ -109,6 +117,7 @@ internal fun createIntegrationRuntime(
         externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
         mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
         reportedIssueRepository = persistenceRuntime.reportedIssueRepository,
+        inboundWebhookRepository = persistenceRuntime.inboundWebhookRepository,
         libraryRepository = persistenceRuntime.libraryRepository,
         mediaServerRepository = persistenceRuntime.mediaServerRepository,
         userRepository = persistenceRuntime.userRepository,
@@ -121,6 +130,7 @@ internal fun createIntegrationRuntime(
         onCacheInvalidated = onCacheInvalidated,
         onRequestSourceActivated = onRequestSourceActivated,
         onIssueSourceActivated = onIssueSourceActivated,
+        seerrInboundWebhookServiceProvider = seerrInboundWebhookServiceProvider,
         modules = modules,
     )
 
@@ -131,6 +141,7 @@ internal fun createIntegrationRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     mediaRequestRepository: MediaRequestRepository? = null,
     reportedIssueRepository: ReportedIssueRepository? = null,
+    inboundWebhookRepository: InboundWebhookRepository? = null,
     libraryRepository: LibraryRepository? = null,
     mediaServerRepository: MediaServerRepository? = null,
     userRepository: UserRepository? = null,
@@ -142,6 +153,7 @@ internal fun createIntegrationRuntime(
     onCacheInvalidated: () -> Unit = {},
     onRequestSourceActivated: () -> Unit = {},
     onIssueSourceActivated: () -> Unit = {},
+    seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { null },
     modules: List<ExternalIntegrationModule> = builtInExternalIntegrationModules(),
 ): IntegrationRuntime {
     val enabledFeatures = appConfig.enabledFeatures()
@@ -162,6 +174,7 @@ internal fun createIntegrationRuntime(
                     externalIntegrationRepository = externalIntegrationRepository,
                     mediaRequestRepository = mediaRequestRepository,
                     reportedIssueRepository = reportedIssueRepository,
+                    inboundWebhookRepository = inboundWebhookRepository,
                     libraryRepository = libraryRepository,
                     mediaServerRepository = mediaServerRepository,
                     userRepository = userRepository,
@@ -175,6 +188,7 @@ internal fun createIntegrationRuntime(
             onCacheInvalidated = onCacheInvalidated,
             onRequestSourceActivated = onRequestSourceActivated,
             onIssueSourceActivated = onIssueSourceActivated,
+            seerrInboundWebhookServiceProvider = seerrInboundWebhookServiceProvider,
         )
 
     val activeIntegrations = linkedMapOf<IntegrationType, ActivatedExternalIntegration>()

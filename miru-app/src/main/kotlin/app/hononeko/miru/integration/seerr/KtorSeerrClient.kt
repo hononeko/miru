@@ -7,10 +7,14 @@ import app.hononeko.miru.canonical.CanonicalExternalUrl
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamAuthReason
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.integration.SeerrWebhookAgentSettings
+import app.hononeko.miru.integration.SeerrWebhookSettingsPort
+import app.hononeko.miru.integration.SeerrWebhookTestResult
 import app.hononeko.miru.integration.http.ExternalIntegrationHttpClient
 import app.hononeko.miru.integration.http.ExternalIntegrationHttpClientConfig
 import arrow.core.Either
@@ -21,12 +25,17 @@ import io.ktor.client.request.header
 import io.ktor.client.request.prepareDelete
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.delay
+import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private const val SEERR_PROVIDER = "seerr"
 private const val HEADER_SEERR_API_KEY = "X-Api-Key"
@@ -35,6 +44,9 @@ private const val SERVER_ERROR_MIN_STATUS = 500
 private const val DEFAULT_MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024
 private const val MAX_STATUS_RESPONSE_BODY_BYTES = 64 * 1024
 private const val MAX_MEDIA_DETAILS_RESPONSE_BODY_BYTES = 4 * 1024 * 1024
+private const val MAX_ERROR_DETAIL_LENGTH = 240
+private const val MAX_DIALECT_CACHE_ENTRIES = 64
+private val AUTH_SCHEME_PREFIX_REGEX = Regex("^[A-Za-z]+\\s+")
 
 /**
  * Concrete Ktor outbound adapter for Seerr / Overseerr / Jellyseerr API v1 implementing
@@ -48,7 +60,10 @@ class KtorSeerrClient(
     private val clock: () -> Long = System::currentTimeMillis,
     private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
     private val maxResponseBodyBytes: Int = DEFAULT_MAX_RESPONSE_BODY_BYTES,
-) : MediaRequestClientPort {
+) : MediaRequestClientPort,
+    SeerrWebhookSettingsPort {
+    private val legacyDoubleEncodeJsonPayload = ConcurrentHashMap<String, Boolean>()
+
     override suspend fun testConnection(
         baseUrl: String,
         apiKey: String,
@@ -321,6 +336,315 @@ class KtorSeerrClient(
             }
         }
 
+    override suspend fun getWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+    ): Either<MiruError, SeerrWebhookAgentSettings> =
+        either {
+            val trimmedKey = validateApiKey(apiKey).bind()
+            val http = createHttpClient(baseUrl).bind()
+            http.use { client ->
+                val url = client.buildUrl("/api/v1/settings/notifications/webhook").bind()
+                executeGetJson<SeerrWebhookAgentDto>(
+                    client = client,
+                    url = url,
+                    apiKey = trimmedKey,
+                    context = "fetching webhook notification settings",
+                    maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                    redactPayloadDetails = true,
+                ).bind().toDomain()
+            }
+        }
+
+    override suspend fun updateWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+    ): Either<MiruError, SeerrWebhookAgentSettings> =
+        either {
+            val trimmedKey = validateApiKey(apiKey).bind()
+            val http = createHttpClient(baseUrl).bind()
+            val secretsToRedact = collectWebhookSecretsToRedact(trimmedKey, settings)
+            val dialectKey = normalizeDialectCacheKey(baseUrl)
+            val initialDoubleEncode = legacyDoubleEncodeJsonPayload[dialectKey] == true
+            http.use { client ->
+                val url = client.buildUrl("/api/v1/settings/notifications/webhook").bind()
+                val firstResponse =
+                    postWebhookSettingsOnce(
+                        client = client,
+                        url = url,
+                        apiKey = trimmedKey,
+                        settings = settings,
+                        doubleEncodeJsonPayload = initialDoubleEncode,
+                        secretsToRedact = secretsToRedact,
+                    ).bind()
+
+                val detected = detectUpstreamJsonPayloadDialect(firstResponse, sentDoubleEncoded = initialDoubleEncode)
+                if (detected != null) {
+                    rememberDialect(dialectKey, detected.requiresDoubleEncode)
+                    if (detected.needsCorrection) {
+                        postWebhookSettingsOnce(
+                            client = client,
+                            url = url,
+                            apiKey = trimmedKey,
+                            settings = settings,
+                            doubleEncodeJsonPayload = detected.requiresDoubleEncode,
+                            secretsToRedact = secretsToRedact,
+                        ).map {}
+                            .bind()
+                    }
+                }
+                settings
+            }
+        }
+
+    override suspend fun testWebhookSettings(
+        baseUrl: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+    ): Either<MiruError, SeerrWebhookTestResult> =
+        either {
+            val trimmedKey = validateApiKey(apiKey).bind()
+            val http = createHttpClient(baseUrl).bind()
+            val secretsToRedact = collectWebhookSecretsToRedact(trimmedKey, settings)
+            val dialectKey = normalizeDialectCacheKey(baseUrl)
+            val cachedLegacy = legacyDoubleEncodeJsonPayload[dialectKey]
+            http.use { client ->
+                val url = client.buildUrl("/api/v1/settings/notifications/webhook/test").bind()
+                val firstResult =
+                    postWebhookTestOnce(
+                        client = client,
+                        url = url,
+                        apiKey = trimmedKey,
+                        settings = settings,
+                        doubleEncodeJsonPayload = cachedLegacy == true,
+                        secretsToRedact = secretsToRedact,
+                    ).bind()
+                if (!firstResult.ok && cachedLegacy == null) {
+                    val legacyRetry =
+                        postWebhookTestOnce(
+                            client = client,
+                            url = url,
+                            apiKey = trimmedKey,
+                            settings = settings,
+                            doubleEncodeJsonPayload = true,
+                            secretsToRedact = secretsToRedact,
+                        ).getOrNull()
+                    if (legacyRetry?.ok == true) {
+                        rememberDialect(dialectKey, requiresDoubleEncode = true)
+                        return@either legacyRetry
+                    }
+                }
+                firstResult
+            }
+        }
+
+    private suspend fun postWebhookSettingsOnce(
+        client: ExternalIntegrationHttpClient,
+        url: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+        doubleEncodeJsonPayload: Boolean,
+        secretsToRedact: List<String>,
+    ): Either<MiruError, SeerrWebhookAgentDto?> {
+        val payloadJson =
+            SeerrRequestJson.encodeToString(
+                SeerrWebhookAgentRequestDto.serializer(),
+                settings.toRequestDto(doubleEncodeJsonPayload = doubleEncodeJsonPayload),
+            )
+        return client.executeStreamingWithRateLimitBackoff(
+            secretsToRedact = secretsToRedact,
+            prepareRequest = { httpClient ->
+                httpClient.preparePost(url) {
+                    header(HEADER_SEERR_API_KEY, apiKey)
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    contentType(ContentType.Application.Json)
+                    setBody(payloadJson)
+                }
+            },
+            onResponse = { response ->
+                either {
+                    ensureSuccessResponse(
+                        response = response,
+                        context = "updating webhook notification settings",
+                        mapClientStateErrors = true,
+                    ).bind()
+                    // Parse returned base64 jsonPayload (best-effort) to detect Seerr >= 3.3 vs Overseerr/Jellyseerr/<= 3.2.
+                    decodeJsonBody<SeerrWebhookAgentDto>(
+                        response = response,
+                        apiKey = apiKey,
+                        context = "updating webhook notification settings",
+                        maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                        redactPayloadDetails = true,
+                    ).getOrNull()
+                }
+            },
+        )
+    }
+
+    private suspend fun postWebhookTestOnce(
+        client: ExternalIntegrationHttpClient,
+        url: String,
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+        doubleEncodeJsonPayload: Boolean,
+        secretsToRedact: List<String>,
+    ): Either<MiruError, SeerrWebhookTestResult> {
+        val payloadJson =
+            SeerrRequestJson.encodeToString(
+                SeerrWebhookAgentRequestDto.serializer(),
+                settings.toRequestDto(doubleEncodeJsonPayload = doubleEncodeJsonPayload),
+            )
+        return client.executeStreamingWithRateLimitBackoff(
+            secretsToRedact = secretsToRedact,
+            prepareRequest = { httpClient ->
+                httpClient.preparePost(url) {
+                    header(HEADER_SEERR_API_KEY, apiKey)
+                    header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    contentType(ContentType.Application.Json)
+                    setBody(payloadJson)
+                }
+            },
+            onResponse = { response ->
+                either {
+                    when {
+                        response.status.isSuccess() ->
+                            SeerrWebhookTestResult(
+                                ok = true,
+                                message = "Test notification delivered from Seerr",
+                            )
+
+                        response.status.value >= SERVER_ERROR_MIN_STATUS -> {
+                            val detail = readOptionalErrorMessage(response, secretsToRedact)
+                            SeerrWebhookTestResult(
+                                ok = false,
+                                message =
+                                    detail
+                                        ?: "Seerr could not deliver the test webhook (HTTP ${response.status.value})",
+                            )
+                        }
+
+                        else -> {
+                            ensureSuccessResponse(
+                                response = response,
+                                context = "testing webhook notification settings",
+                                mapClientStateErrors = true,
+                            ).bind()
+                            SeerrWebhookTestResult(ok = true)
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    private data class UpstreamPayloadDialectDetection(
+        val requiresDoubleEncode: Boolean,
+        val needsCorrection: Boolean,
+    )
+
+    /**
+     * Inspects the base64-encoded `options.jsonPayload` returned by Seerr/Overseerr/Jellyseerr
+     * `POST /api/v1/settings/notifications/webhook`:
+     * - Seerr >= v3.3.0 runs `JSON.stringify(req.body.options.jsonPayload)` before base64-encoding,
+     *   so a single-encoded JSON object comes back as `"{\"notification_type\":...}"` (starts with `"`)
+     *   while a double-encoded string comes back double-quoted (`"\"{\\\"notification_type\\\":...}\""`).
+     * - Overseerr, Jellyseerr <= v2.7.3, and Seerr <= v3.2.0 base64-encode `req.body.options.jsonPayload`
+     *   verbatim, so a single-encoded JSON object comes back raw (`{"notification_type":...}`, starts with `{`)
+     *   and needs a double-encoded string so `GET` and `WebhookAgent.buildPayload` parse cleanly.
+     */
+    private fun detectUpstreamJsonPayloadDialect(
+        response: SeerrWebhookAgentDto?,
+        sentDoubleEncoded: Boolean,
+    ): UpstreamPayloadDialectDetection? {
+        val rawB64 = response?.toDomain()?.jsonPayload?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val decoded =
+            Either
+                .catch { Base64.getDecoder().decode(rawB64).toString(Charsets.UTF_8).trim() }
+                .getOrNull()
+                ?.takeIf(String::isNotEmpty)
+                ?: return null
+
+        if (!sentDoubleEncoded) {
+            return when {
+                decoded.startsWith("{") ->
+                    UpstreamPayloadDialectDetection(requiresDoubleEncode = true, needsCorrection = true)
+                decoded.startsWith("\"") ->
+                    UpstreamPayloadDialectDetection(requiresDoubleEncode = false, needsCorrection = false)
+                else -> null
+            }
+        }
+        // Sent double-encoded: on Seerr >= 3.3.0, JSON.parse(decoded) yields a quoted JSON string starting with '"'.
+        val parsedOnce =
+            Either.catch { SeerrJson.decodeFromString<String>(decoded).trim() }.getOrNull()
+                ?: return null
+        return if (parsedOnce.startsWith("\"")) {
+            UpstreamPayloadDialectDetection(requiresDoubleEncode = false, needsCorrection = true)
+        } else {
+            UpstreamPayloadDialectDetection(requiresDoubleEncode = true, needsCorrection = false)
+        }
+    }
+
+    private fun normalizeDialectCacheKey(baseUrl: String): String =
+        baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+
+    private fun rememberDialect(
+        key: String,
+        requiresDoubleEncode: Boolean,
+    ) {
+        if (legacyDoubleEncodeJsonPayload.size >= MAX_DIALECT_CACHE_ENTRIES && !legacyDoubleEncodeJsonPayload.containsKey(key)) {
+            legacyDoubleEncodeJsonPayload.clear()
+        }
+        legacyDoubleEncodeJsonPayload[key] = requiresDoubleEncode
+    }
+
+    private fun collectWebhookSecretsToRedact(
+        apiKey: String,
+        settings: SeerrWebhookAgentSettings,
+    ): List<String> =
+        buildList {
+            add(apiKey)
+            val webhookUrl = settings.webhookUrl.trim()
+            if (webhookUrl.isNotEmpty()) {
+                add(webhookUrl)
+            }
+            val auth = settings.authHeader.trim()
+            if (auth.isNotEmpty()) {
+                add(auth)
+                val stripped = auth.replaceFirst(AUTH_SCHEME_PREFIX_REGEX, "").trim()
+                if (stripped.isNotEmpty() && stripped != auth) {
+                    add(stripped)
+                }
+            }
+            for (header in settings.customHeaders) {
+                val value = header.value.trim()
+                if (value.isNotEmpty()) add(value)
+            }
+        }
+
+    private suspend fun readOptionalErrorMessage(
+        response: HttpResponse,
+        secretsToRedact: List<String>,
+    ): String? {
+        val rawBody =
+            readBoundedBodyText(
+                response = response,
+                provider = SEERR_PROVIDER,
+                maxBytes = MAX_STATUS_RESPONSE_BODY_BYTES.coerceAtMost(maxResponseBodyBytes),
+                payloadLabel = "Seerr webhook test response",
+                sanitizeMessage = { ExternalIntegrationHttpClient.sanitizeErrorMessage(it, secretsToRedact) },
+            ).getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+                ?: return null
+        val parsedMessage =
+            Either
+                .catch { SeerrJson.decodeFromString<SeerrErrorMessageDto>(rawBody).message }
+                .getOrNull()
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+        val redacted = ExternalIntegrationHttpClient.sanitizeErrorMessage(parsedMessage ?: rawBody, secretsToRedact)
+        return UrlRedactor.sanitizeErrorMessage(redacted).take(MAX_ERROR_DETAIL_LENGTH)
+    }
+
     private fun validateApiKey(apiKey: String): Either<MiruError.ValidationError, String> =
         either {
             val trimmed = apiKey.trim()
@@ -353,6 +677,7 @@ class KtorSeerrClient(
         maxBytes: Int = maxResponseBodyBytes,
         notFoundResource: String? = null,
         notFoundId: String? = null,
+        redactPayloadDetails: Boolean = false,
     ): Either<MiruError, T> =
         client.executeStreamingWithRateLimitBackoff(
             secretsToRedact = listOf(apiKey),
@@ -375,6 +700,7 @@ class KtorSeerrClient(
                         apiKey = apiKey,
                         context = context,
                         maxBytes = maxBytes,
+                        redactPayloadDetails = redactPayloadDetails,
                     ).bind()
                 }
             },
@@ -507,6 +833,7 @@ class KtorSeerrClient(
         apiKey: String,
         context: String,
         maxBytes: Int = maxResponseBodyBytes,
+        redactPayloadDetails: Boolean = false,
     ): Either<MiruError, T> =
         either {
             val body =
@@ -520,10 +847,16 @@ class KtorSeerrClient(
             Either
                 .catch { SeerrJson.decodeFromString<T>(body) }
                 .mapLeft { err ->
-                    val sanitized = ExternalIntegrationHttpClient.sanitizeErrorMessage(err.message, listOf(apiKey))
+                    val message =
+                        if (redactPayloadDetails) {
+                            "Unexpected Seerr payload format while $context"
+                        } else {
+                            val sanitized = ExternalIntegrationHttpClient.sanitizeErrorMessage(err.message, listOf(apiKey))
+                            "Unexpected Seerr payload while $context: $sanitized"
+                        }
                     MiruError.UpstreamUnavailable(
                         provider = SEERR_PROVIDER,
-                        message = "Unexpected Seerr payload while $context: $sanitized",
+                        message = message,
                         cause = err,
                         reason = UpstreamFailureReason.INVALID_RESPONSE,
                     )

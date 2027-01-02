@@ -224,6 +224,7 @@ export const queryKeys = {
 	adminBackups: () => 'admin:backups',
 	adminBackupsS3: () => 'admin:backups-s3',
 	adminSeerrIntegration: () => 'admin:integrations:seerr',
+	adminSeerrInboundWebhook: () => 'admin:integrations:seerr:inbound-webhook',
 	adminServerIntegrations: () => 'admin:integrations:servers',
 	adminServerInboundWebhook: (sourceType: string, sourceInstanceId: string) =>
 		`admin:integrations:servers:inbound-webhook:${sourceType}:${sourceInstanceId}`,

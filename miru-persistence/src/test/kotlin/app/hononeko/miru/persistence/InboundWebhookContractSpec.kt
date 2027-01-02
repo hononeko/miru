@@ -188,6 +188,33 @@ private suspend fun verifyUpdateRotationAndCleanup(
     rotated.lastReceivedAtMs shouldBe 12_000L
     rotated.name shouldBe "Renamed Bearer"
 
+    val atomicSecret = TestCredentials.webhookSecret(seed = "contract-a-v3")
+    val atomicHash = TokenCrypto.sha256Hex(atomicSecret)
+    val atomicPrefix = atomicSecret.take(12)
+    val atomicUpdated =
+        repo
+            .updateWithSecret(
+                rotated.copy(
+                    name = "Atomic Bearer",
+                    receiverBaseUrl = "http://miru:8080",
+                    secretHash = atomicHash,
+                    secretPrefix = atomicPrefix,
+                    enabled = true,
+                    updatedAtMs = 20_500L,
+                ),
+            ).shouldBeRight()
+            .shouldNotBeNull()
+    atomicUpdated.name shouldBe "Atomic Bearer"
+    atomicUpdated.receiverBaseUrl shouldBe "http://miru:8080"
+    atomicUpdated.secretHash shouldBe atomicHash
+    atomicUpdated.secretPrefix shouldBe atomicPrefix
+    atomicUpdated.enabled shouldBe true
+
+    repo
+        .updateWithSecret(atomicUpdated.copy(id = "99999999-9999-4999-8999-999999999999"))
+        .shouldBeRight()
+        .shouldBeNull()
+
     repo
         .rotateSecret(
             id = "99999999-9999-4999-8999-999999999999",

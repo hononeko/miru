@@ -6981,6 +6981,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
     put:
       tags: [Admin, System]
       operationId: upsertSeerrIntegrationConfig
@@ -7862,6 +7868,391 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/integrations/seerr/inbound-webhook:
+    get:
+      tags: [Admin, System]
+      operationId: getSeerrInboundWebhookStatus
+      summary: Get Seerr inbound webhook auto-configuration status, linked endpoint, and remote preflight state (admin only, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Seerr inbound webhook status
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeerrInboundWebhookStatusResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Admin, System]
+      operationId: reconfigureSeerrInboundWebhook
+      summary: Reconfigure the Seerr inbound webhook URL, topics, and Bearer secret in place (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoConfigureSeerrInboundWebhookRequest'
+      responses:
+        '200':
+          description: Seerr inbound webhook reconfigured
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutoConfigureSeerrInboundWebhookResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Existing Seerr inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration disabled or existing non-Miru Seerr webhook active without overwrite confirmation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Seerr rejected or failed webhook update
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin, System]
+      operationId: removeSeerrInboundWebhook
+      summary: Remove Miru's Seerr inbound webhook and disable Seerr's webhook only if it still points to Miru (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Seerr inbound webhook removed
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RemoveSeerrInboundWebhookResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Seerr integration or inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/seerr/inbound-webhook/auto-configure:
+    post:
+      tags: [Admin, System]
+      operationId: autoConfigureSeerrInboundWebhook
+      summary: Auto-configure Seerr's global webhook notification agent pointing to Miru (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoConfigureSeerrInboundWebhookRequest'
+      responses:
+        '201':
+          description: Seerr inbound webhook auto-configured
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutoConfigureSeerrInboundWebhookResponse'
+        '400':
+          description: Invalid URL or Seerr not configured
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration disabled, webhook already configured in Miru, or non-Miru Seerr webhook active without overwrite confirmation
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Seerr rejected or failed webhook configuration
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/seerr/inbound-webhook/test:
+    post:
+      tags: [Admin, System]
+      operationId: testSeerrInboundWebhook
+      summary: Trigger a synchronous TEST_NOTIFICATION delivery from Seerr to Miru (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Test webhook delivery diagnostic result
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestSeerrInboundWebhookResponse'
+        '400':
+          description: Seerr is not configured or rejected test parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Seerr inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration disabled or Seerr's webhook no longer points to Miru
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Seerr API call failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret:
+    post:
+      tags: [Admin, System]
+      operationId: rotateSeerrInboundWebhookSecret
+      summary: Rotate the Bearer token on Miru and update Seerr's Authorization header atomically (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Updated Seerr inbound webhook endpoint with rotated secret
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        '400':
+          description: Seerr is not configured or rejected rotation parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Seerr inbound webhook not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration disabled or Seerr's webhook no longer points to Miru
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Seerr rejected secret update (Miru rolled back)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
   /api/v1/admin/integrations/seerr/test:
     post:
       tags: [Admin, System]
@@ -24607,6 +24998,108 @@ components:
           type: string
           nullable: true
         message:
+          type: string
+          nullable: true
+
+    SeerrWebhookTestResultDto:
+      type: object
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+          nullable: true
+
+    SeerrInboundWebhookStatusResponse:
+      type: object
+      required:
+        - configured
+      properties:
+        configured:
+          type: boolean
+        seerrInstanceId:
+          type: string
+          nullable: true
+        requestsEnabled:
+          type: boolean
+          default: false
+        issuesEnabled:
+          type: boolean
+          default: false
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+          nullable: true
+        managedRemotely:
+          type: boolean
+          default: false
+        remoteEnabled:
+          type: boolean
+          nullable: true
+        remoteConfigured:
+          type: boolean
+          nullable: true
+        remoteMatchesMiru:
+          type: boolean
+          nullable: true
+        remoteUrlHost:
+          type: string
+          nullable: true
+        remoteProbeError:
+          type: string
+          nullable: true
+        topicsOutOfSync:
+          type: boolean
+          default: false
+
+    AutoConfigureSeerrInboundWebhookRequest:
+      type: object
+      required:
+        - miruBaseUrl
+      properties:
+        miruBaseUrl:
+          type: string
+        overwriteExisting:
+          type: boolean
+          default: false
+        sendTest:
+          type: boolean
+          default: true
+
+    AutoConfigureSeerrInboundWebhookResponse:
+      type: object
+      required:
+        - endpoint
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        testResult:
+          $ref: '#/components/schemas/SeerrWebhookTestResultDto'
+          nullable: true
+        testError:
+          type: string
+          nullable: true
+
+    TestSeerrInboundWebhookResponse:
+      type: object
+      required:
+        - endpoint
+        - testResult
+      properties:
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+        testResult:
+          $ref: '#/components/schemas/SeerrWebhookTestResultDto'
+
+    RemoveSeerrInboundWebhookResponse:
+      type: object
+      required:
+        - removed
+      properties:
+        removed:
+          type: boolean
+        remoteCleanupWarning:
           type: string
           nullable: true
 

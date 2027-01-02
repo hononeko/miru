@@ -371,7 +371,7 @@ function defaultSeedIssues(): MockSeerrIssue[] {
 
 export async function startMockSeerrServer(options: MockSeerrOptions = {}): Promise<MockSeerrServer> {
 	const apiKey = options.apiKey ?? 'e2e-seerr-api-key-0123456789abcdef';
-	const version = options.version ?? '2.3.0';
+	const version = options.version ?? '3.3.0';
 	const seeded = defaultSeedRequests();
 	let requests: MockSeerrRequest[] = (options.requests ?? seeded.requests).map((r) => structuredClone(r));
 	let issues: MockSeerrIssue[] = (options.issues ?? defaultSeedIssues()).map((i) => structuredClone(i));
@@ -380,6 +380,18 @@ export async function startMockSeerrServer(options: MockSeerrOptions = {}): Prom
 		...(options.mediaDetails ?? {})
 	};
 	const recordedActions: Array<{ method: string; path: string }> = [];
+	let webhookSettings = {
+		enabled: false,
+		embedPoster: false,
+		types: 0,
+		options: {
+			webhookUrl: '',
+			authHeader: '',
+			jsonPayload: '{}',
+			customHeaders: [] as Array<{ key: string; value: string }>,
+			supportVariables: false
+		}
+	};
 
 	const sendJson = (res: http.ServerResponse, status: number, body: unknown) => {
 		const payload = JSON.stringify(body);
@@ -390,10 +402,114 @@ export async function startMockSeerrServer(options: MockSeerrOptions = {}): Prom
 		res.end(payload);
 	};
 
+	const readJsonBody = (req: http.IncomingMessage): Promise<Record<string, unknown>> =>
+		new Promise((resolve) => {
+			const chunks: Buffer[] = [];
+			req.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+			req.on('end', () => {
+				try {
+					const raw = Buffer.concat(chunks).toString('utf8');
+					resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+				} catch {
+					resolve({});
+				}
+			});
+		});
+
 	const server = http.createServer((req, res) => {
 		const url = new URL(req.url ?? '/', 'http://127.0.0.1');
 		const method = req.method ?? 'GET';
 		const pathname = url.pathname;
+
+		if (
+			method === 'POST' &&
+			(pathname === '/api/v1/settings/notifications/webhook' ||
+				pathname === '/api/v1/settings/notifications/webhook/test')
+		) {
+			const providedKey = req.headers['x-api-key'];
+			if (providedKey !== apiKey) {
+				req.resume();
+				sendJson(res, 401, { message: 'Unauthorized' });
+				return;
+			}
+			void readJsonBody(req).then((body) => {
+				recordedActions.push({ method, path: pathname });
+				const opts = (body.options as Record<string, unknown> | undefined) ?? {};
+				if (pathname === '/api/v1/settings/notifications/webhook') {
+					const rawPayload = typeof opts.jsonPayload === 'string' ? opts.jsonPayload : '{}';
+					try {
+						JSON.parse(rawPayload);
+					} catch {
+						sendJson(res, 400, { message: 'Invalid JSON payload' });
+						return;
+					}
+					webhookSettings = {
+						enabled: Boolean(body.enabled),
+						embedPoster: Boolean(body.embedPoster),
+						types: typeof body.types === 'number' ? body.types : 0,
+						options: {
+							webhookUrl: typeof opts.webhookUrl === 'string' ? opts.webhookUrl : '',
+							authHeader: typeof opts.authHeader === 'string' ? opts.authHeader : '',
+							jsonPayload: rawPayload,
+							customHeaders: Array.isArray(opts.customHeaders)
+								? (opts.customHeaders as Array<{ key: string; value: string }>)
+								: [],
+							supportVariables: Boolean(opts.supportVariables)
+						}
+					};
+					sendJson(res, 200, {
+						...webhookSettings,
+						options: {
+							...webhookSettings.options,
+							jsonPayload: Buffer.from(
+								JSON.stringify(webhookSettings.options.jsonPayload),
+								'utf8'
+							).toString('base64')
+						}
+					});
+					return;
+				}
+				const targetUrl =
+					typeof opts.webhookUrl === 'string'
+						? opts.webhookUrl
+						: webhookSettings.options.webhookUrl;
+				const targetAuth =
+					typeof opts.authHeader === 'string'
+						? opts.authHeader
+						: webhookSettings.options.authHeader;
+				if (targetUrl.startsWith('http://127.0.0.1:')) {
+					void fetch(targetUrl, {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/json',
+							...(targetAuth ? { Authorization: targetAuth } : {})
+						},
+						body: JSON.stringify({
+							notification_type: 'TEST_NOTIFICATION',
+							event: 'Test Notification',
+							subject: 'Test Notification'
+						})
+					})
+						.then((deliverRes) => {
+							if (deliverRes.ok) {
+								res.writeHead(204);
+								res.end();
+							} else {
+								sendJson(res, 500, {
+									message: `Failed to send webhook notification (HTTP ${deliverRes.status}).`
+								});
+							}
+						})
+						.catch((err) => {
+							sendJson(res, 500, { message: String(err) });
+						});
+					return;
+				}
+				res.writeHead(204);
+				res.end();
+			});
+			return;
+		}
 
 		// Drain any request body before replying
 		req.resume();
@@ -406,6 +522,11 @@ export async function startMockSeerrServer(options: MockSeerrOptions = {}): Prom
 		const providedKey = req.headers['x-api-key'];
 		if (providedKey !== apiKey) {
 			sendJson(res, 401, { message: 'Unauthorized' });
+			return;
+		}
+
+		if (method === 'GET' && pathname === '/api/v1/settings/notifications/webhook') {
+			sendJson(res, 200, webhookSettings);
 			return;
 		}
 

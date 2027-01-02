@@ -116,6 +116,8 @@ class SeerrInboundWebhookServiceTest :
             configured: Boolean = true,
             requestsEnabled: Boolean = true,
             issuesEnabled: Boolean = true,
+            envMediaRequestsEnabled: Boolean = true,
+            envReportedIssuesEnabled: Boolean = true,
             envManaged: Boolean = false,
             remotePort: SeerrWebhookSettingsPort = mockk(relaxed = true),
             inboundRepo: InboundWebhookRepository = inMemoryInboundRepo(),
@@ -196,6 +198,8 @@ class SeerrInboundWebhookServiceTest :
                     externalIntegrationService = externalService,
                     seerrWebhookClient = remotePort,
                     inboundWebhookService = inboundService,
+                    mediaRequestsEnabled = envMediaRequestsEnabled,
+                    reportedIssuesEnabled = envReportedIssuesEnabled,
                 )
             return service to inboundService
         }
@@ -711,5 +715,89 @@ class SeerrInboundWebhookServiceTest :
 
             dbService.migrateEnvManagedWebhooks("seerr-inst-1")
             dbService.getStatus(admin).shouldBeRight().endpoint!!.id shouldBe fixedEndpointId
+        }
+
+        test("intersects Seerr webhook topics and drift with ENABLE_MEDIA_REQUESTS and ENABLE_REPORTED_ISSUES") {
+            val inboundRepo = inMemoryInboundRepo()
+            var currentRemote = SeerrWebhookAgentSettings(enabled = false)
+            val remotePort =
+                mockk<SeerrWebhookSettingsPort> {
+                    coEvery { getWebhookSettings(any(), any()) } answers { currentRemote.right() }
+                    coEvery { updateWebhookSettings(any(), any(), any()) } answers {
+                        currentRemote = thirdArg()
+                        currentRemote.right()
+                    }
+                }
+
+            // 1. Both features initially enabled in DB + env -> auto-configure subscribes both topics
+            val (fullService, _) =
+                buildFixture(
+                    requestsEnabled = true,
+                    issuesEnabled = true,
+                    envMediaRequestsEnabled = true,
+                    envReportedIssuesEnabled = true,
+                    remotePort = remotePort,
+                    inboundRepo = inboundRepo,
+                )
+            fullService
+                .autoConfigure(admin, AutoConfigureSeerrWebhookCommand("http://miru:8080", sendTest = false))
+                .shouldBeRight()
+            currentRemote.types shouldBe
+                (SeerrNotificationTypeFlags.ALL_REQUEST_EVENTS or SeerrNotificationTypeFlags.ALL_ISSUE_EVENTS)
+
+            // 2. Operator disables ENABLE_REPORTED_ISSUES while DB still stores issuesEnabled=true
+            val (requestsOnlyService, _) =
+                buildFixture(
+                    requestsEnabled = true,
+                    issuesEnabled = true,
+                    envMediaRequestsEnabled = true,
+                    envReportedIssuesEnabled = false,
+                    remotePort = remotePort,
+                    inboundRepo = inboundRepo,
+                )
+            val driftStatus = requestsOnlyService.getStatus(admin).shouldBeRight()
+            driftStatus.requestsEnabled shouldBe true
+            driftStatus.issuesEnabled shouldBe false
+            driftStatus.topicsOutOfSync shouldBe true
+
+            // Reconfigure trims both local topics and Seerr bitmask to requests only
+            val synced =
+                requestsOnlyService
+                    .reconfigure(admin, AutoConfigureSeerrWebhookCommand("http://miru:8080", sendTest = false))
+                    .shouldBeRight()
+            synced.endpoint.allowedTopics shouldContainExactly listOf(InboundWebhookTopic.MEDIA_REQUESTS)
+            currentRemote.types shouldBe SeerrNotificationTypeFlags.ALL_REQUEST_EVENTS
+            requestsOnlyService.getStatus(admin).shouldBeRight().topicsOutOfSync shouldBe false
+
+            // 3. Operator disables BOTH ENABLE_MEDIA_REQUESTS and ENABLE_REPORTED_ISSUES
+            val (noneEnabledService, _) =
+                buildFixture(
+                    requestsEnabled = true,
+                    issuesEnabled = true,
+                    envMediaRequestsEnabled = false,
+                    envReportedIssuesEnabled = false,
+                    remotePort = remotePort,
+                    inboundRepo = inboundRepo,
+                )
+            val noneStatus = noneEnabledService.getStatus(admin).shouldBeRight()
+            noneStatus.requestsEnabled shouldBe false
+            noneStatus.issuesEnabled shouldBe false
+            noneStatus.topicsOutOfSync shouldBe false
+
+            // Reconfigure fails closed with 409 Conflict
+            noneEnabledService
+                .reconfigure(admin, AutoConfigureSeerrWebhookCommand("http://miru:8080", sendTest = false))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Removal still works so admins can clean up an existing webhook
+            noneEnabledService.removeConfiguredWebhook(admin).shouldBeRight().removed shouldBe true
+            currentRemote.enabled shouldBe false
+
+            // Fresh autoConfigure fails closed with 409 Conflict when both env flags are off
+            noneEnabledService
+                .autoConfigure(admin, AutoConfigureSeerrWebhookCommand("http://miru:8080", sendTest = false))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
         }
     })

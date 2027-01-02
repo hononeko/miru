@@ -10,6 +10,7 @@ import type {
 } from '$api/types';
 import { formatInboundSourceLabel } from '$components/miru/inboundWebhookCatalog';
 import { clearRouteCache } from '$lib/routeCache';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import SeerrInboundWebhookSection from './SeerrInboundWebhookSection.svelte';
 
 function makeEndpoint(
@@ -74,11 +75,19 @@ describe('SeerrInboundWebhookSection', () => {
 	beforeEach(() => {
 		clearRouteCache();
 		vi.restoreAllMocks();
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true,
+			reportedIssues: true
+		};
+		capabilitiesStore.loaded = true;
 	});
 
 	afterEach(() => {
 		cleanup();
 		vi.restoreAllMocks();
+		capabilitiesStore.reset();
 	});
 
 	it('allows HTTP base URLs, validates input, auto-configures, restores focus, and renders semantic h3 & mobile URL parts', async () => {
@@ -445,5 +454,89 @@ describe('SeerrInboundWebhookSection', () => {
 			presetClassifier: 'seerr',
 			presetTopics: ['media_requests']
 		});
+	});
+
+	it('intersects desiredTopics and subtitle with deployment mediaRequests and reportedIssues flags', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true,
+			reportedIssues: false
+		};
+		const onOpenInboundWebhooks = vi.fn();
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(makeStatus({ requestsEnabled: true, issuesEnabled: true })) as never
+		);
+
+		render(SeerrInboundWebhookSection, {
+			props: { onOpenInboundWebhooks }
+		});
+
+		await screen.findByTestId('seerr-webhook-autoconfig-form');
+		expect(screen.getByTestId('seerr-webhook-subtitle').textContent).toContain(
+			'Instant media request updates'
+		);
+		expect(screen.getByTestId('seerr-webhook-subtitle').textContent).not.toContain(
+			'reported issue'
+		);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Manual setup in Webhooks/i }));
+		expect(onOpenInboundWebhooks).toHaveBeenCalledWith({
+			presetClassifier: 'seerr',
+			presetTopics: ['media_requests']
+		});
+	});
+
+	it('hides auto-configure form when both env sync flags are disabled and still allows removing an existing webhook', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: false,
+			reportedIssues: false
+		};
+		const onOpenInboundWebhooks = vi.fn();
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(makeStatus({ requestsEnabled: false, issuesEnabled: false })) as never
+		);
+
+		render(SeerrInboundWebhookSection, {
+			props: { syncPaused: true, onOpenInboundWebhooks }
+		});
+
+		expect(await screen.findByTestId('seerr-webhook-env-disabled-note')).toBeTruthy();
+		expect(screen.queryByTestId('seerr-webhook-sync-paused-note')).toBeNull();
+		expect(screen.queryByTestId('seerr-webhook-autoconfig-form')).toBeNull();
+		expect(screen.queryByRole('button', { name: /Manual setup in Webhooks/i })).toBeNull();
+
+		cleanup();
+		clearRouteCache();
+
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(
+				makeStatus({
+					requestsEnabled: false,
+					issuesEnabled: false,
+					endpoint: makeEndpoint(),
+					managedRemotely: true,
+					remoteEnabled: true,
+					remoteConfigured: true,
+					remoteMatchesMiru: true
+				})
+			) as never
+		);
+
+		render(SeerrInboundWebhookSection, {
+			props: { syncPaused: true, onOpenInboundWebhooks }
+		});
+
+		expect(await screen.findByTestId('seerr-webhook-env-disabled-note')).toBeTruthy();
+		expect(
+			(screen.getByRole('button', { name: 'Edit Seerr inbound webhook' }) as HTMLButtonElement)
+				.disabled
+		).toBe(true);
+		expect(
+			(screen.getByRole('button', { name: 'Remove Seerr inbound webhook' }) as HTMLButtonElement)
+				.disabled
+		).toBe(false);
 	});
 });

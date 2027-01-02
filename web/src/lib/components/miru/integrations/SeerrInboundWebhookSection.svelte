@@ -46,6 +46,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	const SEERR_WEBHOOK_JSON_TEMPLATE =
@@ -165,9 +166,12 @@
 					status?.remoteMatchesMiru === false)
 		)
 	);
+	const envRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
+	const envIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
+	const envFeaturesDisabled = $derived(!envRequestsEnabled && !envIssuesEnabled);
 	const topicsOutOfSync = $derived(Boolean(endpoint && status?.topicsOutOfSync === true));
 	const anyBusy = $derived(configuring || syncingTopics || testing || rotating || removing);
-	const mutationsBlocked = $derived(anyBusy || hasUnsavedParentChanges);
+	const mutationsBlocked = $derived(anyBusy || hasUnsavedParentChanges || envFeaturesDisabled);
 	const displayedAlert = $derived(actionError ?? copyFeedback.error);
 	const showRemoteActions = $derived(managedRemotely && !remoteDrifted);
 	const liveAnnouncement = $derived(copyFeedback.announcement || statusAnnouncement);
@@ -182,12 +186,14 @@
 
 	const desiredTopics = $derived.by((): ReadonlyArray<InboundWebhookTopic> => {
 		const topics: InboundWebhookTopic[] = [];
-		if (status?.requestsEnabled !== false) topics.push('media_requests');
-		if (status?.issuesEnabled !== false) topics.push('reported_issues');
+		if (envRequestsEnabled && status?.requestsEnabled !== false) topics.push('media_requests');
+		if (envIssuesEnabled && status?.issuesEnabled !== false) topics.push('reported_issues');
 		if (topics.length > 0) return topics;
-		return endpoint?.allowedTopics?.length
-			? endpoint.allowedTopics
-			: ['media_requests', 'reported_issues'];
+		const envTopics: InboundWebhookTopic[] = [];
+		if (envRequestsEnabled) envTopics.push('media_requests');
+		if (envIssuesEnabled) envTopics.push('reported_issues');
+		if (envTopics.length > 0) return envTopics;
+		return endpoint?.allowedTopics ?? [];
 	});
 
 	function handleCopyUrlSelection(event: ClipboardEvent) {
@@ -615,7 +621,15 @@
 				data-testid="seerr-webhook-subtitle"
 				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
 			>
-				Instant media request and reported issue updates via Seerr’s Webhook notification agent.
+				{#if envRequestsEnabled && envIssuesEnabled}
+					Instant media request and reported issue updates via Seerr’s Webhook notification agent.
+				{:else if envRequestsEnabled}
+					Instant media request updates via Seerr’s Webhook notification agent.
+				{:else if envIssuesEnabled}
+					Instant reported issue updates via Seerr’s Webhook notification agent.
+				{:else}
+					Instant sync updates via Seerr’s Webhook notification agent.
+				{/if}
 			</p>
 		</div>
 
@@ -744,7 +758,7 @@
 				</div>
 			</Popover>
 
-			{#if onOpenInboundWebhooks}
+			{#if onOpenInboundWebhooks && (endpoint || !envFeaturesDisabled)}
 				<button
 					type="button"
 					onclick={() =>
@@ -904,16 +918,40 @@
 			</div>
 		{/if}
 
-		{#if syncPaused && !hasUnsavedParentChanges}
+		{#if envFeaturesDisabled}
+			<p
+				role="note"
+				data-testid="seerr-webhook-env-disabled-note"
+				class="rounded-lg bg-elevated/60 px-3.5 py-2.5 text-xs text-fg-muted text-pretty"
+			>
+				{#if endpoint}
+					Media requests and reported issues are both disabled in your deployment configuration (<code class="font-mono text-fg-secondary">ENABLE_MEDIA_REQUESTS=false</code>, <code class="font-mono text-fg-secondary">ENABLE_REPORTED_ISSUES=false</code>) — incoming Seerr events are ignored. You can still remove this webhook below.
+				{:else}
+					Enable at least one of <code class="font-mono text-fg-secondary">ENABLE_MEDIA_REQUESTS</code> or <code class="font-mono text-fg-secondary">ENABLE_REPORTED_ISSUES</code> in your deployment configuration to set up Seerr instant sync webhooks.
+				{/if}
+			</p>
+		{:else if syncPaused && !hasUnsavedParentChanges}
 			<p
 				role="note"
 				data-testid="seerr-webhook-sync-paused-note"
 				class="text-xs text-fg-muted text-pretty"
 			>
 				{#if endpoint}
-					Requests and issues sync are paused above — incoming Seerr webhook events will be ignored until re-enabled.
+					{#if envRequestsEnabled && envIssuesEnabled}
+						Requests and issues sync are paused above — incoming Seerr webhook events will be ignored until re-enabled.
+					{:else if envRequestsEnabled}
+						Requests sync is paused above — incoming Seerr webhook events will be ignored until re-enabled.
+					{:else}
+						Issues sync is paused above — incoming Seerr webhook events will be ignored until re-enabled.
+					{/if}
 				{:else}
-					Requests and issues sync are currently paused above. You can still configure a webhook now; incoming events will trigger syncs once enabled.
+					{#if envRequestsEnabled && envIssuesEnabled}
+						Requests and issues sync are currently paused above. You can still configure a webhook now; incoming events will trigger syncs once enabled.
+					{:else if envRequestsEnabled}
+						Requests sync is currently paused above. You can still configure a webhook now; incoming events will trigger syncs once enabled.
+					{:else}
+						Issues sync is currently paused above. You can still configure a webhook now; incoming events will trigger syncs once enabled.
+					{/if}
 				{/if}
 			</p>
 		{/if}
@@ -1118,7 +1156,7 @@
 					</div>
 				</div>
 			</div>
-		{:else}
+		{:else if !envFeaturesDisabled}
 			<form
 				novalidate
 				aria-labelledby="seerr-inbound-webhook-heading"

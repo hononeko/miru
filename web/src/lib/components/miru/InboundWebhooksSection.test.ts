@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
 import type { InboundWebhookEndpointDto, InboundWebhookReceiptDto } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { testToken } from '$testing/testCredentials';
 import InboundWebhooksSection from './InboundWebhooksSection.svelte';
 import WebhooksPanel from './WebhooksPanel.svelte';
@@ -146,10 +147,26 @@ describe('inboundWebhookCatalog', () => {
 
 		const bearerCue = buildInboundAuthSetupCue({ authMode: 'bearer_token', authHeaderName: null });
 		expect(bearerCue).toContain('Authorization: Bearer <secret>');
+		expect(bearerCue).not.toContain('Seerr');
 		expect(bearerCue).not.toContain('“');
 		expect(bearerCue).not.toContain('”');
 		expect(
 			buildInboundAuthSetupCueParts({ authMode: 'bearer_token', authHeaderName: null })
+				.filter((part) => part.code)
+				.map((part) => part.text)
+		).toEqual(['Authorization: Bearer <secret>']);
+		const seerrBearerCue = buildInboundAuthSetupCue({
+			authMode: 'bearer_token',
+			authHeaderName: null,
+			classifierKey: 'seerr'
+		});
+		expect(seerrBearerCue).toContain('Seerr’s Authorization Header field');
+		expect(
+			buildInboundAuthSetupCueParts({
+				authMode: 'bearer_token',
+				authHeaderName: null,
+				classifierKey: 'seerr'
+			})
 				.filter((part) => part.code)
 				.map((part) => part.text)
 		).toEqual(['Authorization: Bearer <secret>', 'Bearer <secret>']);
@@ -1095,5 +1112,46 @@ describe('WebhooksPanel Inbound tab integration', () => {
 		await fireEvent.click(within(directionTabs).getByRole('tab', { name: /Inbound/i }));
 		expect(screen.getByRole('heading', { name: 'Seerr Nudge' })).toBeTruthy();
 		expect(inboundCalls()).toBe(1);
+	});
+
+	it('hides Seerr copy in Inbound Webhooks header, empty state, and composer modal when seerrIntegration is disabled', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: false
+		};
+		capabilitiesStore.loaded = true;
+		try {
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/webhooks/inbound') {
+					return {
+						data: {
+							endpoints: [],
+							encryptionKeyConfigured: true,
+							availableClassifiers: ['generic', 'silo']
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+
+			render(InboundWebhooksSection);
+
+			await waitFor(() => expect(screen.getByText('No inbound webhooks yet')).toBeTruthy());
+			expect(document.body.textContent).not.toContain('Seerr');
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add Inbound Webhook' }));
+			const dialog = await waitFor(() =>
+				screen.getByRole('dialog', { name: 'Add Inbound Webhook' })
+			);
+			expect(dialog.textContent).not.toContain('Seerr');
+			const nameInput = within(dialog).getByLabelText('Webhook Name') as HTMLInputElement;
+			expect(nameInput.placeholder).not.toContain('Seerr');
+		} finally {
+			capabilitiesStore.reset();
+		}
 	});
 });

@@ -864,4 +864,73 @@ class InboundWebhookServiceTest :
             service.deleteEndpointsBySource("silo", "srv-silo-1").shouldBeRight() shouldBe 1
             service.findEndpointsBySource(admin, "silo", "srv-silo-1").shouldBeRight() shouldBe emptyList()
         }
+
+        test("updateEndpoint preserves an unchanged legacy classifier when disabled while rejecting new assignments") {
+            val repo = InMemoryInboundWebhookRepository()
+            val serviceWithSeerr =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
+                    classifiers = listOf(GenericInboundWebhookClassifier(), SeerrInboundWebhookClassifier()),
+                )
+            val created =
+                serviceWithSeerr
+                    .createEndpoint(
+                        admin,
+                        CreateInboundWebhookCommand(
+                            name = "Legacy Seerr Hook",
+                            classifierKey = "seerr",
+                            allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                            authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                        ),
+                    ).shouldBeRight()
+
+            val serviceWithoutSeerr =
+                InboundWebhookService(
+                    repository = repo,
+                    triggerSink = InboundTriggerSink { TriggerSubmissionResult.ACCEPTED },
+                    classifiers = listOf(GenericInboundWebhookClassifier(), SiloInboundWebhookClassifier()),
+                )
+
+            // Cannot create a new endpoint with unregistered classifier
+            serviceWithoutSeerr
+                .createEndpoint(
+                    admin,
+                    CreateInboundWebhookCommand(
+                        name = "New Seerr Hook",
+                        classifierKey = "seerr",
+                        allowedTopics = listOf(InboundWebhookTopic.MEDIA_REQUESTS),
+                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                    ),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Available classifiers exclude "seerr"
+            serviceWithoutSeerr.listEndpoints(admin).shouldBeRight().availableClassifiers shouldContainExactly listOf("generic", "silo")
+
+            // Editing/disabling pre-existing endpoint while keeping classifierKey="seerr" unchanged succeeds
+            val updated =
+                serviceWithoutSeerr
+                    .updateEndpoint(
+                        admin,
+                        created.endpoint.id,
+                        UpdateInboundWebhookCommand(
+                            name = "Legacy Seerr Hook (Paused)",
+                            classifierKey = "seerr",
+                            enabled = false,
+                        ),
+                    ).shouldBeRight()
+            updated.name shouldBe "Legacy Seerr Hook (Paused)"
+            updated.classifierKey shouldBe "seerr"
+            updated.enabled shouldBe false
+
+            // Switching to an unregistered classifier still fails validation
+            serviceWithoutSeerr
+                .updateEndpoint(
+                    admin,
+                    created.endpoint.id,
+                    UpdateInboundWebhookCommand(classifierKey = "nonexistent"),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
     })

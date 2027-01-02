@@ -486,7 +486,7 @@ From the same card you can send live tests, reconfigure the base URL/topics in p
 
 ### Seerr Instant Sync Webhook (One-Click Auto-Configuration & Manual Setup)
 
-Miru includes a built-in **`seerr`** payload classifier and one-click auto-configuration for Seerr / Overseerr / Jellyseerr's global Webhook notification agent (`/api/v1/settings/notifications/webhook{,/test}`):
+When **`ENABLE_SEERR_INTEGRATION=true`**, Miru includes a built-in **`seerr`** payload classifier and one-click auto-configuration for Seerr / Overseerr / Jellyseerr's global Webhook notification agent (`/api/v1/settings/notifications/webhook{,/test}`). Subscribed topics and Seerr notification flags automatically intersect with `ENABLE_MEDIA_REQUESTS` and `ENABLE_REPORTED_ISSUES`:
 
 - **How classification works:** `TEST_NOTIFICATION` (and `"Test Notification"` test pings) return `200 OK` with zero sync triggered. Request events (`MEDIA_PENDING`, `MEDIA_APPROVED`, `MEDIA_AUTO_APPROVED`, `MEDIA_AVAILABLE`, `MEDIA_DECLINED`, `MEDIA_FAILED`, `MEDIA_AUTO_REQUESTED`) trigger `media_requests` sync; issue events (`ISSUE_CREATED`, `ISSUE_COMMENT`, `ISSUE_RESOLVED`, `ISSUE_REOPENED`) trigger `reported_issues` sync; customized or unrecognized payloads fall back to the endpoint's `allowedTopics`.
 - **Works without `MIRU_ENCRYPTION_KEY`:** Authenticates with `Authorization: Bearer <secret>` (hashed at rest in Miru via SHA-256), supporting both UI-managed and env-managed (`SEERR_URL`/`SEERR_API_KEY`) Seerr deployments, over either **`http://`** (LAN, Docker, or Kubernetes) or **`https://`**.

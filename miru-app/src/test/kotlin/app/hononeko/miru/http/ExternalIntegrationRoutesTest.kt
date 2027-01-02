@@ -1379,6 +1379,21 @@ class ExternalIntegrationRoutesTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"miruBaseUrl":"http://miru:8080"}""")
                         }.shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .put("/api/v1/admin/integrations/seerr/inbound-webhook") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
+                        }.shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/test") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .post("/api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                    client
+                        .delete("/api/v1/admin/integrations/seerr/inbound-webhook") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
                 }
             }
 

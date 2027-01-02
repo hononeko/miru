@@ -97,6 +97,8 @@ class SeerrInboundWebhookService(
     private val externalIntegrationService: ExternalIntegrationService,
     private val seerrWebhookClient: SeerrWebhookSettingsPort,
     private val inboundWebhookService: InboundWebhookService,
+    private val mediaRequestsEnabled: Boolean = true,
+    private val reportedIssuesEnabled: Boolean = true,
 ) {
     private val logger = LoggerFactory.getLogger(SeerrInboundWebhookService::class.java)
     private val seerrLock = Mutex()
@@ -153,6 +155,9 @@ class SeerrInboundWebhookService(
                     !primaryEndpoint.externalWebhookId.isNullOrBlank() &&
                     remoteMatchesMiru != false &&
                     remoteProbeError == null
+            val effectiveRequests = effectiveRequestsEnabled(settings)
+            val effectiveIssues = effectiveIssuesEnabled(settings)
+            val anyEffectiveFeature = effectiveRequests || effectiveIssues
             val expectedTopics = desiredTopicsFor(settings)
             val expectedMask =
                 SeerrNotificationTypeFlags.forTopics(
@@ -161,21 +166,21 @@ class SeerrInboundWebhookService(
                 )
             val localTopicsDrift =
                 primaryEndpoint != null &&
-                    (settings.requestsEnabled || settings.issuesEnabled) &&
+                    anyEffectiveFeature &&
                     primaryEndpoint.allowedTopics.toSet() != expectedTopics.toSet()
             val remoteTypesDrift =
                 primaryEndpoint != null &&
                     remoteMatchesMiru == true &&
                     remoteTypes != null &&
-                    (settings.requestsEnabled || settings.issuesEnabled) &&
+                    anyEffectiveFeature &&
                     remoteTypes != expectedMask
             val topicsOutOfSync = localTopicsDrift || remoteTypesDrift
 
             SeerrInboundWebhookStatus(
                 configured = true,
                 seerrInstanceId = summary.id,
-                requestsEnabled = settings.requestsEnabled,
-                issuesEnabled = settings.issuesEnabled,
+                requestsEnabled = effectiveRequests,
+                issuesEnabled = effectiveIssues,
                 endpoint = primaryEndpoint,
                 managedRemotely = managedRemotely,
                 remoteEnabled = remoteEnabled,
@@ -194,6 +199,7 @@ class SeerrInboundWebhookService(
         seerrLock.withLock {
             either {
                 principal.requireAdmin().bind()
+                ensureAnySyncFeatureEnabled().bind()
                 val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
                 val ctx = resolveSeerrCredentialsAndSettings().bind()
 
@@ -286,6 +292,7 @@ class SeerrInboundWebhookService(
         seerrLock.withLock {
             either {
                 principal.requireAdmin().bind()
+                ensureAnySyncFeatureEnabled().bind()
                 val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
                 val ctx = resolveSeerrCredentialsAndSettings().bind()
 
@@ -319,8 +326,10 @@ class SeerrInboundWebhookService(
                         emptyList()
                     }
                 val desiredTopics =
-                    if (!ctx.settings.requestsEnabled && !ctx.settings.issuesEnabled) {
-                        targetEndpoint.allowedTopics.ifEmpty { desiredTopicsFor(ctx.settings) }
+                    if (!effectiveRequestsEnabled(ctx.settings) && !effectiveIssuesEnabled(ctx.settings)) {
+                        targetEndpoint.allowedTopics
+                            .filter(::isTopicEnvEnabled)
+                            .ifEmpty { desiredTopicsFor(ctx.settings) }
                     } else {
                         desiredTopicsFor(ctx.settings)
                     }
@@ -809,14 +818,39 @@ class SeerrInboundWebhookService(
             }
         }
 
+    private fun effectiveRequestsEnabled(settings: SeerrConfigSettings): Boolean =
+        mediaRequestsEnabled && settings.requestsEnabled
+
+    private fun effectiveIssuesEnabled(settings: SeerrConfigSettings): Boolean =
+        reportedIssuesEnabled && settings.issuesEnabled
+
+    private fun isTopicEnvEnabled(topic: InboundWebhookTopic): Boolean =
+        when (topic) {
+            InboundWebhookTopic.MEDIA_REQUESTS -> mediaRequestsEnabled
+            InboundWebhookTopic.REPORTED_ISSUES -> reportedIssuesEnabled
+            else -> true
+        }
+
+    private fun ensureAnySyncFeatureEnabled(): Either<MiruError.Conflict, Unit> =
+        either {
+            ensure(mediaRequestsEnabled || reportedIssuesEnabled) {
+                MiruError.Conflict(
+                    "Seerr instant sync webhooks require at least one of ENABLE_MEDIA_REQUESTS " +
+                        "or ENABLE_REPORTED_ISSUES to be enabled.",
+                )
+            }
+        }
+
     private fun desiredTopicsFor(settings: SeerrConfigSettings): List<InboundWebhookTopic> {
         val topics =
             buildList {
-                if (settings.requestsEnabled) add(InboundWebhookTopic.MEDIA_REQUESTS)
-                if (settings.issuesEnabled) add(InboundWebhookTopic.REPORTED_ISSUES)
+                if (effectiveRequestsEnabled(settings)) add(InboundWebhookTopic.MEDIA_REQUESTS)
+                if (effectiveIssuesEnabled(settings)) add(InboundWebhookTopic.REPORTED_ISSUES)
             }
-        return topics.ifEmpty {
-            listOf(InboundWebhookTopic.MEDIA_REQUESTS, InboundWebhookTopic.REPORTED_ISSUES)
+        if (topics.isNotEmpty()) return topics
+        return buildList {
+            if (mediaRequestsEnabled) add(InboundWebhookTopic.MEDIA_REQUESTS)
+            if (reportedIssuesEnabled) add(InboundWebhookTopic.REPORTED_ISSUES)
         }
     }
 

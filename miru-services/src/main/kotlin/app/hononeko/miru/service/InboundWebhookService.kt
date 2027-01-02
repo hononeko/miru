@@ -164,8 +164,14 @@ class InboundWebhookService(
 
             val name = command.name?.let { validateInboundEndpointName(it).bind() } ?: existing.name
             val classifierKey =
-                command.classifierKey?.let { validateInboundClassifierKey(it, classifiersByKey.keys).bind() }
-                    ?: existing.classifierKey
+                command.classifierKey?.let { requested ->
+                    val normalized = requested.trim().lowercase(Locale.ROOT)
+                    if (normalized == existing.classifierKey) {
+                        existing.classifierKey
+                    } else {
+                        validateInboundClassifierKey(requested, classifiersByKey.keys).bind()
+                    }
+                } ?: existing.classifierKey
             val allowedTopics = command.allowedTopics?.let { validateInboundAllowedTopics(it).bind() } ?: existing.allowedTopics
             val authHeaderName =
                 if (command.authHeaderName != null) {

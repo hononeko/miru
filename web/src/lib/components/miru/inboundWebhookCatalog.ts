@@ -393,16 +393,24 @@ export function formatInboundReceiptOutcomeLabel(outcomeCode: string): string {
 export function buildInboundAuthSetupCueParts(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
 		hmacScheme?: InboundWebhookHmacScheme | null;
+		classifierKey?: string | null;
 	}
 ): ReadonlyArray<InboundAuthSetupCuePart> {
 	switch (endpoint.authMode) {
 		case 'bearer_token':
+			if (endpoint.classifierKey?.trim().toLowerCase() === 'seerr') {
+				return [
+					{ text: 'Send header ' },
+					{ text: 'Authorization: Bearer <secret>', code: true },
+					{ text: ' (in Seerr’s Authorization Header field, paste ' },
+					{ text: 'Bearer <secret>', code: true },
+					{ text: ').' }
+				];
+			}
 			return [
 				{ text: 'Send header ' },
 				{ text: 'Authorization: Bearer <secret>', code: true },
-				{ text: ' (in Seerr’s Authorization Header field, paste ' },
-				{ text: 'Bearer <secret>', code: true },
-				{ text: ').' }
+				{ text: ' on each incoming request.' }
 			];
 		case 'header_token': {
 			const headerName = endpoint.authHeaderName || 'X-Webhook-Token';
@@ -437,6 +445,7 @@ export function buildInboundAuthSetupCueParts(
 export function buildInboundAuthSetupCue(
 	endpoint: Pick<InboundWebhookEndpointDto, 'authMode' | 'authHeaderName'> & {
 		hmacScheme?: InboundWebhookHmacScheme | null;
+		classifierKey?: string | null;
 	}
 ): string {
 	return buildInboundAuthSetupCueParts(endpoint)

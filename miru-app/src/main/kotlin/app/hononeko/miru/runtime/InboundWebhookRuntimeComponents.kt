@@ -18,6 +18,7 @@ import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.SiloInboundWebhookClassifier
+import app.hononeko.miru.webhook.inbound.InboundWebhookClassifier
 import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
 import app.hononeko.miru.webhook.inbound.InboundWebhookMetricsListener
 import app.hononeko.miru.webhook.inbound.InboundWebhookTopic
@@ -96,12 +97,7 @@ internal fun createInboundWebhookRuntimeComponents(
             triggerRelayBus = triggerRelayBus,
             leadershipState = leadershipState,
             encryptionKey = appConfig.security.encryptionKey,
-            classifiers =
-                listOf(
-                    GenericInboundWebhookClassifier(),
-                    SiloInboundWebhookClassifier(),
-                    SeerrInboundWebhookClassifier(),
-                ),
+            classifiers = builtInInboundWebhookClassifiers(appConfig),
             metricsListener = metricsListener,
         )
     val isScopedReadOnlyKeyProvider: suspend (String, String) -> Boolean = { sourceType, sourceInstanceId ->
@@ -127,6 +123,8 @@ internal fun createInboundWebhookRuntimeComponents(
                 externalIntegrationService = integrationRuntime.externalIntegrationService,
                 seerrWebhookClient = seerrWebhookPort,
                 inboundWebhookService = service,
+                mediaRequestsEnabled = appConfig.requests.enabled,
+                reportedIssuesEnabled = appConfig.issues.enabled,
             )
         }
     return InboundWebhookRuntimeComponents(
@@ -140,6 +138,15 @@ internal fun createInboundWebhookRuntimeComponents(
         unregisterRelayListener = unregisterRelayListener,
     )
 }
+
+internal fun builtInInboundWebhookClassifiers(appConfig: AppConfig): List<InboundWebhookClassifier> =
+    buildList {
+        add(GenericInboundWebhookClassifier())
+        add(SiloInboundWebhookClassifier())
+        if (appConfig.integrations.seerr.enabled) {
+            add(SeerrInboundWebhookClassifier())
+        }
+    }
 
 @Suppress("LongParameterList")
 private fun registerInboundWebhookHandlers(

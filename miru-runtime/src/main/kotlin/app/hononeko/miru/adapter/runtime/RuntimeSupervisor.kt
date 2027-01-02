@@ -295,6 +295,7 @@ internal class RuntimeSupervisor(
                                 pollIntervalOverrideSeconds = declared.pollIntervalSeconds,
                                 requestTimeoutOverrideSeconds = declared.requestTimeoutSeconds,
                                 websocketEnabledOverride = declared.websocketEnabled,
+                                allowSelfLinking = declared.allowSelfLinking,
                             ),
                         reservedSlugs = siblingReservedSlugs,
                     )

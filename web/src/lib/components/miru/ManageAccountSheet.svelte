@@ -36,7 +36,7 @@
 		suggestUsernameFromMediaUser
 	} from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
-	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatTrackingToggleNotice, sortByServerOrder } from '$lib/trackingIgnore';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -86,6 +86,7 @@
 	let bannerTransitionCount = $state(0);
 	let manageRole = $state<MiruRole | 'AUTO'>('USER');
 	let manageDisabled = $state(false);
+	let manageSelfLinkLocked = $state(false);
 	let managePassword = $state('');
 	let showManagePassword = $state(false);
 	let manageDisplayName = $state('');
@@ -156,9 +157,11 @@
 	);
 	const securityDirty = $derived.by(() => {
 		if (!target || isUnclaimed || hideSecurityTab) return false;
+		const canToggleSelfLinkLock = target.role !== 'ADMIN';
 		return (
 			manageRole !== roleChoice(target) ||
 			manageDisabled !== target.disabled ||
+			(canToggleSelfLinkLock && manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) ||
 			managePassword.length > 0
 		);
 	});
@@ -280,6 +283,7 @@
 		target = acc;
 		manageRole = roleChoice(acc);
 		manageDisabled = acc.disabled;
+		manageSelfLinkLocked = Boolean(acc.selfLinkLocked);
 		managePassword = '';
 		showManagePassword = false;
 		manageDisplayName = acc.displayName ?? '';
@@ -579,6 +583,7 @@
 	async function syncSelfPrincipalIfNeeded(accountId: string) {
 		if (accountId === authStore.principal?.accountId) {
 			await authStore.refreshPrincipal();
+			await invalidateMiruQueries(queryKeys.selfLinkOptions());
 		}
 	}
 
@@ -617,6 +622,9 @@
 				}
 				if (manageDisabled !== target.disabled) {
 					patchBody.disabled = manageDisabled;
+				}
+				if (target.role !== 'ADMIN' && manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) {
+					patchBody.selfLinkLocked = manageSelfLinkLocked;
 				}
 			}
 			const trimmedDisplayName = manageDisplayName.trim();
@@ -931,6 +939,9 @@
 					{#if target.disabled}
 						<StatusBadge tone="danger">Disabled</StatusBadge>
 					{/if}
+					{#if target.selfLinkLocked}
+						<StatusBadge tone="warning">Self-link locked</StatusBadge>
+					{/if}
 				{/if}
 			</div>
 		{/if}
@@ -1097,6 +1108,7 @@
 				{tabTransitionClass}
 				bind:manageRole
 				bind:manageDisabled
+				bind:manageSelfLinkLocked
 				bind:managePassword
 				bind:showManagePassword
 				bind:confirmAdminPromotion

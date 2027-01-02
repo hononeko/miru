@@ -49,6 +49,20 @@ class AuthRateLimiter(
     private val passwordChangeAccountBuckets = newStore()
     private val oidcLoginIpBuckets = newStore()
     private val oidcCallbackIpBuckets = newStore()
+    private val selfLinkStartIpBuckets = newSelfLinkStore()
+    private val selfLinkStartAccountBuckets = newSelfLinkStore()
+
+    private fun newSelfLinkStore(): BoundedRateLimitWindowStore =
+        BoundedRateLimitWindowStore(
+            windowMs = windowMs,
+            maxTrackedKeys = maxTrackedKeys,
+            errorFactory = { retryAfterSec ->
+                MiruError.TooManyRequests(
+                    message = "Too many account linking attempts; retry in ${retryAfterSec}s",
+                    retryAfterSeconds = retryAfterSec,
+                )
+            },
+        )
 
     suspend fun checkAndConsumeSetupAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
         checkAndConsume(
@@ -122,6 +136,23 @@ class AuthRateLimiter(
             key = normalizeRateLimitIpKey(clientIp),
             maxAttempts = config.loginMaxPerIp,
         )
+
+    suspend fun checkAndConsumeSelfLinkStartIpAttempt(clientIp: String): Either<MiruError.TooManyRequests, Unit> =
+        checkAndConsume(
+            store = selfLinkStartIpBuckets,
+            key = normalizeRateLimitIpKey(clientIp),
+            maxAttempts = config.loginMaxPerIp,
+        )
+
+    suspend fun checkAndConsumeSelfLinkStartAccountAttempt(accountId: String): Either<MiruError.TooManyRequests, Unit> {
+        val normalizedKey = accountId.trim().lowercase()
+        if (normalizedKey.isEmpty()) return Either.Right(Unit)
+        return checkAndConsume(
+            store = selfLinkStartAccountBuckets,
+            key = normalizedKey,
+            maxAttempts = config.loginMaxFailuresPerAccount,
+        )
+    }
 
     private suspend fun checkAndConsume(
         store: BoundedRateLimitWindowStore,

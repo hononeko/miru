@@ -11,14 +11,22 @@
 		tone?: BadgeTone;
 		mono?: boolean;
 		class?: string;
+		'aria-label'?: string;
 		children?: Snippet;
 	};
 
-	let { tone = 'neutral', mono = false, class: className = '', children }: Props = $props();
+	let {
+		tone = 'neutral',
+		mono = false,
+		class: className = '',
+		'aria-label': ariaLabel,
+		children
+	}: Props = $props();
 </script>
 
 <span
 	data-badge="tag"
+	aria-label={ariaLabel}
 	class={cn(
 		'inline-flex items-center gap-1 rounded-md border px-2 py-1',
 		BADGE_TEXT,

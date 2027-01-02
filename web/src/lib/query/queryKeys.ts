@@ -237,5 +237,6 @@ export const queryKeys = {
 	adminIssueDetail: (id: string) => `admin:issues:detail:${id}`,
 	adminImportSparseCount: (serverId: string) => `admin:import-sparse-count:${serverId}`,
 	adminNotificationsPolicy: () => 'admin:notifications:policy',
-	accountNotificationPreferences: () => 'account:notifications:preferences'
+	accountNotificationPreferences: () => 'account:notifications:preferences',
+	selfLinkOptions: () => 'auth:self-link-options'
 } as const;

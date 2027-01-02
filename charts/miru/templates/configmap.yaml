@@ -106,6 +106,9 @@ data:
   {{- if $srv.clientIdentifier }}
   MEDIA_SERVER_{{ $k }}_CLIENT_IDENTIFIER: {{ $srv.clientIdentifier | quote }}
   {{- end }}
+  {{- if not (kindIs "invalid" $srv.allowSelfLinking) }}
+  MEDIA_SERVER_{{ $k }}_ALLOW_SELF_LINKING: {{ $srv.allowSelfLinking | quote }}
+  {{- end }}
   {{- end }}
   MIN_PLAY_DURATION_SECONDS: {{ .Values.session.minPlayDurationSeconds | int | quote }}
   RESUME_MERGE_WINDOW_SECONDS: {{ .Values.session.resumeMergeWindowSeconds | int | quote }}

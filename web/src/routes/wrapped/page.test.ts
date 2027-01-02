@@ -311,18 +311,23 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.queryByRole('link', { name: /User profile/ })).toBeNull();
 	});
 
-	it('shows the unlinked empty state without calling the API for an unlinked viewer', async () => {
+	it('shows the unlinked empty state without calling stats APIs for an unlinked viewer', async () => {
 		authStore.principal = {
 			...authStore.principal!,
 			linkedMediaUserIds: []
 		};
-		const getSpy = vi.spyOn(api, 'GET');
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
+			data: { selfLinkLocked: false, servers: [] },
+			response: new Response(null, { status: 200 })
+		} as never);
 
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(/No media user linked to your account/i)).toBeTruthy());
-		expect(screen.getByText(/so your Year in Review can appear here/i)).toBeTruthy();
-		expect(getSpy).not.toHaveBeenCalled();
+		expect(await screen.findByText(/so your Year in Review can appear here/i)).toBeTruthy();
+		expect((getSpy.mock.calls as unknown[][]).map((call) => call[0])).toEqual([
+			'/api/v1/auth/me/media-links/options'
+		]);
 	});
 
 	it('shows an empty state when the selected year has no plays', async () => {

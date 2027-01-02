@@ -27,6 +27,7 @@ private enum class DeclaredServerField(
 ) {
     REQUEST_TIMEOUT_SECONDS("_REQUEST_TIMEOUT_SECONDS"),
     POLL_INTERVAL_SECONDS("_POLL_INTERVAL_SECONDS"),
+    ALLOW_SELF_LINKING("_ALLOW_SELF_LINKING"),
     WEBSOCKET_ENABLED("_WEBSOCKET_ENABLED"),
     CLIENT_IDENTIFIER("_CLIENT_IDENTIFIER"),
     EXTERNAL_URL("_EXTERNAL_URL"),
@@ -96,6 +97,7 @@ data class DeclaredMediaServerConfig(
     val requestTimeoutSeconds: Int? = null,
     val websocketEnabled: Boolean? = null,
     val clientIdentifier: String? = null,
+    val allowSelfLinking: Boolean = false,
 ) {
     /** Raw secret value derived from [credentials] for legacy token-only callers. */
     val token: String
@@ -113,6 +115,7 @@ data class DeclaredMediaServerConfig(
         requestTimeoutSeconds: Int? = null,
         websocketEnabled: Boolean? = null,
         clientIdentifier: String? = null,
+        allowSelfLinking: Boolean = false,
     ) : this(
         key = key,
         serverType = serverType,
@@ -125,13 +128,14 @@ data class DeclaredMediaServerConfig(
         requestTimeoutSeconds = requestTimeoutSeconds,
         websocketEnabled = websocketEnabled,
         clientIdentifier = clientIdentifier,
+        allowSelfLinking = allowSelfLinking,
     )
 
     override fun toString(): String =
         "DeclaredMediaServerConfig(key=$key, serverType=$serverType, baseUrl=$baseUrl, " +
             "credentials=$credentials, name=$name, slug=$slug, externalUrl=$externalUrl, " +
             "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
-            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
+            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier, allowSelfLinking=$allowSelfLinking)"
 }
 
 /**
@@ -389,6 +393,13 @@ private fun parseSingleDeclaredServer(
             fields[DeclaredServerField.WEBSOCKET_ENABLED],
             errors,
         )
+    val allowSelfLinking =
+        parseDeclaredAllowSelfLinking(
+            envName = varName(DeclaredServerField.ALLOW_SELF_LINKING),
+            serverType = rawType,
+            raw = fields[DeclaredServerField.ALLOW_SELF_LINKING],
+            errors = errors,
+        )
     val clientIdentifier = fields[DeclaredServerField.CLIENT_IDENTIFIER]?.trim()?.takeIf { it.isNotEmpty() }
 
     if (valid) {
@@ -414,6 +425,7 @@ private fun parseSingleDeclaredServer(
             requestTimeoutSeconds = requestTimeoutSeconds,
             websocketEnabled = websocketEnabled,
             clientIdentifier = clientIdentifier,
+            allowSelfLinking = allowSelfLinking,
         )
     } else {
         null
@@ -591,6 +603,25 @@ private fun parseDeclaredWebsocketEnabled(
     if (parsed == null) {
         errors[envName] = "must be 'true' or 'false'"
         return null
+    }
+    return parsed
+}
+
+private fun parseDeclaredAllowSelfLinking(
+    envName: String,
+    serverType: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): Boolean {
+    if (raw == null) return false
+    val parsed = raw.trim().toBooleanStrictOrNull()
+    if (parsed == null) {
+        errors[envName] = "must be 'true' or 'false'"
+        return false
+    }
+    if (parsed && serverType.isNotEmpty() && !MediaServerProviderCatalog.supportsSelfLinking(serverType)) {
+        errors[envName] = "self-service account linking is not supported for server type '$serverType'"
+        return false
     }
     return parsed
 }

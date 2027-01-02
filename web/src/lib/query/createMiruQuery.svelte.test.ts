@@ -541,4 +541,68 @@ describe('createMiruQuery', () => {
 		expect(query.data).toBe('fresh-value');
 		expect(successCalls).toEqual([{ label: 'v2', value: 'fresh-value' }]);
 	});
+
+	it('supports allowUnlinked opt-in without polluting routeCache while keeping default queries blocked for unlinked users', async () => {
+		authStore.principal = makePrincipal('acc-unlinked-1', 'USER', []);
+		expect(authStore.isUnlinkedUser).toBe(true);
+
+		const defaultFetcher = vi.fn(async () => 'should-not-run');
+		const blocked = mount(() =>
+			createMiruQuery<string>(() => ({
+				key: 'history:overview:30d',
+				fetcher: defaultFetcher
+			}))
+		);
+		expect(defaultFetcher).not.toHaveBeenCalled();
+		expect(blocked.value.loading).toBe(false);
+		expect(blocked.value.data).toBeNull();
+
+		const signals: AbortSignal[] = [];
+		let callCount = 0;
+		const req1 = deferred<string>();
+		const req2 = deferred<string>();
+		const req3 = deferred<string>();
+		const optInFetcher = vi.fn((signal: AbortSignal) => {
+			signals.push(signal);
+			callCount += 1;
+			if (callCount === 1) return req1.promise;
+			if (callCount === 2) return req2.promise;
+			return req3.promise;
+		});
+
+		const optIn = mount(() =>
+			createMiruQuery<string>(() => ({
+				key: queryKeys.selfLinkOptions(),
+				allowUnlinked: true,
+				fetcher: optInFetcher
+			}))
+		);
+
+		expect(optInFetcher).toHaveBeenCalledTimes(1);
+		expect(optIn.value.loading).toBe(true);
+		req1.resolve('options-for-acc-1');
+		await flushMicrotasks();
+		expect(optIn.value.data).toBe('options-for-acc-1');
+		expect(optIn.value.loading).toBe(false);
+		// Unlinked scope is null so routeCache stays empty
+		expect(readRouteCache(queryKeys.selfLinkOptions())).toBeNull();
+
+		// invalidateMiruQueries refetches mounted allowUnlinked subscribers
+		const invPromise = invalidateMiruQueries(queryKeys.selfLinkOptions());
+		expect(optInFetcher).toHaveBeenCalledTimes(2);
+		req2.resolve('options-refreshed');
+		await invPromise;
+		await flushMicrotasks();
+		expect(optIn.value.data).toBe('options-refreshed');
+
+		// Switching to a different unlinked account resets state and refetches cleanly
+		authStore.principal = makePrincipal('acc-unlinked-2', 'USER', []);
+		flushSync();
+		expect(optIn.value.data).toBeNull();
+		expect(optInFetcher).toHaveBeenCalledTimes(3);
+		req3.resolve('options-for-acc-2');
+		await flushMicrotasks();
+		expect(optIn.value.data).toBe('options-for-acc-2');
+		expect(signals).toHaveLength(3);
+	});
 });

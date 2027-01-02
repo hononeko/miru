@@ -279,6 +279,103 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/me/media-links/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List media servers currently available to the viewer for passwordless self-service linking
+         * @description Returns configured media servers opted into self-service linking that the authenticated viewer does not already have a linked profile on. Performs zero upstream HTTP calls and exposes no server URLs or reachability status. Returns an empty list for API-key or no-auth callers, and `selfLinkLocked: true` when locked by an administrator.
+         */
+        get: operations["getSelfLinkOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me/media-links/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a passwordless self-service media account verification session
+         * @description Requires an interactive browser cookie session (`SESSION_COOKIE`) and an active, unlocked account. Rate-limited per client IP and per account.
+         */
+        post: operations["startSelfLinkAttempt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me/media-links/attempts/{attemptId}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Poll an active self-service media account verification session
+         * @description Enforces strict attempt ownership, 3-minute TTL, and server-side upstream poll throttling. On provider verification, discards upstream credentials immediately and transitions to `CONFIRM_REQUIRED` with one or more verified media user candidates.
+         */
+        post: operations["pollSelfLinkAttempt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me/media-links/attempts/{attemptId}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm and persist a verified self-service media account link
+         * @description Atomically links the verified media user to the caller's Miru account with provenance `SELF_VERIFIED` (never overwriting existing aliases or admin/auto ownership). When only one candidate was verified, the request body may be omitted or `{}`.
+         */
+        post: operations["confirmSelfLinkAttempt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/me/media-links/attempts/{attemptId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel an in-progress self-service media account verification session */
+        delete: operations["cancelSelfLinkAttempt"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/me/notifications/preferences": {
         parameters: {
             query?: never;
@@ -3815,6 +3912,81 @@ export interface components {
          * @enum {string}
          */
         RoleMode: "AUTO" | "MANUAL";
+        /**
+         * @description Provenance of a media-user link on a Miru account. `SELF_VERIFIED` links survive automatic SSO email relinks without switching the account to `MANUAL`.
+         * @enum {string}
+         */
+        MediaUserLinkSource: "AUTO_EMAIL" | "SELF_VERIFIED" | "ADMIN_MANUAL";
+        /**
+         * @description Passwordless verification flow presented to the viewer for a media server.
+         * @enum {string}
+         */
+        SelfLinkFlowType: "QUICK_CONNECT" | "PLEX_PIN_OAUTH";
+        /** @enum {string} */
+        SelfLinkAttemptStatus: "PENDING" | "OPENED" | "CONFIRM_REQUIRED" | "LINKED" | "ALREADY_LINKED" | "NOT_FOUND" | "CONFLICT" | "EXPIRED" | "DENIED" | "CANCELED" | "FAILED";
+        SelfLinkServerOptionDto: {
+            serverId: string;
+            serverSlug?: string | null;
+            serverName: string;
+            serverType: string;
+            flowType: components["schemas"]["SelfLinkFlowType"];
+        };
+        SelfLinkOptionsResponse: {
+            selfLinkLocked: boolean;
+            servers: components["schemas"]["SelfLinkServerOptionDto"][];
+        };
+        StartSelfLinkRequest: {
+            /** @description Media server ID or slug opted into self-service linking. */
+            serverId: string;
+        };
+        StartSelfLinkResponse: {
+            attemptId: string;
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            flowType: components["schemas"]["SelfLinkFlowType"];
+            /** @description Short-lived verification code (e.g., Jellyfin Quick Connect code). */
+            code?: string | null;
+            /** @description External browser authorization URL (e.g., Plex.tv PIN sign-in URL). */
+            authUrl?: string | null;
+            /** @description Optional verification page URL for device-code flows. */
+            verificationUrl?: string | null;
+            /** Format: int64 */
+            expiresAtMs: number;
+            /** Format: int32 */
+            pollIntervalSeconds: number;
+        };
+        SelfLinkCandidateDto: {
+            mediaUserId: string;
+            serverId: string;
+            username: string;
+            displayName?: string | null;
+        };
+        PollSelfLinkResponse: {
+            attemptId: string;
+            status: components["schemas"]["SelfLinkAttemptStatus"];
+            /** Format: int64 */
+            expiresAtMs: number;
+            /** Format: int32 */
+            pollIntervalSeconds?: number | null;
+            message?: string | null;
+            candidate?: components["schemas"]["SelfLinkCandidateDto"] | null;
+            candidates: components["schemas"]["SelfLinkCandidateDto"][];
+            pinProtectedProfilesExcluded: boolean;
+        };
+        ConfirmSelfLinkRequest: {
+            /** @description Required when multiple verified candidates were returned; optional when exactly one candidate exists. */
+            mediaUserId?: string | null;
+        };
+        ConfirmSelfLinkResponse: {
+            attemptId: string;
+            status: components["schemas"]["SelfLinkAttemptStatus"];
+            serverId: string;
+            mediaUserId: string;
+            username: string;
+            displayName?: string | null;
+            linkSource: components["schemas"]["MediaUserLinkSource"];
+        };
         /** @enum {string} */
         AuthSource: "SESSION_COOKIE" | "API_KEY" | "NO_AUTH";
         AuthProvidersResponse: {
@@ -3853,6 +4025,7 @@ export interface components {
             serverId: string;
             username: string;
             displayName?: string | null;
+            linkSource?: components["schemas"]["MediaUserLinkSource"];
         };
         PrincipalResponse: {
             accountId: string;
@@ -3908,6 +4081,8 @@ export interface components {
              * @description New password for LOCAL accounts. Must satisfy the password policy.
              */
             password?: string | null;
+            /** @description When true, prevents the account owner from self-linking additional media profiles. */
+            selfLinkLocked?: boolean | null;
             /** @description New display name; must not be blank or contain control characters. Mutually exclusive with `clearDisplayName` and `importDisplayNameFromServerId`. */
             displayName?: string | null;
             /** @description Remove the account's own display name so the linked media users' name shows again. */
@@ -3994,9 +4169,15 @@ export interface components {
             role: components["schemas"]["MiruRole"];
             roleMode: components["schemas"]["RoleMode"];
             disabled: boolean;
+            /** @description Whether an administrator has locked self-service media account linking for this account. */
+            selfLinkLocked?: boolean;
             /** @description Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`). */
             authProvider: string;
             linkedMediaUserIds: string[];
+            /** @description Map of linked media user ID to link provenance (`AUTO_EMAIL`, `SELF_VERIFIED`, `ADMIN_MANUAL`). */
+            linkedMediaUserSources?: {
+                [key: string]: components["schemas"]["MediaUserLinkSource"];
+            };
             mediaUserLinkMode: components["schemas"]["MediaUserLinkMode"];
             /** @description Whether the identity provider marked `email` as verified at the account's last SSO sign-in; null when not recorded (local accounts, and SSO accounts that have not signed in since). */
             emailVerified?: boolean | null;
@@ -6775,6 +6956,12 @@ export interface components {
             capabilities?: components["schemas"]["MediaServerCapabilitiesDto"];
             /** @description Number of library sections currently excluded from monitoring and library analytics for this server. */
             excludedLibraryCount?: number;
+            /** @description Whether viewers are permitted to self-link their profiles on this media server. */
+            allowSelfLinking?: boolean;
+            /** @description Whether this server's provider supports passwordless self-service account linking. */
+            supportsSelfLinking?: boolean;
+            /** @description Non-blocking advisory warning returned when self-linking is enabled but upstream prerequisites appear disabled or unreachable. */
+            selfLinkingWarning?: string | null;
         };
         AdminServerLibraryDto: {
             sectionKey: string;
@@ -7075,6 +7262,8 @@ export interface components {
             sortOrder: number;
             authMethods: ("TOKEN" | "USERNAME_PASSWORD")[];
             capabilities: components["schemas"]["MediaServerCapabilitiesDto"];
+            /** @description Whether this media server provider supports passwordless self-service account linking. */
+            supportsSelfLinking?: boolean;
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
@@ -7093,6 +7282,8 @@ export interface components {
             externalUrl?: string | null;
             /** @description Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected). */
             slug?: string;
+            /** @description Opt this media server in or out of passwordless self-service account linking (supported for Plex and Jellyfin). */
+            allowSelfLinking?: boolean;
         };
         DiscoveredServerLibraryDto: {
             sectionKey: string;
@@ -9957,6 +10148,354 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    getSelfLinkOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Eligible servers and lock state for the current viewer */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfLinkOptionsResponse"];
+                };
+            };
+            /** @description Missing, invalid, or expired credentials */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    startSelfLinkAttempt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSelfLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Verification challenge created */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartSelfLinkResponse"];
+                };
+            };
+            /** @description Blank or invalid serverId */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description API key caller or account has self-service linking locked by an administrator */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Server not found or not opted into self-service linking */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication disabled, provider unavailable, Quick Connect disabled upstream, or viewer already linked on this server */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Too many self-link start attempts or concurrent sessions */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by as a follower during a rolling update */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    pollSelfLinkAttempt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current verification attempt status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PollSelfLinkResponse"];
+                };
+            };
+            /** @description Malformed attempt identifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Interactive browser session required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Attempt not found or owned by another account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by as a follower during a rolling update */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    confirmSelfLinkAttempt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConfirmSelfLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description Media user linked (or already linked) to the caller's account */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmSelfLinkResponse"];
+                };
+            };
+            /** @description Invalid attempt ID, malformed body, or missing mediaUserId when multiple candidates exist */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Non-cookie session, account self-link locked, or selected mediaUserId not in verified candidates */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Attempt not found or owned by another account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Attempt expired, not yet verified, or media user/server link conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Non-empty request body without Content-Type application/json */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by as a follower during a rolling update */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    cancelSelfLinkAttempt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Attempt canceled (or already absent) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed attempt identifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Missing, invalid, or expired session */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Interactive browser session required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by as a follower during a rolling update */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     getAccountNotificationPreferences: {

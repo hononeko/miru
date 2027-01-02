@@ -52,6 +52,7 @@ class MediaServerProviderCatalogParityTest :
                     provider.capabilities shouldBe descriptor.capabilities
                     provider.sortOrder shouldBe descriptor.sortOrder
                     provider.supportsTautulliCompat shouldBe descriptor.supportsTautulliCompat
+                    provider.supportsSelfLinking shouldBe descriptor.supportsSelfLinking
                     provider.localOwnerPolicy shouldBe descriptor.localOwnerPolicy
                 }
 

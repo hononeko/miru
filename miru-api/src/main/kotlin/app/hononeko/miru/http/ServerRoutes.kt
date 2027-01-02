@@ -5,6 +5,7 @@ import app.hononeko.miru.http.auth.requireAuth
 import app.hononeko.miru.http.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
@@ -139,6 +140,7 @@ fun Route.serverRoutes(
                                 externalUrl = patch.externalUrl,
                                 slug = patch.slug,
                                 name = patch.name,
+                                allowSelfLinking = patch.allowSelfLinking,
                             ).bind()
                             .toDto()
                     }
@@ -200,6 +202,7 @@ private data class ServerPatchRequest(
     val externalUrl: ExternalUrlUpdate,
     val slug: SlugUpdate,
     val name: NameUpdate,
+    val allowSelfLinking: AllowSelfLinkingUpdate,
 )
 
 private fun UpdateMediaServerRequest.toServerPatch(): Either<MiruError.ValidationError, ServerPatchRequest> =
@@ -247,5 +250,23 @@ private fun UpdateMediaServerRequest.toServerPatch(): Either<MiruError.Validatio
                 }
             }
 
-        ServerPatchRequest(externalUrl = externalUrlUpdate, slug = slugUpdate, name = nameUpdate)
+        val allowSelfLinkingUpdate =
+            when (allowSelfLinking) {
+                PatchField.Absent -> AllowSelfLinkingUpdate.Unchanged
+                is PatchField.Present -> AllowSelfLinkingUpdate.Set(allowSelfLinking.value)
+                is PatchField.Invalid ->
+                    raise(
+                        MiruError.ValidationError(
+                            message = "Invalid allowSelfLinking: must be a boolean",
+                            fieldErrors = mapOf("allowSelfLinking" to "must be a boolean"),
+                        ),
+                    )
+            }
+
+        ServerPatchRequest(
+            externalUrl = externalUrlUpdate,
+            slug = slugUpdate,
+            name = nameUpdate,
+            allowSelfLinking = allowSelfLinkingUpdate,
+        )
     }

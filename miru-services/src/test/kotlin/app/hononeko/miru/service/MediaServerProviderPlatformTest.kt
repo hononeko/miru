@@ -128,6 +128,7 @@ private class InMemoryPlatformServerRepository(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> = Either.Right(records[id])
 

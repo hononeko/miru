@@ -2,6 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MediaUserLinkMode
+import app.hononeko.miru.auth.MediaUserLinkSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.RoleMode
@@ -59,6 +60,7 @@ data class LinkedMediaUserDto(
     val serverId: String,
     val username: String,
     val displayName: String? = null,
+    val linkSource: MediaUserLinkSource = MediaUserLinkSource.ADMIN_MANUAL,
 )
 
 @Serializable
@@ -103,6 +105,7 @@ data class UpdateAccountRequest(
     val roleMode: RoleMode? = null,
     val disabled: Boolean? = null,
     val password: String? = null,
+    val selfLinkLocked: Boolean? = null,
     val displayName: String? = null,
     val clearDisplayName: Boolean = false,
     val clearAvatar: Boolean = false,
@@ -111,8 +114,8 @@ data class UpdateAccountRequest(
 ) {
     override fun toString(): String =
         "UpdateAccountRequest(role=$role, roleMode=$roleMode, disabled=$disabled, " +
-            "password=${if (password != null) "***" else "null"}, displayName=$displayName, " +
-            "clearDisplayName=$clearDisplayName, clearAvatar=$clearAvatar, " +
+            "password=${if (password != null) "***" else "null"}, selfLinkLocked=$selfLinkLocked, " +
+            "displayName=$displayName, clearDisplayName=$clearDisplayName, clearAvatar=$clearAvatar, " +
             "importDisplayNameFromServerId=$importDisplayNameFromServerId, " +
             "importAvatarFromServerId=$importAvatarFromServerId)"
 }
@@ -126,8 +129,10 @@ data class AccountResponse(
     val role: MiruRole,
     val roleMode: RoleMode,
     val disabled: Boolean,
+    val selfLinkLocked: Boolean = false,
     val authProvider: String,
     val linkedMediaUserIds: List<String>,
+    val linkedMediaUserSources: Map<String, MediaUserLinkSource> = emptyMap(),
     val mediaUserLinkMode: MediaUserLinkMode,
     val emailVerified: Boolean? = null,
     val avatarUrl: String? = null,
@@ -306,8 +311,10 @@ fun AccountWithLinks.toResponse(avatarUrl: String?): AccountResponse =
         role = if (account.role.equals("ADMIN", ignoreCase = true)) MiruRole.ADMIN else MiruRole.USER,
         roleMode = RoleMode.fromStored(account.roleMode),
         disabled = account.disabled,
+        selfLinkLocked = account.selfLinkLocked,
         authProvider = account.authProvider,
         linkedMediaUserIds = linkedMediaUserIds.sorted(),
+        linkedMediaUserSources = linkedMediaUserSources,
         mediaUserLinkMode = MediaUserLinkMode.fromStored(account.mediaUserLinkMode),
         emailVerified = account.emailVerified,
         avatarUrl = avatarUrl,
@@ -358,6 +365,7 @@ fun LinkedMediaUserSummary.toDto(): LinkedMediaUserDto =
         serverId = serverId,
         username = username,
         displayName = displayName,
+        linkSource = linkSource,
     )
 
 fun ResolvedPrincipalProfile.toResponse(): PrincipalResponse =

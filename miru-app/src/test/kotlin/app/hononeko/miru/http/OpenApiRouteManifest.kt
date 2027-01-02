@@ -128,6 +128,15 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindSystemAndAuthRoutes()
     bind("DELETE", "/api/v1/auth/me/avatar", jsonGet<PrincipalResponse>())
     bind("GET", "/api/v1/auth/me/preferences", jsonGet<UserPreferencesResponse>())
     bind("PUT", "/api/v1/auth/me/preferences", jsonRoute<UpdateUserPreferencesRequest, UserPreferencesResponse>())
+    bind("GET", "/api/v1/auth/me/media-links/options", jsonGet<SelfLinkOptionsResponse>())
+    bind("POST", "/api/v1/auth/me/media-links/start", jsonRoute<StartSelfLinkRequest, StartSelfLinkResponse>())
+    bind("POST", "/api/v1/auth/me/media-links/attempts/{attemptId}/poll", jsonGet<PollSelfLinkResponse>())
+    bind(
+        "POST",
+        "/api/v1/auth/me/media-links/attempts/{attemptId}/confirm",
+        jsonRoute<ConfirmSelfLinkRequest, ConfirmSelfLinkResponse>(),
+    )
+    bind("DELETE", "/api/v1/auth/me/media-links/attempts/{attemptId}", RouteContract.NoBody)
     bind("GET", "/api/v1/auth/me/notifications/preferences", jsonGet<AccountNotificationPreferencesResponse>())
     bind(
         "PUT",

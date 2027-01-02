@@ -1249,4 +1249,126 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => expect(screen.getAllByTestId('admin-server-row')).toHaveLength(2));
 		expect(screen.queryByTestId('library-bundles-panel')).toBeNull();
 	});
+
+	it('toggles allowSelfLinking in AdminServerEditModal, renders Self-linking badge, and shows dismissible selfLinkingWarning', async () => {
+		const jf = makeServer({
+			id: 'srv-jf',
+			slug: 'studio-jf',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			allowSelfLinking: false,
+			supportsSelfLinking: true,
+			tautulliBasePath: null
+		});
+		const envPlex = makeServer({
+			id: 'srv-env-plex',
+			slug: 'env-plex',
+			name: 'Env Plex',
+			serverType: 'plex',
+			envManaged: true,
+			envKey: 'MAIN',
+			credentialSource: 'ENV_OVERRIDE',
+			allowSelfLinking: true,
+			supportsSelfLinking: true
+		});
+		const silo = makeServer({
+			id: 'srv-silo',
+			slug: 'vault-silo',
+			name: 'Vault Silo',
+			serverType: 'silo',
+			allowSelfLinking: false,
+			supportsSelfLinking: false,
+			tautulliBasePath: null
+		});
+
+		const harness = setupAdminHarness({ servers: [jf, envPlex, silo] });
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => {
+			const updated = {
+				...jf,
+				allowSelfLinking: Boolean(opts.body.allowSelfLinking),
+				selfLinkingWarning:
+					'Quick Connect is currently disabled on this Jellyfin server. Enable it in Jellyfin Dashboard.'
+			};
+			harness.setServers([updated, envPlex, silo]);
+			return { data: updated, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		const rows = await screen.findAllByTestId('admin-server-row');
+		expect(rows).toHaveLength(3);
+		// Env-managed server opted into self-linking displays the Self-linking tag
+		expect(within(rows[1]).getByText('Self-linking')).toBeTruthy();
+		expect(within(rows[0]).queryByText('Self-linking')).toBeNull();
+
+		// Silo (supportsSelfLinking: false) does NOT show the self-linking switch in Edit Server modal
+		await fireEvent.click(within(rows[2]).getByRole('button', { name: 'More actions for Vault Silo' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
+		expect(screen.queryByRole('switch', { name: 'Allow users to link their own accounts' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+		// Jellyfin (supportsSelfLinking: true) shows the switch, sends allowSelfLinking: true, and displays dismissible warning
+		await fireEvent.click(within(rows[0]).getByRole('button', { name: 'More actions for Studio Jellyfin' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
+		const toggle = await screen.findByRole('switch', { name: 'Allow users to link their own accounts' });
+		expect(toggle.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(toggle);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-jf' } },
+				body: expect.objectContaining({ allowSelfLinking: true })
+			});
+			const warningBanner = screen.getByTestId('self-linking-warning-banner');
+			expect(warningBanner.getAttribute('role')).toBe('alert');
+			expect(warningBanner.textContent).toContain(
+				'Quick Connect is currently disabled on this Jellyfin server.'
+			);
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss self-linking warning' }));
+		await waitFor(() => {
+			expect(screen.queryByTestId('self-linking-warning-banner')).toBeNull();
+		});
+	});
+
+	it('preserves unsaved allowSelfLinking toggle when clicking Clear URL in AdminServerEditModal', async () => {
+		const jf = makeServer({
+			id: 'srv-jf-url',
+			slug: 'studio-jf',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			externalUrl: 'https://jf.example.com',
+			allowSelfLinking: false,
+			supportsSelfLinking: true,
+			tautulliBasePath: null
+		});
+
+		const harness = setupAdminHarness({ servers: [jf] });
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => {
+			const updated = {
+				...jf,
+				externalUrl: (opts.body.externalUrl as string | null | undefined) ?? null,
+				allowSelfLinking: Boolean(opts.body.allowSelfLinking)
+			};
+			harness.setServers([updated]);
+			return { data: updated, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		const row = (await screen.findAllByTestId('admin-server-row'))[0];
+		await fireEvent.click(within(row).getByRole('button', { name: 'More actions for Studio Jellyfin' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
+
+		const toggle = await screen.findByRole('switch', { name: 'Allow users to link their own accounts' });
+		await fireEvent.click(toggle);
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear URL' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-jf-url' } },
+				body: { externalUrl: null, allowSelfLinking: true }
+			});
+		});
+	});
 });

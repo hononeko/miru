@@ -176,6 +176,7 @@ export function formatAccountUpdateNotice(
 
 	const becameDisabled = !before.disabled && after.disabled;
 	const becameEnabled = before.disabled && !after.disabled;
+	const selfLinkLockChanged = Boolean(before.selfLinkLocked) !== Boolean(after.selfLinkLocked);
 	const passwordReset = Boolean(options.passwordReset);
 
 	if (becameDisabled && passwordReset) {
@@ -189,6 +190,11 @@ export function formatAccountUpdateNotice(
 		if (passwordReset) {
 			outcomes.push('password reset and active sessions revoked');
 		}
+	}
+	if (selfLinkLockChanged) {
+		outcomes.push(
+			after.selfLinkLocked ? 'self-service linking locked' : 'self-service linking unlocked'
+		);
 	}
 
 	if (outcomes.length > 0) {

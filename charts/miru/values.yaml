@@ -370,6 +370,7 @@ mediaServers:
   #     # requestTimeoutSeconds: 15
   #     # websocketEnabled: true
   #     # clientIdentifier: ""
+  #     # allowSelfLinking: false
 
 # -- Playback history settings.
 session:

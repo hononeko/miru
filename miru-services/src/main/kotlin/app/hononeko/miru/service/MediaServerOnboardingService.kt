@@ -331,6 +331,7 @@ class MediaServerOnboardingService(
                                 clientIdentifier = command.clientIdentifier,
                                 pollIntervalSeconds = existing?.pollIntervalSeconds,
                                 websocketEnabled = existing?.websocketEnabled,
+                                allowSelfLinking = existing?.allowSelfLinking ?: false,
                                 createdAtMs = existing?.createdAtMs ?: nowMs,
                                 updatedAtMs = nowMs,
                             ),

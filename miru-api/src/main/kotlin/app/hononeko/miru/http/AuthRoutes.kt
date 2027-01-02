@@ -539,6 +539,7 @@ private fun Route.adminAccountRoutes(
                                         roleMode = request.roleMode,
                                         disabled = request.disabled,
                                         password = request.password,
+                                        selfLinkLocked = request.selfLinkLocked,
                                         displayName = request.displayName,
                                         clearDisplayName = request.clearDisplayName,
                                         clearAvatar = request.clearAvatar,

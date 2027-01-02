@@ -15,6 +15,7 @@ object MediaServersTable : Table("media_servers") {
     val clientIdentifier = text("client_identifier").nullable()
     val pollIntervalSeconds = integer("poll_interval_seconds").nullable()
     val websocketEnabled = bool("websocket_enabled").nullable()
+    val allowSelfLinking = bool("allow_self_linking").default(false)
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")
 

@@ -1461,4 +1461,98 @@ describe('ManageAccountSheet', () => {
 		await fireEvent.click(within(tabs).getByRole('tab', { name: /Profile/i }));
 		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob Draft Name');
 	});
+
+	it('displays link provenance tags and saves Lock self-service linking toggle in Access & Security', async () => {
+		const accounts = makeAccounts();
+		const carol: AccountResponse = {
+			...accounts[2],
+			linkedMediaUserIds: ['u-plex-alice', 'u-jf-alice'],
+			linkedMediaUserSources: {
+				'u-plex-alice': 'AUTO_EMAIL',
+				'u-jf-alice': 'SELF_VERIFIED'
+			},
+			selfLinkLocked: false
+		};
+		const onupdated = vi.fn();
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => ({
+			data: {
+				...carol,
+				selfLinkLocked: Boolean(opts.body.selfLinkLocked),
+				updatedAtMs: 1_700_000_999_000
+			},
+			response: new Response(null, { status: 200 })
+		})) as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: carol,
+				accounts: [accounts[0], accounts[1], carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: true,
+				onupdated
+			}
+		});
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+		expect(screen.getAllByText('Linked by email')).toHaveLength(1);
+		expect(screen.getAllByText('Self-linked')).toHaveLength(1);
+		expect(screen.getByText(/Self-linked profiles stay intact during automatic email sync/i)).toBeTruthy();
+
+		// Switch to Access & Security, toggle Lock self-service linking, and save
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
+		const lockSwitch = screen.getByRole('switch', { name: 'Lock self-service linking' });
+		expect(lockSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(lockSwitch);
+		expect(lockSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-3' } },
+				body: { selfLinkLocked: true }
+			});
+			expect(onupdated).toHaveBeenCalledWith(
+				expect.objectContaining({ selfLinkLocked: true }),
+				expect.stringContaining('self-service linking locked')
+			);
+		});
+
+		// Re-open locked user -> StatusBadge in header and calm inline note in Media Links tab
+		cleanup();
+		const lockedCarol: AccountResponse = { ...carol, selfLinkLocked: true };
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: lockedCarol,
+				accounts: [accounts[0], accounts[1], lockedCarol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+		expect(screen.getByText('Self-link locked').closest('[data-badge="status"]')).toBeTruthy();
+		await fireEvent.click(
+			within(screen.getByRole('tablist', { name: 'Manage account sections' })).getByRole('tab', {
+				name: /Media Links/i
+			})
+		);
+		expect(screen.getByTestId('manage-account-links-locked-note')).toBeTruthy();
+
+		// ADMIN accounts hide Lock self-service linking in Access & Security
+		cleanup();
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: accounts[0],
+				accounts,
+				mediaUsers: makeMediaUsers()
+			}
+		});
+		await fireEvent.click(
+			within(screen.getByRole('tablist', { name: 'Manage account sections' })).getByRole('tab', {
+				name: 'Access & Security'
+			})
+		);
+		expect(screen.queryByRole('switch', { name: 'Lock self-service linking' })).toBeNull();
+	});
 });

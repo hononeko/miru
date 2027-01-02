@@ -543,7 +543,7 @@ private fun FunSpecRootScope.statsCacheViewerWriteTests(envProvider: () -> Stats
             aliceStats().displayName shouldBe "Grandma"
 
             env.accounts.insert(statsAccount("acc-alice", linkMode = "AUTO")).shouldBeRight()
-            env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice", "u-alice-jf"), createdAtMs = 2_000L).shouldBeRight()
+            env.accounts.replaceLinkedMediaUserIdsIfAuto("acc-alice", setOf("u-alice", "u-alice-jf"), createdAtMs = 2_000L).shouldBeRight()
             val linked = aliceStats()
             linked.userId shouldBe "acc-alice"
             linked.totalPlays shouldBe 2L
@@ -1054,8 +1054,9 @@ private fun FunSpecRootScope.statsCacheSwrAndFollowerTests(handleProvider: () ->
             val env = StatsCacheEnv(handleProvider(), staleWhileRevalidateMs = 30_000L)
             try {
                 env.seedServer("srv-1")
+                env.seedServer("srv-2")
                 env.seedUser("u-alice", serverId = "srv-1")
-                env.seedUser("u-bob", serverId = "srv-1")
+                env.seedUser("u-bob", serverId = "srv-2")
                 env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z", serverId = "srv-1")
                 env.accounts.insert(statsAccount("acc-alice")).shouldBeRight()
                 env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice"), createdAtMs = 1_000L).shouldBeRight()
@@ -1078,7 +1079,7 @@ private fun FunSpecRootScope.statsCacheSwrAndFollowerTests(handleProvider: () ->
 
                 // Warm user-scoped overview for acc-alice, then mutate account links -> must hard-invalidate immediately (no stale!)
                 env.overview.getUserStats(ADMIN, "acc-alice", "all").shouldBeRight().totalPlays shouldBe 2L
-                env.seedPlay("p-3", "u-bob", "2026-04-09T22:00:00Z", serverId = "srv-1")
+                env.seedPlay("p-3", "u-bob", "2026-04-09T22:00:00Z", serverId = "srv-2")
                 env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice", "u-bob"), createdAtMs = 2_000L).shouldBeRight()
                 val afterLinkChange = env.overview.getUserStats(ADMIN, "acc-alice", "all").shouldBeRight()
                 afterLinkChange.totalPlays shouldBe 3L

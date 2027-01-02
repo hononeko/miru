@@ -141,6 +141,7 @@ data class StaticServerConfig(
     val pollIntervalOverrideSeconds: Int? = null,
     val requestTimeoutOverrideSeconds: Int? = null,
     val websocketEnabledOverride: Boolean? = null,
+    val allowSelfLinking: Boolean = false,
 ) {
     /** Raw secret value derived from [credentials] for legacy token-only callers. */
     val secret: String
@@ -157,6 +158,7 @@ data class StaticServerConfig(
         pollIntervalOverrideSeconds: Int? = null,
         requestTimeoutOverrideSeconds: Int? = null,
         websocketEnabledOverride: Boolean? = null,
+        allowSelfLinking: Boolean = false,
     ) : this(
         baseUrl = baseUrl,
         credentials = ServerCredentials.Token(secret),
@@ -168,6 +170,7 @@ data class StaticServerConfig(
         pollIntervalOverrideSeconds = pollIntervalOverrideSeconds,
         requestTimeoutOverrideSeconds = requestTimeoutOverrideSeconds,
         websocketEnabledOverride = websocketEnabledOverride,
+        allowSelfLinking = allowSelfLinking,
     )
 
     override fun toString(): String =
@@ -175,7 +178,7 @@ data class StaticServerConfig(
             "name=$name, slug=$slug, externalUrl=$externalUrl, clientIdentifier=$clientIdentifier, " +
             "pollIntervalOverrideSeconds=$pollIntervalOverrideSeconds, " +
             "requestTimeoutOverrideSeconds=$requestTimeoutOverrideSeconds, " +
-            "websocketEnabledOverride=$websocketEnabledOverride)"
+            "websocketEnabledOverride=$websocketEnabledOverride, allowSelfLinking=$allowSelfLinking)"
 }
 
 /**
@@ -366,6 +369,7 @@ object MediaServerProviderCatalog {
             supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN),
             capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.PER_PLAY_LOG),
             supportsTautulliCompat = true,
+            supportsSelfLinking = true,
             localOwnerPolicy =
                 LocalOwnerPolicy(
                     placeholderExternalId = "1",
@@ -403,6 +407,7 @@ object MediaServerProviderCatalog {
             sortOrder = 1,
             supportedAuthMethods = linkedSetOf(ServerAuthMethod.TOKEN),
             capabilities = MediaServerCapabilities.FULL.copy(historyExportMode = HistoryExportMode.LAST_PLAYED_ONLY),
+            supportsSelfLinking = true,
             relativeAvatarPathPatterns = listOf(JELLYFIN_IMAGE_PATH_REGEX),
             historyUserIdNormalizer = MediaServerProviderDescriptor::compactLowercaseUuid,
             fidelityNoticeProvider = {
@@ -569,6 +574,9 @@ object MediaServerProviderCatalog {
     fun supportsTautulliCompat(serverType: String): Boolean =
         descriptorFor(serverType)?.supportsTautulliCompat == true
 
+    fun supportsSelfLinking(serverType: String): Boolean =
+        descriptorFor(serverType)?.supportsSelfLinking == true
+
     fun localOwnerPolicyFor(serverType: String?): LocalOwnerPolicy? =
         descriptorFor(serverType)?.localOwnerPolicy
 
@@ -687,6 +695,10 @@ interface MediaServerProvider {
     /** Whether this provider is eligible for Miru's opt-in Tautulli compatibility API endpoints. */
     val supportsTautulliCompat: Boolean
         get() = MediaServerProviderCatalog.supportsTautulliCompat(serverType)
+
+    /** Whether this provider supports opt-in passwordless self-service media account linking. */
+    val supportsSelfLinking: Boolean
+        get() = MediaServerProviderCatalog.supportsSelfLinking(serverType)
 
     /** Optional local-owner placeholder deduplication/exemption policy (e.g., Plex account ID `"1"`). */
     val localOwnerPolicy: LocalOwnerPolicy?

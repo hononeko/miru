@@ -57,9 +57,11 @@ import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.SelfServiceMediaLinkService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
+import app.hononeko.miru.http.selfServiceMediaLinkRoutes
 import app.hononeko.miru.http.serverIntegrationRoutes
 import io.ktor.server.routing.Route
 import app.hononeko.miru.service.StreamControlService
@@ -140,8 +142,27 @@ data class MediaRouteDeps(
     val mediaServerOnboardingService: MediaServerOnboardingService? = null,
     val plexOAuthService: PlexOAuthService? = null,
     val jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
+    val selfServiceMediaLinkService: SelfServiceMediaLinkService? = null,
     val syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
-)
+) {
+    fun mountSelfServiceMediaLinkRoutes(
+        route: Route,
+        authRateLimiter: AuthRateLimiter,
+        trustProxyHeaders: Boolean,
+        webhookEmitter: WebhookEmitter,
+        leadershipState: LeadershipState,
+    ) {
+        selfServiceMediaLinkService?.let {
+            route.selfServiceMediaLinkRoutes(
+                selfServiceMediaLinkService = it,
+                authRateLimiter = authRateLimiter,
+                trustProxyHeaders = trustProxyHeaders,
+                webhookEmitter = webhookEmitter,
+                leadershipState = leadershipState,
+            )
+        }
+    }
+}
 
 /** Active streaming, analytics, and Tautulli compatibility route dependencies for [miruModule]. */
 data class StreamingRouteDeps(

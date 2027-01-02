@@ -342,11 +342,13 @@ tests:
             slug: home
             pollIntervalSeconds: 10
             requestTimeoutSeconds: 45
+            allowSelfLinking: true
           - key: studio
             type: jellyfin
             url: http://jellyfin:8096
             token: jf-studio-secret
             websocketEnabled: false
+            allowSelfLinking: false
     asserts:
       - template: templates/configmap.yaml
         equal:
@@ -386,11 +388,19 @@ tests:
           value: "45"
       - template: templates/configmap.yaml
         equal:
+          path: data.MEDIA_SERVER_HOME_ALLOW_SELF_LINKING
+          value: "true"
+      - template: templates/configmap.yaml
+        equal:
           path: data.MEDIA_SERVER_STUDIO_TYPE
           value: "jellyfin"
       - template: templates/configmap.yaml
         equal:
           path: data.MEDIA_SERVER_STUDIO_WEBSOCKET_ENABLED
+          value: "false"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_STUDIO_ALLOW_SELF_LINKING
           value: "false"
       - template: templates/configmap.yaml
         isNull:

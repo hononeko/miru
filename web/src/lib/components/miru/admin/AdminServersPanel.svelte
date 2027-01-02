@@ -78,6 +78,7 @@
 	const addServerModal = createLazyComponent(loadAddServerModal);
 
 	let serverNotice = $state<string | null>(null);
+	let selfLinkingWarning = $state<string | null>(null);
 	let pendingServerNotice = $state<string | null>(null);
 	let copiedTautulliServerId = $state<string | null>(null);
 
@@ -158,6 +159,7 @@
 
 	function openAddServerModal() {
 		serverNotice = null;
+		selfLinkingWarning = null;
 		pendingServerNotice = null;
 		addServerMode = { kind: 'add' };
 		addServerOpen = true;
@@ -165,6 +167,7 @@
 
 	function openReconnectServerModal(srv: AdminServerStatusDto) {
 		serverNotice = null;
+		selfLinkingWarning = null;
 		pendingServerNotice = null;
 		addServerMode = { kind: 'reconnect', server: srv };
 		addServerOpen = true;
@@ -305,9 +308,31 @@
 				type="button"
 				aria-label="Dismiss server notice"
 				onclick={() => (serverNotice = null)}
-				class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success"
+				class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
 			>
-				<X class="h-3.5 w-3.5" />
+				<X class="h-3.5 w-3.5" aria-hidden="true" />
+			</button>
+		</div>
+	{/if}
+
+	{#if selfLinkingWarning}
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="alert"
+			data-testid="self-linking-warning-banner"
+			class="flex items-start justify-between gap-3 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
+		>
+			<div class="flex min-w-0 items-start gap-2">
+				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+				<p class="leading-relaxed text-pretty">{selfLinkingWarning}</p>
+			</div>
+			<button
+				type="button"
+				aria-label="Dismiss self-linking warning"
+				onclick={() => (selfLinkingWarning = null)}
+				class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded text-warning/80 hover:text-warning focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+			>
+				<X class="h-3.5 w-3.5" aria-hidden="true" />
 			</button>
 		</div>
 	{/if}
@@ -546,7 +571,10 @@
 		editServerTarget = null;
 		editServerFocusSelector = '#edit-server-name-input';
 	}}
-	onSaved={(notice) => (serverNotice = notice)}
+	onSaved={(notice, warning) => {
+		serverNotice = notice;
+		selfLinkingWarning = warning ?? null;
+	}}
 />
 
 <AdminServerLifecycleModals

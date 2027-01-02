@@ -8,6 +8,7 @@ import app.hononeko.miru.adapter.ServerSummary
 import app.hononeko.miru.adapter.StaticServerConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.port.isUniqueConstraintError
@@ -117,6 +118,12 @@ internal suspend fun persistVerifiedServerIdentity(
             reservedSlugs = options.reservedSlugs,
             mediaServerRepository = mediaServerRepository,
         )
+    val effectiveAllowSelfLinking =
+        if (probe.credentialSource == CredentialSource.ENV_OVERRIDE && staticConfig != null) {
+            staticConfig.allowSelfLinking
+        } else {
+            existing?.allowSelfLinking ?: false
+        }
     val record =
         MediaServerRecord(
             id = existing?.id ?: targetServerId ?: idGenerator(),
@@ -128,6 +135,7 @@ internal suspend fun persistVerifiedServerIdentity(
             externalUrl = staticConfig?.externalUrl ?: existing?.externalUrl,
             pollIntervalSeconds = staticConfig?.pollIntervalOverrideSeconds ?: existing?.pollIntervalSeconds,
             websocketEnabled = staticConfig?.websocketEnabledOverride ?: existing?.websocketEnabled,
+            allowSelfLinking = effectiveAllowSelfLinking,
             createdAtMs = existing?.createdAtMs ?: nowMs,
             updatedAtMs = nowMs,
         )
@@ -229,6 +237,24 @@ private suspend fun syncEnvConfiguredFields(
                 err.message,
             )
         }
+    }
+    if (credentialSource == CredentialSource.ENV_OVERRIDE &&
+        staticConfig != null &&
+        saved.allowSelfLinking != staticConfig.allowSelfLinking
+    ) {
+        mediaServerRepository
+            .updateSettings(
+                id = saved.id,
+                allowSelfLinking = AllowSelfLinkingUpdate.Set(staticConfig.allowSelfLinking),
+                updatedAtMs = nowMs,
+            ).onLeft { err ->
+                logger.warn(
+                    "Failed to sync configured allowSelfLinking for {} server '{}': {}",
+                    displayName,
+                    saved.name,
+                    err.message,
+                )
+            }
     }
 }
 

@@ -4,25 +4,33 @@
 
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Camera from '@lucide/svelte/icons/camera';
+	import Check from '@lucide/svelte/icons/check';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Link2 from '@lucide/svelte/icons/link-2';
+	import Lock from '@lucide/svelte/icons/lock';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import type {
 		AccountResponse,
+		ConfirmSelfLinkResponse,
 		PrincipalResponse,
+		SelfLinkOptionsResponse,
 		UpdateUserTrackingResponse,
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import SelfLinkMediaServerModal from '$components/miru/SelfLinkMediaServerModal.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
 	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
@@ -34,6 +42,12 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
+	import {
+		canUseSelfServiceLinking,
+		formatLinkSourceLabel,
+		formatSelfLinkFlowLabel,
+		linkSourceTagTone
+	} from '$lib/selfLinking';
 	import { cn } from '$lib/utils';
 	import { sortByServerOrder } from '$lib/trackingIgnore';
 	import { authStore } from '$stores/auth.svelte';
@@ -42,10 +56,11 @@
 	import { streamsStore } from '$stores/streams.svelte';
 
 	type Props = {
+		active?: boolean;
 		hasDirtyChanges?: boolean;
 	};
 
-	let { hasDirtyChanges = $bindable(false) }: Props = $props();
+	let { active = true, hasDirtyChanges = $bindable(false) }: Props = $props();
 
 	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
 	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
@@ -82,6 +97,11 @@
 	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
 	let mediaLinksEmailLinkingEnabled = $state(false);
 
+	// Viewer passwordless self-service media linking state
+	let selfLinkModalOpen = $state(false);
+	let selfLinkInitialServerId = $state<string | null>(null);
+	let selfLinkNotice = $state<string | null>(null);
+
 	$effect(() => {
 		if (mediaLinksSheetOpen) {
 			void manageAccountSheet.load();
@@ -105,9 +125,55 @@
 		)
 	);
 
+	const canQuerySelfLinkOptions = $derived(
+		active && !authStore.isAdmin && canUseSelfServiceLinking(authStore)
+	);
+
+	const selfLinkOptionsQuery = createMiruQuery<SelfLinkOptionsResponse>(() => ({
+		key: queryKeys.selfLinkOptions(),
+		enabled: canQuerySelfLinkOptions,
+		allowUnlinked: true,
+		cache: false,
+		fallbackError: 'Couldn’t load available media servers for self-service linking.',
+		fetcher: (signal) =>
+			api.GET('/api/v1/auth/me/media-links/options', { signal }).then(unwrap)
+	}));
+
+	const selfLinkOptionsLoading = $derived(
+		canQuerySelfLinkOptions && selfLinkOptionsQuery.loading && !selfLinkOptionsQuery.hasLoaded
+	);
+	const selfLinkLocked = $derived(Boolean(selfLinkOptionsQuery.data?.selfLinkLocked));
+	const selfLinkServers = $derived(
+		!selfLinkLocked && Array.isArray(selfLinkOptionsQuery.data?.servers)
+			? selfLinkOptionsQuery.data.servers
+			: []
+	);
+	const showSelfLinkLockedNotice = $derived(
+		!authStore.isAdmin &&
+			selfLinkLocked &&
+			(linkedCount === 0 ||
+				!serversStore.loaded ||
+				serversStore.configuredServers.length > linkedCount)
+	);
+
+	function openSelfLinkModal(serverId: string) {
+		selfLinkNotice = null;
+		selfLinkInitialServerId = serverId;
+		selfLinkModalOpen = true;
+	}
+
+	function handleSelfLinked(result: ConfirmSelfLinkResponse, serverName: string | null) {
+		const srvName =
+			serverName ??
+			selfLinkServers.find((s) => s.serverId === result.serverId)?.serverName ??
+			serversStore.byId(result.serverId)?.name ??
+			'your media server';
+		selfLinkNotice = `Linked ${result.displayName || result.username} on ${srvName}.`;
+	}
+
 	const adminMediaUsersQuery = createMiruQuery<UserSummaryDto[]>(() => ({
 		key: queryKeys.usersUnmerged(),
-		enabled: authStore.isAdmin && linkedMediaUsers.length > 0,
+		enabled: active && authStore.isAdmin && linkedMediaUsers.length > 0,
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		fallbackError: 'Failed to load media server tracking state',
 		fetcher: async (signal) => {
@@ -421,6 +487,7 @@
 		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
 		await authStore.refreshPrincipal();
 		await invalidateMiruQueries(
+			queryKeys.selfLinkOptions(),
 			'users:',
 			'user:',
 			'history:users:',
@@ -735,6 +802,8 @@
 							Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} powering your personal history, stats, highlights{capabilitiesStore.mediaRequestsEnabled && (capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer) ? ', requests,' : ''} and Year in Review.
 						{:else if authStore.isAdmin}
 							Link your media server profile to power your personal history, stats, highlights{capabilitiesStore.mediaRequestsEnabled && (capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer) ? ', requests,' : ''} and Year in Review.
+						{:else if selfLinkServers.length > 0}
+							Verify and link a media server profile below to power your personal history, stats, highlights{capabilitiesStore.mediaRequestsEnabled && (capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer) ? ', requests,' : ''} and Year in Review.
 						{:else}
 							Your account is not linked to a media server profile yet. Ask a server administrator to link your profile.
 						{/if}
@@ -755,13 +824,39 @@
 				{/if}
 			</div>
 
+			<div aria-live="polite" aria-atomic="true" class={selfLinkNotice ? undefined : 'sr-only'}>
+				{#if selfLinkNotice}
+					<div
+						role="status"
+						class="animate-fade-in flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success"
+					>
+						<div class="flex min-w-0 items-center gap-2">
+							<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span class="min-w-0 text-pretty">{selfLinkNotice}</span>
+						</div>
+						<button
+							type="button"
+							aria-label="Dismiss notice"
+							onclick={() => (selfLinkNotice = null)}
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+						>
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				{/if}
+			</div>
+
 			{#if linkedMediaUsers.length > 0}
 				<ul aria-label="Linked media server profiles" class="flex flex-col gap-2">
 					{#each linkedMediaUsers as profile (profile.id)}
 						{@const isTrackingOff = authStore.isAdmin && Boolean(trackingIgnoredByUserId.get(profile.id))}
+						{@const sourceLabel = formatLinkSourceLabel(profile.linkSource)}
 						<li class="flex flex-col gap-1.5 rounded-lg bg-elevated px-3.5 py-2.5">
-							<div class="flex min-w-0 items-center justify-between gap-2">
+							<div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
 								<ServerBadge serverId={profile.serverId} />
+								{#if sourceLabel}
+									<Tag tone={linkSourceTagTone(profile.linkSource)}>{sourceLabel}</Tag>
+								{/if}
 							</div>
 							<div class="flex min-w-0 flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-xs">
 								<div class="flex min-w-0 items-center gap-1.5">
@@ -784,6 +879,95 @@
 						</li>
 					{/each}
 				</ul>
+				{#if !authStore.isAdmin}
+					<p class="text-xs text-fg-muted text-pretty">
+						Need to change or remove a link? Contact your server administrator.
+					</p>
+				{/if}
+			{/if}
+
+			{#if selfLinkOptionsLoading}
+				<div
+					role="status"
+					aria-busy="true"
+					class={cn('flex flex-col gap-2', linkedMediaUsers.length > 0 && 'border-t border-border pt-3.5')}
+				>
+					<span class="sr-only">Checking available media servers…</span>
+					<Skeleton tone="muted" class="h-3.5 w-32" />
+					<Skeleton rounded="lg" class="h-12 w-full" />
+				</div>
+			{:else if !authStore.isAdmin && selfLinkOptionsQuery.error && !selfLinkOptionsQuery.data}
+				<div
+					role="alert"
+					class={cn(
+						'flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger',
+						linkedMediaUsers.length > 0 && 'mt-0.5'
+					)}
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						<span class="text-pretty">{selfLinkOptionsQuery.error}</span>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="min-h-11 shrink-0 sm:min-h-7"
+						onclick={() => void selfLinkOptionsQuery.refetch()}
+					>
+						<RefreshCw class="h-3 w-3" aria-hidden="true" />
+						Retry
+					</Button>
+				</div>
+			{:else if selfLinkServers.length > 0}
+				<div
+					data-testid="settings-self-link-options"
+					class={cn('flex flex-col gap-2.5', linkedMediaUsers.length > 0 && 'border-t border-border pt-3.5')}
+				>
+					<h3 class="font-heading text-xs font-semibold text-fg-primary">
+						{linkedCount > 0 ? 'Link another media server' : 'Available to link'}
+					</h3>
+					<ul aria-label="Media servers available to link" class="flex flex-col gap-2">
+						{#each selfLinkServers as srv (srv.serverId)}
+							<li class="flex flex-wrap items-center justify-between gap-2.5 rounded-lg bg-elevated px-3.5 py-2.5">
+								<div class="flex min-w-0 flex-1 flex-col gap-1">
+									<ServerBadge
+										serverId={srv.serverId}
+										serverType={srv.serverType}
+										serverName={srv.serverName}
+									/>
+									<span class="text-xs text-fg-muted">
+										Verify with {formatSelfLinkFlowLabel(srv.flowType)}
+									</span>
+								</div>
+								<Button
+									type="button"
+									variant={selfLinkServers.length === 1 && linkedCount === 0
+										? 'primary'
+										: 'outline'}
+									size="sm"
+									aria-label={`Link account on ${srv.serverName}`}
+									class="min-h-11 shrink-0 sm:min-h-8"
+									onclick={() => openSelfLinkModal(srv.serverId)}
+								>
+									<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+									Link account
+								</Button>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{:else if showSelfLinkLockedNotice}
+				<div
+					role="note"
+					data-testid="settings-self-link-locked-notice"
+					class="flex items-start gap-2 rounded-lg bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary"
+				>
+					<Lock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+					<p class="text-pretty">
+						Self-service account linking is locked for your account by an administrator.
+					</p>
+				</div>
 			{/if}
 
 			{#if mediaLinksError}
@@ -794,6 +978,15 @@
 		</section>
 		</div>
 	</div>
+{/if}
+
+{#if !authStore.isAdmin && canUseSelfServiceLinking(authStore)}
+	<SelfLinkMediaServerModal
+		bind:open={selfLinkModalOpen}
+		options={selfLinkServers}
+		initialServerId={selfLinkInitialServerId}
+		onlinked={handleSelfLinked}
+	/>
 {/if}
 
 {#if authStore.isAdmin && manageAccountSheet.Component}

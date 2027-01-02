@@ -1054,4 +1054,118 @@ describe('Settings page (/settings)', () => {
 			expect(within(mediaLinksList).getByText('Tracking off').closest('[data-badge="status"]')).toBeTruthy();
 		});
 	});
+
+	it('renders link provenance tags, link-only guidance, eligible self-link servers, and locked notice in Settings Account', async () => {
+		window.history.replaceState(null, '', '/settings#account');
+		authStore.principal = {
+			...linkedUserPrincipal,
+			linkedMediaUserIds: ['u-plex', 'u-jelly'],
+			linkedMediaUsers: [
+				{
+					id: 'u-plex',
+					serverId: 'srv-plex',
+					username: 'elena',
+					displayName: 'Elena P',
+					linkSource: 'AUTO_EMAIL'
+				},
+				{
+					id: 'u-jelly',
+					serverId: 'srv-jelly',
+					username: 'elena_jf',
+					displayName: 'Elena JF',
+					linkSource: 'SELF_VERIFIED'
+				}
+			]
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/auth/me/media-links/options') {
+				return ok({
+					selfLinkLocked: false,
+					servers: [
+						{
+							serverId: 'srv-jf-2',
+							serverSlug: 'anime-jf',
+							serverName: 'Anime Jellyfin',
+							serverType: 'jellyfin',
+							flowType: 'QUICK_CONNECT'
+						}
+					]
+				});
+			}
+			return ok({});
+		}) as never);
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue(
+			ok({
+				attemptId: 'att-settings-1',
+				serverId: 'srv-jf-2',
+				serverName: 'Anime Jellyfin',
+				serverType: 'jellyfin',
+				flowType: 'QUICK_CONNECT',
+				code: '774411',
+				expiresAtMs: Date.now() + 180_000,
+				pollIntervalSeconds: 2
+			})
+		);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(ok({}));
+
+		render(SettingsPage);
+
+		const mediaSection = screen.getByRole('region', { name: 'Media Server Links' });
+		expect(within(mediaSection).getByText('Linked by email')).toBeTruthy();
+		expect(within(mediaSection).getByText('Self-linked')).toBeTruthy();
+		expect(within(mediaSection).getByText(/Need to change or remove a link\?/i)).toBeTruthy();
+		// Strictly link-only for viewers: zero unlink/remove buttons in Media Server Links
+		expect(within(mediaSection).queryByRole('button', { name: /unlink|remove/i })).toBeNull();
+
+		const availableSection = await within(mediaSection).findByTestId('settings-self-link-options');
+		expect(availableSection.textContent).toContain('Anime Jellyfin');
+		await fireEvent.click(
+			within(availableSection).getByRole('button', { name: 'Link account on Anime Jellyfin' })
+		);
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/auth/me/media-links/start', {
+				body: { serverId: 'srv-jf-2' },
+				signal: expect.any(AbortSignal)
+			});
+			expect(screen.getByTestId('self-link-qc-code').textContent?.trim()).toBe('774411');
+		});
+
+		// Locked unlinked viewer sees calm locked notice and no self-link buttons
+		cleanup();
+		authStore.principal = {
+			...linkedUserPrincipal,
+			linkedMediaUserIds: [],
+			linkedMediaUsers: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/auth/me/media-links/options') {
+				return ok({ selfLinkLocked: true, servers: [] });
+			}
+			return ok({});
+		}) as never);
+
+		render(SettingsPage);
+		const lockedNotice = await screen.findByTestId('settings-self-link-locked-notice');
+		expect(lockedNotice.textContent).toContain('locked for your account by an administrator');
+		expect(screen.queryByTestId('settings-self-link-options')).toBeNull();
+
+		// Admins do NOT query viewer self-link options (they have Manage media links directly)
+		cleanup();
+		authStore.principal = {
+			...linkedUserPrincipal,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			linkedMediaUsers: []
+		};
+		const adminGetSpy = vi.spyOn(api, 'GET');
+		adminGetSpy.mockClear();
+		adminGetSpy.mockResolvedValue(ok({}));
+		render(SettingsPage);
+		expect(
+			(adminGetSpy.mock.calls as unknown[][]).filter(
+				(call) => call[0] === '/api/v1/auth/me/media-links/options'
+			)
+		).toHaveLength(0);
+	});
 });

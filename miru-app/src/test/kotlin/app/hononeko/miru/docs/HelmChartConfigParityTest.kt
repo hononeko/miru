@@ -35,6 +35,7 @@ private val EXPECTED_DECLARED_MEDIA_SERVER_SUFFIXES: List<String> =
         "REQUEST_TIMEOUT_SECONDS",
         "WEBSOCKET_ENABLED",
         "CLIENT_IDENTIFIER",
+        "ALLOW_SELF_LINKING",
     )
 
 /**

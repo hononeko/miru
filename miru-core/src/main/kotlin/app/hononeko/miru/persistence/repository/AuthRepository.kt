@@ -9,6 +9,8 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.MediaUserLinkRecord
+import app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome
 import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import arrow.core.Either
@@ -53,8 +55,14 @@ interface AuthAccountReadRepository {
 
     suspend fun findLinkedMediaUserIds(accountId: String): Either<MiruError.PersistenceError, Set<String>>
 
+    /** Returns all media-user link rows (including provenance and server ID) owned by [accountId]. */
+    suspend fun findLinkedMediaUserLinks(accountId: String): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>>
+
     /** Returns a map of `media_user_id -> account_id` across all linked media users. */
     suspend fun findAllMediaUserLinks(): Either<MiruError.PersistenceError, Map<String, String>>
+
+    /** Returns all media-user link rows (including provenance and server ID) across all accounts. */
+    suspend fun findAllMediaUserLinkRecords(): Either<MiruError.PersistenceError, List<MediaUserLinkRecord>>
 
     /** Returns the owning Miru `account_id` for [mediaUserId], or `null` if unlinked. */
     suspend fun findAccountIdByMediaUserId(mediaUserId: String): Either<MiruError.PersistenceError, String?>
@@ -144,6 +152,7 @@ interface AuthAccountWriteRepository {
         passwordHash: String? = null,
         roleMode: String? = null,
         updatedAtMs: Long,
+        selfLinkLocked: Boolean? = null,
     ): Either<MiruError.PersistenceError, AuthAccountRecord?>
 
     suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean>
@@ -163,15 +172,30 @@ interface AuthAccountWriteRepository {
     ): Either<MiruError.PersistenceError, Unit>
 
     /**
-     * Replaces the links of an account that is still in AUTO link mode, checking the mode and writing the
-     * links in one transaction. Returns false, and changes nothing, when the account is no longer AUTO.
-     * Aliases of the linked media users move to the account as in [replaceLinkedMediaUserIds].
+     * Replaces the `AUTO_EMAIL` links of an account that is still in AUTO link mode, checking the mode and
+     * writing the links in one transaction while preserving any existing non-`AUTO_EMAIL` (`SELF_VERIFIED`
+     * and `ADMIN_MANUAL`) links and skipping incoming candidates on servers that already have a preserved link.
+     * Returns whether the effective link set changed; returns false without changes when no longer AUTO.
+     * Aliases of newly auto-linked media users move to the account as in [replaceLinkedMediaUserIds].
      */
     suspend fun replaceLinkedMediaUserIdsIfAuto(
         accountId: String,
         mediaUserIds: Set<String>,
         createdAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean>
+
+    /**
+     * Atomically attaches a `SELF_VERIFIED` link for [accountId] to [mediaUserId] on [serverId], locking the
+     * account row first to match [replaceLinkedMediaUserIds] / [replaceLinkedMediaUserIdsIfAuto] lock ordering.
+     * Verifies the account exists, is active, and is not `self_link_locked`, that [mediaUserId] is unowned,
+     * and that [accountId] has no existing link on [serverId]. Does not mutate user aliases.
+     */
+    suspend fun addSelfVerifiedMediaUserLink(
+        accountId: String,
+        mediaUserId: String,
+        serverId: String,
+        createdAtMs: Long,
+    ): Either<MiruError.PersistenceError, SelfVerifiedLinkOutcome>
 
     suspend fun updateMediaUserLinkMode(
         id: String,

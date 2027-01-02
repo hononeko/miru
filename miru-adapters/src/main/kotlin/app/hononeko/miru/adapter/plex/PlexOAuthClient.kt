@@ -5,6 +5,7 @@ import app.hononeko.miru.adapter.DiscoveredPlexServer
 import app.hononeko.miru.adapter.PlexOAuthClientPort
 import app.hononeko.miru.adapter.PlexPinPollResult
 import app.hononeko.miru.adapter.PlexPinStart
+import app.hononeko.miru.adapter.PlexVerifiedUser
 import app.hononeko.miru.adapter.http.ForbiddenErrorPolicy
 import app.hononeko.miru.adapter.http.MediaServerHttpClient
 import app.hononeko.miru.adapter.http.ServerOrigin
@@ -34,6 +35,8 @@ private const val PLEX_AUTH_BASE_URL = "https://app.plex.tv/auth"
 private const val PLEX_TV_PROVIDER = "plex.tv"
 private const val DEFAULT_PIN_TTL_MS = 15 * 60 * 1000L
 private const val MILLIS_PER_SECOND = 1_000L
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
 
 @Serializable
 internal data class PlexIdentityEnvelopeDto(
@@ -58,6 +61,17 @@ internal data class PlexPinDto(
     override fun toString(): String =
         "PlexPinDto(id=$id, code=***, clientIdentifier=$clientIdentifier, expiresIn=$expiresIn, expiresAt=$expiresAt, " +
             "authToken=${if (authToken != null) "***" else "null"})"
+}
+
+@Serializable
+internal data class PlexOAuthUserDto(
+    val id: Long? = null,
+    val username: String? = null,
+    val title: String? = null,
+    val email: String? = null,
+) {
+    override fun toString(): String =
+        "PlexOAuthUserDto(id=$id, username=$username, title=$title, email=${if (email != null) "***" else "null"})"
 }
 
 @Serializable
@@ -125,7 +139,10 @@ class PlexOAuthClient(
             sanitizeMessage = { raw -> sanitizeMessage(raw, secretToRedact) },
         )
 
-    override suspend fun createPin(clientIdentifier: String): Either<MiruError, PlexPinStart> =
+    override suspend fun createPin(
+        clientIdentifier: String,
+        deviceName: String?,
+    ): Either<MiruError, PlexPinStart> =
         either {
             ensure(clientIdentifier.isNotBlank()) {
                 MiruError.ValidationError(
@@ -142,7 +159,7 @@ class PlexOAuthClient(
                         operation = "create Plex OAuth PIN",
                         notFoundResource = "Plex.tv resource",
                     ) {
-                        applyPlexHeaders(clientIdentifier)
+                        applyPlexHeaders(clientIdentifier, deviceName)
                         parameter("strong", true)
                     }.bind()
 
@@ -150,7 +167,7 @@ class PlexOAuthClient(
             PlexPinStart(
                 pinId = dto.id,
                 code = dto.code,
-                authUrl = buildAuthUrl(clientIdentifier = clientIdentifier, code = dto.code),
+                authUrl = buildAuthUrl(clientIdentifier = clientIdentifier, code = dto.code, deviceName = deviceName),
                 expiresAtMs = expiresAtMs,
             )
         }
@@ -159,6 +176,7 @@ class PlexOAuthClient(
         pinId: Long,
         code: String,
         clientIdentifier: String,
+        deviceName: String?,
     ): Either<MiruError, PlexPinPollResult> =
         either {
             val client = plexTvHttp(secretToRedact = code)
@@ -170,7 +188,7 @@ class PlexOAuthClient(
                         operation = "poll Plex OAuth PIN",
                         notFoundResource = "Plex.tv resource",
                     ) {
-                        applyPlexHeaders(clientIdentifier)
+                        applyPlexHeaders(clientIdentifier, deviceName)
                         parameter("code", code)
                     }.bind()
 
@@ -194,6 +212,42 @@ class PlexOAuthClient(
             } else {
                 PlexPinPollResult.Pending(expiresAtMs)
             }
+        }
+
+    override suspend fun fetchUser(
+        authToken: String,
+        clientIdentifier: String,
+        deviceName: String?,
+    ): Either<MiruError, PlexVerifiedUser> =
+        either {
+            ensure(authToken.isNotBlank()) {
+                MiruError.Unauthorized("Plex OAuth token is missing")
+            }
+            val dto =
+                plexTvHttp(secretToRedact = authToken)
+                    .executeJson<PlexOAuthUserDto>(
+                        url = "$baseUrl/api/v2/user",
+                        method = HttpMethod.Get,
+                        operation = "fetch Plex user identity",
+                        notFoundResource = "Plex.tv user",
+                    ) {
+                        applyPlexHeaders(clientIdentifier, deviceName)
+                        header(PLEX_TOKEN_HEADER, authToken)
+                    }.bind()
+            val userId =
+                dto.id?.takeIf { it > 0L }
+                    ?: raise(
+                        MiruError.UpstreamUnavailable(
+                            provider = PLEX_TV_PROVIDER,
+                            message = "Plex.tv user response did not include a valid account id",
+                        ),
+                    )
+            PlexVerifiedUser(
+                id = userId,
+                username = dto.username?.trim()?.takeIf { it.isNotEmpty() },
+                title = dto.title?.trim()?.takeIf { it.isNotEmpty() },
+                email = dto.email?.trim()?.takeIf { it.isNotEmpty() },
+            )
         }
 
     override suspend fun fetchResources(
@@ -235,12 +289,15 @@ class PlexOAuthClient(
                 }
         }
 
-    private fun HttpRequestBuilder.applyPlexHeaders(clientIdentifier: String) {
+    private fun HttpRequestBuilder.applyPlexHeaders(
+        clientIdentifier: String,
+        deviceName: String? = null,
+    ) {
         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
         header("X-Plex-Product", "Miru")
         header("X-Plex-Version", appVersion)
         header("X-Plex-Client-Identifier", clientIdentifier)
-        header("X-Plex-Device", "Miru Server")
+        header("X-Plex-Device", sanitizePlexDeviceName(deviceName) ?: "Miru Server")
         header("X-Plex-Platform", "Web")
     }
 
@@ -261,11 +318,24 @@ class PlexOAuthClient(
     private fun buildAuthUrl(
         clientIdentifier: String,
         code: String,
+        deviceName: String? = null,
     ): String {
         val encodedClientId = urlEncode(clientIdentifier)
         val encodedCode = urlEncode(code)
-        return "$PLEX_AUTH_BASE_URL#?clientID=$encodedClientId&code=$encodedCode&context%5Bdevice%5D%5Bproduct%5D=Miru"
+        val base = "$PLEX_AUTH_BASE_URL#?clientID=$encodedClientId&code=$encodedCode&context%5Bdevice%5D%5Bproduct%5D=Miru"
+        val normalizedDevice = sanitizePlexDeviceName(deviceName)
+        return if (normalizedDevice != null) {
+            "$base&context%5Bdevice%5D%5BdeviceName%5D=${urlEncode(normalizedDevice)}"
+        } else {
+            base
+        }
     }
+
+    private fun sanitizePlexDeviceName(deviceName: String?): String? =
+        deviceName
+            ?.filter { ch -> ch.code >= ASCII_SPACE && ch.code != ASCII_DEL }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
     private fun urlEncode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")

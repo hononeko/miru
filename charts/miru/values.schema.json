@@ -552,7 +552,8 @@
               "pollIntervalSeconds": { "type": ["integer", "null"], "minimum": 5 },
               "requestTimeoutSeconds": { "type": ["integer", "null"], "minimum": 5, "maximum": 120 },
               "websocketEnabled": { "type": ["boolean", "null"] },
-              "clientIdentifier": { "type": "string" }
+              "clientIdentifier": { "type": "string" },
+              "allowSelfLinking": { "type": ["boolean", "null"] }
             }
           }
         }

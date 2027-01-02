@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth.service
 
+import app.hononeko.miru.auth.MediaUserLinkSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -17,6 +18,7 @@ data class LoginResult(
 data class AccountWithLinks(
     val account: AuthAccountRecord,
     val linkedMediaUserIds: Set<String>,
+    val linkedMediaUserSources: Map<String, MediaUserLinkSource> = emptyMap(),
 )
 
 data class CreatedApiKey(
@@ -59,6 +61,7 @@ data class LinkedMediaUserSummary(
     val serverId: String,
     val username: String,
     val displayName: String? = null,
+    val linkSource: MediaUserLinkSource = MediaUserLinkSource.ADMIN_MANUAL,
 )
 
 data class ResolvedPrincipalProfile(

@@ -4,9 +4,10 @@
 	import type { AdminServerStatusDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { getProviderPlaceholders } from '$lib/providers/registry';
-	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import { cn } from '$lib/utils';
 	import { serversStore } from '$stores/servers.svelte';
@@ -18,7 +19,7 @@
 		initialFocusSelector?: string;
 		onOpenChange: (open: boolean) => void;
 		onClosed: () => void;
-		onSaved: (notice: string) => void;
+		onSaved: (notice: string, selfLinkingWarning?: string | null) => void;
 	};
 
 	let {
@@ -34,6 +35,7 @@
 	let nameInput = $state('');
 	let externalUrlInput = $state('');
 	let slugInput = $state('');
+	let allowSelfLinkingInput = $state(false);
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let wasOpen = false;
@@ -45,6 +47,7 @@
 				nameInput = target?.name ?? '';
 				externalUrlInput = target?.externalUrl ?? '';
 				slugInput = target?.slug ?? '';
+				allowSelfLinkingInput = Boolean(target?.allowSelfLinking);
 				error = null;
 			});
 		} else if (!open && wasOpen) {
@@ -91,6 +94,7 @@
 		name?: string;
 		externalUrl?: string | null;
 		slug?: string;
+		allowSelfLinking?: boolean;
 	}) {
 		const current = target;
 		const serverId = current?.id;
@@ -98,10 +102,18 @@
 		submitting = true;
 		error = null;
 		try {
-			const body: { name?: string; externalUrl?: string | null; slug?: string } = {};
+			const body: {
+				name?: string;
+				externalUrl?: string | null;
+				slug?: string;
+				allowSelfLinking?: boolean;
+			} = {};
 			if (options.name !== undefined) body.name = options.name;
 			if ('externalUrl' in options) body.externalUrl = options.externalUrl ?? null;
 			if (options.slug !== undefined) body.slug = options.slug;
+			if (options.allowSelfLinking !== undefined) {
+				body.allowSelfLinking = options.allowSelfLinking;
+			}
 
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/servers/{id}', {
@@ -121,12 +133,20 @@
 					updated.externalUrl ? `external URL ${updated.externalUrl}` : 'cleared external URL'
 				);
 			}
+			if (
+				options.allowSelfLinking !== undefined &&
+				Boolean(updated.allowSelfLinking) !== Boolean(current.allowSelfLinking)
+			) {
+				changes.push(
+					updated.allowSelfLinking ? 'self-linking enabled' : 'self-linking disabled'
+				);
+			}
 			const notice =
 				changes.length > 0
 					? `Updated '${updated.name}' (${changes.join(', ')}).`
 					: `Saved settings for '${updated.name}'.`;
 			onOpenChange(false);
-			onSaved(notice);
+			onSaved(notice, updated.selfLinkingWarning ?? null);
 			await Promise.all([
 				serversStore.refresh(true),
 				invalidateMiruQueries(
@@ -137,7 +157,8 @@
 					'admin:issues:',
 					'libraries:',
 					'history:',
-					'live:recent:'
+					'live:recent:',
+					queryKeys.selfLinkOptions()
 				)
 			]);
 		} catch (err) {
@@ -147,30 +168,67 @@
 		}
 	}
 
-	async function handleSaveServerSettings(e: SubmitEvent) {
-		e.preventDefault();
+	function buildPendingServerUpdates(overrideExternalUrl?: string | null): {
+		name?: string;
+		externalUrl: string | null;
+		slug?: string;
+		allowSelfLinking?: boolean;
+	} | null {
 		const current = target;
-		if (!current) return;
+		if (!current) return null;
 		if (nameValidationError) {
 			error = nameValidationError;
-			return;
+			return null;
 		}
 		const normalizedSlug = normalizeServerSlug(slugInput);
 		if (slugValidationError) {
 			error = slugValidationError;
-			return;
+			return null;
 		}
 		const trimmedName = nameInput.trim();
 		const nameChanged = trimmedName !== current.name;
 		const trimmedUrl = externalUrlInput.trim();
-		const nextExternalUrl = trimmedUrl.length > 0 ? trimmedUrl : null;
+		const nextExternalUrl =
+			overrideExternalUrl !== undefined
+				? overrideExternalUrl
+				: trimmedUrl.length > 0
+					? trimmedUrl
+					: null;
 		const slugChanged = normalizedSlug !== (current.slug ?? '');
-		await submitServerUpdate({
+		const allowSelfLinkingChanged =
+			Boolean(current.supportsSelfLinking) &&
+			allowSelfLinkingInput !== Boolean(current.allowSelfLinking);
+		return {
 			...(nameChanged ? { name: trimmedName } : {}),
 			externalUrl: nextExternalUrl,
-			...(slugChanged ? { slug: normalizedSlug } : {})
-		});
+			...(slugChanged ? { slug: normalizedSlug } : {}),
+			...(allowSelfLinkingChanged ? { allowSelfLinking: allowSelfLinkingInput } : {})
+		};
 	}
+
+	async function handleSaveServerSettings(e: SubmitEvent) {
+		e.preventDefault();
+		const updates = buildPendingServerUpdates();
+		if (!updates) return;
+		await submitServerUpdate(updates);
+	}
+
+	async function handleClearExternalUrl() {
+		const updates = buildPendingServerUpdates(null);
+		if (!updates) return;
+		await submitServerUpdate(updates);
+	}
+
+	const selfLinkingHelperText = $derived.by(() => {
+		const type = target?.serverType.trim().toLowerCase();
+		if (type === 'jellyfin') {
+			return 'Viewers with Miru logins verify via Jellyfin Quick Connect without passwords (requires Quick Connect enabled in Jellyfin; an optional External URL enables one-tap opening). Viewers can add links only.';
+		}
+		if (type === 'plex') {
+			return 'Viewers with Miru logins verify via plex.tv without sharing passwords with Miru (Plex Managed Home profiles still require an administrator to link). Viewers can add links only.';
+		}
+		return 'Viewers with Miru logins can verify and link their own profile on this server without passwords. Viewers can add links only.';
+	});
 </script>
 
 <Modal
@@ -190,7 +248,7 @@
 	onsubmit={handleSaveServerSettings}
 	autoFocusSelector={initialFocusSelector}
 	title={`Edit Server · ${target?.name ?? ''}`}
-	description="Configure this server's display name, persistent slug, and optional browser-reachable external URL"
+	description="Configure this server’s display name, persistent slug, optional external URL, and self-service account linking"
 >
 	{#snippet banner()}
 		{#if error}
@@ -286,6 +344,31 @@
 					Browser-reachable URL (e.g. {#each editPlaceholders.externalUrlExamples as exampleUrl, idx (exampleUrl)}{#if idx > 0} or {/if}<code class="font-mono">{exampleUrl}</code>{/each}). Leave blank to clear.
 				</span>
 			</label>
+
+			{#if target.supportsSelfLinking}
+				<div class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
+					<div class="min-w-0">
+						<p
+							id="edit-server-self-linking-label"
+							class="font-heading text-xs font-semibold text-fg-primary"
+						>
+							Allow users to link their own accounts
+						</p>
+						<p id="edit-server-self-linking-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+							{selfLinkingHelperText}
+						</p>
+					</div>
+					<div class="flex min-h-11 shrink-0 items-center">
+						<Switch
+							size="md"
+							bind:checked={allowSelfLinkingInput}
+							disabled={submitting}
+							aria-labelledby="edit-server-self-linking-label"
+							aria-describedby="edit-server-self-linking-desc"
+						/>
+					</div>
+				</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -295,8 +378,9 @@
 				type="button"
 				variant="outline"
 				size="sm"
-				disabled={submitting}
-				onclick={() => submitServerUpdate({ externalUrl: null })}
+				class="min-h-11 sm:min-h-8"
+				disabled={submitting || Boolean(nameValidationError) || Boolean(slugValidationError)}
+				onclick={() => void handleClearExternalUrl()}
 			>
 				Clear URL
 			</Button>
@@ -306,6 +390,7 @@
 				type="button"
 				variant="ghost"
 				size="sm"
+				class="min-h-11 sm:min-h-8"
 				disabled={submitting}
 				onclick={() => onOpenChange(false)}
 			>
@@ -315,6 +400,7 @@
 				type="submit"
 				variant="primary"
 				size="sm"
+				class="min-h-11 sm:min-h-8"
 				disabled={submitting || Boolean(nameValidationError) || Boolean(slugValidationError)}
 			>
 				{submitting ? 'Saving…' : 'Save Changes'}

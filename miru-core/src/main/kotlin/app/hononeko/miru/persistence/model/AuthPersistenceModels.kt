@@ -1,5 +1,7 @@
 package app.hononeko.miru.persistence.model
 
+import app.hononeko.miru.auth.MediaUserLinkSource
+
 /** Stored `auth_accounts.auth_provider` value for non-login cross-server viewer profiles. */
 const val PROVIDER_UNCLAIMED = "UNCLAIMED"
 
@@ -38,6 +40,7 @@ data class AuthAccountRecord(
     val avatarContentType: String? = null,
     val avatarSourceServerId: String? = null,
     val avatarUpdatedAtMs: Long? = null,
+    val selfLinkLocked: Boolean = false,
     val createdAtMs: Long,
     val updatedAtMs: Long,
 ) {
@@ -64,6 +67,7 @@ data class AuthAccountRecord(
             avatarContentType == other.avatarContentType &&
             avatarSourceServerId == other.avatarSourceServerId &&
             avatarUpdatedAtMs == other.avatarUpdatedAtMs &&
+            selfLinkLocked == other.selfLinkLocked &&
             createdAtMs == other.createdAtMs &&
             updatedAtMs == other.updatedAtMs
     }
@@ -86,6 +90,7 @@ data class AuthAccountRecord(
         result = 31 * result + (avatarContentType?.hashCode() ?: 0)
         result = 31 * result + (avatarSourceServerId?.hashCode() ?: 0)
         result = 31 * result + (avatarUpdatedAtMs?.hashCode() ?: 0)
+        result = 31 * result + selfLinkLocked.hashCode()
         result = 31 * result + createdAtMs.hashCode()
         result = 31 * result + updatedAtMs.hashCode()
         return result
@@ -98,7 +103,34 @@ data class AuthAccountRecord(
             "mediaUserLinkMode=$mediaUserLinkMode, roleMode=$roleMode, emailVerified=$emailVerified, " +
             "displayName=$displayName, avatarBytes=${avatarBytes?.let { "<${it.size} bytes>" } ?: "null"}, " +
             "avatarContentType=$avatarContentType, avatarSourceServerId=$avatarSourceServerId, " +
-            "avatarUpdatedAtMs=$avatarUpdatedAtMs, createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+            "avatarUpdatedAtMs=$avatarUpdatedAtMs, selfLinkLocked=$selfLinkLocked, " +
+            "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+}
+
+data class MediaUserLinkRecord(
+    val accountId: String,
+    val mediaUserId: String,
+    val serverId: String?,
+    val linkSource: MediaUserLinkSource,
+    val createdAtMs: Long,
+)
+
+sealed interface SelfVerifiedLinkOutcome {
+    data object Linked : SelfVerifiedLinkOutcome
+
+    data object AlreadyLinked : SelfVerifiedLinkOutcome
+
+    data object AccountNotFound : SelfVerifiedLinkOutcome
+
+    data object AccountDisabled : SelfVerifiedLinkOutcome
+
+    data object SelfLinkLocked : SelfVerifiedLinkOutcome
+
+    data object MediaUserUnavailable : SelfVerifiedLinkOutcome
+
+    data object AlreadyOwnedByAnotherAccount : SelfVerifiedLinkOutcome
+
+    data object AccountAlreadyLinkedOnServer : SelfVerifiedLinkOutcome
 }
 
 data class AuthAccountProfileRecord(

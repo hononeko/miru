@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.ServerCredentials
 import app.hononeko.miru.adapter.ServerCredentialsCodec
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
@@ -9,6 +10,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.AllowSelfLinkingUpdate
 import app.hononeko.miru.persistence.port.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -41,6 +43,8 @@ class MediaServerManagementService(
     private val onServerRemoved: suspend (String) -> Unit = {},
     private val onServerRemovedWithType: suspend (serverType: String, serverId: String) -> Unit = { _, _ -> },
     private val onExternalUrlCleared: suspend (String) -> Unit = {},
+    private val selfLinkCapabilityChecker: suspend (MediaServerRecord) -> String? = { null },
+    private val onSelfLinkingDisabled: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val logger = LoggerFactory.getLogger(MediaServerManagementService::class.java)
@@ -205,6 +209,7 @@ class MediaServerManagementService(
         externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
         slug: SlugUpdate = SlugUpdate.Unchanged,
         name: NameUpdate = NameUpdate.Unchanged,
+        allowSelfLinking: AllowSelfLinkingUpdate = AllowSelfLinkingUpdate.Unchanged,
     ): Either<MiruError, AdminServerStatus> =
         either {
             val trimmedId = validateServerId(serverId).bind()
@@ -236,6 +241,16 @@ class MediaServerManagementService(
                 )
             }
 
+            if (allowSelfLinking is AllowSelfLinkingUpdate.Set && allowSelfLinking.value) {
+                val normalizedType = existing.serverType.lowercase()
+                ensure(MediaServerProviderCatalog.supportsSelfLinking(existing.serverType)) {
+                    MiruError.ValidationError(
+                        message = "Self-service account linking is not supported for server type '$normalizedType'",
+                        fieldErrors = mapOf("allowSelfLinking" to "not supported for server type '$normalizedType'"),
+                    )
+                }
+            }
+
             if (validatedSlug is SlugUpdate.Set) {
                 val conflicting = mediaServerRepository.findBySlug(validatedSlug.value).bind()
                 ensure(conflicting == null || conflicting.id == existing.id) {
@@ -243,10 +258,7 @@ class MediaServerManagementService(
                 }
             }
 
-            if (validatedExternalUrl is ExternalUrlUpdate.Unchanged &&
-                validatedSlug is SlugUpdate.Unchanged &&
-                validatedName is NameUpdate.Unchanged
-            ) {
+            if (hasNoServerSettingsChanges(validatedExternalUrl, validatedSlug, validatedName, allowSelfLinking)) {
                 return@either mediaServerStatusService.adminServerStatus(existing.id)
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
             }
@@ -258,6 +270,7 @@ class MediaServerManagementService(
                         externalUrl = validatedExternalUrl,
                         slug = validatedSlug,
                         name = validatedName,
+                        allowSelfLinking = allowSelfLinking,
                         updatedAtMs = clock(),
                     ).mapLeft { err ->
                         if (validatedSlug is SlugUpdate.Set && isUniqueConstraintError(err)) {
@@ -274,13 +287,42 @@ class MediaServerManagementService(
             ) {
                 onExternalUrlCleared(updated.id)
             }
+            if (existing.allowSelfLinking && allowSelfLinking is AllowSelfLinkingUpdate.Set && !allowSelfLinking.value) {
+                onSelfLinkingDisabled(updated.id)
+            }
 
             mediaServerRegistry.notifyServerStatusChanged()
-            logServerUpdate(principal, existing, updated, validatedExternalUrl, validatedSlug, validatedName)
+            logServerUpdate(principal, existing, updated, validatedExternalUrl, validatedSlug, validatedName, allowSelfLinking)
 
-            mediaServerStatusService.adminServerStatus(updated.id)
-                ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+            val selfLinkingWarning =
+                if (allowSelfLinking is AllowSelfLinkingUpdate.Set && allowSelfLinking.value && !existing.allowSelfLinking) {
+                    selfLinkCapabilityChecker(updated)
+                } else {
+                    null
+                }
+
+            val status =
+                mediaServerStatusService.adminServerStatus(updated.id)
+                    ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+            if (selfLinkingWarning != null) {
+                status.copy(selfLinkingWarning = selfLinkingWarning)
+            } else {
+                status
+            }
         }
+
+    private fun hasNoServerSettingsChanges(
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+        name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
+    ): Boolean =
+        listOf(
+            externalUrl is ExternalUrlUpdate.Unchanged,
+            slug is SlugUpdate.Unchanged,
+            name is NameUpdate.Unchanged,
+            allowSelfLinking is AllowSelfLinkingUpdate.Unchanged,
+        ).all { it }
 
     private fun logServerUpdate(
         principal: MiruPrincipal,
@@ -289,12 +331,14 @@ class MediaServerManagementService(
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
         name: NameUpdate,
+        allowSelfLinking: AllowSelfLinkingUpdate,
     ) {
         val urlSet = externalUrl is ExternalUrlUpdate.Set
         val slugSet = slug is SlugUpdate.Set
         val nameSet = name is NameUpdate.Set
+        val selfLinkingSet = allowSelfLinking is AllowSelfLinkingUpdate.Set
         when {
-            urlSet && !slugSet && !nameSet ->
+            urlSet && !slugSet && !nameSet && !selfLinkingSet ->
                 logger.info(
                     "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",
                     principal.username,
@@ -304,7 +348,7 @@ class MediaServerManagementService(
                     externalUrl.value ?: "<cleared>",
                 )
 
-            !urlSet && slugSet && !nameSet ->
+            !urlSet && slugSet && !nameSet && !selfLinkingSet ->
                 logger.info(
                     "Admin action=update_slug admin={} serverId={} serverName={} serverType={} previousSlug={} slug={}",
                     principal.username,
@@ -315,7 +359,7 @@ class MediaServerManagementService(
                     slug.value,
                 )
 
-            !urlSet && !slugSet && nameSet ->
+            !urlSet && !slugSet && nameSet && !selfLinkingSet ->
                 logger.info(
                     "Admin action=update_name admin={} serverId={} previousName={} serverName={} serverType={}",
                     principal.username,
@@ -325,10 +369,10 @@ class MediaServerManagementService(
                     updated.serverType.lowercase(),
                 )
 
-            urlSet || slugSet || nameSet ->
+            urlSet || slugSet || nameSet || selfLinkingSet ->
                 logger.info(
                     "Admin action=update_server admin={} serverId={} previousName={} serverName={} serverType={} " +
-                        "externalUrl={} previousSlug={} slug={}",
+                        "externalUrl={} previousSlug={} slug={} allowSelfLinking={}",
                     principal.username,
                     updated.id,
                     previous.name,
@@ -337,6 +381,7 @@ class MediaServerManagementService(
                     if (externalUrl is ExternalUrlUpdate.Set) externalUrl.value ?: "<cleared>" else "<unchanged>",
                     previous.slug,
                     if (slug is SlugUpdate.Set) slug.value else "<unchanged>",
+                    if (allowSelfLinking is AllowSelfLinkingUpdate.Set) allowSelfLinking.value else "<unchanged>",
                 )
 
             else -> Unit

@@ -12,6 +12,17 @@ export type ProblemDetails = Schemas['ProblemDetails'];
 
 export type MiruRole = Schemas['MiruRole'];
 export type AuthSource = Schemas['AuthSource'];
+export type MediaUserLinkSource = Schemas['MediaUserLinkSource'];
+export type SelfLinkFlowType = Schemas['SelfLinkFlowType'];
+export type SelfLinkAttemptStatus = Schemas['SelfLinkAttemptStatus'];
+export type SelfLinkServerOptionDto = Schemas['SelfLinkServerOptionDto'];
+export type SelfLinkOptionsResponse = Schemas['SelfLinkOptionsResponse'];
+export type StartSelfLinkRequest = Schemas['StartSelfLinkRequest'];
+export type StartSelfLinkResponse = Schemas['StartSelfLinkResponse'];
+export type SelfLinkCandidateDto = Schemas['SelfLinkCandidateDto'];
+export type PollSelfLinkResponse = Schemas['PollSelfLinkResponse'];
+export type ConfirmSelfLinkRequest = Schemas['ConfirmSelfLinkRequest'];
+export type ConfirmSelfLinkResponse = Schemas['ConfirmSelfLinkResponse'];
 export type AuthProvidersResponse = Schemas['AuthProvidersResponse'];
 export type LinkedMediaUserDto = Schemas['LinkedMediaUserDto'];
 export type PrincipalResponse = Schemas['PrincipalResponse'];

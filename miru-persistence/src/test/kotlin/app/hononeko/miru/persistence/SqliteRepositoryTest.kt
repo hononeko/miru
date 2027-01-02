@@ -228,6 +228,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V94 and V95 backfill link_source and server_id non-destructively and enforce partial unique index from V93") {
+            val dir = Files.createTempDirectory("miru-sqlite-self-link-upgrade-")
+            try {
+                assertSelfServiceAccountLinkingUpgradeFromV93(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

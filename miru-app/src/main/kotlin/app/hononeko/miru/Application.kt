@@ -608,6 +608,7 @@ internal fun Application.installProductionMiruModule(
                 mediaServerOnboardingService = coreRuntime.mediaServerOnboardingService,
                 plexOAuthService = coreRuntime.plexOAuthService,
                 jellyfinQuickConnectService = coreRuntime.jellyfinQuickConnectService,
+                selfServiceMediaLinkService = coreRuntime.selfServiceMediaLinkService,
                 syncServerUsers = { serverId -> mediaServerRegistry.syncUsersOf(serverId) },
             ),
         streaming =
@@ -898,6 +899,13 @@ private fun Routing.registerAuthenticatedRoutes(
         webhookEmitter = operations.webhookEmitter,
         leadershipState = leadershipState,
         appVersion = appVersion,
+    )
+    media.mountSelfServiceMediaLinkRoutes(
+        this,
+        authRateLimiter,
+        config.server.trustProxyHeaders,
+        operations.webhookEmitter,
+        leadershipState,
     )
     webPushRoutes(
         webPushService = streaming.webPushService,

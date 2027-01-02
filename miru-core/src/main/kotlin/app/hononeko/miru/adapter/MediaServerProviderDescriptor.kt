@@ -82,6 +82,7 @@ data class MediaServerProviderDescriptor(
     val supportedAuthMethods: Set<ServerAuthMethod> = linkedSetOf(ServerAuthMethod.TOKEN),
     val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
     val supportsTautulliCompat: Boolean = false,
+    val supportsSelfLinking: Boolean = false,
     val localOwnerPolicy: LocalOwnerPolicy? = null,
     val relativeAvatarExactPaths: Set<String> = emptySet(),
     val relativeAvatarPathPrefixes: List<String> = emptyList(),

@@ -254,6 +254,9 @@
 					{srv.envKey ? `Env-managed · ${srv.envKey}` : 'Env-managed'}
 				</Tag>
 			{/if}
+			{#if srv.allowSelfLinking}
+				<Tag tone="accent">Self-linking</Tag>
+			{/if}
 		</div>
 		{#if srv.slug || !envManaged}
 			<p class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">

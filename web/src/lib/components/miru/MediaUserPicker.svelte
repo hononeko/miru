@@ -4,8 +4,9 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
-	import type { AccountResponse, UserSummaryDto } from '$api/types';
+	import type { AccountResponse, MediaUserLinkSource, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import {
@@ -14,6 +15,7 @@
 		isNoAuthAccount,
 		isUnclaimedAccount
 	} from '$lib/accounts';
+	import { formatLinkSourceLabel, linkSourceTagTone } from '$lib/selfLinking';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -30,6 +32,8 @@
 		ontoggle: (id: string) => void;
 		/** Optional map of mediaUserId -> another account currently owning that media user. */
 		ownerById?: ReadonlyMap<string, AccountResponse>;
+		/** Optional map of mediaUserId -> provenance source for links currently owned by the target account. */
+		linkSourceById?: Readonly<Record<string, MediaUserLinkSource>>;
 		emptyMessage?: string;
 		searchPlaceholder?: string;
 		searchLabel?: string;
@@ -40,6 +44,7 @@
 		selectedIds,
 		ontoggle,
 		ownerById,
+		linkSourceById,
 		emptyMessage = 'No media-server users synced yet.',
 		searchPlaceholder = 'Filter media-server users…',
 		searchLabel = 'Filter media-server users to link'
@@ -231,6 +236,8 @@
 									Boolean(mu.displayName) &&
 									mu.username.toLowerCase() !== mu.displayName?.toLowerCase()}
 								{@const shortExternalId = formatExternalUserId(mu.externalUserId)}
+								{@const linkSource = selected && !otherOwner ? linkSourceById?.[mu.id] : undefined}
+								{@const linkSourceLabel = formatLinkSourceLabel(linkSource)}
 								{@const ownerName = otherOwner
 									? isUnclaimedAccount(otherOwner) || isNoAuthAccount(otherOwner)
 										? accountLabel(otherOwner)
@@ -278,6 +285,11 @@
 													>#{shortExternalId}</span
 												>
 											</span>
+											{#if linkSourceLabel}
+												<span class="mt-1 inline-flex">
+													<Tag tone={linkSourceTagTone(linkSource)}>{linkSourceLabel}</Tag>
+												</span>
+											{/if}
 											{#if ownerName}
 												<span
 													class={cn(

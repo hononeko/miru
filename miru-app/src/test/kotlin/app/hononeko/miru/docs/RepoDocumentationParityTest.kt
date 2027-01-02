@@ -156,6 +156,7 @@ class RepoDocumentationParityTest :
                     "MEDIA_SERVER_<KEY>_REQUEST_TIMEOUT_SECONDS",
                     "MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED",
                     "MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER",
+                    "MEDIA_SERVER_<KEY>_ALLOW_SELF_LINKING",
                 )
             for (template in expectedDeclaredTemplates) {
                 withClue("docs/environment-variables.md must document $template") {

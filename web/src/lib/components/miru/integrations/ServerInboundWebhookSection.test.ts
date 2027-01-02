@@ -246,7 +246,7 @@ describe('ServerInboundWebhookSection', () => {
 
 		const subtitle = screen.getByTestId('server-webhook-subtitle');
 		expect(subtitle.textContent).toContain('Instant media request updates');
-		expect(subtitle.textContent).toContain('https://');
+		expect(subtitle.textContent).toContain('Server Notification Channel');
 
 		await fireEvent.click(screen.getByTestId('server-webhook-setup-guide-trigger'));
 		const popover = await screen.findByTestId('server-webhook-setup-guide-popover');

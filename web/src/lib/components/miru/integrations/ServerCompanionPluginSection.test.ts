@@ -150,11 +150,10 @@ describe('ServerCompanionPluginSection', () => {
 			screen.getByRole('link', { name: /Settings → Plugins/i }).getAttribute('href')
 		).toBe('https://silo.example.com/admin/settings/plugins');
 
-		// Section subtitle explains purpose and supported protocols
+		// Section subtitle explains purpose clearly
 		const subtitle = screen.getByTestId('companion-plugin-subtitle');
 		expect(subtitle.textContent).toContain('Instant reported issues');
-		expect(subtitle.textContent).toContain('http://');
-		expect(subtitle.textContent).toContain('https://');
+		expect(subtitle.textContent).toContain('two-way triage and replies');
 
 		// Manual setup opens Inbound Webhooks pre-configured with miru_v1 (not silo_v1)
 		await fireEvent.click(screen.getByRole('button', { name: /Manual setup/i }));

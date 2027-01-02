@@ -504,7 +504,7 @@
 				{#if status && !status.supportsAutoConfig}
 					Triggers immediate {source.displayName} syncs when requests or issues change.
 				{:else}
-					Instant media request updates via {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">https://</code> required).
+					Instant media request updates via {source.displayName}’s Server Notification Channel.
 				{/if}
 			</p>
 		</div>
@@ -558,8 +558,8 @@
 						</ol>
 
 						<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
-							<strong class="font-semibold text-fg-secondary">Want instant issues or HTTP/LAN push?</strong>
-							Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) — it handles instant reported issues, two-way triage/replies, and private <code class="font-mono text-fg-secondary">http://</code> URLs.
+							<strong class="font-semibold text-fg-secondary">Want instant reported issues?</strong>
+							Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) for instant issues, two-way triage and replies, and live catalog/session push.
 						</p>
 					</div>
 					<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
@@ -944,9 +944,9 @@
 					<p id={`srv-webhook-url-help-${key}`} class="text-xs leading-relaxed text-fg-muted text-pretty">
 						{#if isBrowserOriginHttp}
 							<span class="font-medium text-warning">HTTPS required:</span>
-							enter the <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call ({source.displayName} rejects plain <code class="font-mono text-fg-secondary">http://</code> for request webhooks).
+							enter the <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call ({source.displayName} requires HTTPS).
 						{:else}
-							Must use <code class="font-mono text-fg-secondary">https://</code> — {source.displayName} rejects plain <code class="font-mono text-fg-secondary">http://</code> for request webhooks.
+							Must use <code class="font-mono text-fg-secondary">https://</code> ({source.displayName} requires HTTPS).
 						{/if}
 						{' '}On a private network, enable
 						<span class="font-medium text-fg-secondary">Allow webhooks to private addresses</span>

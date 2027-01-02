@@ -498,7 +498,7 @@
 				data-testid="companion-plugin-subtitle"
 				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
 			>
-				Instant reported issues, two-way triage and replies, plus live catalog and session push (<code class="font-mono text-fg-secondary">http://</code> or <code class="font-mono text-fg-secondary">https://</code>).
+				Instant reported issues, two-way triage and replies, plus live catalog and session push.
 			</p>
 		</div>
 		<div class="-my-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0 sm:my-0 sm:gap-y-1 sm:pt-0.5">
@@ -536,7 +536,7 @@
 								Miru Companion Plugin setup
 							</p>
 							<p class="leading-relaxed text-fg-muted text-pretty">
-								Install <code class="font-mono text-fg-secondary">hononeko.miru</code> in {source.displayName}, then pair it here. Uses <code class="font-mono text-fg-secondary">miru_v1</code> HMAC or Bearer signing and works over <code class="font-mono text-fg-secondary">http://</code> or <code class="font-mono text-fg-secondary">https://</code>.
+								Install <code class="font-mono text-fg-secondary">hononeko.miru</code> in {source.displayName}, then pair it here. Uses <code class="font-mono text-fg-secondary">miru_v1</code> HMAC or Bearer signing.
 							</p>
 						</div>
 
@@ -574,7 +574,7 @@
 
 							<li>
 								<strong class="font-semibold text-fg-primary">Pair in one click (recommended):</strong>
-								With an unscoped admin key, click <strong class="font-semibold text-fg-primary">Pair companion plugin</strong> on this card. Accepts <code class="font-mono text-fg-primary">http://</code> (LAN, Docker, or Kubernetes) or <code class="font-mono text-fg-primary">https://</code> — media request webhooks below still require <code class="font-mono text-fg-primary">https://</code>.
+								With an unscoped admin key, click <strong class="font-semibold text-fg-primary">Pair companion plugin</strong> on this card and enter Miru’s <code class="font-mono text-fg-primary">https://</code> URL ({source.displayName} requires HTTPS).
 							</li>
 						</ol>
 
@@ -1163,7 +1163,7 @@
 						type="url"
 						bind:value={miruBaseUrl}
 						disabled={anyBusy}
-						placeholder="http://miru:8080 or https://miru.example.com"
+						placeholder="https://miru.example.com"
 						aria-invalid={urlError ? 'true' : undefined}
 						aria-describedby={urlError
 							? `companion-url-error-${key} companion-url-help-${key}`
@@ -1183,10 +1183,7 @@
 						</p>
 					{/if}
 					<p id={`companion-url-help-${key}`} class="leading-relaxed text-fg-muted text-pretty">
-						Address {source.displayName} uses to reach Miru for plugin issues and events —
-						<code class="font-mono text-fg-secondary">http://</code> (LAN, Docker, or Kubernetes) and
-						<code class="font-mono text-fg-secondary">https://</code> both work if {source.displayName} can reach this port. Media request webhooks below still require
-						<code class="font-mono text-fg-secondary">https://</code>.
+						The <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} uses to reach Miru ({source.displayName} requires HTTPS).
 					</p>
 				</div>
 

@@ -24,6 +24,7 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -114,6 +115,7 @@
 	let lastTestError = $state<string | null>(null);
 
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
+	let setupGuideScrollEl = $state<HTMLDivElement | null>(null);
 
 	onDestroy(() => {
 		copyFeedback.dispose();
@@ -457,30 +459,39 @@
 		{copyFeedback.announcement}
 	</span>
 
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-			<Zap class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-			<span class="font-heading text-xs font-semibold text-fg-primary">
-				Instant Sync Webhook
-			</span>
-			{#if endpoint}
-				<StatusBadge tone={endpoint.enabled ? 'success' : 'neutral'}>
-					{endpoint.enabled ? 'Enabled' : 'Disabled'}
-				</StatusBadge>
-				{#if managedRemotely}
-					<Tag tone="primary">Auto-configured</Tag>
+	<div class="flex flex-wrap items-start justify-between gap-2">
+		<div class="min-w-0 flex-1">
+			<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+				<Zap class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					Instant Sync Webhook
+				</span>
+				{#if endpoint}
+					<StatusBadge tone={endpoint.enabled ? 'success' : 'neutral'}>
+						{endpoint.enabled ? 'Enabled' : 'Disabled'}
+					</StatusBadge>
+					{#if managedRemotely}
+						<Tag tone="primary">Auto-configured</Tag>
+					{/if}
+				{:else if embeddedInConnectFlow}
+					<Tag tone="neutral">Optional</Tag>
 				{/if}
-			{:else if embeddedInConnectFlow}
-				<Tag tone="neutral">Optional</Tag>
-			{/if}
+			</div>
+			<p data-testid="server-webhook-subtitle" class="mt-0.5 text-xs text-fg-muted text-pretty">
+				{#if status && !status.supportsAutoConfig}
+					Triggers immediate {source.displayName} syncs when requests or issues change.
+				{:else}
+					Instant media request updates via {source.displayName}’s Server Notification Channel — requires <code class="font-mono text-fg-secondary">https://</code>.
+				{/if}
+			</p>
 		</div>
-		<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+		<div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
 			<Popover
 				side="bottom"
 				align="end"
 				ariaLabel="Instant Sync Webhook setup guide"
 				testId="server-webhook-setup-guide-popover"
-				class="w-[min(24rem,calc(100vw-1.5rem))] p-4"
+				class="w-[min(32rem,calc(100vw-1.5rem))] p-0"
 			>
 				{#snippet trigger({ props })}
 					<button
@@ -493,50 +504,57 @@
 						<span>Setup guide</span>
 					</button>
 				{/snippet}
-				<div class="flex flex-col gap-3 text-xs">
-					<div class="flex flex-col gap-1">
-						<p class="font-heading text-xs font-semibold text-fg-primary">
-							Instant Sync Webhook setup
-						</p>
-						<p class="leading-relaxed text-fg-muted text-pretty">
-							Uses {source.displayName}’s built-in Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) for instant <strong class="font-semibold text-fg-primary">media request</strong> updates.
+				<div class="relative overflow-hidden rounded-[inherit]">
+					<div
+						bind:this={setupGuideScrollEl}
+						data-testid="server-webhook-setup-guide-scroll"
+						class="miru-overlay-scroll flex max-h-[min(75dvh,36rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
+					>
+						<div class="flex flex-col gap-1">
+							<p class="font-heading text-xs font-semibold text-fg-primary">
+								Instant Sync Webhook setup
+							</p>
+							<p class="leading-relaxed text-fg-muted text-pretty">
+								Uses {source.displayName}’s built-in Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) for instant <strong class="font-semibold text-fg-primary">media request</strong> updates.
+							</p>
+						</div>
+
+						<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
+							<li>
+								<strong class="font-semibold text-fg-primary">HTTPS URL required:</strong>
+								{source.displayName} strictly requires an <code class="font-mono text-fg-primary">https://</code> destination URL — plain <code class="font-mono text-fg-primary">http://</code> is rejected even on private networks.
+							</li>
+							<li>
+								<strong class="font-semibold text-fg-primary">Private / LAN / Homelab Miru:</strong>
+								Open{' '}
+								{#if notificationsSettingsHref}
+									<a
+										href={notificationsSettingsHref}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
+									>
+										<span>Settings → Notifications</span>
+										<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+										<span class="sr-only"> (opens in a new tab)</span>
+									</a>
+								{:else}
+									<code class="font-mono text-fg-primary">/admin/settings/notifications</code>
+								{/if}
+								{' '}in {source.displayName} → <strong class="font-semibold text-fg-primary">Personal webhooks → Advanced</strong> and enable <strong class="font-semibold text-fg-primary">Allow webhooks to private addresses</strong> (applies to server channels too).
+							</li>
+							<li>
+								<strong class="font-semibold text-fg-primary">Click Auto-configure:</strong>
+								Requires <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) and an unscoped admin API key.
+							</li>
+						</ol>
+
+						<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
+							<strong class="font-semibold text-fg-secondary">Want instant issues or HTTP/LAN push?</strong>
+							Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) — it handles instant reported issues, two-way triage/replies, and private <code class="font-mono text-fg-secondary">http://</code> URLs.
 						</p>
 					</div>
-
-					<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
-						<li>
-							<strong class="font-semibold text-fg-primary">HTTPS URL required:</strong>
-							{source.displayName} strictly requires an <code class="font-mono text-fg-primary">https://</code> destination URL — plain <code class="font-mono text-fg-primary">http://</code> is rejected even on private networks.
-						</li>
-						<li>
-							<strong class="font-semibold text-fg-primary">Private / LAN / Homelab Miru:</strong>
-							Open{' '}
-							{#if notificationsSettingsHref}
-								<a
-									href={notificationsSettingsHref}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-								>
-									<span>Settings → Notifications</span>
-									<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-									<span class="sr-only"> (opens in a new tab)</span>
-								</a>
-							{:else}
-								<code class="font-mono text-fg-primary">/admin/settings/notifications</code>
-							{/if}
-							{' '}in {source.displayName} → <strong class="font-semibold text-fg-primary">Personal webhooks → Advanced</strong> and enable <strong class="font-semibold text-fg-primary">Allow webhooks to private addresses</strong> (applies to server channels too).
-						</li>
-						<li>
-							<strong class="font-semibold text-fg-primary">Click Auto-configure:</strong>
-							Requires <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) and an unscoped admin API key.
-						</li>
-					</ol>
-
-					<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
-						<strong class="font-semibold text-fg-secondary">Want instant issues or HTTP/LAN push?</strong>
-						Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) — it handles instant reported issues, two-way triage/replies, and private <code class="font-mono text-fg-secondary">http://</code> URLs.
-					</p>
+					<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
 				</div>
 			</Popover>
 			{#if onOpenInboundWebhooks && !embeddedInConnectFlow}

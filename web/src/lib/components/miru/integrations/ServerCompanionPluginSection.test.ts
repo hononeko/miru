@@ -150,6 +150,12 @@ describe('ServerCompanionPluginSection', () => {
 			screen.getByRole('link', { name: /Settings → Plugins/i }).getAttribute('href')
 		).toBe('https://silo.example.com/admin/settings/plugins');
 
+		// Section subtitle explains purpose and supported protocols
+		const subtitle = screen.getByTestId('companion-plugin-subtitle');
+		expect(subtitle.textContent).toContain('Instant reported issues');
+		expect(subtitle.textContent).toContain('http://');
+		expect(subtitle.textContent).toContain('https://');
+
 		// Manual setup opens Inbound Webhooks pre-configured with miru_v1 (not silo_v1)
 		await fireEvent.click(screen.getByRole('button', { name: /Manual setup/i }));
 		expect(onOpenInboundWebhooks).toHaveBeenCalledWith({
@@ -158,13 +164,36 @@ describe('ServerCompanionPluginSection', () => {
 			presetTopics: ['reported_issues', 'library_catalog', 'live_sessions']
 		});
 
-		// Opening the Setup guide popover reveals step-by-step instructions and Silo links
+		// Opening the Setup guide popover uses Miru's overlay scrollbar and keeps Manual setup collapsed by default
 		await fireEvent.click(screen.getByTestId('companion-plugin-setup-guide-trigger'));
 		const popover = await screen.findByTestId('companion-plugin-setup-guide-popover');
+		expect(popover.className).toContain('w-[min(32rem,calc(100vw-1.5rem))]');
+		expect(screen.getByTestId('companion-plugin-setup-guide-scroll').className).toContain(
+			'miru-overlay-scroll'
+		);
 		expect(popover.textContent).toContain('Miru Companion Plugin setup');
-		expect(popover.textContent).toContain('API key');
-		expect(popover.textContent).toContain('Send issues to');
 		expect(popover.textContent).toContain('Pre-existing issues');
+
+		const manualToggle = screen.getByTestId('companion-plugin-manual-guide-toggle');
+		expect(manualToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.queryByTestId('companion-plugin-manual-guide-panel')).toBeNull();
+
+		// Expanding Manual setup reveals scoped-key steps and Silo issue tracker instructions
+		await fireEvent.click(manualToggle);
+		expect(manualToggle.getAttribute('aria-expanded')).toBe('true');
+		const manualPanel = await screen.findByTestId('companion-plugin-manual-guide-panel');
+		expect(manualPanel.textContent).toContain('API key');
+		expect(manualPanel.textContent).toContain('Send issues to');
+
+		// Closing and reopening resets Manual setup back to collapsed
+		await fireEvent.click(screen.getByTestId('companion-plugin-setup-guide-trigger'));
+		await waitFor(() =>
+			expect(screen.queryByTestId('companion-plugin-setup-guide-popover')).toBeNull()
+		);
+		await fireEvent.click(screen.getByTestId('companion-plugin-setup-guide-trigger'));
+		const reopenedToggle = await screen.findByTestId('companion-plugin-manual-guide-toggle');
+		expect(reopenedToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.queryByTestId('companion-plugin-manual-guide-panel')).toBeNull();
 	});
 
 	it('shows manual setup instructions when connected with a scoped read-only key', async () => {

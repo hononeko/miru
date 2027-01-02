@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
 	canUseSelfServiceLinking,
+	formatCodeForScreenReader,
 	formatCountdownMmSs,
 	formatLinkSourceLabel,
 	formatSelfLinkFlowLabel,
 	formatSiloDeviceCode,
-	linkSourceTagTone
+	linkSourceTagTone,
+	splitSiloDeviceCodeHalves
 } from './selfLinking';
 
 describe('selfLinking helpers', () => {
@@ -24,6 +26,12 @@ describe('selfLinking helpers', () => {
 		expect(formatSiloDeviceCode('   ')).toBe('');
 		expect(formatSiloDeviceCode(null)).toBe('');
 		expect(formatSiloDeviceCode(undefined)).toBe('');
+		expect(splitSiloDeviceCodeHalves('48217730')).toEqual(['4821', '7730']);
+		expect(splitSiloDeviceCodeHalves('4821-7730')).toEqual(['4821', '7730']);
+		expect(splitSiloDeviceCodeHalves('123456')).toBeNull();
+		expect(formatCodeForScreenReader('48217730', 'SILO_DEVICE_LOGIN')).toBe('4 8 2 1, 7 7 3 0');
+		expect(formatCodeForScreenReader('482910', 'QUICK_CONNECT')).toBe('4 8 2 9 1 0');
+		expect(formatCodeForScreenReader('', 'SILO_DEVICE_LOGIN')).toBe('');
 	});
 
 	it('formats countdown, provenance labels, tones, and interactive session eligibility', () => {

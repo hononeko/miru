@@ -58,13 +58,44 @@ export function formatSelfLinkFlowLabel(flowType: SelfLinkFlowType): string {
 
 /** Formats an 8-character Silo device code in two 4-character groups (`4821 7730`) for scanning. */
 export function formatSiloDeviceCode(code: string | null | undefined): string {
+	const halves = splitSiloDeviceCodeHalves(code);
+	if (halves) {
+		return `${halves[0]} ${halves[1]}`;
+	}
+	return code?.trim() ?? '';
+}
+
+/** Splits an 8-character Silo device code into two 4-character halves for visual gap rendering. */
+export function splitSiloDeviceCodeHalves(
+	code: string | null | undefined
+): [string, string] | null {
 	const trimmed = code?.trim() ?? '';
-	if (!trimmed) return '';
+	if (!trimmed) return null;
 	const clean = trimmed.replace(/[\s-]+/g, '');
 	if (clean.length === 8) {
-		return `${clean.slice(0, 4)} ${clean.slice(4)}`;
+		return [clean.slice(0, 4), clean.slice(4)];
 	}
-	return trimmed;
+	return null;
+}
+
+/**
+ * Formats a verification code with character spacing so screen readers spell individual
+ * digits/letters rather than reading multi-digit integers (e.g., `4 8 2 1, 7 7 3 0`).
+ */
+export function formatCodeForScreenReader(
+	code: string | null | undefined,
+	flowType?: SelfLinkFlowType
+): string {
+	const trimmed = code?.trim() ?? '';
+	if (!trimmed) return '';
+	if (flowType === 'SILO_DEVICE_LOGIN') {
+		const halves = splitSiloDeviceCodeHalves(trimmed);
+		if (halves) {
+			return `${halves[0].split('').join(' ')}, ${halves[1].split('').join(' ')}`;
+		}
+	}
+	const clean = trimmed.replace(/[\s-]+/g, '');
+	return clean.split('').join(' ');
 }
 
 /** Formats a remaining millisecond duration as `MM:SS` for verification countdown badges. */

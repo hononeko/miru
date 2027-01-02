@@ -1405,11 +1405,22 @@ describe('Admin multi-server management (MRU-62)', () => {
 			name: 'Allow users to link their own accounts'
 		});
 		expect(toggle.getAttribute('aria-describedby')).toBe('edit-server-self-linking-desc');
-		expect(dialog.textContent).toContain('Silo Device Login');
+		expect(dialog.textContent).toContain('requires Device Login enabled in Silo');
 		expect(dialog.textContent).toContain('PIN-protected household profiles');
-		expect(dialog.textContent).toContain('External URL');
+		expect(dialog.textContent).toContain('only an admin can change or remove links');
+		expect(within(dialog).queryByTestId('edit-server-manual-code-hint')).toBeNull();
 
+		// Toggling on with blank External URL reveals contextual manual-code hint; filling External URL hides it
 		await fireEvent.click(toggle);
+		expect(within(dialog).getByTestId('edit-server-manual-code-hint').textContent).toContain(
+			'Without an External URL, viewers will enter the verification code manually'
+		);
+		const extUrlInput = within(dialog).getByLabelText(/External URL/i);
+		await fireEvent.input(extUrlInput, { target: { value: 'https://silo.example.com' } });
+		expect(within(dialog).queryByTestId('edit-server-manual-code-hint')).toBeNull();
+		await fireEvent.input(extUrlInput, { target: { value: '' } });
+		expect(within(dialog).getByTestId('edit-server-manual-code-hint')).toBeTruthy();
+
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
 
 		await waitFor(() => {

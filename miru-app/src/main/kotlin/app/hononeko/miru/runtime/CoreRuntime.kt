@@ -18,6 +18,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.createDatabaseBackupService
+import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.createPlexOAuthClient
 import app.hononeko.miru.createPlexOAuthService
@@ -35,10 +36,8 @@ import app.hononeko.miru.notification.engine.PolicyEnforcingNotificationEmitter
 import app.hononeko.miru.notification.engine.WebPushDispatcher
 import app.hononeko.miru.persistence.exposed.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.exposed.ExposedTelemetryStateRepository
-import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
-import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
@@ -704,6 +703,7 @@ private fun buildCoreRuntime(
                 appConfig = appConfig,
                 persistenceRuntime = persistenceRuntime,
                 authRuntime = authRuntime,
+                analyticsRuntime = analyticsRuntime,
                 mediaInfrastructure = mediaInfrastructure,
                 plexOAuthClient = onboarding.plexOAuthClient,
             )
@@ -721,6 +721,7 @@ private fun buildCoreRuntime(
                 metricsRuntime = operations.metricsRuntime,
                 authRuntime = authRuntime,
                 selfLinkCapabilityChecker = selfServiceMediaLinkService::checkCapabilityWarning,
+                onSelfLinkingDisabled = selfServiceMediaLinkService::cancelAttemptsForServer,
             )
 
         CoreRuntime(
@@ -1142,32 +1143,3 @@ private fun createVersionTelemetryServices(
     }
     return httpClient to service
 }
-
-private fun createMediaServerManagementService(
-    appConfig: AppConfig,
-    mediaInfrastructure: MediaServerInfrastructure,
-    mediaServerStatusService: MediaServerStatusService,
-    webhookBundle: WebhookServicesBundle,
-    mediaServerRepository: MediaServerRepository,
-    mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
-    inboundWebhookService: InboundWebhookService,
-    serverInboundWebhookService: ServerInboundWebhookService,
-    serverCompanionPluginService: ServerCompanionPluginService,
-    metricsRuntime: MetricsRuntime?,
-    authRuntime: AuthRuntime,
-    selfLinkCapabilityChecker: suspend (MediaServerRecord) -> String? = { null },
-): MediaServerManagementService =
-    app.hononeko.miru.createMediaServerManagementService(
-        appConfig = appConfig,
-        mediaInfrastructure = mediaInfrastructure,
-        mediaServerStatusService = mediaServerStatusService,
-        webhookBundle = webhookBundle,
-        mediaServerRepository = mediaServerRepository,
-        mediaRequestRepository = mediaRequestRepository,
-        inboundWebhookService = inboundWebhookService,
-        serverInboundWebhookService = serverInboundWebhookService,
-        serverCompanionPluginService = serverCompanionPluginService,
-        metricsRuntime = metricsRuntime,
-        authRuntime = authRuntime,
-        selfLinkCapabilityChecker = selfLinkCapabilityChecker,
-    )

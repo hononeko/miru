@@ -44,6 +44,7 @@ class MediaServerManagementService(
     private val onServerRemovedWithType: suspend (serverType: String, serverId: String) -> Unit = { _, _ -> },
     private val onExternalUrlCleared: suspend (String) -> Unit = {},
     private val selfLinkCapabilityChecker: suspend (MediaServerRecord) -> String? = { null },
+    private val onSelfLinkingDisabled: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val logger = LoggerFactory.getLogger(MediaServerManagementService::class.java)
@@ -285,6 +286,9 @@ class MediaServerManagementService(
                 existing.externalUrl != null
             ) {
                 onExternalUrlCleared(updated.id)
+            }
+            if (existing.allowSelfLinking && allowSelfLinking is AllowSelfLinkingUpdate.Set && !allowSelfLinking.value) {
+                onSelfLinkingDisabled(updated.id)
             }
 
             mediaServerRegistry.notifyServerStatusChanged()

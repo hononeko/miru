@@ -6361,6 +6361,22 @@ private fun FunSpecRootScope.authAccountSelfLinkingTests(ctxProvider: () -> Cont
                 .shouldNotBeNull()
                 .selfLinkLocked shouldBe false
 
+            // MediaUserUnavailable for missing user, wrong server, and deactivated user
+            ctx.authAccounts
+                .addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-missing", "srv-sl-jf", 2_000L)
+                .shouldBeRight() shouldBe app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.MediaUserUnavailable
+            ctx.authAccounts
+                .addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-plex-1", "srv-sl-jf", 2_000L)
+                .shouldBeRight() shouldBe app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.MediaUserUnavailable
+            ctx.users
+                .upsert(
+                    sampleUser(id = "mu-sl-deact", serverId = "srv-sl-jf", externalUserId = "jf-deact", username = "jdeact")
+                        .copy(deactivatedAtMs = 1_900L),
+                ).shouldBeRight()
+            ctx.authAccounts
+                .addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-deact", "srv-sl-jf", 2_000L)
+                .shouldBeRight() shouldBe app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.MediaUserUnavailable
+
             // Happy path Linked: does NOT mutate existing media user alias
             ctx.authAccounts.addSelfVerifiedMediaUserLink("acc-sl-a", "mu-sl-jf-1", "srv-sl-jf", 2_000L).shouldBeRight() shouldBe
                 app.hononeko.miru.persistence.model.SelfVerifiedLinkOutcome.Linked

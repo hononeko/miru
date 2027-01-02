@@ -126,6 +126,8 @@ sealed interface SelfVerifiedLinkOutcome {
 
     data object SelfLinkLocked : SelfVerifiedLinkOutcome
 
+    data object MediaUserUnavailable : SelfVerifiedLinkOutcome
+
     data object AlreadyOwnedByAnotherAccount : SelfVerifiedLinkOutcome
 
     data object AccountAlreadyLinkedOnServer : SelfVerifiedLinkOutcome

@@ -254,6 +254,7 @@ class SelfServiceMediaLinkServiceTest :
             coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
             coEvery { serverRepo.findByIdOrSlug("jellyfin") } returns Either.Right(jfServer)
             coEvery { serverRepo.findByIdOrSlug("closed") } returns Either.Right(optedOutServer)
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
             every { registry.runtimeForRecord(jfServer) } returns runtimeMock(configured = true)
             every { registry.runtimeForRecord(optedOutServer) } returns runtimeMock(configured = true)
 
@@ -335,6 +336,7 @@ class SelfServiceMediaLinkServiceTest :
             coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
             coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
             coEvery { serverRepo.findByIdOrSlug("srv-jf") } returns Either.Right(jfServer)
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
             every { registry.runtimeForRecord(jfServer) } returns runtimeMock(configured = true)
 
             val service =
@@ -397,8 +399,20 @@ class SelfServiceMediaLinkServiceTest :
             service.cancelAttempt(cookiePrincipal, started.attemptId).shouldBeRight()
             val a2 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
             val missing = service.pollAttempt(cookiePrincipal, a2.attemptId).shouldBeRight()
-            missing.status shouldBe SelfLinkAttemptStatus.FAILED
+            missing.status shouldBe SelfLinkAttemptStatus.NOT_FOUND
             syncCalls.get() shouldBe 1
+
+            // PIN-protected-only exclusion with no active matches keeps FAILED status
+            nextPoll =
+                SelfLinkProviderPollOutcome.Verified(
+                    externalUserIds = listOf("a1b2c3d4-e5f6-0708-090a-0b0c0d0e0f10"),
+                    pinProtectedProfilesExcluded = true,
+                )
+            val aPin = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            val pinPoll = service.pollAttempt(cookiePrincipal, aPin.attemptId).shouldBeRight()
+            pinPoll.status shouldBe SelfLinkAttemptStatus.FAILED
+            pinPoll.message.shouldNotBeNull() shouldContain "PIN-protected"
+            nextPoll = SelfLinkProviderPollOutcome.Verified(listOf("a1b2c3d4-e5f6-0708-090a-0b0c0d0e0f10"))
 
             // Deactivated profile fails closed; another account's ownership (including UNCLAIMED) returns generic CONFLICT
             nowMs.addAndGet(130_000L)
@@ -449,6 +463,7 @@ class SelfServiceMediaLinkServiceTest :
             coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
             coEvery { accountRepo.findLinkedMediaUserIds("acc-alice") } returns Either.Right(emptySet())
             coEvery { serverRepo.findByIdOrSlug("srv-plex") } returns Either.Right(plexServer)
+            coEvery { serverRepo.findById("srv-plex") } returns Either.Right(plexServer)
             every { registry.runtimeForRecord(plexServer) } returns runtimeMock(configured = true)
             coEvery { userRepo.findByServer("srv-plex") } returns Either.Right(listOf(u1, u2))
             coEvery { accountRepo.findAccountIdsByMediaUserIds(any()) } returns Either.Right(emptyMap())
@@ -497,5 +512,148 @@ class SelfServiceMediaLinkServiceTest :
             // Replay after consumption -> 404
             service.confirmAttempt(cookiePrincipal, started.attemptId, "u-1")
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+        }
+
+        test("pollAttempt and confirmAttempt fail closed on mid-attempt allowSelfLinking disable, lock/disable, and MediaUserUnavailable") {
+            val nowMs = AtomicLong(30_000_000L)
+            val idSeq = AtomicInteger(0)
+            val serverRepo = mockk<MediaServerRepository>()
+            val registry = mockk<MediaServerRegistry>()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val matchedUser =
+                UserRecord(
+                    id = "u-jf-alice",
+                    serverId = "srv-jf",
+                    externalUserId = "aabbccdd11223344556677889900aabb",
+                    username = "alice_jf",
+                    displayName = "Alice JF",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            val jfProvider =
+                FakeVerificationProvider(
+                    serverType = "jellyfin",
+                    flowType = SelfLinkFlowType.QUICK_CONNECT,
+                    onPoll = { Either.Right(SelfLinkProviderPollOutcome.Verified(listOf("aabbccdd-1122-3344-5566-77889900aabb"))) },
+                )
+            val jfRuntime = runtimeMock(configured = true)
+            val disabledJfServer = jfServer.copy(allowSelfLinking = false)
+
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+            coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
+            coEvery { accountRepo.findLinkedMediaUserIds("acc-alice") } returns Either.Right(emptySet())
+            coEvery { serverRepo.findByIdOrSlug("srv-jf") } returns Either.Right(jfServer)
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
+            every { registry.runtimeForRecord(jfServer) } returns jfRuntime
+            every { registry.runtimeForRecord(disabledJfServer) } returns jfRuntime
+            coEvery { userRepo.findByServer("srv-jf") } returns Either.Right(listOf(matchedUser))
+            coEvery { accountRepo.findAccountIdsByMediaUserIds(listOf("u-jf-alice")) } returns Either.Right(emptyMap())
+
+            val service =
+                SelfServiceMediaLinkService(
+                    mediaServerRepository = serverRepo,
+                    mediaServerRegistry = registry,
+                    userRepository = userRepo,
+                    accountRepository = accountRepo,
+                    providers = listOf(jfProvider),
+                    clock = { nowMs.get() },
+                    idGenerator = { "att-toctou-${idSeq.incrementAndGet()}" },
+                )
+
+            // 1. allowSelfLinking disabled between /start and /poll -> CANCELED without calling provider.poll, attempt evicted
+            val a1 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(disabledJfServer)
+            val p1 = service.pollAttempt(cookiePrincipal, a1.attemptId).shouldBeRight()
+            p1.status shouldBe SelfLinkAttemptStatus.CANCELED
+            jfProvider.pollCalls.get() shouldBe 0
+            jfProvider.canceledSessions shouldHaveSize 1
+            service.pollAttempt(cookiePrincipal, a1.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
+
+            // 2. selfLinkLocked=true between /start and /poll -> 403 Forbidden BEFORE upstream poll, attempt evicted
+            val a2 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount.copy(selfLinkLocked = true))
+            service.pollAttempt(cookiePrincipal, a2.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            jfProvider.pollCalls.get() shouldBe 0
+            jfProvider.canceledSessions shouldHaveSize 2
+            service.pollAttempt(cookiePrincipal, a2.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+            // 3. account disabled between /start and /poll -> 401 Unauthorized BEFORE upstream poll, attempt evicted
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+            val a3 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount.copy(disabled = true))
+            service.pollAttempt(cookiePrincipal, a3.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.Unauthorized>()
+            jfProvider.pollCalls.get() shouldBe 0
+            jfProvider.canceledSessions shouldHaveSize 3
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+
+            // 4. allowSelfLinking disabled between /poll and /confirm -> 409 Conflict, attempt evicted
+            val a4 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            service.pollAttempt(cookiePrincipal, a4.attemptId).shouldBeRight().status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(disabledJfServer)
+            service.confirmAttempt(cookiePrincipal, a4.attemptId, null).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+            service.confirmAttempt(cookiePrincipal, a4.attemptId, null).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
+
+            // 5. selfLinkLocked=true between /poll and /confirm -> 403 Forbidden, attempt evicted
+            val a5 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            service.pollAttempt(cookiePrincipal, a5.attemptId).shouldBeRight().status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount.copy(selfLinkLocked = true))
+            service.confirmAttempt(cookiePrincipal, a5.attemptId, null).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            service.confirmAttempt(cookiePrincipal, a5.attemptId, null).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+
+            // 6. MediaUserUnavailable (deactivated/deleted user at confirm) -> 409 Conflict, attempt evicted
+            val a6 = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            service.pollAttempt(cookiePrincipal, a6.attemptId).shouldBeRight().status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+            coEvery {
+                accountRepo.addSelfVerifiedMediaUserLink("acc-alice", "u-jf-alice", "srv-jf", nowMs.get())
+            } returns Either.Right(SelfVerifiedLinkOutcome.MediaUserUnavailable)
+            val err = service.confirmAttempt(cookiePrincipal, a6.attemptId, null).shouldBeLeft()
+            err.shouldBeInstanceOf<MiruError.Conflict>()
+            err.message shouldContain "no longer active"
+            service.confirmAttempt(cookiePrincipal, a6.attemptId, null).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+        }
+
+        test("cancelAttemptsForServer cancels only target server attempts and leaves other servers intact") {
+            val nowMs = AtomicLong(40_000_000L)
+            val idSeq = AtomicInteger(0)
+            val serverRepo = mockk<MediaServerRepository>()
+            val registry = mockk<MediaServerRegistry>()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val jfProvider = FakeVerificationProvider("jellyfin", SelfLinkFlowType.QUICK_CONNECT)
+            val plexProvider = FakeVerificationProvider("plex", SelfLinkFlowType.PLEX_PIN_OAUTH)
+
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+            coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
+            coEvery { serverRepo.findByIdOrSlug("srv-jf") } returns Either.Right(jfServer)
+            coEvery { serverRepo.findByIdOrSlug("srv-plex") } returns Either.Right(plexServer)
+            coEvery { serverRepo.findById("srv-jf") } returns Either.Right(jfServer)
+            coEvery { serverRepo.findById("srv-plex") } returns Either.Right(plexServer)
+            every { registry.runtimeForRecord(jfServer) } returns runtimeMock(configured = true)
+            every { registry.runtimeForRecord(plexServer) } returns runtimeMock(configured = true)
+
+            val service =
+                SelfServiceMediaLinkService(
+                    mediaServerRepository = serverRepo,
+                    mediaServerRegistry = registry,
+                    userRepository = userRepo,
+                    accountRepository = accountRepo,
+                    providers = listOf(jfProvider, plexProvider),
+                    clock = { nowMs.get() },
+                    idGenerator = { "att-cancel-${idSeq.incrementAndGet()}" },
+                )
+
+            val jfAttempt = service.startAttempt(cookiePrincipal, "srv-jf").shouldBeRight()
+            val plexAttempt = service.startAttempt(cookiePrincipal, "srv-plex").shouldBeRight()
+
+            service.cancelAttemptsForServer("srv-jf")
+
+            jfProvider.canceledSessions shouldHaveSize 1
+            plexProvider.canceledSessions.shouldBeEmpty()
+            service.pollAttempt(cookiePrincipal, jfAttempt.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            service.pollAttempt(cookiePrincipal, plexAttempt.attemptId).shouldBeRight().status shouldBe SelfLinkAttemptStatus.PENDING
         }
     })

@@ -362,6 +362,7 @@ internal fun createSelfServiceMediaLinkService(
     appConfig: AppConfig,
     persistenceRuntime: app.hononeko.miru.runtime.PersistenceRuntime,
     authRuntime: app.hononeko.miru.runtime.AuthRuntime,
+    analyticsRuntime: app.hononeko.miru.runtime.AnalyticsRuntime,
     mediaInfrastructure: app.hononeko.miru.runtime.MediaServerInfrastructure,
     plexOAuthClient: PlexOAuthClient,
 ): SelfServiceMediaLinkService {
@@ -384,6 +385,7 @@ internal fun createSelfServiceMediaLinkService(
         onAccountLinksChanged = { accountId ->
             authRuntime.authService.invalidateAccount(accountId)
             persistenceRuntime.identityCache.invalidate()
+            analyticsRuntime.invalidateCaches()
         },
         onInitialLinks = { accountId ->
             authRuntime.profileAutoImporter?.onInitialLinks(accountId)
@@ -405,6 +407,7 @@ internal fun createMediaServerManagementService(
     metricsRuntime: MetricsRuntime?,
     authRuntime: app.hononeko.miru.runtime.AuthRuntime,
     selfLinkCapabilityChecker: suspend (MediaServerRecord) -> String? = { null },
+    onSelfLinkingDisabled: suspend (String) -> Unit = {},
 ): app.hononeko.miru.service.MediaServerManagementService =
     app.hononeko.miru.service.MediaServerManagementService(
         mediaServerRegistry = mediaInfrastructure.mediaServerRegistry,
@@ -416,10 +419,12 @@ internal fun createMediaServerManagementService(
             serverCompanionPluginService.cleanupCompanionPairingForDisconnect(serverType, serverId)
         },
         onServerDisconnected = { serverId ->
+            onSelfLinkingDisabled(serverId)
             webhookBundle.sourceRunner.onServerDisconnected(serverId)
             metricsRuntime?.service?.onServerDisconnected(serverId)
         },
         onServerRemoved = { serverId ->
+            onSelfLinkingDisabled(serverId)
             webhookBundle.sourceRunner.onServerDisconnected(serverId)
             metricsRuntime?.service?.onServerRemoved(serverId)
             webhookBundle.targetRepository.invalidateCache()
@@ -450,6 +455,7 @@ internal fun createMediaServerManagementService(
                 }
         },
         selfLinkCapabilityChecker = selfLinkCapabilityChecker,
+        onSelfLinkingDisabled = onSelfLinkingDisabled,
     )
 
 internal fun createStreamsAndUsersService(

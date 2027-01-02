@@ -100,6 +100,12 @@ class SelfServiceMediaLinkService(
                 "serverType=$serverType, status=$status, candidates=${allowedCandidates.size})"
     }
 
+    private data class ConfirmStep(
+        val result: SelfLinkConfirmResult,
+        val fireLinkedSideEffects: Boolean,
+        val hadExistingLinks: Boolean = false,
+    )
+
     private val attemptsMutex = Mutex()
     private val attempts = linkedMapOf<String, PendingAttempt>()
     private val serverSyncMutexes = ConcurrentHashMap<String, Mutex>()
@@ -160,15 +166,7 @@ class SelfServiceMediaLinkService(
                 )
             }
 
-            val account =
-                accountRepository.findById(principal.accountId).bind()
-                    ?: raise(MiruError.Unauthorized("Account is disabled"))
-            ensure(!account.disabled) {
-                MiruError.Unauthorized("Account is disabled")
-            }
-            ensure(!account.selfLinkLocked) {
-                MiruError.Forbidden("Self-service account linking has been locked for your account by an administrator")
-            }
+            ensureAccountEligible(principal.accountId).bind()
 
             val server =
                 mediaServerRepository.findByIdOrSlug(trimmedServerId).bind()
@@ -274,81 +272,114 @@ class SelfServiceMediaLinkService(
             val resolved =
                 attempt ?: raise(MiruError.NotFound(resource = "Account linking attempt", id = trimmedId))
 
-            resolved.mutex.withLock {
-                if (resolved.status.isTerminal()) {
-                    return@either resolved.toPollResult()
-                }
-                val nowMs = clock()
-                if (resolved.status == SelfLinkAttemptStatus.CONFIRM_REQUIRED) {
-                    if (nowMs >= resolved.expiresAtMs || resolved.allowedCandidates.isEmpty()) {
-                        return@either markExpiredLocked(resolved)
-                    }
-                    return@either resolved.toPollResult()
-                }
-                if (nowMs >= resolved.expiresAtMs || resolved.providerSession == null) {
-                    return@either expireAndCancelLocked(resolved)
-                }
-
-                // Enforce server-side upstream poll throttling.
-                val minGapMs = resolved.pollIntervalSeconds.toLong() * MILLIS_PER_SECOND
-                val lastPoll = resolved.lastUpstreamPollAtMs
-                if (lastPoll != null && nowMs - lastPoll < minGapMs) {
-                    return@either resolved.toPollResult()
-                }
-                resolved.lastUpstreamPollAtMs = nowMs
-
-                val session = resolved.providerSession ?: return@either markExpiredLocked(resolved)
-                when (val outcome = resolved.provider.poll(session).bind()) {
-                    is SelfLinkProviderPollOutcome.Pending -> {
-                        outcome.expiresAtMs?.let { providerExpiry ->
-                            resolved.expiresAtMs = minOf(providerExpiry, resolved.expiresAtMs)
+            var shouldRemove = false
+            val lockedResult =
+                resolved.mutex.withLock {
+                    either {
+                        if (resolved.status.isTerminal()) {
+                            return@either resolved.toPollResult()
                         }
-                        outcome.pollIntervalSeconds?.let { interval ->
-                            resolved.pollIntervalSeconds = maxOf(interval, MIN_POLL_INTERVAL_SECONDS)
+                        val accountEligibility = ensureAccountEligible(principal.accountId)
+                        if (accountEligibility is Either.Left) {
+                            val err = accountEligibility.value
+                            if (err is MiruError.Unauthorized || err is MiruError.Forbidden) {
+                                cancelSessionAndMarkLocked(resolved, SelfLinkAttemptStatus.CANCELED, null)
+                                shouldRemove = true
+                            }
+                            raise(err)
                         }
-                        resolved.status =
-                            if (outcome.opened) SelfLinkAttemptStatus.OPENED else SelfLinkAttemptStatus.PENDING
-                        resolved.toPollResult()
+                        if (!isServerStillSelfLinkable(resolved.serverId).bind()) {
+                            shouldRemove = true
+                            return@either cancelSessionAndMarkLocked(
+                                attempt = resolved,
+                                status = SelfLinkAttemptStatus.CANCELED,
+                                message = "Self-service account linking is no longer enabled for '${resolved.serverName}'.",
+                            )
+                        }
+                        pollActiveAttemptLocked(principal, resolved).bind()
                     }
+                }
+            if (shouldRemove) {
+                removeAttempt(resolved.attemptId)
+            }
+            lockedResult.bind()
+        }
 
-                    is SelfLinkProviderPollOutcome.Expired ->
-                        markTerminalLocked(
-                            attempt = resolved,
-                            status = SelfLinkAttemptStatus.EXPIRED,
-                            message = outcome.message ?: EXPIRED_MESSAGE,
-                        )
+    private suspend fun pollActiveAttemptLocked(
+        principal: MiruPrincipal,
+        resolved: PendingAttempt,
+    ): Either<MiruError, SelfLinkPollResult> =
+        either {
+            val nowMs = clock()
+            if (resolved.status == SelfLinkAttemptStatus.CONFIRM_REQUIRED) {
+                if (nowMs >= resolved.expiresAtMs || resolved.allowedCandidates.isEmpty()) {
+                    return@either markExpiredLocked(resolved)
+                }
+                return@either resolved.toPollResult()
+            }
+            if (nowMs >= resolved.expiresAtMs || resolved.providerSession == null) {
+                return@either expireAndCancelLocked(resolved)
+            }
 
-                    is SelfLinkProviderPollOutcome.Denied ->
-                        markTerminalLocked(
-                            attempt = resolved,
-                            status = SelfLinkAttemptStatus.DENIED,
-                            message = outcome.message ?: "Account linking request was denied.",
-                        )
+            // Enforce server-side upstream poll throttling.
+            val minGapMs = resolved.pollIntervalSeconds.toLong() * MILLIS_PER_SECOND
+            val lastPoll = resolved.lastUpstreamPollAtMs
+            if (lastPoll != null && nowMs - lastPoll < minGapMs) {
+                return@either resolved.toPollResult()
+            }
+            resolved.lastUpstreamPollAtMs = nowMs
 
-                    is SelfLinkProviderPollOutcome.Canceled ->
-                        markTerminalLocked(
-                            attempt = resolved,
-                            status = SelfLinkAttemptStatus.CANCELED,
-                            message = outcome.message ?: "Account linking request was canceled.",
-                        )
-
-                    is SelfLinkProviderPollOutcome.Failed ->
-                        markTerminalLocked(
-                            attempt = resolved,
-                            status = SelfLinkAttemptStatus.FAILED,
-                            message = outcome.message,
-                        )
-
-                    is SelfLinkProviderPollOutcome.Verified -> {
-                        // Discard provider session immediately before candidate resolution.
-                        resolved.providerSession = null
-                        resolveVerifiedCandidatesLocked(
-                            principal = principal,
-                            attempt = resolved,
-                            externalUserIds = outcome.externalUserIds,
-                            pinProtectedProfilesExcluded = outcome.pinProtectedProfilesExcluded,
-                        ).bind()
+            val session = resolved.providerSession ?: return@either markExpiredLocked(resolved)
+            when (val outcome = resolved.provider.poll(session).bind()) {
+                is SelfLinkProviderPollOutcome.Pending -> {
+                    outcome.expiresAtMs?.let { providerExpiry ->
+                        resolved.expiresAtMs = minOf(providerExpiry, resolved.expiresAtMs)
                     }
+                    outcome.pollIntervalSeconds?.let { interval ->
+                        resolved.pollIntervalSeconds = maxOf(interval, MIN_POLL_INTERVAL_SECONDS)
+                    }
+                    resolved.status =
+                        if (outcome.opened) SelfLinkAttemptStatus.OPENED else SelfLinkAttemptStatus.PENDING
+                    resolved.toPollResult()
+                }
+
+                is SelfLinkProviderPollOutcome.Expired ->
+                    markTerminalLocked(
+                        attempt = resolved,
+                        status = SelfLinkAttemptStatus.EXPIRED,
+                        message = outcome.message ?: EXPIRED_MESSAGE,
+                    )
+
+                is SelfLinkProviderPollOutcome.Denied ->
+                    markTerminalLocked(
+                        attempt = resolved,
+                        status = SelfLinkAttemptStatus.DENIED,
+                        message = outcome.message ?: "Account linking request was denied.",
+                    )
+
+                is SelfLinkProviderPollOutcome.Canceled ->
+                    markTerminalLocked(
+                        attempt = resolved,
+                        status = SelfLinkAttemptStatus.CANCELED,
+                        message = outcome.message ?: "Account linking request was canceled.",
+                    )
+
+                is SelfLinkProviderPollOutcome.Failed ->
+                    markTerminalLocked(
+                        attempt = resolved,
+                        status = SelfLinkAttemptStatus.FAILED,
+                        message = outcome.message,
+                    )
+
+                is SelfLinkProviderPollOutcome.Verified -> {
+                    // Discard provider session immediately before candidate resolution.
+                    resolved.providerSession = null
+                    resolveVerifiedCandidatesLocked(
+                        principal = principal,
+                        attempt = resolved,
+                        externalUserIds = outcome.externalUserIds,
+                        pinProtectedProfilesExcluded = outcome.pinProtectedProfilesExcluded,
+                    ).bind()
                 }
             }
         }
@@ -366,45 +397,90 @@ class SelfServiceMediaLinkService(
             val resolved =
                 attempt ?: raise(MiruError.NotFound(resource = "Account linking attempt", id = trimmedId))
 
-            resolved.mutex.withLock {
-                if (resolved.status == SelfLinkAttemptStatus.EXPIRED || clock() >= resolved.expiresAtMs) {
-                    markExpiredLocked(resolved)
-                    removeAttempt(resolved.attemptId)
-                    raise(MiruError.Conflict(EXPIRED_MESSAGE))
-                }
-                ensure(
-                    resolved.status == SelfLinkAttemptStatus.CONFIRM_REQUIRED &&
-                        resolved.allowedCandidates.isNotEmpty(),
-                ) {
-                    MiruError.Conflict("Account linking session is not ready to confirm.")
-                }
-
-                val selected = selectConfirmedCandidate(resolved, mediaUserId).bind()
-                val hadExistingLinks = accountRepository.findLinkedMediaUserIds(principal.accountId).bind().isNotEmpty()
-                val outcome =
-                    accountRepository
-                        .addSelfVerifiedMediaUserLink(
-                            accountId = principal.accountId,
-                            mediaUserId = selected.mediaUserId,
-                            serverId = selected.serverId,
-                            createdAtMs = clock(),
-                        ).mapLeft { err ->
-                            if (isUniqueConstraintError(err)) {
-                                markTerminalLocked(resolved, SelfLinkAttemptStatus.CONFLICT, GENERIC_CONFLICT_MESSAGE)
-                                MiruError.Conflict(GENERIC_CONFLICT_MESSAGE)
-                            } else {
-                                err
+            var shouldRemove = false
+            val lockedResult =
+                resolved.mutex.withLock {
+                    either {
+                        if (resolved.status == SelfLinkAttemptStatus.EXPIRED || clock() >= resolved.expiresAtMs) {
+                            markExpiredLocked(resolved)
+                            shouldRemove = true
+                            raise(MiruError.Conflict(EXPIRED_MESSAGE))
+                        }
+                        ensure(
+                            resolved.status == SelfLinkAttemptStatus.CONFIRM_REQUIRED &&
+                                resolved.allowedCandidates.isNotEmpty(),
+                        ) {
+                            MiruError.Conflict("Account linking session is not ready to confirm.")
+                        }
+                        val accountEligibility = ensureAccountEligible(principal.accountId)
+                        if (accountEligibility is Either.Left) {
+                            val err = accountEligibility.value
+                            if (err is MiruError.Unauthorized || err is MiruError.Forbidden) {
+                                markTerminalLocked(resolved, SelfLinkAttemptStatus.CANCELED, null)
+                                shouldRemove = true
                             }
-                        }.bind()
+                            raise(err)
+                        }
+                        if (!isServerStillSelfLinkable(resolved.serverId).bind()) {
+                            val message = "Self-service account linking is no longer enabled for '${resolved.serverName}'."
+                            markTerminalLocked(resolved, SelfLinkAttemptStatus.CANCELED, message)
+                            shouldRemove = true
+                            raise(MiruError.Conflict(message))
+                        }
 
-                handleConfirmOutcomeLocked(
-                    principal = principal,
-                    attempt = resolved,
-                    selected = selected,
-                    hadExistingLinks = hadExistingLinks,
-                    outcome = outcome,
-                ).bind()
+                        val selected = selectConfirmedCandidate(resolved, mediaUserId).bind()
+                        val hadExistingLinks = accountRepository.findLinkedMediaUserIds(principal.accountId).bind().isNotEmpty()
+                        val outcome =
+                            accountRepository
+                                .addSelfVerifiedMediaUserLink(
+                                    accountId = principal.accountId,
+                                    mediaUserId = selected.mediaUserId,
+                                    serverId = selected.serverId,
+                                    createdAtMs = clock(),
+                                ).mapLeft { err ->
+                                    if (isUniqueConstraintError(err)) {
+                                        markTerminalLocked(resolved, SelfLinkAttemptStatus.CONFLICT, GENERIC_CONFLICT_MESSAGE)
+                                        shouldRemove = true
+                                        MiruError.Conflict(GENERIC_CONFLICT_MESSAGE)
+                                    } else {
+                                        err
+                                    }
+                                }.bind()
+
+                        shouldRemove = true
+                        handleConfirmOutcomeLocked(
+                            principal = principal,
+                            attempt = resolved,
+                            selected = selected,
+                            hadExistingLinks = hadExistingLinks,
+                            outcome = outcome,
+                        ).bind()
+                    }
+                }
+            if (shouldRemove) {
+                removeAttempt(resolved.attemptId)
             }
+            val step = lockedResult.bind()
+            if (step.fireLinkedSideEffects) {
+                onAccountLinksChanged(principal.accountId)
+                if (!step.hadExistingLinks) {
+                    Either.catch { onInitialLinks(principal.accountId) }.onLeft { err ->
+                        selfLinkLogger.debug(
+                            "Best-effort initial-link callback failed for account {}: {}",
+                            principal.accountId,
+                            err.message,
+                        )
+                    }
+                }
+                selfLinkLogger.info(
+                    "action=self_link accountId={} serverId={} provider={} mediaUserId={}",
+                    principal.accountId,
+                    step.result.serverId,
+                    resolved.serverType,
+                    step.result.mediaUserId,
+                )
+            }
+            step.result
         }
 
     suspend fun cancelAttempt(
@@ -432,6 +508,24 @@ class SelfServiceMediaLinkService(
                 }
             }
         }
+
+    /** Cancels and removes all in-memory linking attempts targeting [serverId]. */
+    suspend fun cancelAttemptsForServer(serverId: String) {
+        val removed =
+            attemptsMutex.withLock {
+                val matched = mutableListOf<PendingAttempt>()
+                val iterator = attempts.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry.value.serverId == serverId) {
+                        matched += entry.value
+                        iterator.remove()
+                    }
+                }
+                matched
+            }
+        cancelEvictedBestEffort(removed)
+    }
 
     /** Drains all in-memory attempts and invokes best-effort provider cleanup on shutdown. */
     suspend fun cleanupPendingAttempts() {
@@ -489,22 +583,25 @@ class SelfServiceMediaLinkService(
             }
 
             if (activeMatches.isEmpty()) {
-                val message =
+                val (status, message) =
                     when {
                         deactivatedMatches.isNotEmpty() ->
-                            "Your profile on '${attempt.serverName}' is no longer active on this media server. " +
+                            SelfLinkAttemptStatus.FAILED to
+                                "Your profile on '${attempt.serverName}' is no longer active on this media server. " +
                                 "Contact an administrator if you believe this is a mistake."
 
                         pinProtectedProfilesExcluded ->
-                            "Only PIN-protected profiles were found, which cannot be self-linked automatically. " +
+                            SelfLinkAttemptStatus.FAILED to
+                                "Only PIN-protected profiles were found, which cannot be self-linked automatically. " +
                                 "Ask an administrator to link your profile manually."
 
                         else ->
-                            "No matching active user was found on '${attempt.serverName}'. " +
+                            SelfLinkAttemptStatus.NOT_FOUND to
+                                "No matching active user was found on '${attempt.serverName}'. " +
                                 "Make sure you approved with an account that has access to this server, " +
                                 "or ask an administrator for help."
                     }
-                return@either markTerminalLocked(attempt, SelfLinkAttemptStatus.FAILED, message)
+                return@either markTerminalLocked(attempt, status, message)
             }
 
             evaluateCandidateOwnershipLocked(
@@ -570,31 +667,37 @@ class SelfServiceMediaLinkService(
         selected: SelfLinkCandidate,
         hadExistingLinks: Boolean,
         outcome: SelfVerifiedLinkOutcome,
-    ): Either<MiruError, SelfLinkConfirmResult> =
+    ): Either<MiruError, ConfirmStep> =
         either {
             when (outcome) {
                 SelfVerifiedLinkOutcome.AccountNotFound,
                 SelfVerifiedLinkOutcome.AccountDisabled,
                 -> {
-                    removeAttempt(attempt.attemptId)
+                    markTerminalLocked(attempt, SelfLinkAttemptStatus.CANCELED, null)
                     raise(MiruError.Unauthorized("Account is disabled"))
                 }
 
                 SelfVerifiedLinkOutcome.SelfLinkLocked -> {
-                    removeAttempt(attempt.attemptId)
+                    markTerminalLocked(attempt, SelfLinkAttemptStatus.CANCELED, null)
                     raise(MiruError.Forbidden("Self-service account linking has been locked for your account by an administrator"))
+                }
+
+                SelfVerifiedLinkOutcome.MediaUserUnavailable -> {
+                    val message =
+                        "Your profile on '${attempt.serverName}' is no longer active on this media server. " +
+                            "Contact an administrator if you believe this is a mistake."
+                    markTerminalLocked(attempt, SelfLinkAttemptStatus.FAILED, message)
+                    raise(MiruError.Conflict(message))
                 }
 
                 SelfVerifiedLinkOutcome.AlreadyOwnedByAnotherAccount -> {
                     markTerminalLocked(attempt, SelfLinkAttemptStatus.CONFLICT, GENERIC_CONFLICT_MESSAGE)
-                    removeAttempt(attempt.attemptId)
                     raise(MiruError.Conflict(GENERIC_CONFLICT_MESSAGE))
                 }
 
                 SelfVerifiedLinkOutcome.AccountAlreadyLinkedOnServer -> {
                     val message = "Your account is already linked to a profile on '${attempt.serverName}'."
                     markTerminalLocked(attempt, SelfLinkAttemptStatus.CONFLICT, message)
-                    removeAttempt(attempt.attemptId)
                     raise(MiruError.Conflict(message))
                 }
 
@@ -608,47 +711,37 @@ class SelfServiceMediaLinkService(
                             ?: MediaUserLinkSource.SELF_VERIFIED
                     attempt.status = SelfLinkAttemptStatus.ALREADY_LINKED
                     attempt.allowedCandidates = emptyList()
-                    removeAttempt(attempt.attemptId)
-                    SelfLinkConfirmResult(
-                        attemptId = attempt.attemptId,
-                        status = SelfLinkAttemptStatus.ALREADY_LINKED,
-                        serverId = selected.serverId,
-                        mediaUserId = selected.mediaUserId,
-                        username = selected.username,
-                        displayName = selected.displayName,
-                        linkSource = existingSource,
+                    ConfirmStep(
+                        result =
+                            SelfLinkConfirmResult(
+                                attemptId = attempt.attemptId,
+                                status = SelfLinkAttemptStatus.ALREADY_LINKED,
+                                serverId = selected.serverId,
+                                mediaUserId = selected.mediaUserId,
+                                username = selected.username,
+                                displayName = selected.displayName,
+                                linkSource = existingSource,
+                            ),
+                        fireLinkedSideEffects = false,
                     )
                 }
 
                 SelfVerifiedLinkOutcome.Linked -> {
                     attempt.status = SelfLinkAttemptStatus.LINKED
                     attempt.allowedCandidates = emptyList()
-                    removeAttempt(attempt.attemptId)
-                    onAccountLinksChanged(principal.accountId)
-                    if (!hadExistingLinks) {
-                        Either.catch { onInitialLinks(principal.accountId) }.onLeft { err ->
-                            selfLinkLogger.debug(
-                                "Best-effort initial-link callback failed for account {}: {}",
-                                principal.accountId,
-                                err.message,
-                            )
-                        }
-                    }
-                    selfLinkLogger.info(
-                        "action=self_link accountId={} serverId={} provider={} mediaUserId={}",
-                        principal.accountId,
-                        selected.serverId,
-                        attempt.serverType,
-                        selected.mediaUserId,
-                    )
-                    SelfLinkConfirmResult(
-                        attemptId = attempt.attemptId,
-                        status = SelfLinkAttemptStatus.LINKED,
-                        serverId = selected.serverId,
-                        mediaUserId = selected.mediaUserId,
-                        username = selected.username,
-                        displayName = selected.displayName,
-                        linkSource = MediaUserLinkSource.SELF_VERIFIED,
+                    ConfirmStep(
+                        result =
+                            SelfLinkConfirmResult(
+                                attemptId = attempt.attemptId,
+                                status = SelfLinkAttemptStatus.LINKED,
+                                serverId = selected.serverId,
+                                mediaUserId = selected.mediaUserId,
+                                username = selected.username,
+                                displayName = selected.displayName,
+                                linkSource = MediaUserLinkSource.SELF_VERIFIED,
+                            ),
+                        fireLinkedSideEffects = true,
+                        hadExistingLinks = hadExistingLinks,
                     )
                 }
             }
@@ -735,6 +828,25 @@ class SelfServiceMediaLinkService(
             serverIds
         }
 
+    private suspend fun ensureAccountEligible(accountId: String): Either<MiruError, Unit> =
+        either {
+            val account =
+                accountRepository.findById(accountId).bind()
+                    ?: raise(MiruError.Unauthorized("Account is disabled"))
+            ensure(!account.disabled) {
+                MiruError.Unauthorized("Account is disabled")
+            }
+            ensure(!account.selfLinkLocked) {
+                MiruError.Forbidden("Self-service account linking has been locked for your account by an administrator")
+            }
+        }
+
+    private suspend fun isServerStillSelfLinkable(serverId: String): Either<MiruError, Boolean> =
+        either {
+            val server = mediaServerRepository.findById(serverId).bind() ?: return@either false
+            eligibleProviderFor(server) != null
+        }
+
     private fun eligibleProviderFor(server: MediaServerRecord): SelfLinkVerificationProvider? {
         val runtime =
             mediaServerRegistry.runtimeForRecord(server)
@@ -818,6 +930,9 @@ class SelfServiceMediaLinkService(
                 val session = attempt.providerSession
                 attempt.providerSession = null
                 attempt.allowedCandidates = emptyList()
+                if (!attempt.status.isTerminal()) {
+                    attempt.status = SelfLinkAttemptStatus.CANCELED
+                }
                 if (session != null) {
                     attempt.provider.cancelBestEffort(session)
                 }
@@ -825,13 +940,20 @@ class SelfServiceMediaLinkService(
         }
     }
 
-    private suspend fun expireAndCancelLocked(attempt: PendingAttempt): SelfLinkPollResult {
+    private suspend fun expireAndCancelLocked(attempt: PendingAttempt): SelfLinkPollResult =
+        cancelSessionAndMarkLocked(attempt, SelfLinkAttemptStatus.EXPIRED, EXPIRED_MESSAGE)
+
+    private suspend fun cancelSessionAndMarkLocked(
+        attempt: PendingAttempt,
+        status: SelfLinkAttemptStatus,
+        message: String?,
+    ): SelfLinkPollResult {
         val session = attempt.providerSession
         attempt.providerSession = null
         if (session != null) {
             attempt.provider.cancelBestEffort(session)
         }
-        return markExpiredLocked(attempt)
+        return markTerminalLocked(attempt, status, message)
     }
 
     private fun markExpiredLocked(attempt: PendingAttempt): SelfLinkPollResult =
@@ -871,6 +993,7 @@ class SelfServiceMediaLinkService(
 
             SelfLinkAttemptStatus.LINKED,
             SelfLinkAttemptStatus.ALREADY_LINKED,
+            SelfLinkAttemptStatus.NOT_FOUND,
             SelfLinkAttemptStatus.CONFLICT,
             SelfLinkAttemptStatus.EXPIRED,
             SelfLinkAttemptStatus.DENIED,

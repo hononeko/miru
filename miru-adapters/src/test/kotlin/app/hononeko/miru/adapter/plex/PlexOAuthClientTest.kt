@@ -110,6 +110,28 @@ class PlexOAuthClientTest :
             client.fetchUser("   ", "miru-link-123").shouldBeLeft().shouldBeInstanceOf<MiruError.Unauthorized>()
         }
 
+        test("createPin and fetchUser strip control characters from deviceName and fall back when empty") {
+            val captured = mutableListOf<HttpRequestData>()
+            val engine =
+                MockEngine { req ->
+                    captured += req
+                    when (req.url.encodedPath) {
+                        "/api/v2/pins" ->
+                            respond("""{"id":56,"code":"PIN56","expiresIn":600}""", HttpStatusCode.Created, jsonHeaders)
+                        "/api/v2/user" ->
+                            respond("""{"id":1001,"username":"bob"}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("not found", HttpStatusCode.NotFound)
+                    }
+                }
+            val client = PlexOAuthClient(httpClient = createPlexHttpClient(engine = engine), appVersion = "2.0.0")
+            val pin = client.createPin("cid-ctl", deviceName = "  Miru\r\n\t (@bob)\u0007\u007F  ").shouldBeRight()
+            captured[0].headers["X-Plex-Device"] shouldBe "Miru (@bob)"
+            pin.authUrl shouldContain "context%5Bdevice%5D%5BdeviceName%5D=Miru%20%28%40bob%29"
+
+            client.fetchUser("tok-ctl", "cid-ctl", deviceName = "\r\n\t\u0000\u007F  ").shouldBeRight()
+            captured[1].headers["X-Plex-Device"] shouldBe "Miru Server"
+        }
+
         test("pollPin maps pending, authorized, and expired states") {
             val nowMs = 1_700_000_000_000L
             val futureIso = Instant.ofEpochMilli(nowMs + 60_000L).toString()

@@ -35,6 +35,8 @@ private const val PLEX_AUTH_BASE_URL = "https://app.plex.tv/auth"
 private const val PLEX_TV_PROVIDER = "plex.tv"
 private const val DEFAULT_PIN_TTL_MS = 15 * 60 * 1000L
 private const val MILLIS_PER_SECOND = 1_000L
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
 
 @Serializable
 internal data class PlexIdentityEnvelopeDto(
@@ -295,7 +297,7 @@ class PlexOAuthClient(
         header("X-Plex-Product", "Miru")
         header("X-Plex-Version", appVersion)
         header("X-Plex-Client-Identifier", clientIdentifier)
-        header("X-Plex-Device", deviceName?.trim()?.takeIf { it.isNotEmpty() } ?: "Miru Server")
+        header("X-Plex-Device", sanitizePlexDeviceName(deviceName) ?: "Miru Server")
         header("X-Plex-Platform", "Web")
     }
 
@@ -321,13 +323,19 @@ class PlexOAuthClient(
         val encodedClientId = urlEncode(clientIdentifier)
         val encodedCode = urlEncode(code)
         val base = "$PLEX_AUTH_BASE_URL#?clientID=$encodedClientId&code=$encodedCode&context%5Bdevice%5D%5Bproduct%5D=Miru"
-        val normalizedDevice = deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedDevice = sanitizePlexDeviceName(deviceName)
         return if (normalizedDevice != null) {
             "$base&context%5Bdevice%5D%5BdeviceName%5D=${urlEncode(normalizedDevice)}"
         } else {
             base
         }
     }
+
+    private fun sanitizePlexDeviceName(deviceName: String?): String? =
+        deviceName
+            ?.filter { ch -> ch.code >= ASCII_SPACE && ch.code != ASCII_DEL }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
     private fun urlEncode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")

@@ -12,6 +12,7 @@ enum class SelfLinkAttemptStatus {
     CONFIRM_REQUIRED,
     LINKED,
     ALREADY_LINKED,
+    NOT_FOUND,
     CONFLICT,
     EXPIRED,
     DENIED,

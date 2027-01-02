@@ -346,6 +346,7 @@ private fun createSelfLinkRoutesHarness(
             mediaServerStatusService = statusService,
             encryptionKey = appConfig.security.encryptionKey,
             selfLinkCapabilityChecker = selfLinkService::checkCapabilityWarning,
+            onSelfLinkingDisabled = selfLinkService::cancelAttemptsForServer,
         )
 
     return SelfLinkRoutesHarness(
@@ -616,6 +617,79 @@ class SelfServiceMediaLinkRoutesTest :
                         contentType(ContentType.Application.Json)
                         setBody("""{"serverId":"srv-jf"}""")
                     }.status shouldBe HttpStatusCode.Conflict
+                }
+            }
+        }
+
+        test("disabling allowSelfLinking cancels active attempts and deactivated media user fails closed on confirm") {
+            createSelfLinkRoutesHarness().use { harness ->
+                val adminPass = TestCredentials.password(seed = "sl-toctou-admin")
+                val viewerPass = TestCredentials.password(seed = "sl-toctou-viewer")
+                val adminLogin = runBlocking { harness.authService.setupInitialAdmin("admin", adminPass).shouldBeRight() }
+                runBlocking { harness.authService.createAccount("alice", viewerPass, role = MiruRole.USER).shouldBeRight() }
+                val viewerLogin = runBlocking { harness.authService.login("alice", viewerPass).shouldBeRight() }
+
+                testApplication {
+                    harness.setupInto(this)
+
+                    // Start an attempt on Jellyfin, then admin disables allowSelfLinking -> attempt canceled & 404 on poll
+                    val firstStart =
+                        MiruJson.decodeFromString<StartSelfLinkResponse>(
+                            client.post("/api/v1/auth/me/media-links/start") {
+                                cookie("miru_session", viewerLogin.signedToken)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"serverId":"srv-jf"}""")
+                            }.bodyAsText(),
+                        )
+                    client.patch("/api/v1/admin/servers/srv-jf") {
+                        cookie("miru_session", adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"allowSelfLinking":false}""")
+                    }.status shouldBe HttpStatusCode.OK
+
+                    client.post("/api/v1/auth/me/media-links/attempts/${firstStart.attemptId}/poll") {
+                        cookie("miru_session", viewerLogin.signedToken)
+                    }.status shouldBe HttpStatusCode.NotFound
+
+                    // Re-enable allowSelfLinking, start + poll -> CONFIRM_REQUIRED, deactivate user before confirm -> 409 Conflict
+                    client.patch("/api/v1/admin/servers/srv-jf") {
+                        cookie("miru_session", adminLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"allowSelfLinking":true}""")
+                    }.status shouldBe HttpStatusCode.OK
+
+                    val secondStart =
+                        MiruJson.decodeFromString<StartSelfLinkResponse>(
+                            client.post("/api/v1/auth/me/media-links/start") {
+                                cookie("miru_session", viewerLogin.signedToken)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"serverId":"srv-jf"}""")
+                            }.bodyAsText(),
+                        )
+                    val secondPoll =
+                        MiruJson.decodeFromString<PollSelfLinkResponse>(
+                            client.post("/api/v1/auth/me/media-links/attempts/${secondStart.attemptId}/poll") {
+                                cookie("miru_session", viewerLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    secondPoll.status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+
+                    runBlocking {
+                        val existing = harness.userRepo.findById("u-jf-alice").shouldBeRight().shouldNotBeNull()
+                        harness.userRepo.upsert(existing.copy(deactivatedAtMs = 2_000L, updatedAtMs = 2_000L)).shouldBeRight()
+                    }
+
+                    val confirmResp =
+                        client.post("/api/v1/auth/me/media-links/attempts/${secondStart.attemptId}/confirm") {
+                            cookie("miru_session", viewerLogin.signedToken)
+                        }
+                    confirmResp.status shouldBe HttpStatusCode.Conflict
+                    MiruJson.decodeFromString<ProblemDetails>(confirmResp.bodyAsText()).detail shouldContain "no longer active"
+
+                    // Attempt was consumed on failure
+                    client.post("/api/v1/auth/me/media-links/attempts/${secondStart.attemptId}/confirm") {
+                        cookie("miru_session", viewerLogin.signedToken)
+                    }.status shouldBe HttpStatusCode.NotFound
                 }
             }
         }

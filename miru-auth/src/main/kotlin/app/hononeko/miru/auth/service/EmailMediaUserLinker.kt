@@ -138,9 +138,9 @@ class EmailMediaUserLinker(
                 .filter { it.email != null && it.email.equals(verifiedEmail, ignoreCase = true) }
                 .groupBy { it.serverId }
         // An account is linked to at most one user per server, and each media user belongs to at most
-        // one Miru account. Servers that already have a SELF_VERIFIED or ADMIN_MANUAL link are preserved
-        // untouched. When several users on one server share the email, Miru keeps the one already
-        // auto-linked, if any, and otherwise links none there.
+        // one Miru account. Servers that already have a SELF_VERIFIED link are preserved untouched.
+        // When several users on one server share the email, Miru keeps the one already auto-linked,
+        // if any, and otherwise links none there.
         return matchesByServer
             .mapNotNull { (serverId, users) ->
                 if (serverId in preservedServerIds) {

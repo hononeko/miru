@@ -214,6 +214,19 @@ internal class ExposedAuthMediaUserLinkStore(
                 return@exposedQuery SelfVerifiedLinkOutcome.SelfLinkLocked
             }
 
+            val mediaUserActive =
+                UsersTable
+                    .select(UsersTable.id)
+                    .where {
+                        (UsersTable.id eq mediaUserId) and
+                            (UsersTable.serverId eq serverId) and
+                            UsersTable.deactivatedAtMs.isNull()
+                    }.limit(1)
+                    .any()
+            if (!mediaUserActive) {
+                return@exposedQuery SelfVerifiedLinkOutcome.MediaUserUnavailable
+            }
+
             val existingOwner =
                 AuthAccountMediaUsersTable
                     .select(AuthAccountMediaUsersTable.accountId)

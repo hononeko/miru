@@ -11,6 +11,7 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
+	import { formatLinkSourceLabel, linkSourceTagTone } from '$lib/selfLinking';
 	import { isAnonymousExternalUserId } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 
@@ -113,7 +114,7 @@
 			>
 				<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
 				<p class="text-pretty">
-					Linked by email: matches media-server users with the same verified email on sign-in and hourly sync.
+					Linked by email: matches media-server users with the same verified email on sign-in and hourly sync. Self-linked profiles stay intact during automatic email sync.
 					{#if target.emailVerified === false}
 						Identity provider has not verified this email, so no email links apply.
 					{:else if target.emailVerified == null}
@@ -255,6 +256,7 @@
 		selectedIds={selectedMediaUserIds}
 		ontoggle={onToggleMediaUser}
 		ownerById={mediaUserOwnerById}
+		linkSourceById={target.linkedMediaUserSources}
 	/>
 
 	{#if !linksOnly && toggleableLinkedMediaUsers.length > 0}
@@ -280,6 +282,8 @@
 				{#each toggleableLinkedMediaUsers as mu (mu.id)}
 					{@const ignored = isMediaUserIgnored(mu)}
 					{@const busy = trackingBusyUserId === mu.id}
+					{@const linkSource = target.linkedMediaUserSources?.[mu.id]}
+					{@const linkSourceLabel = formatLinkSourceLabel(linkSource)}
 					<div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
 						<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 							<ServerBadge
@@ -292,6 +296,9 @@
 								{mu.displayName || mu.username}
 							</span>
 							<span class="truncate text-xs text-fg-muted">@{mu.username}</span>
+							{#if linkSourceLabel}
+								<Tag tone={linkSourceTagTone(linkSource)}>{linkSourceLabel}</Tag>
+							{/if}
 							{#if ignored}
 								<StatusBadge tone="warning">
 									{#snippet indicator()}

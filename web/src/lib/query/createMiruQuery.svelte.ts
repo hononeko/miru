@@ -7,7 +7,7 @@ import {
 	writeRouteCache,
 	type RouteCacheScope
 } from '$lib/routeCache';
-import { authStore } from '$stores/auth.svelte';
+import { authStore, computePrincipalScopeKey } from '$stores/auth.svelte';
 import {
 	acquireInFlight,
 	querySubscribers,
@@ -29,6 +29,8 @@ export interface MiruQueryOptions<T> {
 	fallbackError?: string;
 	cache?: boolean;
 	clearOnError?: boolean;
+	/** Opt-in override allowing this query to run while `authStore.isUnlinkedUser` is true (bypasses `routeCache` while unlinked). */
+	allowUnlinked?: boolean;
 	onSuccess?: (data: T) => void;
 }
 
@@ -50,11 +52,16 @@ function isAbortError(err: unknown): boolean {
 	return err instanceof Error && err.name === 'AbortError';
 }
 
+function currentPrincipalKey(): string | null {
+	return authStore.principal ? computePrincipalScopeKey(authStore.principal) : null;
+}
+
 export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQueryResult<T> {
 	const initOpts = untrack(() => getOptions());
 	const initScope = untrack(() => activeRouteCacheScope());
 	const initUnlinked = untrack(() => authStore.isUnlinkedUser);
-	const initEnabled = !initUnlinked && initOpts.enabled !== false && initOpts.key !== null;
+	const initBlocked = initUnlinked && initOpts.allowUnlinked !== true;
+	const initEnabled = !initBlocked && initOpts.enabled !== false && initOpts.key !== null;
 	const initCached =
 		initEnabled && initOpts.cache !== false && initScope !== null
 			? readRouteCacheEntry<T>(initOpts.key!)
@@ -71,6 +78,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 	let errorObject = $state.raw<unknown>(null);
 
 	let activeScope: RouteCacheScope | null | undefined = undefined;
+	let activePrincipalKey: string | null | undefined = undefined;
 	let activeKey: string | null = null;
 	let activeEnabled = false;
 	let activeEntry: InFlightEntry<T> | null = null;
@@ -111,6 +119,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 	function execute(
 		opts: MiruQueryOptions<T>,
 		scope: RouteCacheScope | null,
+		principalKey: string | null,
 		key: string,
 		force: boolean
 	): Promise<T | null> {
@@ -184,7 +193,8 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 						runId !== runSeq ||
 						entry.aborted ||
 						entry.controller.signal.aborted ||
-						activeRouteCacheScope() !== scope
+						activeRouteCacheScope() !== scope ||
+						currentPrincipalKey() !== principalKey
 					) {
 						return null;
 					}
@@ -204,6 +214,7 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 						entry.aborted ||
 						entry.controller.signal.aborted ||
 						activeRouteCacheScope() !== scope ||
+						currentPrincipalKey() !== principalKey ||
 						isAbortError(err)
 					) {
 						return null;
@@ -240,7 +251,8 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 		enabled: () =>
 			untrack(() => {
 				const o = getOptions();
-				return !authStore.isUnlinkedUser && o.enabled !== false && o.key !== null;
+				const blocked = authStore.isUnlinkedUser && o.allowUnlinked !== true;
+				return !blocked && o.enabled !== false && o.key !== null;
 			}),
 		onCacheUpdate: (value, updatedKey) => {
 			releaseActiveRun();
@@ -262,14 +274,17 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 		onInvalidate: () => {
 			const opts = untrack(() => getOptions());
 			const scope = untrack(() => activeRouteCacheScope());
-			if (authStore.isUnlinkedUser || opts.enabled === false || opts.key === null) {
+			const principalKey = untrack(() => currentPrincipalKey());
+			const blocked = authStore.isUnlinkedUser && opts.allowUnlinked !== true;
+			if (blocked || opts.enabled === false || opts.key === null) {
 				return Promise.resolve(null);
 			}
 			releaseActiveRun();
 			activeScope = scope;
+			activePrincipalKey = principalKey;
 			activeKey = opts.key;
 			activeEnabled = true;
-			return execute(opts, scope, opts.key, false);
+			return execute(opts, scope, principalKey, opts.key, false);
 		}
 	};
 
@@ -286,21 +301,27 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 	$effect(() => {
 		const opts = getOptions();
 		const isUnlinked = authStore.isUnlinkedUser;
+		const blocked = isUnlinked && opts.allowUnlinked !== true;
 		const scope = activeRouteCacheScope();
-		const enabled = !isUnlinked && opts.enabled !== false && opts.key !== null;
+		const principalKey = currentPrincipalKey();
+		const enabled = !blocked && opts.enabled !== false && opts.key !== null;
 		const key = opts.key;
 
 		untrack(() => {
-			if (isUnlinked) {
+			if (blocked) {
 				releaseActiveRun();
 				resetAllState();
 				activeScope = scope;
+				activePrincipalKey = principalKey;
 				activeKey = key;
 				activeEnabled = false;
 				return;
 			}
 
-			if (activeScope !== undefined && scope !== activeScope) {
+			if (
+				(activeScope !== undefined && scope !== activeScope) ||
+				(activePrincipalKey !== undefined && principalKey !== activePrincipalKey)
+			) {
 				releaseActiveRun();
 				resetAllState();
 			}
@@ -314,20 +335,27 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 					resetAllState();
 				}
 				activeScope = scope;
+				activePrincipalKey = principalKey;
 				activeKey = key;
 				activeEnabled = false;
 				return;
 			}
 
-			if (scope === activeScope && key === activeKey && activeEnabled) {
+			if (
+				scope === activeScope &&
+				principalKey === activePrincipalKey &&
+				key === activeKey &&
+				activeEnabled
+			) {
 				return;
 			}
 
 			releaseActiveRun();
 			activeScope = scope;
+			activePrincipalKey = principalKey;
 			activeKey = key;
 			activeEnabled = true;
-			void execute(opts, scope, key, false);
+			void execute(opts, scope, principalKey, key, false);
 		});
 	});
 
@@ -362,14 +390,17 @@ export function createMiruQuery<T>(getOptions: () => MiruQueryOptions<T>): MiruQ
 		refetch() {
 			const opts = untrack(() => getOptions());
 			const scope = untrack(() => activeRouteCacheScope());
-			if (authStore.isUnlinkedUser || opts.enabled === false || opts.key === null) {
+			const principalKey = untrack(() => currentPrincipalKey());
+			const blocked = authStore.isUnlinkedUser && opts.allowUnlinked !== true;
+			if (blocked || opts.enabled === false || opts.key === null) {
 				return Promise.resolve(null);
 			}
 			releaseActiveRun();
 			activeScope = scope;
+			activePrincipalKey = principalKey;
 			activeKey = opts.key;
 			activeEnabled = true;
-			return execute(opts, scope, opts.key, true);
+			return execute(opts, scope, principalKey, opts.key, true);
 		},
 		setData(updater) {
 			const opts = untrack(() => getOptions());

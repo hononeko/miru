@@ -382,7 +382,10 @@
 			hidden={effectiveSection !== 'account'}
 			class={animateTabPanel && effectiveSection === 'account' ? 'animate-panel-in' : undefined}
 		>
-			<SettingsAccountPanel bind:hasDirtyChanges={accountDirty} />
+			<SettingsAccountPanel
+				active={effectiveSection === 'account'}
+				bind:hasDirtyChanges={accountDirty}
+			/>
 		</div>
 	{/if}
 

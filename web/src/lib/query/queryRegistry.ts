@@ -166,6 +166,14 @@ export async function invalidateMiruQueries(...prefixes: string[]): Promise<void
 				}
 			}
 		}
+	} else {
+		for (const entry of [...activeInFlight]) {
+			if (entry.scope === null && matches(entry.key)) {
+				activeInFlight.delete(entry);
+				entry.aborted = true;
+				entry.controller.abort();
+			}
+		}
 	}
 
 	const refetches: Promise<unknown>[] = [];

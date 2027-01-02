@@ -86,6 +86,7 @@
 	let bannerTransitionCount = $state(0);
 	let manageRole = $state<MiruRole | 'AUTO'>('USER');
 	let manageDisabled = $state(false);
+	let manageSelfLinkLocked = $state(false);
 	let managePassword = $state('');
 	let showManagePassword = $state(false);
 	let manageDisplayName = $state('');
@@ -159,6 +160,7 @@
 		return (
 			manageRole !== roleChoice(target) ||
 			manageDisabled !== target.disabled ||
+			manageSelfLinkLocked !== Boolean(target.selfLinkLocked) ||
 			managePassword.length > 0
 		);
 	});
@@ -280,6 +282,7 @@
 		target = acc;
 		manageRole = roleChoice(acc);
 		manageDisabled = acc.disabled;
+		manageSelfLinkLocked = Boolean(acc.selfLinkLocked);
 		managePassword = '';
 		showManagePassword = false;
 		manageDisplayName = acc.displayName ?? '';
@@ -618,6 +621,9 @@
 				if (manageDisabled !== target.disabled) {
 					patchBody.disabled = manageDisabled;
 				}
+				if (manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) {
+					patchBody.selfLinkLocked = manageSelfLinkLocked;
+				}
 			}
 			const trimmedDisplayName = manageDisplayName.trim();
 			const existingDisplayName = target.displayName ?? '';
@@ -931,6 +937,9 @@
 					{#if target.disabled}
 						<StatusBadge tone="danger">Disabled</StatusBadge>
 					{/if}
+					{#if target.selfLinkLocked}
+						<Tag tone="warning">Self-link locked</Tag>
+					{/if}
 				{/if}
 			</div>
 		{/if}
@@ -1097,6 +1106,7 @@
 				{tabTransitionClass}
 				bind:manageRole
 				bind:manageDisabled
+				bind:manageSelfLinkLocked
 				bind:managePassword
 				bind:showManagePassword
 				bind:confirmAdminPromotion

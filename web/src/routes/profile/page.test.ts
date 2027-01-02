@@ -376,7 +376,11 @@ describe('Profile Personal Hub (/profile)', () => {
 		getSpy.mockClear();
 		authStore.principal = { ...linkedUserPrincipal, role: 'USER', linkedMediaUserIds: [], linkedMediaUsers: [] };
 		render(ProfilePage);
-		expect(getSpy).not.toHaveBeenCalled();
+		expect(
+			(getSpy.mock.calls as unknown[][]).filter(
+				(call) => call[0] !== '/api/v1/auth/me/media-links/options'
+			)
+		).toHaveLength(0);
 		const unlinkedUserEmpty = screen.getByRole('region', { name: 'Account not linked yet' });
 		expect(within(unlinkedUserEmpty).getByRole('status')).toBeTruthy();
 		expect(unlinkedUserEmpty.textContent).toContain('@elena');
@@ -1370,5 +1374,51 @@ describe('Profile Personal Hub (/profile)', () => {
 		const requestsRegion = await screen.findByRole('region', { name: 'Your Requests' });
 		expect(within(requestsRegion).getByText('Past Lives')).toBeTruthy();
 		expect(within(requestsRegion).getByText('Home Silo')).toBeTruthy();
+	});
+
+	it('offers primary Link a media server CTA on /profile for unlinked viewers when opt-in servers exist', async () => {
+		authStore.principal = {
+			...linkedUserPrincipal,
+			role: 'USER',
+			linkedMediaUserIds: [],
+			linkedMediaUsers: []
+		};
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/auth/me/media-links/options') {
+				return ok({
+					selfLinkLocked: false,
+					servers: [
+						{
+							serverId: 'srv-plex',
+							serverSlug: 'home-plex',
+							serverName: 'Home Plex',
+							serverType: 'plex',
+							flowType: 'PLEX_PIN_OAUTH'
+						}
+					]
+				});
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+		vi.spyOn(api, 'POST').mockResolvedValue(
+			ok({
+				attemptId: 'att-profile-1',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				flowType: 'PLEX_PIN_OAUTH',
+				authUrl: 'https://app.plex.tv/auth#?code=PROFILEPIN',
+				expiresAtMs: Date.now() + 180_000,
+				pollIntervalSeconds: 2
+			})
+		);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(ok({}));
+
+		render(ProfilePage);
+
+		const cta = await screen.findByRole('button', { name: 'Link a media server' });
+		expect(screen.getByText(/Plex Managed Home profiles/i)).toBeTruthy();
+		await fireEvent.click(cta);
+		expect(await screen.findByRole('link', { name: 'Sign in with Plex' })).toBeTruthy();
 	});
 });

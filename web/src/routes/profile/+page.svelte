@@ -20,9 +20,11 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
+		ConfirmSelfLinkResponse,
 		PersonalHighlightsResponse,
 		PersonalRequestFunnelResponse,
 		PersonalWaitingRequestDto,
+		SelfLinkOptionsResponse,
 		UserDetailResponse,
 		UserRecentPlayDto,
 		UserSummaryDto
@@ -41,6 +43,7 @@
 		type PersonalRequestRange
 	} from '$components/miru/PersonalRequestsCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import SelfLinkMediaServerModal from '$components/miru/SelfLinkMediaServerModal.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
@@ -54,6 +57,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
+	import { canUseSelfServiceLinking } from '$lib/selfLinking';
 	import { formatDurationSec } from '$lib/format/datetime';
 	import { formatMediaTitle } from '$lib/format/streams';
 	import { cn } from '$lib/utils';
@@ -195,6 +199,24 @@
 	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
 	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
 	let mediaLinksEmailLinkingEnabled = $state(false);
+	let selfLinkModalOpen = $state(false);
+
+	const selfLinkOptionsQuery = createMiruQuery<SelfLinkOptionsResponse>(() => ({
+		key: queryKeys.selfLinkOptions(),
+		enabled: authStore.isUnlinkedUser && canUseSelfServiceLinking(authStore),
+		allowUnlinked: true,
+		cache: false,
+		fetcher: (signal) =>
+			api.GET('/api/v1/auth/me/media-links/options', { signal }).then(unwrap)
+	}));
+
+	const selfLinkServers = $derived(
+		!selfLinkOptionsQuery.data?.selfLinkLocked &&
+			Array.isArray(selfLinkOptionsQuery.data?.servers)
+			? selfLinkOptionsQuery.data.servers
+			: []
+	);
+	const canSelfLink = $derived(selfLinkServers.length > 0);
 
 	const principalDisplayLabel = $derived(
 		authStore.principal ? accountLabel(authStore.principal) : 'Profile'
@@ -480,6 +502,14 @@
 		} finally {
 			mediaLinksLoading = false;
 		}
+	}
+
+	function handleSelfLinked(result: ConfirmSelfLinkResponse) {
+		const srvName =
+			selfLinkServers.find((s) => s.serverId === result.serverId)?.serverName ??
+			serversStore.byId(result.serverId)?.name ??
+			'your media server';
+		mediaLinksNotice = `Linked ${result.displayName || result.username} on ${srvName}.`;
 	}
 
 	function handleMediaLinksUpdated(updated: AccountResponse, notice?: string) {
@@ -1030,16 +1060,27 @@
 			>
 				<div role="status" class="flex items-start gap-3.5">
 					<span
-						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
+						class={cn(
+							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
+							canSelfLink
+								? 'bg-primary-soft text-primary-text'
+								: 'bg-elevated text-fg-secondary'
+						)}
 					>
 						<Link2 aria-hidden="true" class="h-4.5 w-4.5" />
 					</span>
 					<div class="flex min-w-0 flex-col gap-1">
 						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
-							Account not linked yet
+							{canSelfLink ? 'Link your media server profile' : 'Account not linked yet'}
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if requestsFeatureEnabled}
+							{#if canSelfLink}
+								{#if requestsFeatureEnabled}
+									Verify your media server profile without sharing passwords so your Personal Highlights and Your Requests can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+								{:else}
+									Verify your media server profile without sharing passwords so your Personal Highlights can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+								{/if}
+							{:else if requestsFeatureEnabled}
 								{#if unlinkedUsername}
 									Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights and Your Requests can appear here.
 								{:else}
@@ -1053,6 +1094,21 @@
 						</p>
 					</div>
 				</div>
+
+				{#if canSelfLink}
+					<div class="flex flex-wrap items-center gap-2.5">
+						<Button
+							type="button"
+							variant="primary"
+							size="sm"
+							class="min-h-11 sm:min-h-8"
+							onclick={() => (selfLinkModalOpen = true)}
+						>
+							<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+							Link a media server
+						</Button>
+					</div>
+				{/if}
 			</section>
 		{:else}
 			<section
@@ -1152,6 +1208,14 @@
 		</section>
 	{/if}
 </div>
+
+{#if canUseSelfServiceLinking(authStore)}
+	<SelfLinkMediaServerModal
+		bind:open={selfLinkModalOpen}
+		options={selfLinkServers}
+		onlinked={handleSelfLinked}
+	/>
+{/if}
 
 {#if authStore.isAdmin && manageAccountSheet.Component}
 	{@const ManageAccountSheet = manageAccountSheet.Component}

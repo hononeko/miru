@@ -24,6 +24,7 @@
 		tabTransitionClass: string;
 		manageRole: MiruRole | 'AUTO';
 		manageDisabled: boolean;
+		manageSelfLinkLocked: boolean;
 		managePassword: string;
 		showManagePassword: boolean;
 		confirmAdminPromotion: boolean;
@@ -44,6 +45,7 @@
 		tabTransitionClass,
 		manageRole = $bindable<MiruRole | 'AUTO'>('USER'),
 		manageDisabled = $bindable(false),
+		manageSelfLinkLocked = $bindable(false),
 		managePassword = $bindable(''),
 		showManagePassword = $bindable(false),
 		confirmAdminPromotion = $bindable(false),
@@ -169,6 +171,29 @@
 				bind:checked={manageDisabled}
 				disabled={disableGuard !== null && !manageDisabled}
 				aria-labelledby="manage-account-disabled-label"
+			/>
+		</div>
+	</section>
+
+	<!-- Lock Self-Service Linking -->
+	<section class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
+		<div class="min-w-0">
+			<p
+				id="manage-account-self-link-locked-label"
+				class="font-heading text-xs font-semibold text-fg-primary"
+			>
+				Lock self-service linking
+			</p>
+			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+				Prevents this user from self-linking media server profiles. Existing links are kept.
+			</p>
+		</div>
+		<div class="flex min-h-11 shrink-0 items-center">
+			<Switch
+				size="md"
+				bind:checked={manageSelfLinkLocked}
+				disabled={submitting}
+				aria-labelledby="manage-account-self-link-locked-label"
 			/>
 		</div>
 	</section>

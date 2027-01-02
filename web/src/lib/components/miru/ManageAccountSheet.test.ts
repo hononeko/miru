@@ -1461,4 +1461,62 @@ describe('ManageAccountSheet', () => {
 		await fireEvent.click(within(tabs).getByRole('tab', { name: /Profile/i }));
 		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob Draft Name');
 	});
+
+	it('displays link provenance tags and saves Lock self-service linking toggle in Access & Security', async () => {
+		const accounts = makeAccounts();
+		const carol: AccountResponse = {
+			...accounts[2],
+			linkedMediaUserIds: ['u-plex-alice', 'u-jf-alice'],
+			linkedMediaUserSources: {
+				'u-plex-alice': 'AUTO_EMAIL',
+				'u-jf-alice': 'SELF_VERIFIED'
+			},
+			selfLinkLocked: false
+		};
+		const onupdated = vi.fn();
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => ({
+			data: {
+				...carol,
+				selfLinkLocked: Boolean(opts.body.selfLinkLocked),
+				updatedAtMs: 1_700_000_999_000
+			},
+			response: new Response(null, { status: 200 })
+		})) as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: carol,
+				accounts: [accounts[0], accounts[1], carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: true,
+				onupdated
+			}
+		});
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+		expect(screen.getAllByText('Auto · Email').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getAllByText('Self-linked').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText(/Self-linked profiles stay intact during automatic email sync/i)).toBeTruthy();
+
+		// Switch to Access & Security, toggle Lock self-service linking, and save
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Access & Security' }));
+		const lockSwitch = screen.getByRole('switch', { name: 'Lock self-service linking' });
+		expect(lockSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(lockSwitch);
+		expect(lockSwitch.getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Account Changes' }));
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}', {
+				params: { path: { id: 'acc-3' } },
+				body: { selfLinkLocked: true }
+			});
+			expect(onupdated).toHaveBeenCalledWith(
+				expect.objectContaining({ selfLinkLocked: true }),
+				expect.stringContaining('self-service linking locked')
+			);
+		});
+	});
 });

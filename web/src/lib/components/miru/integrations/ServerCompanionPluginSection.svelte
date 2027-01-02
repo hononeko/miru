@@ -25,6 +25,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import Checkbox from '$components/ui/Checkbox.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -37,7 +38,7 @@
 		type InboundWebhookComposerPreset
 	} from '$components/miru/inboundWebhookCatalog';
 	import { createClipboardFeedback } from '$lib/clipboard.svelte';
-	import { modalBanner } from '$lib/motion';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -132,6 +133,20 @@
 	let eventPushTestError = $state<string | null>(null);
 
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
+	let setupGuideOpen = $state(false);
+	let manualGuideOpen = $state(false);
+	let scopedManualOpen = $state(false);
+	let advancedOpen = $state(false);
+	let setupGuideScrollEl = $state<HTMLDivElement | null>(null);
+
+	function revealExpandedManualGuide() {
+		if (!setupGuideScrollEl) return;
+		if (setupGuideScrollEl.scrollHeight <= setupGuideScrollEl.clientHeight + 1) return;
+		setupGuideScrollEl.scrollTo({
+			top: setupGuideScrollEl.scrollHeight,
+			behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+		});
+	}
 
 	onDestroy(() => {
 		copyFeedback.dispose();
@@ -234,6 +249,7 @@
 	function cancelEditing() {
 		if (pairing) return;
 		editing = false;
+		advancedOpen = false;
 		urlError = null;
 		actionError = null;
 	}
@@ -275,7 +291,8 @@
 		}
 		const willConfigureEventPush = effectiveConfigureEventPush && (pushCatalogEvents || pushSessionEvents);
 		if (!effectiveConfigureTracker && !willConfigureEventPush) {
-			actionError = 'Enable at least one capability (Issue Tracker or Event Push with a topic) to pair.';
+			actionError =
+				'Turn on Bidirectional issue tracker or Real-time catalog & session push (with at least one push topic) to pair.';
 			return;
 		}
 		if (needsReplaceConfirmation) {
@@ -313,6 +330,7 @@
 				)
 			);
 			editing = false;
+			advancedOpen = false;
 			statusQuery.setData(res.status);
 			trackerTestResult = res.trackerTestResult ?? null;
 			trackerTestError = res.trackerTestError ?? null;
@@ -414,7 +432,7 @@
 				variant: 'compact',
 				tone: res.remoteCleanupWarning ? 'warning' : 'success',
 				title: res.remoteCleanupWarning
-					? 'Unpaired locally (check Silo)'
+					? `Unpaired locally (check ${source.displayName})`
 					: `Unpaired Miru Companion from ${source.displayName}`,
 				detail: res.remoteCleanupWarning ?? undefined,
 				dedupeKey: toastKey,
@@ -431,6 +449,23 @@
 	}
 </script>
 
+{#snippet siloSettingsLink(href: string | null, label: string, fallbackPath: string)}
+	{#if href}
+		<a
+			{href}
+			target="_blank"
+			rel="noopener noreferrer"
+			class="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+		>
+			<span>{label}</span>
+			<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+			<span class="sr-only"> (opens in a new tab)</span>
+		</a>
+	{:else}
+		<code class="font-mono text-fg-primary">{fallbackPath}</code>
+	{/if}
+{/snippet}
+
 <div
 	class="flex flex-col gap-3 border-t border-border pt-3.5"
 	data-testid="server-companion-plugin-section"
@@ -439,143 +474,157 @@
 		{copyFeedback.announcement}
 	</span>
 
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-			<Plug class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-			<span class="font-heading text-xs font-semibold text-fg-primary">
-				Miru Companion Plugin
-			</span>
-			{#if status}
-				{#if paired}
-					<StatusBadge tone="success">Paired</StatusBadge>
-				{:else if pluginInstalled && pluginEnabled}
-					<StatusBadge tone="neutral">Detected</StatusBadge>
-				{:else if pluginInstalled}
-					<StatusBadge tone="warning">Disabled in {source.displayName}</StatusBadge>
+	<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+		<div class="min-w-0 flex-1">
+			<div class="flex min-w-0 flex-wrap items-center gap-1.5">
+				<Plug class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					Miru Companion Plugin
+				</span>
+				{#if status}
+					{#if paired}
+						<StatusBadge tone="success">Paired</StatusBadge>
+					{:else if pluginInstalled && pluginEnabled}
+						<StatusBadge tone="neutral">Detected</StatusBadge>
+					{:else if pluginInstalled}
+						<StatusBadge tone="warning">Disabled in {source.displayName}</StatusBadge>
+					{/if}
+					{#if status.pluginVersion}
+						<Tag tone="neutral" mono>v{status.pluginVersion}</Tag>
+					{/if}
 				{/if}
-				{#if status.pluginVersion}
-					<Tag tone="neutral" mono>v{status.pluginVersion}</Tag>
-				{/if}
-			{/if}
+			</div>
+			<p
+				data-testid="companion-plugin-subtitle"
+				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
+			>
+				Instant reported issues, two-way triage and replies, plus live catalog and session push.
+			</p>
 		</div>
-		<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+		<div class="-my-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0 sm:my-0 sm:gap-y-1 sm:pt-0.5">
 			<Popover
+				bind:open={setupGuideOpen}
+				onOpenChange={(next) => {
+					setupGuideOpen = next;
+					if (next) manualGuideOpen = false;
+				}}
 				side="bottom"
 				align="end"
 				ariaLabel="Miru Companion Plugin setup guide"
 				testId="companion-plugin-setup-guide-popover"
-				class="w-[min(25rem,calc(100vw-1.5rem))] p-4"
+				class="w-[min(32rem,calc(100vw-1.5rem))] p-0"
 			>
 				{#snippet trigger({ props })}
 					<button
 						{...props}
 						type="button"
 						data-testid="companion-plugin-setup-guide-trigger"
-						class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 					>
 						<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>Setup guide</span>
 					</button>
 				{/snippet}
-				<div class="flex max-h-[min(70vh,28rem)] flex-col gap-3 overflow-y-auto text-xs">
-					<div class="flex flex-col gap-1">
-						<p class="font-heading text-xs font-semibold text-fg-primary">
-							Miru Companion Plugin setup
-						</p>
-						<p class="leading-relaxed text-fg-muted text-pretty">
-							Enables instant reported issues, two-way Resolve/Dismiss/Reopen, replies &amp; internal notes, and private-network event push.
-						</p>
-					</div>
+				<div class="relative overflow-hidden rounded-[inherit]">
+					<div
+						bind:this={setupGuideScrollEl}
+						data-testid="companion-plugin-setup-guide-scroll"
+						class="miru-overlay-scroll flex max-h-[min(calc(var(--bits-popover-content-available-height,36rem)_-_2px),75dvh,36rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
+					>
+						<div class="flex flex-col gap-1">
+							<p class="font-heading text-xs font-semibold text-fg-primary">
+								Miru Companion Plugin setup
+							</p>
+							<p class="leading-relaxed text-fg-muted text-pretty">
+								Install <code class="font-mono text-fg-secondary">hononeko.miru</code> in {source.displayName}, then pair it here. Uses <code class="font-mono text-fg-secondary">miru_v1</code> HMAC or Bearer signing.
+							</p>
+						</div>
 
-					<ol class="list-decimal space-y-2.5 pl-4 leading-relaxed text-fg-secondary">
-						<li>
-							<strong class="font-semibold text-fg-primary">Install in {source.displayName}:</strong>
-							Open{' '}
-							{#if pluginsSettingsHref}
-								<a
-									href={pluginsSettingsHref}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-								>
-									<span>Settings → Plugins</span>
-									<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-									<span class="sr-only"> (opens in a new tab)</span>
-								</a>
-							{:else}
-								<code class="font-mono text-fg-primary">/admin/settings/plugins</code>
-							{/if}
-							{' '}→ <strong class="font-semibold text-fg-primary">Repositories</strong>, add this catalog URL, install &amp; enable <strong class="font-semibold text-fg-primary">Miru Companion</strong> (<code class="font-mono text-fg-primary">hononeko.miru</code>), then click <strong class="font-semibold text-fg-primary">Recheck</strong>.
-							<div class="mt-1.5 flex items-center gap-2 rounded-lg bg-canvas/90 p-1.5 pl-2.5">
-								<code class="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary select-all">
-									{CATALOG_REPOSITORY_URL}
-								</code>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									onclick={() =>
-										void copyFeedback.copy(
-											'catalog',
-											CATALOG_REPOSITORY_URL,
-											'Copied plugin catalog URL to clipboard.',
-											'Could not copy catalog URL.'
-										)}
-									class="min-h-9 shrink-0 bg-surface sm:h-7 sm:min-h-7 sm:px-2"
-								>
-									{#if copyFeedback.copiedKey === 'catalog'}
-										<Check class="h-3 w-3 text-success" aria-hidden="true" />
-										<span class="text-success">Copied</span>
-									{:else}
-										<Copy class="h-3 w-3" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
-								</Button>
-							</div>
-						</li>
-
-						<li>
-							<strong class="font-semibold text-fg-primary">Pair in one click (recommended):</strong>
-							With an unscoped admin key, click <strong class="font-semibold text-fg-primary">Pair companion plugin</strong> on this card. Supports both <code class="font-mono text-fg-primary">http://</code> (LAN/Docker/K8s) and <code class="font-mono text-fg-primary">https://</code>.
-						</li>
-					</ol>
-
-					<div class="flex flex-col gap-1.5 border-t border-border/70 pt-2.5">
-						<p class="font-heading text-xs font-semibold text-fg-primary">
-							Manual setup (scoped keys)
-						</p>
-						<ul class="list-disc space-y-1.5 pl-4 leading-relaxed text-fg-secondary">
+						<ol class="list-decimal space-y-2.5 pl-4 leading-relaxed text-fg-secondary">
 							<li>
-								In <strong class="font-semibold text-fg-primary">Admin → Webhooks → Inbound</strong>, create a Silo endpoint with <code class="font-mono text-fg-primary">miru_v1</code> HMAC or <code class="font-mono text-fg-primary">Bearer Token</code> (not <code class="font-mono text-fg-primary">silo_v1</code>).
-							</li>
-							<li>
-								In{' '}
-								{#if issuesSettingsHref}
-									<a
-										href={issuesSettingsHref}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
+								<strong class="font-semibold text-fg-primary">Install in {source.displayName}:</strong>
+								Open {@render siloSettingsLink(pluginsSettingsHref, 'Settings → Plugins', '/admin/settings/plugins')} → <strong class="font-semibold text-fg-primary">Repositories</strong>, add this catalog URL, install &amp; enable <strong class="font-semibold text-fg-primary">Miru Companion</strong> (<code class="font-mono text-fg-primary">hononeko.miru</code>), then click <strong class="font-semibold text-fg-primary">Recheck</strong>.
+								<div class="mt-1.5 flex items-center gap-2 rounded-lg bg-canvas/90 p-1.5 pl-2.5">
+									<code class="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary select-all">
+										{CATALOG_REPOSITORY_URL}
+									</code>
+									<Button
+										type="button"
+										variant="outline"
+										size="sm"
+										onclick={() =>
+											void copyFeedback.copy(
+												'catalog',
+												CATALOG_REPOSITORY_URL,
+												'Copied plugin catalog URL to clipboard.',
+												'Could not copy catalog URL.'
+											)}
+										class="min-h-11 shrink-0 bg-surface sm:h-7 sm:min-h-7 sm:px-2"
 									>
-										<span>Settings → Issues</span>
-										<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-										<span class="sr-only"> (opens in a new tab)</span>
-									</a>
-								{:else}
-									<code class="font-mono text-fg-primary">/admin/settings/issues</code>
-								{/if}
-								{' '}→ <strong class="font-semibold text-fg-primary">+ Add tracker → Miru</strong>, paste Miru’s <strong class="font-semibold text-fg-primary">Webhook Secret</strong> into Silo’s <strong class="font-semibold text-fg-primary">API key</strong> field (not a Miru admin key) and paste the <strong class="font-semibold text-fg-primary">Endpoint ID</strong>.
+										{#if copyFeedback.copiedKey === 'catalog'}
+											<Check class="h-3 w-3 text-success" aria-hidden="true" />
+											<span class="text-success">Copied</span>
+										{:else}
+											<Copy class="h-3 w-3" aria-hidden="true" />
+											<span>Copy</span>
+										{/if}
+									</Button>
+								</div>
 							</li>
-							<li>
-								Switch <strong class="font-semibold text-fg-primary">General → Send issues to</strong> from <code class="font-mono text-fg-primary">Silo only</code> to Miru.
-							</li>
-						</ul>
-					</div>
 
-					<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
-						<strong class="font-semibold text-fg-secondary">Pre-existing issues:</strong>
-						Issues reported under <code class="font-mono text-fg-secondary">Silo only</code> stay view-only in Miru; new issues filed after switching <strong class="font-semibold text-fg-secondary">Send issues to → Miru</strong> are interactive immediately.
-					</p>
+							<li>
+								<strong class="font-semibold text-fg-primary">Pair in one click (recommended):</strong>
+								With an unscoped admin key, click <strong class="font-semibold text-fg-primary">Pair companion plugin</strong> on this card and enter Miru’s <code class="font-mono text-fg-primary">https://</code> URL ({source.displayName} requires HTTPS).
+							</li>
+						</ol>
+
+						<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
+							<strong class="font-semibold text-fg-secondary">Pre-existing issues:</strong>
+							Issues reported under <code class="font-mono text-fg-secondary">Silo only</code> stay view-only in Miru; new issues filed after switching <strong class="font-semibold text-fg-secondary">Send issues to → Miru</strong> are interactive immediately.
+						</p>
+
+						<div class="border-t border-border/70 pt-2.5">
+							<button
+								type="button"
+								data-testid="companion-plugin-manual-guide-toggle"
+								aria-expanded={manualGuideOpen}
+								aria-controls={`companion-manual-guide-panel-${key}`}
+								onclick={() => (manualGuideOpen = !manualGuideOpen)}
+								class="inline-flex min-h-11 w-full cursor-pointer items-center gap-1.5 rounded-md text-left font-heading text-xs font-semibold text-fg-primary transition-colors hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+							>
+								<ChevronRight
+									class={cn(
+										'h-3.5 w-3.5 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										manualGuideOpen && 'rotate-90 text-fg-primary'
+									)}
+									aria-hidden="true"
+								/>
+								<span>Manual setup (scoped keys)</span>
+							</button>
+							{#if manualGuideOpen}
+								<div
+									id={`companion-manual-guide-panel-${key}`}
+									data-testid="companion-plugin-manual-guide-panel"
+									transition:modalBanner={{ duration: 240, slideY: 0 }}
+									onintroend={revealExpandedManualGuide}
+									class="pt-2"
+								>
+									<ul class="list-disc space-y-1.5 pl-4 leading-relaxed text-fg-secondary">
+										<li>
+											In <strong class="font-semibold text-fg-primary">Admin → Webhooks → Inbound</strong>, create a Silo endpoint with <code class="font-mono text-fg-primary">miru_v1</code> HMAC or <code class="font-mono text-fg-primary">Bearer Token</code> (not <code class="font-mono text-fg-primary">silo_v1</code>).
+										</li>
+										<li>
+											In {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-primary">+ Add tracker → Miru</strong>, paste Miru’s <strong class="font-semibold text-fg-primary">Webhook Secret</strong> into Silo’s <strong class="font-semibold text-fg-primary">API key</strong> field (not a Miru admin key) and paste the <strong class="font-semibold text-fg-primary">Endpoint ID</strong>.
+										</li>
+										<li>
+											Switch <strong class="font-semibold text-fg-primary">General → Send issues to</strong> from <code class="font-mono text-fg-primary">Silo only</code> to Miru.
+										</li>
+									</ul>
+								</div>
+							{/if}
+						</div>
+					</div>
+					<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
 				</div>
 			</Popover>
 			{#if status && !loading && pluginApiSupported && !effectiveScopedReadOnlyKey}
@@ -583,7 +632,7 @@
 					type="button"
 					disabled={anyBusy}
 					onclick={() => void statusQuery.refetch()}
-					class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:min-h-0"
+					class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50 sm:min-h-0"
 				>
 					<RefreshCw class="h-3 w-3" aria-hidden="true" />
 					<span>Recheck</span>
@@ -593,10 +642,10 @@
 				<button
 					type="button"
 					onclick={() => onOpenInboundWebhooks(endpoint ? undefined : COMPANION_MANUAL_PRESET)}
-					class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+					class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 				>
 					<ArrowDownLeft class="h-3 w-3" aria-hidden="true" />
-					<span>{endpoint ? 'View endpoint' : 'Manual setup'}</span>
+					<span>{endpoint ? 'View endpoint' : 'Manual setup in Webhooks'}</span>
 				</button>
 			{/if}
 		</div>
@@ -681,6 +730,11 @@
 							{/if}
 						</div>
 					{/if}
+					{#if !allTestsPassed}
+						<p class="pl-5.5 text-pretty opacity-90">
+							Check that {source.displayName} can reach Miru at the configured URL (including firewall or NetworkPolicy rules).
+						</p>
+					{/if}
 				</div>
 				<button
 					type="button"
@@ -730,93 +784,82 @@
 					{/if}
 				</div>
 
-				<details class="group border-t border-border/70 pt-2">
-					<summary
-						class="inline-flex min-h-9 cursor-pointer list-none items-center gap-1 font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 [&::-webkit-details-marker]:hidden"
+				<div class="border-t border-border/70 pt-2">
+					<button
+						type="button"
+						aria-expanded={scopedManualOpen}
+						aria-controls={`companion-scoped-manual-panel-${key}`}
+						onclick={() => (scopedManualOpen = !scopedManualOpen)}
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 					>
 						<ChevronRight
-							class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+							class={cn(
+								'h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								scopedManualOpen && 'rotate-90 text-fg-primary'
+							)}
 							aria-hidden="true"
 						/>
 						<span>Manual setup instructions</span>
-					</summary>
-					<ol class="mt-2 list-decimal space-y-1.5 pl-4 leading-relaxed text-fg-muted">
-						<li>
-							In {source.displayName}, open{' '}
-							{#if pluginsSettingsHref}
-								<a
-									href={pluginsSettingsHref}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-								>
-									Settings → Plugins
-								</a>
-							{:else}
-								<code class="font-mono text-fg-primary">/admin/settings/plugins</code>
-							{/if}
-							{' '}→ Repositories, add this catalog URL, and install
-							<code class="font-mono text-fg-primary">hononeko.miru</code>:
-							<div class="mt-1 flex items-center gap-2 rounded-lg bg-canvas/80 p-1.5 pl-2.5">
-								<code class="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary select-all">
-									{CATALOG_REPOSITORY_URL}
-								</code>
-								<Button
-									type="button"
-									variant="outline"
-									size="sm"
-									onclick={() =>
-										void copyFeedback.copy(
-											'catalog',
-											CATALOG_REPOSITORY_URL,
-											'Copied plugin catalog URL to clipboard.',
-											'Could not copy catalog URL.'
-										)}
-									class="min-h-11 shrink-0 bg-surface sm:h-7 sm:min-h-7 sm:px-2"
-								>
-									{#if copyFeedback.copiedKey === 'catalog'}
-										<Check class="h-3 w-3 text-success" aria-hidden="true" />
-										<span class="text-success">Copied</span>
-									{:else}
-										<Copy class="h-3 w-3" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
-								</Button>
-							</div>
-						</li>
-						<li>
-							In Miru → Admin → Webhooks (or click <strong class="font-semibold text-fg-secondary">Manual setup</strong> above), create a Silo inbound endpoint with auth
-							<code class="font-mono text-fg-primary">{status.recommendedAuthMode === 'hmac_sha256' ? 'HMAC-SHA256 (Miru / miru_v1)' : 'Bearer Token'}</code>
-							(do not use <code class="font-mono text-fg-primary">silo_v1</code>) and topics
-							<code class="font-mono text-fg-primary">reported_issues</code>,
-							<code class="font-mono text-fg-primary">library_catalog</code>,
-							<code class="font-mono text-fg-primary">live_sessions</code>.
-						</li>
-						<li>
-							In {source.displayName} →{' '}
-							{#if issuesSettingsHref}
-								<a
-									href={issuesSettingsHref}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-								>
-									Settings → Issues
-								</a>
-							{:else}
-								<code class="font-mono text-fg-primary">/admin/settings/issues</code>
-							{/if}
-							{' '}→ <strong class="font-semibold text-fg-secondary">+ Add tracker → Miru</strong>, enter Miru’s Base URL, paste Miru’s
-							<strong class="font-semibold text-fg-secondary">Webhook Secret</strong> into Silo’s
-							<strong class="font-semibold text-fg-secondary">API key</strong> field (not a Miru admin API key), paste the
-							<strong class="font-semibold text-fg-secondary">Endpoint ID</strong>, and enable comment sharing if desired.
-						</li>
-						<li>
-							Under <strong class="font-semibold text-fg-secondary">General → Send issues to</strong>, switch from
-							<code class="font-mono text-fg-primary">Silo only</code> to your Miru tracker. (Optional: also configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion.)
-						</li>
-					</ol>
-				</details>
+					</button>
+					{#if scopedManualOpen}
+						<div
+							id={`companion-scoped-manual-panel-${key}`}
+							transition:modalBanner={{ duration: 220, slideY: 0 }}
+							class="pt-2"
+						>
+							<ol class="list-decimal space-y-1.5 pl-4 leading-relaxed text-fg-muted">
+								<li>
+									In {source.displayName}, open {@render siloSettingsLink(pluginsSettingsHref, 'Settings → Plugins', '/admin/settings/plugins')} → Repositories, add this catalog URL, and install
+									<code class="font-mono text-fg-primary">hononeko.miru</code>:
+									<div class="mt-1 flex items-center gap-2 rounded-lg bg-canvas/80 p-1.5 pl-2.5">
+										<code class="min-w-0 flex-1 truncate font-mono text-xs text-fg-secondary select-all">
+											{CATALOG_REPOSITORY_URL}
+										</code>
+										<Button
+											type="button"
+											variant="outline"
+											size="sm"
+											onclick={() =>
+												void copyFeedback.copy(
+													'catalog',
+													CATALOG_REPOSITORY_URL,
+													'Copied plugin catalog URL to clipboard.',
+													'Could not copy catalog URL.'
+												)}
+											class="min-h-11 shrink-0 bg-surface sm:h-7 sm:min-h-7 sm:px-2"
+										>
+											{#if copyFeedback.copiedKey === 'catalog'}
+												<Check class="h-3 w-3 text-success" aria-hidden="true" />
+												<span class="text-success">Copied</span>
+											{:else}
+												<Copy class="h-3 w-3" aria-hidden="true" />
+												<span>Copy</span>
+											{/if}
+										</Button>
+									</div>
+								</li>
+								<li>
+									In Miru → Admin → Webhooks (or click <strong class="font-semibold text-fg-secondary">Manual setup in Webhooks</strong> above), create a Silo inbound endpoint with auth
+									<code class="font-mono text-fg-primary">{status.recommendedAuthMode === 'hmac_sha256' ? 'HMAC-SHA256 (Miru / miru_v1)' : 'Bearer Token'}</code>
+									(do not use <code class="font-mono text-fg-primary">silo_v1</code>) and topics
+									<code class="font-mono text-fg-primary">reported_issues</code>,
+									<code class="font-mono text-fg-primary">library_catalog</code>,
+									<code class="font-mono text-fg-primary">live_sessions</code>.
+								</li>
+								<li>
+									In {source.displayName} → {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-secondary">+ Add tracker → Miru</strong>, enter Miru’s Base URL, paste Miru’s
+									<strong class="font-semibold text-fg-secondary">Webhook Secret</strong> into Silo’s
+									<strong class="font-semibold text-fg-secondary">API key</strong> field (not a Miru admin API key), paste the
+									<strong class="font-semibold text-fg-secondary">Endpoint ID</strong>, and enable comment sharing if desired.
+								</li>
+								<li>
+									Under <strong class="font-semibold text-fg-secondary">General → Send issues to</strong>, switch from
+									<code class="font-mono text-fg-primary">Silo only</code> to your Miru tracker. (Optional: also configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion.)
+								</li>
+							</ol>
+						</div>
+					{/if}
+				</div>
 			</div>
 		{:else if status.probeError}
 			<div
@@ -861,9 +904,9 @@
 				class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 text-xs"
 			>
 				<p class="leading-relaxed text-fg-muted text-pretty">
-					Optional — install the <strong class="font-semibold text-fg-primary">Miru Companion</strong>
-					plugin (<code class="font-mono text-fg-secondary">{status.pluginId ?? 'hononeko.miru'}</code>)
-					in {source.displayName} to resolve, dismiss, and reply to issues from Miru, plus push library and playback updates over LAN or HTTPS.
+					Optional — install <strong class="font-semibold text-fg-primary">Miru Companion</strong>
+					(<code class="font-mono text-fg-secondary">{status.pluginId ?? 'hononeko.miru'}</code>)
+					in {source.displayName} to enable one-click pairing.
 				</p>
 				<div class="flex flex-col gap-1">
 					<span class="font-heading font-semibold text-fg-secondary">
@@ -900,20 +943,7 @@
 						</Button>
 					</div>
 					<p class="text-fg-muted text-pretty">
-						Open{' '}
-						{#if pluginsSettingsHref}
-							<a
-								href={pluginsSettingsHref}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-							>
-								Settings → Plugins
-							</a>
-						{:else}
-							<code class="font-mono text-fg-secondary">/admin/settings/plugins</code>
-						{/if}
-						{' '}→ Repositories in {source.displayName}, add this URL, install &amp; enable Miru Companion, then click Recheck to pair in one click.
+						Open {@render siloSettingsLink(pluginsSettingsHref, 'Settings → Plugins', '/admin/settings/plugins')} → Repositories in {source.displayName}, add this URL, install &amp; enable Miru Companion, then click Recheck to pair in one click.
 					</p>
 				</div>
 			</div>
@@ -924,19 +954,7 @@
 			>
 				<p class="leading-relaxed text-pretty">
 					Miru Companion (<code class="font-mono text-fg-primary">{status.pluginId}</code>{#if status.pluginVersion} v{status.pluginVersion}{/if})
-					is installed on {source.displayName} but currently disabled. Enable it in{' '}
-					{#if pluginsSettingsHref}
-						<a
-							href={pluginsSettingsHref}
-							target="_blank"
-							rel="noopener noreferrer"
-							class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-						>
-							Settings → Plugins
-						</a>
-					{:else}
-						{source.displayName} → Settings → Plugins
-					{/if}, then click Recheck.
+					is installed on {source.displayName} but currently disabled. Enable it in {@render siloSettingsLink(pluginsSettingsHref, 'Settings → Plugins', `${source.displayName} → Settings → Plugins`)}, then click Recheck.
 				</p>
 				<Button
 					type="button"
@@ -978,9 +996,11 @@
 									href={issuesSettingsHref}
 									target="_blank"
 									rel="noopener noreferrer"
-									class="font-medium underline underline-offset-2"
+									class="inline-flex items-center gap-0.5 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
-									{source.displayName} → Settings → Issues
+									<span>{source.displayName} → Settings → Issues</span>
+									<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+									<span class="sr-only"> (opens in a new tab)</span>
 								</a>
 							{:else}
 								{source.displayName}’s Issue Settings
@@ -1122,11 +1142,11 @@
 			>
 				<p class="leading-relaxed text-fg-muted text-pretty">
 					{#if editing && paired}
-						Update companion settings for {source.displayName}. Miru keeps the same endpoint ID so linked issues stay intact and rotates the shared secret automatically.
+						Updates {source.displayName}’s companion settings and rotates the shared secret automatically. Existing linked issues stay connected.
 					{:else}
-						Pair in one click to connect two-way issue triage and real-time event push using
+						Creates a paired endpoint using
 						<code class="font-mono text-fg-secondary">{status.recommendedAuthMode === 'hmac_sha256' ? 'HMAC-SHA256' : 'Bearer Token'}</code>
-						signing.
+						signing and configures {source.displayName} automatically.
 					{/if}
 				</p>
 
@@ -1143,7 +1163,7 @@
 						type="url"
 						bind:value={miruBaseUrl}
 						disabled={anyBusy}
-						placeholder="http://miru:8080 or https://miru.example.com"
+						placeholder="https://miru.example.com"
 						aria-invalid={urlError ? 'true' : undefined}
 						aria-describedby={urlError
 							? `companion-url-error-${key} companion-url-help-${key}`
@@ -1162,10 +1182,8 @@
 							{urlError}
 						</p>
 					{/if}
-					<p id={`companion-url-help-${key}`} class="text-fg-muted text-pretty">
-						Address {source.displayName} uses to reach Miru — both
-						<code class="font-mono text-fg-secondary">http://</code> (LAN, Docker, or Kubernetes) and
-						<code class="font-mono text-fg-secondary">https://</code> work.
+					<p id={`companion-url-help-${key}`} class="leading-relaxed text-fg-muted text-pretty">
+						The <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} uses to reach Miru ({source.displayName} requires HTTPS).
 					</p>
 				</div>
 
@@ -1247,47 +1265,134 @@
 					</div>
 				</div>
 
-				<details class="group border-t border-border/70 pt-2.5">
-					<summary
-						class="inline-flex min-h-9 cursor-pointer list-none items-center gap-1 font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 [&::-webkit-details-marker]:hidden"
+				<div class="border-t border-border/70 pt-2.5">
+					<button
+						type="button"
+						aria-expanded={advancedOpen}
+						aria-controls={`companion-advanced-panel-${key}`}
+						onclick={() => (advancedOpen = !advancedOpen)}
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 					>
 						<ChevronRight
-							class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+							class={cn(
+								'h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								advancedOpen && 'rotate-90 text-fg-primary'
+							)}
 							aria-hidden="true"
 						/>
 						<span>Advanced options</span>
-					</summary>
-					<div class="mt-2.5 flex flex-col gap-2">
-						{#if effectiveConfigureTracker}
-							<label class="flex cursor-pointer items-center justify-between gap-3">
-								<span class="text-fg-secondary">Match reporters by email</span>
-								<Switch bind:checked={matchByEmail} disabled={anyBusy} size="sm" />
-							</label>
-							<label class="flex cursor-pointer items-center justify-between gap-3">
-								<span class="text-fg-secondary">Relay issue comments between {source.displayName} and Miru</span>
-								<Switch bind:checked={relayComments} disabled={anyBusy} size="sm" />
-							</label>
-							<label class="flex cursor-pointer items-center justify-between gap-3">
-								<span class="text-fg-secondary">Show Miru admin replies to reporters</span>
-								<Switch bind:checked={showTrackerMessages} disabled={anyBusy} size="sm" />
-							</label>
-						{/if}
-						{#if effectiveConfigureEventPush}
-							<label class="flex cursor-pointer items-center justify-between gap-3">
-								<span class="text-fg-secondary">Push library &amp; scan changes</span>
-								<Switch bind:checked={pushCatalogEvents} disabled={anyBusy} size="sm" />
-							</label>
-							<label class="flex cursor-pointer items-center justify-between gap-3">
-								<span class="text-fg-secondary">Push playback session wakeups</span>
-								<Switch bind:checked={pushSessionEvents} disabled={anyBusy} size="sm" />
-							</label>
-						{/if}
-						<label class="flex cursor-pointer items-center justify-between gap-3">
-							<span class="text-fg-secondary">Allow private / LAN Miru URLs</span>
-							<Switch bind:checked={allowPrivateUrls} disabled={anyBusy} size="sm" />
-						</label>
-					</div>
-				</details>
+					</button>
+					{#if advancedOpen}
+						<div
+							id={`companion-advanced-panel-${key}`}
+							transition:modalBanner={{ duration: 220, slideY: 0 }}
+							class="pt-2.5"
+						>
+							<div class="flex flex-col gap-2">
+								{#if effectiveConfigureTracker}
+									<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+										<label
+											for={`companion-match-email-${key}`}
+											id={`companion-match-email-label-${key}`}
+											class="cursor-pointer text-fg-secondary"
+										>
+											Match reporters by email
+										</label>
+										<Switch
+											id={`companion-match-email-${key}`}
+											bind:checked={matchByEmail}
+											disabled={anyBusy}
+											size="sm"
+											aria-labelledby={`companion-match-email-label-${key}`}
+										/>
+									</div>
+									<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+										<label
+											for={`companion-relay-comments-${key}`}
+											id={`companion-relay-comments-label-${key}`}
+											class="cursor-pointer text-fg-secondary"
+										>
+											Relay issue comments between {source.displayName} and Miru
+										</label>
+										<Switch
+											id={`companion-relay-comments-${key}`}
+											bind:checked={relayComments}
+											disabled={anyBusy}
+											size="sm"
+											aria-labelledby={`companion-relay-comments-label-${key}`}
+										/>
+									</div>
+									<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+										<label
+											for={`companion-show-messages-${key}`}
+											id={`companion-show-messages-label-${key}`}
+											class="cursor-pointer text-fg-secondary"
+										>
+											Show Miru admin replies to reporters
+										</label>
+										<Switch
+											id={`companion-show-messages-${key}`}
+											bind:checked={showTrackerMessages}
+											disabled={anyBusy}
+											size="sm"
+											aria-labelledby={`companion-show-messages-label-${key}`}
+										/>
+									</div>
+								{/if}
+								{#if effectiveConfigureEventPush}
+									<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+										<label
+											for={`companion-push-catalog-${key}`}
+											id={`companion-push-catalog-label-${key}`}
+											class="cursor-pointer text-fg-secondary"
+										>
+											Push library &amp; scan changes
+										</label>
+										<Switch
+											id={`companion-push-catalog-${key}`}
+											bind:checked={pushCatalogEvents}
+											disabled={anyBusy}
+											size="sm"
+											aria-labelledby={`companion-push-catalog-label-${key}`}
+										/>
+									</div>
+									<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+										<label
+											for={`companion-push-sessions-${key}`}
+											id={`companion-push-sessions-label-${key}`}
+											class="cursor-pointer text-fg-secondary"
+										>
+											Push playback session wakeups
+										</label>
+										<Switch
+											id={`companion-push-sessions-${key}`}
+											bind:checked={pushSessionEvents}
+											disabled={anyBusy}
+											size="sm"
+											aria-labelledby={`companion-push-sessions-label-${key}`}
+										/>
+									</div>
+								{/if}
+								<div class="flex min-h-11 items-center justify-between gap-3 sm:min-h-7">
+									<label
+										for={`companion-allow-private-${key}`}
+										id={`companion-allow-private-label-${key}`}
+										class="cursor-pointer text-fg-secondary"
+									>
+										Allow private / LAN Miru URLs
+									</label>
+									<Switch
+										id={`companion-allow-private-${key}`}
+										bind:checked={allowPrivateUrls}
+										disabled={anyBusy}
+										size="sm"
+										aria-labelledby={`companion-allow-private-label-${key}`}
+									/>
+								</div>
+							</div>
+						</div>
+					{/if}
+				</div>
 
 				<div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">
 					{#if editing && paired}

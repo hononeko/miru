@@ -238,14 +238,22 @@ describe('ServerInboundWebhookSection', () => {
 		);
 	});
 
-	it('renders the Instant Sync Webhook setup guide popover with Silo private-network guidance', async () => {
+	it('renders the section subtitle and Setup guide popover with Miru overlay scrollbar and Silo private-network guidance', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue(okResponse(makeStatus()) as never);
 
 		render(ServerInboundWebhookSection, { props: { source: makeSource() } });
 		await screen.findByLabelText(/Miru Webhook Base URL/i);
 
+		const subtitle = screen.getByTestId('server-webhook-subtitle');
+		expect(subtitle.textContent).toContain('Instant media request updates');
+		expect(subtitle.textContent).toContain('Server Notification Channel');
+
 		await fireEvent.click(screen.getByTestId('server-webhook-setup-guide-trigger'));
 		const popover = await screen.findByTestId('server-webhook-setup-guide-popover');
+		expect(popover.className).toContain('w-[min(32rem,calc(100vw-1.5rem))]');
+		expect(screen.getByTestId('server-webhook-setup-guide-scroll').className).toContain(
+			'miru-overlay-scroll'
+		);
 		expect(popover.textContent).toContain('Instant Sync Webhook setup');
 		expect(popover.textContent).toContain('Allow webhooks to private addresses');
 		expect(popover.textContent).toContain('Personal webhooks');

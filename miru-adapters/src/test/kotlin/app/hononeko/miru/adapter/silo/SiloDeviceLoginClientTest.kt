@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.silo
 
 import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_MAX_DEVICE_NAME_LENGTH
+import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_MAX_DEVICE_PLATFORM_LENGTH
 import app.hononeko.miru.adapter.SiloDeviceLoginCapability
 import app.hononeko.miru.adapter.SiloDeviceLoginPollOutcome
 import app.hononeko.miru.adapter.SiloDeviceSessionBinding
@@ -15,7 +16,6 @@ import io.kotest.assertions.assertSoftly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
-import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
@@ -89,13 +89,9 @@ class SiloDeviceLoginClientTest :
                                     """
                                     {
                                       "state": "not_configured",
-                                      "remote_playback_handoff": false,
-                                      "jellyfin_quick_connect": false,
-                                      "protocol_versions": [],
                                       "cancel": false,
                                       "opened_signal": false,
-                                      "session_binding": false,
-                                      "preapprove": false
+                                      "session_binding": false
                                     }
                                     """.trimIndent(),
                                     HttpStatusCode.OK,
@@ -115,10 +111,6 @@ class SiloDeviceLoginClientTest :
                 cancel.shouldBeTrue()
                 openedSignal.shouldBeTrue()
                 sessionBinding.shouldBeTrue()
-                remotePlaybackHandoff.shouldBeTrue()
-                jellyfinQuickConnect.shouldBeFalse()
-                protocolVersions shouldContainExactly listOf(1, 2)
-                preapprove.shouldBeTrue()
             }
 
             mode = "not_configured"
@@ -142,7 +134,7 @@ class SiloDeviceLoginClientTest :
             err.httpStatusCode shouldBe 500
         }
 
-        test("startDeviceLogin accepts 201 Created, clamps device_name, includes/omits binding, and validates response") {
+        test("startDeviceLogin accepts 201 Created, clamps device_name/device_platform, omits null binding, and validates response") {
             val capturedBodies = mutableListOf<String>()
             val binding = SiloDeviceSessionBinding.generate()
             val deviceCode = TestCredentials.token(prefix = "dev", seed = "start-device-code")
@@ -204,17 +196,19 @@ class SiloDeviceLoginClientTest :
                 )
 
             val longDeviceName = "Miru-" + "x".repeat(150)
+            val longPlatform = "web-" + "p".repeat(100)
             val startedBound =
                 client
                     .startDeviceLogin(
                         baseUrl = baseUrl,
                         deviceName = longDeviceName,
+                        devicePlatform = longPlatform,
                         binding = binding.binding,
                     ).shouldBeRight()
 
             val boundJson = Json.parseToJsonElement(capturedBodies[0]).jsonObject
             boundJson["device_name"]?.jsonPrimitive?.content?.length shouldBe SILO_DEVICE_LOGIN_MAX_DEVICE_NAME_LENGTH
-            boundJson["device_platform"]?.jsonPrimitive?.content shouldBe "web"
+            boundJson["device_platform"]?.jsonPrimitive?.content?.length shouldBe SILO_DEVICE_LOGIN_MAX_DEVICE_PLATFORM_LENGTH
             boundJson["client_purpose"]?.jsonPrimitive?.content shouldBe "device_login"
             boundJson["temporary"]?.jsonPrimitive?.boolean shouldBe false
             boundJson["binding"]?.jsonPrimitive?.content shouldBe binding.binding
@@ -222,7 +216,6 @@ class SiloDeviceLoginClientTest :
             assertSoftly(startedBound) {
                 this.deviceCode shouldBe deviceCode
                 userCode shouldBe "ABCD-EFGH"
-                matchCode shouldBe "7788"
                 verificationUri shouldBe "$baseUrl/activate"
                 verificationUriComplete shouldBe "$baseUrl/activate?user_code=ABCD-EFGH"
                 expiresAtMs shouldBe Instant.parse("2027-01-02T10:40:00Z").toEpochMilli()
@@ -236,11 +229,13 @@ class SiloDeviceLoginClientTest :
                     .startDeviceLogin(
                         baseUrl = baseUrl,
                         deviceName = "   ",
+                        devicePlatform = "  ",
                         binding = null,
                     ).shouldBeRight()
 
             val unboundJson = Json.parseToJsonElement(capturedBodies[1]).jsonObject
             unboundJson["device_name"]?.jsonPrimitive?.content shouldBe "Miru"
+            unboundJson["device_platform"]?.jsonPrimitive?.content shouldBe "web"
             ("binding" in unboundJson).shouldBeFalse()
             startedUnbound.expiresAtMs shouldBe (fixedNowMs + 300_000L)
             startedUnbound.pollIntervalSeconds shouldBe 4
@@ -392,7 +387,7 @@ class SiloDeviceLoginClientTest :
             val unboundPollJson = Json.parseToJsonElement(capturedBodies[1]).jsonObject
             ("binding_secret" in unboundPollJson).shouldBeFalse()
 
-            // Approved with user + profile_id
+            // Approved with user + profile_id (unused refresh_token / profile_token ignored on decode)
             phase = "approved-full"
             val approvedFull =
                 client
@@ -401,10 +396,7 @@ class SiloDeviceLoginClientTest :
                     .shouldBeInstanceOf<SiloDeviceLoginPollOutcome.Approved>()
             assertSoftly(approvedFull) {
                 this.accessToken shouldBe accessToken
-                this.refreshToken shouldBe refreshToken
-                this.profileToken shouldBe profileToken
                 profileId shouldBe "prof-1"
-                sessionExpiresAtMs shouldBe Instant.parse("2027-01-02T12:00:00Z").toEpochMilli()
                 user?.id shouldBe "u-42"
                 user?.username shouldBe "alice"
                 user?.email shouldBe "alice@example.test"
@@ -485,6 +477,22 @@ class SiloDeviceLoginClientTest :
             unknownErr.reason shouldBe UpstreamFailureReason.INVALID_RESPONSE
         }
 
+        test("rejects blank deviceCode and accessToken before issuing any HTTP request") {
+            var hits = 0
+            val client =
+                createClient(
+                    MockEngine {
+                        hits++
+                        respond("{}", HttpStatusCode.OK, jsonHeaders)
+                    },
+                )
+
+            client.pollDeviceLogin(baseUrl, "   ").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            client.getCurrentAccount(baseUrl, "  ").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            client.listProfiles(baseUrl, "").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            hits shouldBe 0
+        }
+
         test("getCurrentAccount sends Bearer token and parses /api/v2/account/me") {
             val accessToken = TestCredentials.token(prefix = "acc", seed = "account-me")
             var mode = "ok"
@@ -540,7 +548,7 @@ class SiloDeviceLoginClientTest :
                 .reason shouldBe UpstreamAuthReason.INVALID_CREDENTIALS
         }
 
-        test("listProfiles parses profile items and distinguishes 403 password_change_required from other 403 errors") {
+        test("listProfiles retains blank-named profiles and distinguishes 403 password_change_required from other 403 errors") {
             val accessToken = TestCredentials.token(prefix = "acc", seed = "profiles")
             var mode = "loaded"
             val client =
@@ -566,7 +574,7 @@ class SiloDeviceLoginClientTest :
                                         },
                                         {
                                           "id": "p-2",
-                                          "name": "Kids",
+                                          "name": "   ",
                                           "has_pin": false,
                                           "is_primary": false,
                                           "is_child": true
@@ -636,7 +644,7 @@ class SiloDeviceLoginClientTest :
             }
             assertSoftly(loaded.profiles[1]) {
                 id shouldBe "p-2"
-                name shouldBe "Kids"
+                name shouldBe ""
                 hasPin.shouldBeFalse()
                 isPrimary.shouldBeFalse()
                 isChild.shouldBeTrue()
@@ -703,6 +711,10 @@ class SiloDeviceLoginClientTest :
             okClient.cancelBestEffort(baseUrl, deviceCode)
             Json.parseToJsonElement(cancelBody).jsonObject["device_code"]?.jsonPrimitive?.content shouldBe deviceCode
 
+            // Blank inputs return early without hitting the network
+            okClient.logoutBestEffort(baseUrl, "   ")
+            okClient.cancelBestEffort(baseUrl, "")
+
             // Non-throwing on transport failures or 500 responses
             val failClient =
                 createClient(
@@ -725,8 +737,6 @@ class SiloDeviceLoginClientTest :
             val deviceCode = TestCredentials.token(prefix = "dev", seed = "redact-dev")
             val binding = SiloDeviceSessionBinding.generate()
             val accessToken = TestCredentials.token(prefix = "acc", seed = "redact-acc")
-            val refreshToken = TestCredentials.token(prefix = "ref", seed = "redact-ref")
-            val profileToken = TestCredentials.token(prefix = "prof", seed = "redact-prof")
 
             val failClient =
                 createClient(
@@ -754,30 +764,20 @@ class SiloDeviceLoginClientTest :
             SiloDeviceLoginStartResponseDto(
                 deviceCode = deviceCode,
                 userCode = "USER-1234",
-                matchCode = "MATCH-9",
                 verificationUriComplete = "$baseUrl/activate?code=USER-1234",
             ).toString().let { rendered ->
                 rendered shouldNotContain deviceCode
                 rendered shouldNotContain "USER-1234"
-                rendered shouldNotContain "MATCH-9"
             }
             SiloDeviceLoginPollRequestDto(deviceCode = deviceCode, bindingSecret = binding.bindingSecret).toString().let {
                 it shouldNotContain deviceCode
                 it shouldNotContain binding.bindingSecret
             }
-            SiloDeviceLoginTokensDto(accessToken = accessToken, refreshToken = refreshToken).toString().let {
-                it shouldNotContain accessToken
-                it shouldNotContain refreshToken
-            }
+            SiloDeviceLoginTokensDto(accessToken = accessToken).toString() shouldNotContain accessToken
             SiloDeviceLoginPollResponseDto(
                 status = "approved",
-                tokens = SiloDeviceLoginTokensDto(accessToken = accessToken, refreshToken = refreshToken),
-                profileToken = profileToken,
-            ).toString().let { rendered ->
-                rendered shouldNotContain accessToken
-                rendered shouldNotContain refreshToken
-                rendered shouldNotContain profileToken
-            }
+                tokens = SiloDeviceLoginTokensDto(accessToken = accessToken),
+            ).toString() shouldNotContain accessToken
             SiloDeviceLoginCancelRequestDto(deviceCode = deviceCode).toString() shouldNotContain deviceCode
         }
 

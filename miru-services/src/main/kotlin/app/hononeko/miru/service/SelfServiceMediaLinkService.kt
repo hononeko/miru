@@ -339,7 +339,11 @@ class SelfServiceMediaLinkService(
                         resolved.pollIntervalSeconds = maxOf(interval, MIN_POLL_INTERVAL_SECONDS)
                     }
                     resolved.status =
-                        if (outcome.opened) SelfLinkAttemptStatus.OPENED else SelfLinkAttemptStatus.PENDING
+                        if (outcome.opened || resolved.status == SelfLinkAttemptStatus.OPENED) {
+                            SelfLinkAttemptStatus.OPENED
+                        } else {
+                            SelfLinkAttemptStatus.PENDING
+                        }
                     resolved.toPollResult()
                 }
 

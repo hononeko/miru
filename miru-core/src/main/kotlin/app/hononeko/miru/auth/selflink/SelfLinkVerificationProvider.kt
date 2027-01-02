@@ -10,6 +10,7 @@ import kotlinx.serialization.Serializable
 enum class SelfLinkFlowType {
     QUICK_CONNECT,
     PLEX_PIN_OAUTH,
+    SILO_DEVICE_LOGIN,
 }
 
 /** Input passed to [SelfLinkVerificationProvider.start] to initiate a passwordless proof-of-control flow. */

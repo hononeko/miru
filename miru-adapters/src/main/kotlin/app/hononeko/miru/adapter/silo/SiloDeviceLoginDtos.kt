@@ -8,13 +8,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class SiloDeviceLoginCapabilityDto(
     val state: String? = null,
-    @SerialName("remote_playback_handoff") val remotePlaybackHandoff: Boolean = false,
-    @SerialName("jellyfin_quick_connect") val jellyfinQuickConnect: Boolean = false,
-    @SerialName("protocol_versions") val protocolVersions: List<Int>? = null,
     val cancel: Boolean = false,
     @SerialName("opened_signal") val openedSignal: Boolean = false,
     @SerialName("session_binding") val sessionBinding: Boolean = false,
-    val preapprove: Boolean = false,
 )
 
 @Serializable
@@ -30,22 +26,16 @@ internal data class SiloDeviceLoginStartRequestDto(
 internal data class SiloDeviceLoginStartResponseDto(
     @SerialName("device_code") val deviceCode: String? = null,
     @SerialName("user_code") val userCode: String? = null,
-    @SerialName("match_code") val matchCode: String? = null,
     @SerialName("verification_uri") val verificationUri: String? = null,
     @SerialName("verification_uri_complete") val verificationUriComplete: String? = null,
     @SerialName("expires_at") val expiresAt: String? = null,
     @SerialName("expires_in") val expiresIn: Long? = null,
     val interval: Int? = null,
-    @SerialName("device_name") val deviceName: String? = null,
-    @SerialName("device_platform") val devicePlatform: String? = null,
-    @SerialName("client_purpose") val clientPurpose: String? = null,
-    val temporary: Boolean? = null,
 ) {
     override fun toString(): String =
         "SiloDeviceLoginStartResponseDto(" +
             "deviceCode=***, " +
             "userCode=***, " +
-            "matchCode=${if (matchCode != null) "***" else "null"}, " +
             "verificationUri=$verificationUri, " +
             "verificationUriComplete=${if (verificationUriComplete != null) "***" else "null"}, " +
             "expiresAt=$expiresAt, " +
@@ -76,16 +66,9 @@ internal data class SiloDeviceLoginUserDto(
 @Serializable
 internal data class SiloDeviceLoginTokensDto(
     @SerialName("access_token") val accessToken: String? = null,
-    @SerialName("refresh_token") val refreshToken: String? = null,
-    @SerialName("expires_in") val expiresIn: Long? = null,
     val user: SiloDeviceLoginUserDto? = null,
 ) {
-    override fun toString(): String =
-        "SiloDeviceLoginTokensDto(" +
-            "accessToken=***, " +
-            "refreshToken=${if (refreshToken != null) "***" else "null"}, " +
-            "expiresIn=$expiresIn, " +
-            "user=$user)"
+    override fun toString(): String = "SiloDeviceLoginTokensDto(accessToken=***, user=$user)"
 }
 
 @Serializable
@@ -96,9 +79,6 @@ internal data class SiloDeviceLoginPollResponseDto(
     @SerialName("expires_at") val expiresAt: String? = null,
     val tokens: SiloDeviceLoginTokensDto? = null,
     @SerialName("profile_id") val profileId: String? = null,
-    @SerialName("profile_token") val profileToken: String? = null,
-    val temporary: Boolean? = null,
-    @SerialName("session_expires_at") val sessionExpiresAt: String? = null,
 ) {
     override fun toString(): String =
         "SiloDeviceLoginPollResponseDto(" +
@@ -107,10 +87,7 @@ internal data class SiloDeviceLoginPollResponseDto(
             "opened=$opened, " +
             "expiresAt=$expiresAt, " +
             "tokens=$tokens, " +
-            "profileId=$profileId, " +
-            "profileToken=${if (profileToken != null) "***" else "null"}, " +
-            "temporary=$temporary, " +
-            "sessionExpiresAt=$sessionExpiresAt)"
+            "profileId=$profileId)"
 }
 
 @Serializable

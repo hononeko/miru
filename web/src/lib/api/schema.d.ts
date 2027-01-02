@@ -3921,7 +3921,7 @@ export interface components {
          * @description Passwordless verification flow presented to the viewer for a media server.
          * @enum {string}
          */
-        SelfLinkFlowType: "QUICK_CONNECT" | "PLEX_PIN_OAUTH";
+        SelfLinkFlowType: "QUICK_CONNECT" | "PLEX_PIN_OAUTH" | "SILO_DEVICE_LOGIN";
         /** @enum {string} */
         SelfLinkAttemptStatus: "PENDING" | "OPENED" | "CONFIRM_REQUIRED" | "LINKED" | "ALREADY_LINKED" | "NOT_FOUND" | "CONFLICT" | "EXPIRED" | "DENIED" | "CANCELED" | "FAILED";
         SelfLinkServerOptionDto: {

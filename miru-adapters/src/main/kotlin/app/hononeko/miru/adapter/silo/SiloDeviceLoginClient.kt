@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.silo
 import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_CLIENT_PURPOSE
 import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_DEFAULT_PLATFORM
 import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_MAX_DEVICE_NAME_LENGTH
+import app.hononeko.miru.adapter.SILO_DEVICE_LOGIN_MAX_DEVICE_PLATFORM_LENGTH
 import app.hononeko.miru.adapter.SiloDeviceAccountInfo
 import app.hononeko.miru.adapter.SiloDeviceLoginCapability
 import app.hononeko.miru.adapter.SiloDeviceLoginClientPort
@@ -122,10 +123,6 @@ class SiloDeviceLoginClient(
                 cancel = dto.cancel,
                 openedSignal = dto.openedSignal,
                 sessionBinding = dto.sessionBinding,
-                remotePlaybackHandoff = dto.remotePlaybackHandoff,
-                jellyfinQuickConnect = dto.jellyfinQuickConnect,
-                protocolVersions = dto.protocolVersions.orEmpty(),
-                preapprove = dto.preapprove,
             )
         }
 
@@ -138,11 +135,7 @@ class SiloDeviceLoginClient(
         either {
             val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
             val normalizedDeviceName = normalizeDeviceName(deviceName)
-            val normalizedPlatform =
-                devicePlatform
-                    .filterNot(::isControlChar)
-                    .trim()
-                    .ifEmpty { SILO_DEVICE_LOGIN_DEFAULT_PLATFORM }
+            val normalizedPlatform = normalizeDevicePlatform(devicePlatform)
             val normalizedBinding = binding?.trim()?.takeIf { it.isNotEmpty() }
             val requestBody =
                 SiloDeviceLoginStartRequestDto(
@@ -187,7 +180,6 @@ class SiloDeviceLoginClient(
                 verificationUriComplete = dto.verificationUriComplete?.trim()?.takeIf { it.isNotEmpty() },
                 expiresAtMs = expiresAtMs,
                 pollIntervalSeconds = dto.interval?.takeIf { it > 0 },
-                matchCode = dto.matchCode?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
 
@@ -197,10 +189,16 @@ class SiloDeviceLoginClient(
         bindingSecret: String?,
     ): Either<MiruError, SiloDeviceLoginPollOutcome> =
         either {
-            val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
             val normalizedDeviceCode = deviceCode.trim()
+            ensure(normalizedDeviceCode.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Silo device code must not be blank",
+                    fieldErrors = mapOf("deviceCode" to "must not be blank"),
+                )
+            }
+            val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
             val normalizedBindingSecret = bindingSecret?.trim()?.takeIf { it.isNotEmpty() }
-            val secrets = listOfNotNull(normalizedDeviceCode.takeIf { it.isNotEmpty() }, normalizedBindingSecret)
+            val secrets = listOfNotNull(normalizedDeviceCode, normalizedBindingSecret)
             val client = clientFor(normalizedBaseUrl, secrets)
             val requestBody =
                 SiloDeviceLoginPollRequestDto(
@@ -265,16 +263,23 @@ class SiloDeviceLoginClient(
         accessToken: String,
     ): Either<MiruError, SiloDeviceAccountInfo> =
         either {
+            val normalizedAccessToken = accessToken.trim()
+            ensure(normalizedAccessToken.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Silo access token must not be blank",
+                    fieldErrors = mapOf("accessToken" to "must not be blank"),
+                )
+            }
             val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
             val dto =
-                clientFor(normalizedBaseUrl, listOf(accessToken))
+                clientFor(normalizedBaseUrl, listOf(normalizedAccessToken))
                     .executeJson<SiloDeviceLoginUserDto>(
                         url = "$normalizedBaseUrl$ACCOUNT_ME_PATH",
                         method = HttpMethod.Get,
                         operation = "fetch Silo account profile",
                         notFoundResource = "Silo account",
                     ) {
-                        header(HttpHeaders.Authorization, "Bearer $accessToken")
+                        header(HttpHeaders.Authorization, "Bearer $normalizedAccessToken")
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
 
@@ -293,8 +298,15 @@ class SiloDeviceLoginClient(
         accessToken: String,
     ): Either<MiruError, SiloProfilesOutcome> =
         either {
+            val normalizedAccessToken = accessToken.trim()
+            ensure(normalizedAccessToken.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Silo access token must not be blank",
+                    fieldErrors = mapOf("accessToken" to "must not be blank"),
+                )
+            }
             val normalizedBaseUrl = normalizeBaseUrl(baseUrl)
-            val client = clientFor(normalizedBaseUrl, listOf(accessToken))
+            val client = clientFor(normalizedBaseUrl, listOf(normalizedAccessToken))
             val response =
                 client
                     .executeRaw(
@@ -303,7 +315,7 @@ class SiloDeviceLoginClient(
                         operation = "list Silo account profiles",
                         notFoundResource = "Silo profiles",
                     ) {
-                        header(HttpHeaders.Authorization, "Bearer $accessToken")
+                        header(HttpHeaders.Authorization, "Bearer $normalizedAccessToken")
                         header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     }.bind()
 
@@ -335,10 +347,9 @@ class SiloDeviceLoginClient(
             val profiles =
                 dto.items.orEmpty().mapNotNull { item ->
                     val id = item.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                    val name = item.name?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                     SiloDeviceProfileInfo(
                         id = id,
-                        name = name,
+                        name = item.name?.trim().orEmpty(),
                         hasPin = item.hasPin,
                         isPrimary = item.isPrimary,
                         isChild = item.isChild,
@@ -445,9 +456,6 @@ class SiloDeviceLoginClient(
                         accessToken = accessToken,
                         user = dto.tokens.user?.toDomainAccountInfoOrNull(),
                         profileId = dto.profileId?.trim()?.takeIf { it.isNotEmpty() },
-                        refreshToken = dto.tokens.refreshToken?.trim()?.takeIf { it.isNotEmpty() },
-                        profileToken = dto.profileToken?.trim()?.takeIf { it.isNotEmpty() },
-                        sessionExpiresAtMs = IsoTimestampParser.parsePositiveEpochMillis(dto.sessionExpiresAt),
                     )
                 }
 
@@ -509,6 +517,13 @@ class SiloDeviceLoginClient(
             .trim()
             .ifEmpty { DEFAULT_DEVICE_NAME }
             .take(SILO_DEVICE_LOGIN_MAX_DEVICE_NAME_LENGTH)
+
+    private fun normalizeDevicePlatform(devicePlatform: String): String =
+        devicePlatform
+            .filterNot(::isControlChar)
+            .trim()
+            .ifEmpty { SILO_DEVICE_LOGIN_DEFAULT_PLATFORM }
+            .take(SILO_DEVICE_LOGIN_MAX_DEVICE_PLATFORM_LENGTH)
 
     private fun isControlChar(ch: Char): Boolean = ch.code < ASCII_SPACE || ch.code == ASCII_DEL
 

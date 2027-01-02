@@ -88,10 +88,7 @@ class SiloDeviceLoginModelsTest :
             val binding = SiloDeviceSessionBinding.generate()
             val deviceCode = TestCredentials.token(prefix = "dev", seed = "device-code")
             val userCode = "WXYZ-9876"
-            val matchCode = "MATCH-42"
             val accessToken = TestCredentials.token(prefix = "acc", seed = "access-token")
-            val refreshToken = TestCredentials.token(prefix = "ref", seed = "refresh-token")
-            val profileToken = TestCredentials.token(prefix = "prof", seed = "profile-token")
 
             binding.toString() shouldNotContain binding.bindingSecret
 
@@ -103,12 +100,10 @@ class SiloDeviceLoginModelsTest :
                     verificationUriComplete = "https://silo.example.test/activate?user_code=$userCode",
                     expiresAtMs = 1_767_350_000_000L,
                     pollIntervalSeconds = 5,
-                    matchCode = matchCode,
                 )
             startResult.toString().let { rendered ->
                 rendered shouldNotContain deviceCode
                 rendered shouldNotContain userCode
-                rendered shouldNotContain matchCode
             }
 
             val approved =
@@ -116,15 +111,8 @@ class SiloDeviceLoginModelsTest :
                     accessToken = accessToken,
                     user = SiloDeviceAccountInfo(id = "u-1", username = "alice", email = "alice@example.test"),
                     profileId = "p-1",
-                    refreshToken = refreshToken,
-                    profileToken = profileToken,
-                    sessionExpiresAtMs = 1_767_360_000_000L,
                 )
-            approved.toString().let { rendered ->
-                rendered shouldNotContain accessToken
-                rendered shouldNotContain refreshToken
-                rendered shouldNotContain profileToken
-            }
+            approved.toString() shouldNotContain accessToken
 
             val approvedMinimal =
                 SiloDeviceLoginPollOutcome.Approved(

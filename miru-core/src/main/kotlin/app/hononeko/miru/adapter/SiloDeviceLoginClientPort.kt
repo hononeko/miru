@@ -10,6 +10,7 @@ const val SILO_PROVIDER_NAME: String = "silo"
 const val SILO_DEVICE_LOGIN_DEFAULT_PLATFORM: String = "web"
 const val SILO_DEVICE_LOGIN_CLIENT_PURPOSE: String = "device_login"
 const val SILO_DEVICE_LOGIN_MAX_DEVICE_NAME_LENGTH: Int = 120
+const val SILO_DEVICE_LOGIN_MAX_DEVICE_PLATFORM_LENGTH: Int = 64
 
 /**
  * Capability document returned by Silo's `GET /api/v2/auth/device/capability` endpoint.
@@ -19,10 +20,6 @@ data class SiloDeviceLoginCapability(
     val cancel: Boolean = false,
     val openedSignal: Boolean = false,
     val sessionBinding: Boolean = false,
-    val remotePlaybackHandoff: Boolean = false,
-    val jellyfinQuickConnect: Boolean = false,
-    val protocolVersions: List<Int> = emptyList(),
-    val preapprove: Boolean = false,
 ) {
     val isAvailable: Boolean
         get() = state.equals(STATE_AVAILABLE, ignoreCase = true)
@@ -89,7 +86,6 @@ data class SiloDeviceLoginStartResult(
     val verificationUriComplete: String?,
     val expiresAtMs: Long?,
     val pollIntervalSeconds: Int?,
-    val matchCode: String? = null,
 ) {
     override fun toString(): String =
         "SiloDeviceLoginStartResult(" +
@@ -98,8 +94,7 @@ data class SiloDeviceLoginStartResult(
             "verificationUri=$verificationUri, " +
             "verificationUriComplete=${if (verificationUriComplete != null) "***" else "null"}, " +
             "expiresAtMs=$expiresAtMs, " +
-            "pollIntervalSeconds=$pollIntervalSeconds, " +
-            "matchCode=${if (matchCode != null) "***" else "null"})"
+            "pollIntervalSeconds=$pollIntervalSeconds)"
 }
 
 /**
@@ -139,18 +134,9 @@ sealed interface SiloDeviceLoginPollOutcome {
         val accessToken: String,
         val user: SiloDeviceAccountInfo?,
         val profileId: String?,
-        val refreshToken: String? = null,
-        val profileToken: String? = null,
-        val sessionExpiresAtMs: Long? = null,
     ) : SiloDeviceLoginPollOutcome {
         override fun toString(): String =
-            "Approved(" +
-                "accessToken=***, " +
-                "user=$user, " +
-                "profileId=$profileId, " +
-                "refreshToken=${if (refreshToken != null) "***" else "null"}, " +
-                "profileToken=${if (profileToken != null) "***" else "null"}, " +
-                "sessionExpiresAtMs=$sessionExpiresAtMs)"
+            "Approved(accessToken=***, user=$user, profileId=$profileId)"
     }
 
     data object Denied : SiloDeviceLoginPollOutcome

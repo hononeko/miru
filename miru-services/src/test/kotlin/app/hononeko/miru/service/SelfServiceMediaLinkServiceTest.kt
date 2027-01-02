@@ -656,4 +656,134 @@ class SelfServiceMediaLinkServiceTest :
             service.pollAttempt(cookiePrincipal, jfAttempt.attemptId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
             service.pollAttempt(cookiePrincipal, plexAttempt.attemptId).shouldBeRight().status shouldBe SelfLinkAttemptStatus.PENDING
         }
+
+        test("Silo device login preserves OPENED across throttled polls and filters partner-owned household profiles") {
+            val nowMs = AtomicLong(50_000_000L)
+            val idSeq = AtomicInteger(0)
+            val serverRepo = mockk<MediaServerRepository>()
+            val registry = mockk<MediaServerRegistry>()
+            val userRepo = mockk<UserRepository>()
+            val accountRepo = mockk<AuthAccountRepository>()
+            val siloServer =
+                MediaServerRecord(
+                    id = "srv-silo",
+                    slug = "silo",
+                    name = "Vault Silo",
+                    serverType = MediaServerProviderCatalog.SILO,
+                    machineId = "mach-silo",
+                    baseUrl = "http://silo.internal:8080",
+                    externalUrl = "https://silo.example.com",
+                    allowSelfLinking = true,
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                )
+            val profileAlice = UserRecord("u-silo-alice", "srv-silo", "prof-a", "alice", "Alice", createdAtMs = 1L, updatedAtMs = 1L)
+            val profilePartner =
+                UserRecord("u-silo-partner", "srv-silo", "prof-b", "partner", "Partner", createdAtMs = 1L, updatedAtMs = 1L)
+
+            var pollStep = 0
+            val siloProvider =
+                FakeVerificationProvider(
+                    serverType = MediaServerProviderCatalog.SILO,
+                    flowType = SelfLinkFlowType.SILO_DEVICE_LOGIN,
+                    onStart = { req ->
+                        Either.Right(
+                            SelfLinkProviderStartResult(
+                                session = FakeProviderSession(req.server.id, MediaServerProviderCatalog.SILO, "silo-sess"),
+                                code = "ABCD-EFGH",
+                                verificationUrl = "https://silo.example.com/activate?user_code=ABCD-EFGH",
+                                expiresAtMs = nowMs.get() + 120_000L,
+                                pollIntervalSeconds = 3,
+                            ),
+                        )
+                    },
+                    onPoll = {
+                        when (pollStep++) {
+                            0 -> Either.Right(SelfLinkProviderPollOutcome.Pending(opened = true, pollIntervalSeconds = 3))
+                            1 -> Either.Right(SelfLinkProviderPollOutcome.Pending(opened = false, pollIntervalSeconds = 3))
+                            2 ->
+                                Either.Right(
+                                    SelfLinkProviderPollOutcome.Verified(
+                                        externalUserIds = listOf("prof-a", "prof-b"),
+                                        pinProtectedProfilesExcluded = true,
+                                    ),
+                                )
+                            else ->
+                                Either.Right(
+                                    SelfLinkProviderPollOutcome.Verified(
+                                        externalUserIds = emptyList(),
+                                        pinProtectedProfilesExcluded = true,
+                                    ),
+                                )
+                        }
+                    },
+                )
+
+            coEvery { accountRepo.findById("acc-alice") } returns Either.Right(activeAccount)
+            coEvery { accountRepo.findLinkedMediaUserLinks("acc-alice") } returns Either.Right(emptyList())
+            coEvery { accountRepo.findLinkedMediaUserIds("acc-alice") } returns Either.Right(emptySet())
+            coEvery { serverRepo.findByIdOrSlug("srv-silo") } returns Either.Right(siloServer)
+            coEvery { serverRepo.findById("srv-silo") } returns Either.Right(siloServer)
+            every { registry.runtimeForRecord(siloServer) } returns runtimeMock(configured = true)
+            coEvery { userRepo.findByServer("srv-silo") } returns Either.Right(listOf(profileAlice, profilePartner))
+            // Partner's Miru account already owns profilePartner; caller should only receive unowned profileAlice
+            coEvery { accountRepo.findAccountIdsByMediaUserIds(any()) } returns
+                Either.Right(mapOf("u-silo-partner" to "acc-partner"))
+
+            val service =
+                SelfServiceMediaLinkService(
+                    mediaServerRepository = serverRepo,
+                    mediaServerRegistry = registry,
+                    userRepository = userRepo,
+                    accountRepository = accountRepo,
+                    providers = listOf(siloProvider),
+                    clock = { nowMs.get() },
+                    idGenerator = { "att-silo-${idSeq.incrementAndGet()}" },
+                )
+
+            val started = service.startAttempt(cookiePrincipal, "srv-silo").shouldBeRight()
+            started.flowType shouldBe SelfLinkFlowType.SILO_DEVICE_LOGIN
+            started.verificationUrl shouldBe "https://silo.example.com/activate?user_code=ABCD-EFGH"
+
+            // First poll transitions PENDING -> OPENED
+            val p1 = service.pollAttempt(cookiePrincipal, started.attemptId).shouldBeRight()
+            p1.status shouldBe SelfLinkAttemptStatus.OPENED
+            p1.pollIntervalSeconds shouldBe 3
+
+            // Throttled poll within 3s preserves OPENED without calling upstream provider again
+            nowMs.addAndGet(1_000L)
+            val pThrottled = service.pollAttempt(cookiePrincipal, started.attemptId).shouldBeRight()
+            pThrottled.status shouldBe SelfLinkAttemptStatus.OPENED
+            siloProvider.pollCalls.get() shouldBe 1
+
+            // Subsequent non-throttled Pending(opened=false) poll never regresses OPENED back to PENDING
+            nowMs.addAndGet(3_000L)
+            val pMonotonic = service.pollAttempt(cookiePrincipal, started.attemptId).shouldBeRight()
+            pMonotonic.status shouldBe SelfLinkAttemptStatus.OPENED
+            siloProvider.pollCalls.get() shouldBe 2
+
+            // Approved poll with 2 household profiles where partner owns prof-b returns ONLY prof-a (never leaks prof-b or partner)
+            nowMs.addAndGet(3_000L)
+            val pApproved = service.pollAttempt(cookiePrincipal, started.attemptId).shouldBeRight()
+            pApproved.status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+            pApproved.candidate.shouldNotBeNull().mediaUserId shouldBe "u-silo-alice"
+            pApproved.candidates.map { it.mediaUserId } shouldBe listOf("u-silo-alice")
+            pApproved.pinProtectedProfilesExcluded shouldBe true
+
+            // Confirming partner's profile ID is rejected with 403 Forbidden; confirming allowed profileAlice succeeds
+            service.confirmAttempt(cookiePrincipal, started.attemptId, "u-silo-partner")
+                .shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            coEvery {
+                accountRepo.addSelfVerifiedMediaUserLink("acc-alice", "u-silo-alice", "srv-silo", nowMs.get())
+            } returns Either.Right(SelfVerifiedLinkOutcome.Linked)
+            val linked = service.confirmAttempt(cookiePrincipal, started.attemptId, "u-silo-alice").shouldBeRight()
+            linked.status shouldBe SelfLinkAttemptStatus.LINKED
+            linked.mediaUserId shouldBe "u-silo-alice"
+
+            // PIN-only household returns clear user-facing FAILED message
+            val pinOnlyAttempt = service.startAttempt(cookiePrincipal, "srv-silo").shouldBeRight()
+            val pinOnlyPoll = service.pollAttempt(cookiePrincipal, pinOnlyAttempt.attemptId).shouldBeRight()
+            pinOnlyPoll.status shouldBe SelfLinkAttemptStatus.FAILED
+            pinOnlyPoll.message.shouldNotBeNull() shouldContain "PIN-protected"
+        }
     })

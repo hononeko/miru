@@ -434,6 +434,7 @@ object MediaServerProviderCatalog {
                     supportsMediaRequests = true,
                     supportsReportedIssues = true,
                 ),
+            supportsSelfLinking = true,
             relativeAvatarPathPrefixes = listOf("/avatars/", "/api/v2/item-posters/", "/api/v2/profile-avatars/"),
             relativeAvatarPathPatterns = listOf(SILO_SIGNED_PROFILE_AVATAR_PATH_REGEX),
             fidelityNoticeProvider = {

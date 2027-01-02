@@ -187,8 +187,8 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if and (not $.Values.existingSecret) (not $hasToken) (not (and $hasUsername $hasPassword)) -}}
 {{- fail (printf "mediaServers.servers[%q] requires either token or both username and password unless existingSecret provides MEDIA_SERVER_%s_TOKEN / MEDIA_SERVER_%s_PASSWORD." $srv.key $k $k) -}}
 {{- end -}}
-{{- if and (eq ($srv.allowSelfLinking | default false) true) (not (or (eq $srvType "plex") (eq $srvType "jellyfin"))) -}}
-{{- fail (printf "mediaServers.servers[%q] sets allowSelfLinking=true, which is only supported for plex and jellyfin (got %q)." $srv.key $srvType) -}}
+{{- if and (eq ($srv.allowSelfLinking | default false) true) (not (or (eq $srvType "plex") (eq $srvType "jellyfin") (eq $srvType "silo"))) -}}
+{{- fail (printf "mediaServers.servers[%q] sets allowSelfLinking=true, which is only supported for plex, jellyfin, and silo (got %q)." $srv.key $srvType) -}}
 {{- end -}}
 {{- end -}}
 {{- if .Values.existingSecret -}}

@@ -5,6 +5,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Clock from '@lucide/svelte/icons/clock';
 	import Copy from '@lucide/svelte/icons/copy';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Info from '@lucide/svelte/icons/info';
@@ -25,8 +26,11 @@
 	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import {
 		completeSelfLinkRefresh,
+		formatCodeForScreenReader,
 		formatCountdownMmSs,
-		formatSelfLinkFlowLabel
+		formatSelfLinkFlowLabel,
+		formatSiloDeviceCode,
+		splitSiloDeviceCodeHalves
 	} from '$lib/selfLinking';
 	import { cn, safeHttpUrl } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -90,6 +94,7 @@
 	let copyFailedKind = $state<'code' | 'url' | null>(null);
 	let liveAnnouncement = $state('');
 	let dialogContentEl = $state<HTMLDivElement | null>(null);
+	let stepFocusEl = $state<HTMLElement | null>(null);
 
 	let wasOpen = false;
 	let flowToken = 0;
@@ -99,17 +104,27 @@
 	let pollInFlight = false;
 	let pendingRefreshOnClose = false;
 	let startAbortController: AbortController | null = null;
+	let pollAbortController: AbortController | null = null;
 	let pollTimeoutId: ReturnType<typeof setTimeout> | null = null;
 	let countdownTimerId: ReturnType<typeof setInterval> | null = null;
 	let copyResetTimerId: ReturnType<typeof setTimeout> | null = null;
 
 	const currentUsername = $derived(authStore.principal?.username?.trim() || 'you');
 	const miruDeviceLabel = $derived(`Miru (@${currentUsername})`);
+	const showCountdown = $derived(expiresAtMs > startedAtLocalMs);
 	const remainingMs = $derived(Math.max(0, expiresAtMs - nowTickMs));
 	const remainingCountdown = $derived(formatCountdownMmSs(remainingMs));
 	const isLowTime = $derived(
-		expiresAtMs > startedAtLocalMs && remainingMs > 0 && remainingMs < LOW_TIME_WARNING_MS
+		showCountdown && remainingMs > 0 && remainingMs < LOW_TIME_WARNING_MS
 	);
+	const verificationOrigin = $derived.by(() => {
+		if (!verificationUrl) return null;
+		try {
+			return new URL(verificationUrl).origin;
+		} catch {
+			return null;
+		}
+	});
 	const busy = $derived(step === 'confirming');
 	const canChooseAnotherServer = $derived(options.length > 1 && !initialServerId);
 
@@ -121,13 +136,13 @@
 	const stepIndicators = $derived.by(() =>
 		canChooseAnotherServer
 			? ([
-					{ step: 1, label: 'Server', shortLabel: 'Server' },
-					{ step: 2, label: 'Verify', shortLabel: 'Verify' },
-					{ step: 3, label: 'Confirm', shortLabel: 'Confirm' }
+					{ step: 1, label: 'Server' },
+					{ step: 2, label: 'Verify' },
+					{ step: 3, label: 'Confirm' }
 				] as const)
 			: ([
-					{ step: 1, label: 'Verify', shortLabel: 'Verify' },
-					{ step: 2, label: 'Confirm', shortLabel: 'Confirm' }
+					{ step: 1, label: 'Verify' },
+					{ step: 2, label: 'Confirm' }
 				] as const)
 	);
 
@@ -136,13 +151,16 @@
 			step === 'starting' ||
 			step === 'verifying' ||
 			step === 'confirm' ||
-			step === 'confirming'
+			step === 'confirming' ||
+			step === 'linked-complete' ||
+			step === 'already-linked'
 	);
 
 	const activeStepNumber = $derived.by(() => {
 		const offset = canChooseAnotherServer ? 1 : 0;
 		if (step === 'choose') return 1;
 		if (step === 'starting' || step === 'verifying') return 1 + offset;
+		if (step === 'linked-complete' || step === 'already-linked') return stepIndicators.length + 1;
 		return 2 + offset;
 	});
 
@@ -160,8 +178,24 @@
 		if (step === 'confirm' || step === 'confirming') {
 			return 'Verify that the media server profile below belongs to you before linking it to your Miru account.';
 		}
+		if (step === 'linked-complete' || step === 'already-linked') {
+			return 'Your media server profile is linked to your Miru account.';
+		}
+		if (
+			step === 'expired' ||
+			step === 'not-found' ||
+			step === 'conflict' ||
+			step === 'denied' ||
+			step === 'canceled' ||
+			step === 'error'
+		) {
+			return 'Review the verification status below to retry or close.';
+		}
 		if (selectedServer?.flowType === 'QUICK_CONNECT') {
 			return 'Approve this one-time Quick Connect code in Jellyfin to verify your profile.';
+		}
+		if (selectedServer?.flowType === 'SILO_DEVICE_LOGIN') {
+			return 'Approve this one-time device code in Silo to verify your profile without sharing your password.';
 		}
 		if (selectedServer?.flowType === 'PLEX_PIN_OAUTH') {
 			return 'Sign in with Plex to verify your profile once without storing your Plex token.';
@@ -181,7 +215,7 @@
 
 	async function focusStepContainer() {
 		await tick();
-		dialogContentEl?.focus({ preventScroll: true });
+		(stepFocusEl ?? dialogContentEl)?.focus({ preventScroll: true });
 	}
 
 	function abortPendingStart() {
@@ -191,7 +225,15 @@
 		}
 	}
 
+	function abortPendingPoll() {
+		if (pollAbortController !== null) {
+			pollAbortController.abort();
+			pollAbortController = null;
+		}
+	}
+
 	function stopPollTimer() {
+		abortPendingPoll();
 		if (pollTimeoutId !== null) {
 			clearTimeout(pollTimeoutId);
 			pollTimeoutId = null;
@@ -238,6 +280,7 @@
 	}
 
 	function resetFlowState() {
+		abortPendingPoll();
 		code = null;
 		authUrl = null;
 		verificationUrl = null;
@@ -295,7 +338,6 @@
 				statusMessage = 'Verification session expired. Start again to try once more.';
 				allowRetry = true;
 				step = 'expired';
-				announce('Verification session expired.');
 				void focusStepContainer();
 			}
 		}, 1000);
@@ -330,7 +372,7 @@
 			reject: (reason: unknown) => void;
 		} | null = null;
 		let autoCopyPromise: Promise<boolean> | null = null;
-		if (server.flowType === 'QUICK_CONNECT') {
+		if (server.flowType === 'QUICK_CONNECT' || server.flowType === 'SILO_DEVICE_LOGIN') {
 			let resolve!: (value: string) => void;
 			let reject!: (reason: unknown) => void;
 			const promise = new Promise<string>((res, rej) => {
@@ -358,10 +400,16 @@
 			}
 
 			const trimmedCode = started.code?.trim() || null;
-			if (started.flowType === 'QUICK_CONNECT' && !trimmedCode) {
+			if (
+				(started.flowType === 'QUICK_CONNECT' || started.flowType === 'SILO_DEVICE_LOGIN') &&
+				!trimmedCode
+			) {
 				codeDeferred?.reject(new Error('Missing code'));
 				cancelAttemptBestEffort(started.attemptId);
-				statusMessage = 'Jellyfin did not return a Quick Connect code. Please try again.';
+				statusMessage =
+					started.flowType === 'SILO_DEVICE_LOGIN'
+						? 'Silo did not return a device login code. Please try again.'
+						: 'Jellyfin did not return a Quick Connect code. Please try again.';
 				step = 'error';
 				void focusStepContainer();
 				return;
@@ -439,13 +487,21 @@
 		const currentAttemptId = attemptId;
 		if (!isActiveFlow(token) || !currentAttemptId || step !== 'verifying' || pollInFlight) return;
 		pollInFlight = true;
+		const controller = new AbortController();
+		pollAbortController = controller;
 		try {
 			const poll = unwrap(
 				await api.POST('/api/v1/auth/me/media-links/attempts/{attemptId}/poll', {
-					params: { path: { attemptId: currentAttemptId } }
+					params: { path: { attemptId: currentAttemptId } },
+					signal: controller.signal
 				})
 			);
-			pollInFlight = false;
+			if (pollAbortController === controller) {
+				pollAbortController = null;
+			}
+			if (token === flowToken) {
+				pollInFlight = false;
+			}
 			if (!isActiveFlow(token) || step !== 'verifying') return;
 			consecutivePollErrors = 0;
 			pollRetrying = false;
@@ -477,12 +533,12 @@
 						statusMessage =
 							`No matching active user was found on “${selectedServer?.serverName ?? 'this server'}”.`;
 						step = 'not-found';
-						announce('No matching active user found.');
 						void focusStepContainer();
 						break;
 					}
 					candidates = list;
-					selectedCandidateId = poll.candidate?.mediaUserId ?? list[0]?.mediaUserId ?? '';
+					selectedCandidateId =
+						list.length === 1 ? (poll.candidate?.mediaUserId ?? list[0]?.mediaUserId ?? '') : '';
 					pinProtectedProfilesExcluded = Boolean(poll.pinProtectedProfilesExcluded);
 					statusMessage = null;
 					confirmError = null;
@@ -497,7 +553,6 @@
 					pendingRefreshOnClose = true;
 					statusMessage = poll.message ?? 'Your media server profile is linked.';
 					step = 'linked-complete';
-					announce('Media server profile linked.');
 					void focusStepContainer();
 					break;
 				case 'ALREADY_LINKED':
@@ -506,7 +561,6 @@
 					pendingRefreshOnClose = true;
 					statusMessage = poll.message ?? 'Your account is already linked to this profile.';
 					step = 'already-linked';
-					announce('Your account is already linked to this profile.');
 					void focusStepContainer();
 					break;
 				case 'EXPIRED':
@@ -515,7 +569,6 @@
 					statusMessage = poll.message ?? 'Verification session expired. Start again to try once more.';
 					allowRetry = true;
 					step = 'expired';
-					announce('Verification session expired.');
 					void focusStepContainer();
 					break;
 				case 'NOT_FOUND':
@@ -526,7 +579,6 @@
 						`No matching active user was found on “${selectedServer?.serverName ?? 'this server'}”.`;
 					allowRetry = true;
 					step = 'not-found';
-					announce('No matching user found.');
 					void focusStepContainer();
 					break;
 				case 'CONFLICT':
@@ -547,28 +599,53 @@
 					step = 'denied';
 					void focusStepContainer();
 					break;
-				case 'CANCELED':
+				case 'CANCELED': {
 					stopTimers();
 					attemptId = null;
+					const disabledMidFlow = /no longer enabled/i.test(poll.message ?? '');
 					statusMessage = poll.message ?? 'Verification session was canceled.';
-					allowRetry = true;
+					allowRetry = !disabledMidFlow;
+					if (disabledMidFlow) {
+						void invalidateMiruQueries(queryKeys.selfLinkOptions());
+					}
 					step = 'canceled';
 					void focusStepContainer();
 					break;
-				default:
+				}
+				default: {
 					stopTimers();
 					attemptId = null;
+					const policyBlocked =
+						Boolean(poll.pinProtectedProfilesExcluded) ||
+						/PIN-protected|no longer active/i.test(poll.message ?? '');
 					statusMessage = poll.message ?? 'Verification failed. Please try again.';
-					allowRetry = true;
-					step = 'error';
+					if (policyBlocked) {
+						allowRetry = false;
+						step = 'conflict';
+					} else {
+						allowRetry = true;
+						step = 'error';
+					}
 					void focusStepContainer();
 					break;
+				}
 			}
 		} catch (err) {
-			pollInFlight = false;
+			if (pollAbortController === controller) {
+				pollAbortController = null;
+			}
+			if (token === flowToken) {
+				pollInFlight = false;
+			}
 			if (!isActiveFlow(token) || isAbortError(err)) return;
 
-			const isTransient = !(err instanceof MiruApiError) || err.status >= 500;
+			const isUpstreamAuth502 =
+				err instanceof MiruApiError &&
+				err.status === 502 &&
+				(Boolean(err.type?.endsWith('/upstream-auth')) ||
+					/session binding did not match/i.test(err.detail));
+			const isTransient =
+				!(err instanceof MiruApiError) || (err.status >= 500 && !isUpstreamAuth502);
 			if (isTransient) {
 				consecutivePollErrors += 1;
 				if (consecutivePollErrors <= MAX_CONSECUTIVE_POLL_RETRIES) {
@@ -727,6 +804,12 @@
 		}
 	}
 
+	function handleManualCodeCopy(e: ClipboardEvent) {
+		if (!code || !e.clipboardData) return;
+		e.preventDefault();
+		e.clipboardData.setData('text/plain', code);
+	}
+
 	function handleOpenChange(next: boolean) {
 		if (busy && !next) return;
 		open = next;
@@ -737,6 +820,7 @@
 		const token = flowToken;
 		const onVisibilityChange = () => {
 			if (document.visibilityState === 'visible' && isActiveFlow(token) && step === 'verifying') {
+				nowTickMs = Date.now();
 				stopPollTimer();
 				void pollOnce(token);
 			}
@@ -820,8 +904,7 @@
 						{item.step}
 					{/if}
 				</span>
-				<span class="sm:hidden">{item.shortLabel}</span>
-				<span class="hidden sm:inline">{item.label}</span>
+				<span>{item.label}</span>
 			</li>
 			{#if idx < stepIndicators.length - 1}
 				<li
@@ -845,6 +928,9 @@
 <Modal
 	{open}
 	onOpenChange={handleOpenChange}
+	onBeforeClose={(reason) =>
+		!(reason === 'outside' && (step === 'verifying' || step === 'confirm'))
+	}
 	bind:contentRef={dialogContentEl}
 	title={modalTitle}
 	description={modalDescription}
@@ -914,7 +1000,9 @@
 				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
 					{selectedServer?.flowType === 'PLEX_PIN_OAUTH'
 						? 'Creating Plex sign-in link…'
-						: 'Generating Quick Connect code…'}
+						: selectedServer?.flowType === 'SILO_DEVICE_LOGIN'
+							? 'Generating Silo device code…'
+							: 'Generating Quick Connect code…'}
 				</p>
 				<p class="text-xs text-fg-muted text-pretty">
 					Preparing a one-time verification session for {selectedServer?.serverName ?? 'your media server'}.
@@ -923,7 +1011,7 @@
 		</div>
 	{:else if step === 'verifying' && selectedServer}
 		{#if selectedServer.flowType === 'QUICK_CONNECT'}
-			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-3">
+			<div class="flex flex-col gap-3 rounded-2xl bg-elevated p-3">
 				<div class="flex items-center justify-between gap-2 px-0.5">
 					<div class="flex min-w-0 flex-col gap-1">
 						<ServerBadge
@@ -939,28 +1027,43 @@
 							{pollRetrying ? 'Connection interrupted — retrying…' : 'Waiting for Jellyfin approval…'}
 						</span>
 					</div>
-					<Tag
-						tone={isLowTime ? 'warning' : 'accent'}
-						mono
-						aria-label={`Verification expires in ${remainingCountdown}`}
-					>
-						{remainingCountdown}
-					</Tag>
+					{#if showCountdown}
+						<Tag
+							tone={isLowTime ? 'warning' : 'accent'}
+							mono
+							aria-label={`Verification expires in ${remainingCountdown}`}
+						>
+							{#if isLowTime}
+								<AlertTriangle aria-hidden="true" class="h-3 w-3" />
+							{:else}
+								<Clock aria-hidden="true" class="h-3 w-3" />
+							{/if}
+							{remainingCountdown}
+						</Tag>
+					{/if}
 				</div>
 
 				<div class="flex flex-col items-center gap-2.5 rounded-md bg-canvas px-4 py-5 text-center">
-					<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
+					<span
+						tabindex="-1"
+						bind:this={stepFocusEl}
+						class="rounded-sm font-heading text-xs font-semibold text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						Quick Connect code
+					</span>
 					<p
 						data-testid="self-link-qc-code"
-						class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-accent-hi sm:text-4xl"
+						aria-label={`Quick Connect code: ${formatCodeForScreenReader(code, 'QUICK_CONNECT')}`}
+						oncopy={handleManualCodeCopy}
+						class="max-w-full select-all break-words pl-[0.28em] font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-accent-hi sm:text-4xl"
 					>
 						{code}
 					</p>
 					<Button
 						type="button"
-						variant="outline"
+						variant={verificationUrl ? 'outline' : 'primary'}
 						size="sm"
-						class="min-h-11 sm:min-h-8"
+						class="min-h-11 min-w-[7.5rem] sm:min-h-8"
 						onclick={() => void handleCopy('code', code)}
 					>
 						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
@@ -982,8 +1085,8 @@
 						</span>
 					</Button>
 					{#if copyFailedKind === 'code'}
-						<p class="text-xs text-fg-muted text-pretty">
-							Couldn’t copy automatically — select and copy the code above.
+						<p class="text-xs text-fg-secondary text-pretty">
+							Clipboard access isn’t available here — select and copy the code above.
 						</p>
 					{/if}
 				</div>
@@ -1011,8 +1114,187 @@
 					</p>
 				</div>
 			</div>
+		{:else if selectedServer.flowType === 'SILO_DEVICE_LOGIN'}
+			{@const siloCodeHalves = splitSiloDeviceCodeHalves(code)}
+			<div class="flex flex-col gap-3 rounded-2xl bg-elevated p-3">
+				<div class="flex items-center justify-between gap-2 px-0.5">
+					<div class="flex min-w-0 flex-col gap-1">
+						<ServerBadge
+							serverId={selectedServer.serverId}
+							serverType={selectedServer.serverType}
+							serverName={selectedServer.serverName}
+						/>
+						<span role="status" aria-live="polite" class="inline-flex items-center gap-1.5 text-xs text-fg-secondary">
+							{#if pollOpened && !pollRetrying}
+								<CheckCircle2 aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-success" />
+							{:else}
+								<Loader2
+									aria-hidden="true"
+									class="h-3 w-3 shrink-0 animate-spin text-accent-hi motion-reduce:animate-none"
+								/>
+							{/if}
+							{pollRetrying
+								? 'Connection interrupted — retrying…'
+								: pollOpened
+									? 'Approval page opened — finish approving in Silo…'
+									: 'Waiting for Silo approval…'}
+						</span>
+					</div>
+					{#if showCountdown}
+						<Tag
+							tone={isLowTime ? 'warning' : 'accent'}
+							mono
+							aria-label={`Verification expires in ${remainingCountdown}`}
+						>
+							{#if isLowTime}
+								<AlertTriangle aria-hidden="true" class="h-3 w-3" />
+							{:else}
+								<Clock aria-hidden="true" class="h-3 w-3" />
+							{/if}
+							{remainingCountdown}
+						</Tag>
+					{/if}
+				</div>
+
+				<div class="flex flex-col items-center gap-2.5 rounded-md bg-canvas px-4 py-5 text-center">
+					<span
+						tabindex="-1"
+						bind:this={stepFocusEl}
+						class="rounded-sm font-heading text-xs font-semibold text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						Device login code
+					</span>
+					<p
+						data-testid="self-link-silo-code"
+						aria-label={`Device login code: ${formatCodeForScreenReader(code, 'SILO_DEVICE_LOGIN')}`}
+						oncopy={handleManualCodeCopy}
+						class="max-w-full select-all break-words pl-[0.18em] font-mono text-3xl font-bold tracking-[0.18em] tabular-nums text-accent-hi sm:text-4xl"
+					>
+						{#if siloCodeHalves}
+							<span class="inline-flex items-center justify-center gap-3">
+								<span>{siloCodeHalves[0]}</span>
+								<span>{siloCodeHalves[1]}</span>
+							</span>
+						{:else}
+							{formatSiloDeviceCode(code)}
+						{/if}
+					</p>
+					<Button
+						type="button"
+						variant={verificationUrl ? 'outline' : 'primary'}
+						size="sm"
+						class="min-h-11 min-w-[7.5rem] sm:min-h-8"
+						onclick={() => void handleCopy('code', code)}
+					>
+						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+							<span
+								class="miru-icon-swap-layer"
+								data-active={copiedKind === 'code' ? 'true' : 'false'}
+							>
+								<Check class="h-3.5 w-3.5 text-success" />
+							</span>
+							<span
+								class="miru-icon-swap-layer"
+								data-active={copiedKind !== 'code' ? 'true' : 'false'}
+							>
+								<Copy class="h-3.5 w-3.5" />
+							</span>
+						</span>
+						<span class={copiedKind === 'code' ? 'text-success' : ''}>
+							{copiedKind === 'code' ? 'Code copied' : 'Copy code'}
+						</span>
+					</Button>
+					{#if copyFailedKind === 'code'}
+						<p class="text-xs text-fg-secondary text-pretty">
+							Clipboard access isn’t available here — select and copy the code above.
+						</p>
+					{/if}
+				</div>
+
+				{#if verificationUrl}
+					<div class="flex flex-col gap-1.5">
+						<div class="flex flex-col gap-2 sm:flex-row">
+							<a
+								href={verificationUrl}
+								target="_blank"
+								rel="noopener noreferrer"
+								class={cn(
+									buttonVariants({ variant: 'primary', size: 'md' }),
+									'min-h-11 w-full sm:min-h-9 sm:w-auto sm:flex-1'
+								)}
+							>
+								<ExternalLink aria-hidden="true" class="h-3.5 w-3.5" />
+								Open Silo approval page<span class="sr-only"> (opens in a new tab)</span>
+							</a>
+							<Button
+								type="button"
+								variant="outline"
+								size="md"
+								class="min-h-11 min-w-[9.5rem] w-full shrink-0 sm:min-h-9 sm:w-auto"
+								onclick={() => void handleCopy('url', verificationUrl)}
+							>
+								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+									<span
+										class="miru-icon-swap-layer"
+										data-active={copiedKind === 'url' ? 'true' : 'false'}
+									>
+										<Check class="h-3.5 w-3.5 text-success" />
+									</span>
+									<span
+										class="miru-icon-swap-layer"
+										data-active={copiedKind !== 'url' ? 'true' : 'false'}
+									>
+										<Copy class="h-3.5 w-3.5" />
+									</span>
+								</span>
+								<span class={copiedKind === 'url' ? 'text-success' : ''}>
+									{copiedKind === 'url' ? 'Link copied' : 'Copy approval link'}
+								</span>
+							</Button>
+						</div>
+						{#if verificationOrigin}
+							<p
+								data-testid="self-link-silo-origin"
+								class="truncate px-0.5 font-mono text-xs text-fg-muted"
+								title={verificationOrigin}
+							>
+								{verificationOrigin}
+							</p>
+						{/if}
+					</div>
+
+					{#if copyFailedKind === 'url'}
+						<div class="flex flex-col gap-1.5 rounded-md bg-canvas px-3 py-2.5 text-xs">
+							<p class="text-fg-secondary text-pretty">
+								Clipboard access isn’t available here — select and copy below:
+							</p>
+							<p
+								data-testid="self-link-silo-url-fallback"
+								class="select-all break-all font-mono text-xs text-fg-primary"
+							>
+								{verificationUrl}
+							</p>
+						</div>
+					{/if}
+				{/if}
+
+				<p class="px-0.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+					{#if verificationUrl}
+						Open the Silo approval page above and approve this code (paste it if it isn’t pre-filled), then return here to confirm your profile.
+					{:else}
+						In Silo, open <code class="font-mono text-fg-primary">/activate</code> (or your device activation page) and enter this code to approve, then return here to confirm your profile. An administrator can set External URL for a one-tap link.
+					{/if}
+				</p>
+
+				<div class="flex items-start gap-2 rounded-md bg-canvas/80 px-3 py-2.5 text-xs text-fg-secondary">
+					<ShieldCheck aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
+					<p class="text-pretty">
+						Silo will ask you to approve <strong class="font-semibold text-fg-primary">{miruDeviceLabel}</strong>. Only approve if you started this request.
+					</p>
+				</div>
+			</div>
 		{:else}
-			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-3">
+			<div class="flex flex-col gap-3 rounded-2xl bg-elevated p-3">
 				<div class="flex items-center justify-between gap-2 px-0.5">
 					<div class="flex min-w-0 flex-col gap-1">
 						<ServerBadge
@@ -1032,16 +1314,27 @@
 									: 'Waiting for Plex authorization…'}
 						</span>
 					</div>
-					<Tag
-						tone={isLowTime ? 'warning' : 'accent'}
-						mono
-						aria-label={`Verification expires in ${remainingCountdown}`}
-					>
-						{remainingCountdown}
-					</Tag>
+					{#if showCountdown}
+						<Tag
+							tone={isLowTime ? 'warning' : 'accent'}
+							mono
+							aria-label={`Verification expires in ${remainingCountdown}`}
+						>
+							{#if isLowTime}
+								<AlertTriangle aria-hidden="true" class="h-3 w-3" />
+							{:else}
+								<Clock aria-hidden="true" class="h-3 w-3" />
+							{/if}
+							{remainingCountdown}
+						</Tag>
+					{/if}
 				</div>
 
-				<p class="px-0.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+				<p
+					tabindex="-1"
+					bind:this={stepFocusEl}
+					class="rounded-sm px-0.5 text-xs leading-relaxed text-fg-secondary text-pretty focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
 					Continue to Plex in a new tab to verify your account, then return here to confirm your profile.
 				</p>
 
@@ -1070,7 +1363,7 @@
 							type="button"
 							variant="outline"
 							size="md"
-							class="min-h-11 w-full shrink-0 sm:min-h-9 sm:w-auto"
+							class="min-h-11 min-w-[9.5rem] w-full shrink-0 sm:min-h-9 sm:w-auto"
 							onclick={() => void handleCopy('url', authUrl)}
 						>
 							<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
@@ -1096,7 +1389,7 @@
 					{#if copyFailedKind === 'url'}
 						<div class="flex flex-col gap-1.5 rounded-md bg-canvas px-3 py-2.5 text-xs">
 							<p class="text-fg-secondary text-pretty">
-								Couldn’t copy automatically — select and copy below:
+								Clipboard access isn’t available here — select and copy below:
 							</p>
 							<p
 								data-testid="self-link-plex-url-fallback"
@@ -1123,7 +1416,7 @@
 
 			<div
 				data-testid="self-link-confirm-card"
-				class="flex flex-col gap-3 rounded-xl bg-elevated p-3"
+				class="flex flex-col gap-3 rounded-2xl bg-elevated p-3"
 			>
 				<div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
 					<div class="flex flex-wrap items-center gap-2">
@@ -1134,26 +1427,38 @@
 						/>
 						<StatusBadge tone="success">Verified</StatusBadge>
 					</div>
-					<Tag
-						tone={isLowTime ? 'warning' : 'neutral'}
-						mono
-						aria-label={`Verification expires in ${remainingCountdown}`}
-					>
-						{remainingCountdown}
-					</Tag>
+					{#if showCountdown}
+						<Tag
+							tone={isLowTime ? 'warning' : 'accent'}
+							mono
+							aria-label={`Verification expires in ${remainingCountdown}`}
+						>
+							{#if isLowTime}
+								<AlertTriangle aria-hidden="true" class="h-3 w-3" />
+							{:else}
+								<Clock aria-hidden="true" class="h-3 w-3" />
+							{/if}
+							{remainingCountdown}
+						</Tag>
+					{/if}
 				</div>
 
 				{#if candidates.length > 1}
-					<p class="px-0.5 font-heading text-xs font-semibold text-fg-primary">
-						Select your profile to link
-					</p>
-					<div role="radiogroup" aria-label="Verified media server profiles" class="flex flex-col gap-1.5">
+					<fieldset class="flex flex-col gap-1.5">
+						<legend
+							tabindex="-1"
+							bind:this={stepFocusEl}
+							class="mb-1.5 rounded-sm px-0.5 font-heading text-xs font-semibold text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							Select your profile to link
+						</legend>
 						{#each candidates as item (item.mediaUserId)}
 							{@const checked = selectedCandidateId === item.mediaUserId}
+							{@const profileTitle = item.displayName || item.username}
 							<label
 								class={cn(
 									'flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus-ring',
-									checked ? 'bg-accent-soft ring-1 ring-accent' : 'bg-canvas hover:bg-subtle/50'
+									checked ? 'bg-accent-soft ring-1 ring-switch-on' : 'bg-canvas hover:bg-subtle/50'
 								)}
 							>
 								<span class="flex min-w-0 items-center gap-2.5">
@@ -1163,33 +1468,52 @@
 										value={item.mediaUserId}
 										{checked}
 										onchange={() => (selectedCandidateId = item.mediaUserId)}
-										class="shrink-0 accent-accent"
+										class="shrink-0 accent-switch-on"
 									/>
 									<span class="flex min-w-0 flex-col">
-										<span class="truncate font-heading text-sm font-semibold text-fg-primary">
-											{item.displayName || item.username}
+										<span
+											title={profileTitle}
+											class="truncate font-heading text-sm font-semibold text-fg-primary"
+										>
+											{profileTitle}
 										</span>
 										{#if item.displayName && item.displayName !== item.username}
-											<span class="truncate text-xs text-fg-muted">@{item.username}</span>
+											<span
+												title={`@${item.username}`}
+												class="truncate text-xs text-fg-muted"
+											>
+												@{item.username}
+											</span>
 										{/if}
 									</span>
 								</span>
 							</label>
 						{/each}
-					</div>
+					</fieldset>
 					<div class="flex items-center gap-1.5 px-0.5 text-xs text-fg-secondary">
 						<ArrowRight aria-hidden="true" class="h-3.5 w-3.5 text-fg-muted" />
 						<span>Linking to Miru</span>
 						<span class="font-medium text-fg-primary">@{currentUsername}</span>
 					</div>
 				{:else if selectedCandidate}
+					{@const singleTitle = selectedCandidate.displayName || selectedCandidate.username}
 					<div class="flex flex-col gap-2 rounded-md bg-canvas px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
 						<div class="min-w-0">
-							<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-								{selectedCandidate.displayName || selectedCandidate.username}
+							<p
+								tabindex="-1"
+								bind:this={stepFocusEl}
+								title={singleTitle}
+								class="truncate rounded-sm font-heading text-sm font-semibold text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
+								{singleTitle}
 							</p>
 							{#if selectedCandidate.displayName && selectedCandidate.displayName !== selectedCandidate.username}
-								<p class="truncate text-xs text-fg-muted">@{selectedCandidate.username}</p>
+								<p
+									title={`@${selectedCandidate.username}`}
+									class="truncate text-xs text-fg-muted"
+								>
+									@{selectedCandidate.username}
+								</p>
 							{/if}
 						</div>
 						<div class="flex shrink-0 items-center gap-1.5 text-xs text-fg-secondary">
@@ -1200,19 +1524,19 @@
 					</div>
 				{/if}
 
+				{#if pinProtectedProfilesExcluded}
+					<div class="flex items-start gap-2 rounded-md bg-canvas/80 px-3 py-2 text-xs text-fg-secondary">
+						<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+						<p class="text-pretty">
+							PIN-protected profiles were excluded from automatic linking. Ask an administrator if you need to link a PIN-protected profile.
+						</p>
+					</div>
+				{/if}
+
 				<p class="px-0.5 text-xs text-fg-secondary text-pretty">
 					Linking connects your playback history, personal highlights, and stats from {selectedServer.serverName} to your Miru account. Only an administrator can change or remove links afterward.
 				</p>
 			</div>
-
-			{#if pinProtectedProfilesExcluded}
-				<div class="flex items-start gap-2 rounded-xl bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary">
-					<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
-					<p class="text-pretty">
-						PIN-protected profiles were excluded from automatic linking. Ask an administrator if you need to link a PIN-protected profile.
-					</p>
-				</div>
-			{/if}
 		</div>
 	{:else if step === 'confirming'}
 		<div role="status" aria-live="polite" class="flex flex-col items-center justify-center gap-3 py-10 text-center">
@@ -1228,7 +1552,11 @@
 		<div role="status" class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
 			<CheckCircle2 aria-hidden="true" class="h-6 w-6 text-success" />
 			<div class="max-w-sm space-y-1">
-				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				<p
+					tabindex="-1"
+					bind:this={stepFocusEl}
+					class="rounded-sm font-heading text-sm font-semibold text-fg-primary text-balance focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
 					{step === 'linked-complete' ? 'Account linked' : 'Already linked'}
 				</p>
 				<p class="text-xs text-fg-secondary text-pretty">
@@ -1240,7 +1568,11 @@
 		<div role="alert" class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
 			<AlertTriangle aria-hidden="true" class="h-6 w-6 text-warning" />
 			<div class="max-w-sm space-y-1">
-				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				<p
+					tabindex="-1"
+					bind:this={stepFocusEl}
+					class="rounded-sm font-heading text-sm font-semibold text-fg-primary text-balance focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
 					Verification expired
 				</p>
 				<p class="text-xs text-fg-secondary text-pretty">
@@ -1252,7 +1584,11 @@
 		<div role="alert" class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
 			<AlertTriangle aria-hidden="true" class="h-6 w-6 text-warning" />
 			<div class="max-w-sm space-y-1">
-				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				<p
+					tabindex="-1"
+					bind:this={stepFocusEl}
+					class="rounded-sm font-heading text-sm font-semibold text-fg-primary text-balance focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
 					No matching user found
 				</p>
 				<p class="text-xs text-fg-secondary text-pretty">
@@ -1274,11 +1610,15 @@
 				class={cn('h-6 w-6', step === 'error' ? 'text-danger' : 'text-warning')}
 			/>
 			<div class="max-w-sm space-y-1">
-				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				<p
+					tabindex="-1"
+					bind:this={stepFocusEl}
+					class="rounded-sm font-heading text-sm font-semibold text-fg-primary text-balance focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
 					{#if step === 'conflict'}
 						Unable to link automatically
 					{:else if step === 'denied'}
-						Verification unavailable
+						{allowRetry ? 'Approval denied' : 'Verification unavailable'}
 					{:else if step === 'canceled'}
 						Verification canceled
 					{:else}
@@ -1409,6 +1749,19 @@
 				</Button>
 			{/if}
 			<div class="ml-auto flex items-center gap-2">
+				{#if step === 'verifying' && (selectedServer?.flowType === 'QUICK_CONNECT' || selectedServer?.flowType === 'SILO_DEVICE_LOGIN')}
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						class="min-h-11 sm:min-h-8"
+						onclick={() => {
+							if (selectedServer) void startFlow(selectedServer);
+						}}
+					>
+						New code
+					</Button>
+				{/if}
 				<Button
 					type="button"
 					variant="ghost"

@@ -476,7 +476,7 @@ Both `values.schema.json` and the chart's `miru.validate` helper reject unsafe o
 - At most one of `metrics.grafanaOperator.folder`, `metrics.grafanaOperator.folderRef`, or `metrics.grafanaOperator.folderUID` may be set.
 - `metrics.grafanaOperator.resyncPeriod` must be a valid Go duration (e.g. `10m`, `1h30m`), and `metrics.grafanaOperator.uid` must be at most 40 alphanumeric/`-`/`_` characters.
 - Declarative `mediaServers.servers[]` entries with music types (`navidrome`, `opensubsonic`) require `mediaServers.features.music.enabled: true`, and Live TV types (`dispatcharr`) require `mediaServers.features.liveTv.enabled: true`.
-- `mediaServers.servers[].allowSelfLinking: true` is only supported on `plex` and `jellyfin` servers and renders `MEDIA_SERVER_<KEY>_ALLOW_SELF_LINKING`.
+- `mediaServers.servers[].allowSelfLinking: true` is only supported on `plex`, `jellyfin`, and `silo` servers and renders `MEDIA_SERVER_<KEY>_ALLOW_SELF_LINKING`.
 - Each `mediaServers.servers[]` entry cannot combine `token` with `username`/`password`, and inline `token`/`password` values cannot be set alongside `existingSecret`.
 
 ## Storage

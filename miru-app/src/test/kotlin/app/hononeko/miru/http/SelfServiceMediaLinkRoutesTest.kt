@@ -2,6 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
+import app.hononeko.miru.adapter.ServerRuntimeOptions
 import app.hononeko.miru.adapter.jellyfin.JellyfinConfig
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
@@ -9,6 +10,7 @@ import app.hononeko.miru.adapter.plex.PlexConfig
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MediaUserLinkSource
@@ -93,23 +95,43 @@ private data class RouteTestProviderSession(
 private class StubRouteVerificationProvider(
     override val serverType: String,
     override val flowType: SelfLinkFlowType,
-    private val verifiedExternalId: String,
+    private val verifiedExternalIds: List<String>,
+    private val pinProtectedProfilesExcluded: Boolean = false,
+    private val verificationUrl: String? = null,
+    private val openedFirst: Boolean = false,
     var capabilityWarning: String? = null,
 ) : SelfLinkVerificationProvider {
+    private var pollCount = 0
+
     override suspend fun checkCapabilityWarning(server: MediaServerRecord): String? = capabilityWarning
 
     override suspend fun start(request: SelfLinkProviderStartRequest): Either<MiruError, SelfLinkProviderStartResult> =
         Either.Right(
             SelfLinkProviderStartResult(
                 session = RouteTestProviderSession(request.server.id, serverType),
-                code = if (flowType == SelfLinkFlowType.QUICK_CONNECT) "482910" else null,
+                code =
+                    when (flowType) {
+                        SelfLinkFlowType.QUICK_CONNECT -> "482910"
+                        SelfLinkFlowType.SILO_DEVICE_LOGIN -> "SILO-4829"
+                        SelfLinkFlowType.PLEX_PIN_OAUTH -> null
+                    },
                 authUrl = if (flowType == SelfLinkFlowType.PLEX_PIN_OAUTH) "https://app.plex.tv/auth#?code=TEST" else null,
+                verificationUrl = verificationUrl,
                 pollIntervalSeconds = 2,
             ),
         )
 
     override suspend fun poll(session: SelfLinkProviderSession): Either<MiruError, SelfLinkProviderPollOutcome> =
-        Either.Right(SelfLinkProviderPollOutcome.Verified(listOf(verifiedExternalId)))
+        if (openedFirst && pollCount++ == 0) {
+            Either.Right(SelfLinkProviderPollOutcome.Pending(opened = true, pollIntervalSeconds = 2))
+        } else {
+            Either.Right(
+                SelfLinkProviderPollOutcome.Verified(
+                    externalUserIds = verifiedExternalIds,
+                    pinProtectedProfilesExcluded = pinProtectedProfilesExcluded,
+                ),
+            )
+        }
 }
 
 private class SelfLinkRoutesHarness(
@@ -127,6 +149,7 @@ private class SelfLinkRoutesHarness(
     val webhookEmitter: RecordingWebhookEmitter,
     val appConfig: AppConfig,
     val jfProvider: StubRouteVerificationProvider,
+    val nowMs: AtomicLong,
 ) : AutoCloseable {
     fun setupInto(
         builder: ApplicationTestBuilder,
@@ -223,9 +246,18 @@ private fun createSelfLinkRoutesHarness(
             mediaServerRepository = serverRepo,
             secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
         )
+    val siloRuntime =
+        ServerInstanceRuntime(
+            provider = SiloMediaServerProvider(),
+            options = ServerRuntimeOptions(websocketEnabled = false),
+            databaseHandle = db,
+            sessionConfig = appConfig.session,
+            mediaServerRepository = serverRepo,
+            secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
+        )
     val registry =
         MediaServerRegistry(
-            runtimes = listOf(plexRuntime, jfRuntime),
+            runtimes = listOf(plexRuntime, jfRuntime, siloRuntime),
             mediaServerRepository = serverRepo,
         )
 
@@ -237,6 +269,10 @@ private fun createSelfLinkRoutesHarness(
         val encPlex =
             CredentialCrypto
                 .encrypt(TestCredentials.plexToken("sl-r"), encryptionKey, CredentialPurpose.MEDIA_SERVER_TOKEN, "mach-plex")
+                .shouldBeRight()
+        val encSilo =
+            CredentialCrypto
+                .encrypt(TestCredentials.siloApiKey("sl-r"), encryptionKey, CredentialPurpose.MEDIA_SERVER_TOKEN, "mach-silo")
                 .shouldBeRight()
         serverRepo
             .upsert(
@@ -268,8 +304,6 @@ private fun createSelfLinkRoutesHarness(
                     updatedAtMs = 1_000L,
                 ),
             ).shouldBeRight()
-        jfRuntime.reloadFromStoredCredentials().shouldBeRight()
-        plexRuntime.reloadFromStoredCredentials().shouldBeRight()
         serverRepo
             .upsert(
                 MediaServerRecord(
@@ -279,6 +313,25 @@ private fun createSelfLinkRoutesHarness(
                     serverType = MediaServerProviderCatalog.SILO,
                     machineId = "mach-silo",
                     baseUrl = "http://silo.local:8080",
+                    externalUrl = "https://silo.example.com",
+                    encryptedToken = encSilo,
+                    allowSelfLinking = false,
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        jfRuntime.reloadFromStoredCredentials().shouldBeRight()
+        plexRuntime.reloadFromStoredCredentials().shouldBeRight()
+        siloRuntime.reloadFromStoredCredentials().shouldBeRight()
+        serverRepo
+            .upsert(
+                MediaServerRecord(
+                    id = "srv-navidrome",
+                    slug = "navidrome",
+                    name = "Music Navidrome",
+                    serverType = MediaServerProviderCatalog.NAVIDROME,
+                    machineId = "mach-navi",
+                    baseUrl = "http://navi.local:4533",
                     allowSelfLinking = false,
                     createdAtMs = 1_000L,
                     updatedAtMs = 1_000L,
@@ -308,20 +361,53 @@ private fun createSelfLinkRoutesHarness(
                     updatedAtMs = 1_000L,
                 ),
             ).shouldBeRight()
+        userRepo
+            .upsert(
+                UserRecord(
+                    id = "u-silo-alice",
+                    serverId = "srv-silo",
+                    externalUserId = "silo-prof-alice",
+                    username = "alice_silo",
+                    displayName = "Alice Silo",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
+        userRepo
+            .upsert(
+                UserRecord(
+                    id = "u-silo-kids",
+                    serverId = "srv-silo",
+                    externalUserId = "silo-prof-kids",
+                    username = "kids_silo",
+                    displayName = "Kids Silo",
+                    createdAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                ),
+            ).shouldBeRight()
     }
 
     val jfProvider =
         StubRouteVerificationProvider(
             serverType = MediaServerProviderCatalog.JELLYFIN,
             flowType = SelfLinkFlowType.QUICK_CONNECT,
-            verifiedExternalId = "aabbccdd-1122-3344-5566-77889900aabb",
+            verifiedExternalIds = listOf("aabbccdd-1122-3344-5566-77889900aabb"),
             capabilityWarning = "Quick Connect is currently disabled on this Jellyfin server.",
         )
     val plexProvider =
         StubRouteVerificationProvider(
             serverType = MediaServerProviderCatalog.PLEX,
             flowType = SelfLinkFlowType.PLEX_PIN_OAUTH,
-            verifiedExternalId = "5551234",
+            verifiedExternalIds = listOf("5551234"),
+        )
+    val siloProvider =
+        StubRouteVerificationProvider(
+            serverType = MediaServerProviderCatalog.SILO,
+            flowType = SelfLinkFlowType.SILO_DEVICE_LOGIN,
+            verifiedExternalIds = listOf("silo-prof-alice", "silo-prof-kids"),
+            pinProtectedProfilesExcluded = true,
+            verificationUrl = "https://silo.example.com/activate?user_code=SILO-4829",
+            openedFirst = true,
         )
     val selfLinkService =
         SelfServiceMediaLinkService(
@@ -329,7 +415,7 @@ private fun createSelfLinkRoutesHarness(
             mediaServerRegistry = registry,
             userRepository = userRepo,
             accountRepository = accountRepo,
-            providers = listOf(jfProvider, plexProvider),
+            providers = listOf(jfProvider, plexProvider, siloProvider),
             onAccountLinksChanged = { authService.invalidateAccount(it) },
             clock = { nowMs.get() },
         )
@@ -364,6 +450,7 @@ private fun createSelfLinkRoutesHarness(
         webhookEmitter = RecordingWebhookEmitter(),
         appConfig = appConfig,
         jfProvider = jfProvider,
+        nowMs = nowMs,
     )
 }
 
@@ -396,9 +483,9 @@ class SelfServiceMediaLinkRoutesTest :
                 testApplication {
                     harness.setupInto(this)
 
-                    // Admin enables allowSelfLinking on Plex (no warning), rejects Silo (400), rejects bad boolean (400)
+                    // Admin enables allowSelfLinking on Plex (no warning), rejects Navidrome (400), rejects bad boolean (400)
                     val badType =
-                        client.patch("/api/v1/admin/servers/srv-silo") {
+                        client.patch("/api/v1/admin/servers/srv-navidrome") {
                             cookie("miru_session", adminLogin.signedToken)
                             contentType(ContentType.Application.Json)
                             setBody("""{"allowSelfLinking":true}""")
@@ -690,6 +777,90 @@ class SelfServiceMediaLinkRoutesTest :
                     client.post("/api/v1/auth/me/media-links/attempts/${secondStart.attemptId}/confirm") {
                         cookie("miru_session", viewerLogin.signedToken)
                     }.status shouldBe HttpStatusCode.NotFound
+                }
+            }
+        }
+
+        test("viewer completes Silo device login multi-profile flow with OPENED state and explicit candidate selection") {
+            createSelfLinkRoutesHarness().use { harness ->
+                val adminPass = TestCredentials.password(seed = "sl-silo-admin")
+                val viewerPass = TestCredentials.password(seed = "sl-silo-viewer")
+                val adminLogin = runBlocking { harness.authService.setupInitialAdmin("admin", adminPass).shouldBeRight() }
+                runBlocking { harness.authService.createAccount("alice", viewerPass, role = MiruRole.USER).shouldBeRight() }
+                val viewerLogin = runBlocking { harness.authService.login("alice", viewerPass).shouldBeRight() }
+
+                testApplication {
+                    harness.setupInto(this)
+
+                    // Admin enables allowSelfLinking on Silo
+                    val enableSilo =
+                        client.patch("/api/v1/admin/servers/srv-silo") {
+                            cookie("miru_session", adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"allowSelfLinking":true}""")
+                        }
+                    enableSilo.status shouldBe HttpStatusCode.OK
+                    val siloDto = MiruJson.decodeFromString<AdminServerStatusDto>(enableSilo.bodyAsText())
+                    siloDto.allowSelfLinking shouldBe true
+                    siloDto.supportsSelfLinking shouldBe true
+
+                    // Viewer starts Silo device login flow
+                    val startResp =
+                        client.post("/api/v1/auth/me/media-links/start") {
+                            cookie("miru_session", viewerLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"serverId":"silo"}""")
+                        }
+                    startResp.status shouldBe HttpStatusCode.OK
+                    val started = MiruJson.decodeFromString<StartSelfLinkResponse>(startResp.bodyAsText())
+                    started.flowType shouldBe SelfLinkFlowType.SILO_DEVICE_LOGIN
+                    started.code shouldBe "SILO-4829"
+                    started.verificationUrl shouldBe "https://silo.example.com/activate?user_code=SILO-4829"
+
+                    // First poll returns OPENED
+                    val openedPoll =
+                        MiruJson.decodeFromString<PollSelfLinkResponse>(
+                            client.post("/api/v1/auth/me/media-links/attempts/${started.attemptId}/poll") {
+                                cookie("miru_session", viewerLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    openedPoll.status shouldBe SelfLinkAttemptStatus.OPENED
+
+                    // Next non-throttled poll returns CONFIRM_REQUIRED with 2 household candidates and pinProtectedProfilesExcluded=true
+                    harness.nowMs.addAndGet(3_000L)
+                    val verifiedPoll =
+                        MiruJson.decodeFromString<PollSelfLinkResponse>(
+                            client.post("/api/v1/auth/me/media-links/attempts/${started.attemptId}/poll") {
+                                cookie("miru_session", viewerLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    verifiedPoll.status shouldBe SelfLinkAttemptStatus.CONFIRM_REQUIRED
+                    verifiedPoll.candidate shouldBe null
+                    verifiedPoll.candidates.map { it.mediaUserId } shouldBe listOf("u-silo-alice", "u-silo-kids")
+                    verifiedPoll.pinProtectedProfilesExcluded shouldBe true
+
+                    // Omitting mediaUserId when multiple candidates exist -> 400; non-allowlisted ID -> 403
+                    client.post("/api/v1/auth/me/media-links/attempts/${started.attemptId}/confirm") {
+                        cookie("miru_session", viewerLogin.signedToken)
+                    }.status shouldBe HttpStatusCode.BadRequest
+                    client.post("/api/v1/auth/me/media-links/attempts/${started.attemptId}/confirm") {
+                        cookie("miru_session", viewerLogin.signedToken)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"mediaUserId":"u-jf-alice"}""")
+                    }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Confirming chosen household profile succeeds with SELF_VERIFIED provenance
+                    val confirmResp =
+                        client.post("/api/v1/auth/me/media-links/attempts/${started.attemptId}/confirm") {
+                            cookie("miru_session", viewerLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"mediaUserId":"u-silo-alice"}""")
+                        }
+                    confirmResp.status shouldBe HttpStatusCode.OK
+                    val confirmed = MiruJson.decodeFromString<ConfirmSelfLinkResponse>(confirmResp.bodyAsText())
+                    confirmed.status shouldBe SelfLinkAttemptStatus.LINKED
+                    confirmed.mediaUserId shouldBe "u-silo-alice"
+                    confirmed.linkSource shouldBe MediaUserLinkSource.SELF_VERIFIED
                 }
             }
         }

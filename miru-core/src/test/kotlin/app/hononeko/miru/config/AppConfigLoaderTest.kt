@@ -1030,15 +1030,15 @@ class AppConfigLoaderTest :
                                     "MEDIA_SERVER_SILO_TYPE" to "silo",
                                     "MEDIA_SERVER_SILO_URL" to "http://silo:8080",
                                     "MEDIA_SERVER_SILO_TOKEN" to TestCredentials.siloApiKey("self-link-silo"),
-                                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING" to "false",
+                                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING" to "true",
                                 ),
                             ),
                     ).shouldBeRight()
             ok.mediaServers.servers.first { it.key == "HOME" }.allowSelfLinking shouldBe true
             ok.mediaServers.servers.first { it.key == "JF" }.allowSelfLinking shouldBe true
-            ok.mediaServers.servers.first { it.key == "SILO" }.allowSelfLinking shouldBe false
+            ok.mediaServers.servers.first { it.key == "SILO" }.allowSelfLinking shouldBe true
 
-            // Rejects allowSelfLinking=true on unsupported providers (silo, navidrome, opensubsonic, dispatcharr)
+            // Rejects allowSelfLinking=true on unsupported providers (navidrome, opensubsonic, dispatcharr)
             val unsupported =
                 AppConfigLoader
                     .load(
@@ -1047,10 +1047,6 @@ class AppConfigLoaderTest :
                                 mapOf(
                                     "ENABLE_MUSIC" to "true",
                                     "ENABLE_LIVE_TV" to "true",
-                                    "MEDIA_SERVER_SILO_TYPE" to "silo",
-                                    "MEDIA_SERVER_SILO_URL" to "http://silo:8080",
-                                    "MEDIA_SERVER_SILO_TOKEN" to TestCredentials.siloApiKey("sl-silo"),
-                                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING" to "true",
                                     "MEDIA_SERVER_NAVI_TYPE" to "navidrome",
                                     "MEDIA_SERVER_NAVI_URL" to "http://navi:4533",
                                     "MEDIA_SERVER_NAVI_TOKEN" to TestCredentials.token("sl-navi"),
@@ -1072,7 +1068,6 @@ class AppConfigLoaderTest :
                     ).shouldBeLeft()
             unsupported.fieldErrors.keys shouldBe
                 setOf(
-                    "MEDIA_SERVER_SILO_ALLOW_SELF_LINKING",
                     "MEDIA_SERVER_NAVI_ALLOW_SELF_LINKING",
                     "MEDIA_SERVER_SUB_ALLOW_SELF_LINKING",
                     "MEDIA_SERVER_TV_ALLOW_SELF_LINKING",

@@ -123,10 +123,10 @@
 			);
 			const changes: string[] = [];
 			if (options.name !== undefined && updated.name !== current.name) {
-				changes.push(`renamed from '${current.name}'`);
+				changes.push(`renamed from “${current.name}”`);
 			}
 			if (options.slug !== undefined && updated.slug && updated.slug !== current.slug) {
-				changes.push(`slug '${updated.slug}'`);
+				changes.push(`slug “${updated.slug}”`);
 			}
 			if ('externalUrl' in options && updated.externalUrl !== current.externalUrl) {
 				changes.push(
@@ -143,8 +143,8 @@
 			}
 			const notice =
 				changes.length > 0
-					? `Updated '${updated.name}' (${changes.join(', ')}).`
-					: `Saved settings for '${updated.name}'.`;
+					? `Updated “${updated.name}” (${changes.join(', ')}).`
+					: `Saved settings for “${updated.name}”.`;
 			onOpenChange(false);
 			onSaved(notice, updated.selfLinkingWarning ?? null);
 			await Promise.all([
@@ -222,12 +222,24 @@
 	const selfLinkingHelperText = $derived.by(() => {
 		const type = target?.serverType.trim().toLowerCase();
 		if (type === 'jellyfin') {
-			return 'Viewers with Miru logins verify via Jellyfin Quick Connect without passwords (requires Quick Connect enabled in Jellyfin; an optional External URL enables one-tap opening). Viewers can add links only.';
+			return 'Viewers with Miru logins verify via Jellyfin Quick Connect without passwords (requires Quick Connect enabled in Jellyfin; setting External URL enables a one-tap link). Viewers can link their own account, but only an admin can change or remove links.';
 		}
 		if (type === 'plex') {
-			return 'Viewers with Miru logins verify via plex.tv without sharing passwords with Miru (Plex Managed Home profiles still require an administrator to link). Viewers can add links only.';
+			return 'Viewers with Miru logins verify via plex.tv without sharing passwords with Miru (Plex Managed Home profiles still require an administrator to link). Viewers can link their own account, but only an admin can change or remove links.';
 		}
-		return 'Viewers with Miru logins can verify and link their own profile on this server without passwords. Viewers can add links only.';
+		if (type === 'silo') {
+			return 'Viewers with Miru logins verify via Silo Device Login without passwords (requires Device Login enabled in Silo; PIN-protected household profiles still require an administrator to link; setting External URL enables a one-tap approval link). Viewers can link their own account, but only an admin can change or remove links.';
+		}
+		return 'Viewers with Miru logins can verify and link their own profile on this server without passwords. Viewers can link their own account, but only an admin can change or remove links.';
+	});
+
+	const showManualCodeOnlyHint = $derived.by(() => {
+		const type = target?.serverType.trim().toLowerCase();
+		return (
+			allowSelfLinkingInput &&
+			externalUrlInput.trim().length === 0 &&
+			(type === 'silo' || type === 'jellyfin')
+		);
 	});
 </script>
 
@@ -346,27 +358,37 @@
 			</label>
 
 			{#if target.supportsSelfLinking}
-				<div class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
-					<div class="min-w-0">
+				<div class="flex flex-col gap-2.5 rounded-xl bg-elevated px-4 py-3">
+					<div class="flex items-center justify-between gap-3">
+						<div class="min-w-0">
+							<p
+								id="edit-server-self-linking-label"
+								class="font-heading text-xs font-semibold text-fg-primary"
+							>
+								Allow users to link their own accounts
+							</p>
+							<p id="edit-server-self-linking-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+								{selfLinkingHelperText}
+							</p>
+						</div>
+						<div class="flex min-h-11 shrink-0 items-center">
+							<Switch
+								size="md"
+								bind:checked={allowSelfLinkingInput}
+								disabled={submitting}
+								aria-labelledby="edit-server-self-linking-label"
+								aria-describedby="edit-server-self-linking-desc"
+							/>
+						</div>
+					</div>
+					{#if showManualCodeOnlyHint}
 						<p
-							id="edit-server-self-linking-label"
-							class="font-heading text-xs font-semibold text-fg-primary"
+							data-testid="edit-server-manual-code-hint"
+							class="rounded-md bg-canvas/80 px-3 py-2 text-xs text-fg-secondary text-pretty"
 						>
-							Allow users to link their own accounts
+							Without an External URL, viewers will enter the verification code manually instead of getting a one-tap approval link.
 						</p>
-						<p id="edit-server-self-linking-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
-							{selfLinkingHelperText}
-						</p>
-					</div>
-					<div class="flex min-h-11 shrink-0 items-center">
-						<Switch
-							size="md"
-							bind:checked={allowSelfLinkingInput}
-							disabled={submitting}
-							aria-labelledby="edit-server-self-linking-label"
-							aria-describedby="edit-server-self-linking-desc"
-						/>
-					</div>
+					{/if}
 				</div>
 			{/if}
 		</div>

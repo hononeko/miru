@@ -9,6 +9,8 @@ import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.providers.createBuiltInMediaServerProviders
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
+import app.hononeko.miru.adapter.silo.SiloDeviceLoginClient
+import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.access.MediaSectionAccessChecker
@@ -23,6 +25,8 @@ internal data class MediaServerInfrastructure(
     val mediaServerHttpEngine: SharedMediaServerHttpEngine,
     val jellyfinQuickConnectHttpClient: LazyCloseableHttpClient,
     val jellyfinQuickConnectClient: JellyfinQuickConnectClient,
+    val siloDeviceLoginHttpClient: LazyCloseableHttpClient,
+    val siloDeviceLoginClient: SiloDeviceLoginClient,
     val excludedSectionsProvider: suspend (String) -> Set<String>,
     val mediaServerRegistry: MediaServerRegistry,
     val liveActiveSessionRepository: LiveActiveSessionRepository,
@@ -48,6 +52,7 @@ internal data class MediaServerInfrastructure(
 
     override val closeables: List<AutoCloseable> =
         listOf(
+            siloDeviceLoginHttpClient,
             jellyfinQuickConnectHttpClient,
             mediaServerHttpEngine,
         )
@@ -67,6 +72,10 @@ internal fun createMediaServerInfrastructure(
             LazyCloseableHttpClient { createJellyfinHttpClient(engine = mediaServerHttpEngine.engine) }
         cleanup.registerCloseable("jellyfin-quick-connect-http-client", jellyfinQuickConnectHttpClient)
         val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
+        val siloDeviceLoginHttpClient =
+            LazyCloseableHttpClient { createSiloHttpClient(engine = mediaServerHttpEngine.engine) }
+        cleanup.registerCloseable("silo-device-login-http-client", siloDeviceLoginHttpClient)
+        val siloDeviceLoginClient = SiloDeviceLoginClient({ siloDeviceLoginHttpClient.client })
         val excludedSectionsProvider: suspend (String) -> Set<String> = { sid ->
             persistenceRuntime.libraryExclusionRepository.findByServer(sid).getOrNull().orEmpty()
         }
@@ -145,6 +154,8 @@ internal fun createMediaServerInfrastructure(
             mediaServerHttpEngine = mediaServerHttpEngine,
             jellyfinQuickConnectHttpClient = jellyfinQuickConnectHttpClient,
             jellyfinQuickConnectClient = jellyfinQuickConnectClient,
+            siloDeviceLoginHttpClient = siloDeviceLoginHttpClient,
+            siloDeviceLoginClient = siloDeviceLoginClient,
             excludedSectionsProvider = excludedSectionsProvider,
             mediaServerRegistry = mediaServerRegistry,
             liveActiveSessionRepository = liveActiveSessionRepository,

@@ -1942,7 +1942,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				body: { externalUrl: 'https://media.example.com/jellyfin' }
 			});
 			expect(screen.getByRole('status').textContent).toContain(
-				"Updated 'Studio Jellyfin' (external URL https://media.example.com/jellyfin)."
+				'Updated “Studio Jellyfin” (external URL https://media.example.com/jellyfin).'
 			);
 			expect(screen.getByText('https://media.example.com/jellyfin')).toBeTruthy();
 		});
@@ -1961,7 +1961,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				body: { externalUrl: null }
 			});
 			expect(screen.getByRole('status').textContent).toContain(
-				"Updated 'Studio Jellyfin' (cleared external URL)."
+				'Updated “Studio Jellyfin” (cleared external URL).'
 			);
 		});
 	});

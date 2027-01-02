@@ -1271,17 +1271,17 @@ describe('Admin multi-server management (MRU-62)', () => {
 			allowSelfLinking: true,
 			supportsSelfLinking: true
 		});
-		const silo = makeServer({
-			id: 'srv-silo',
-			slug: 'vault-silo',
-			name: 'Vault Silo',
-			serverType: 'silo',
+		const navidrome = makeServer({
+			id: 'srv-navi',
+			slug: 'music-navi',
+			name: 'Music Navidrome',
+			serverType: 'navidrome',
 			allowSelfLinking: false,
 			supportsSelfLinking: false,
 			tautulliBasePath: null
 		});
 
-		const harness = setupAdminHarness({ servers: [jf, envPlex, silo] });
+		const harness = setupAdminHarness({ servers: [jf, envPlex, navidrome] });
 		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => {
 			const updated = {
 				...jf,
@@ -1289,7 +1289,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 				selfLinkingWarning:
 					'Quick Connect is currently disabled on this Jellyfin server. Enable it in Jellyfin Dashboard.'
 			};
-			harness.setServers([updated, envPlex, silo]);
+			harness.setServers([updated, envPlex, navidrome]);
 			return { data: updated, response: new Response(null, { status: 200 }) };
 		}) as never);
 
@@ -1300,8 +1300,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(within(rows[1]).getByText('Self-linking')).toBeTruthy();
 		expect(within(rows[0]).queryByText('Self-linking')).toBeNull();
 
-		// Silo (supportsSelfLinking: false) does NOT show the self-linking switch in Edit Server modal
-		await fireEvent.click(within(rows[2]).getByRole('button', { name: 'More actions for Vault Silo' }));
+		// Navidrome (supportsSelfLinking: false) does NOT show the self-linking switch in Edit Server modal
+		await fireEvent.click(within(rows[2]).getByRole('button', { name: 'More actions for Music Navidrome' }));
 		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
 		expect(screen.queryByRole('switch', { name: 'Allow users to link their own accounts' })).toBeNull();
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -1369,6 +1369,67 @@ describe('Admin multi-server management (MRU-62)', () => {
 				params: { path: { id: 'srv-jf-url' } },
 				body: { externalUrl: null, allowSelfLinking: true }
 			});
+		});
+	});
+
+	it('renders Silo Device Login self-linking toggle, Silo helper copy, and selfLinkingWarning banner', async () => {
+		const silo = makeServer({
+			id: 'srv-silo-sl',
+			slug: 'vault-silo',
+			name: 'Vault Silo',
+			serverType: 'silo',
+			allowSelfLinking: false,
+			supportsSelfLinking: true,
+			tautulliBasePath: null
+		});
+
+		const harness = setupAdminHarness({ servers: [silo] });
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => {
+			const updated = {
+				...silo,
+				allowSelfLinking: Boolean(opts.body.allowSelfLinking),
+				selfLinkingWarning:
+					'Device Login is currently disabled or unavailable on this Silo server. Enable Device Login in Silo so viewers can link their accounts.'
+			};
+			harness.setServers([updated]);
+			return { data: updated, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		const row = (await screen.findAllByTestId('admin-server-row'))[0];
+		await fireEvent.click(within(row).getByRole('button', { name: 'More actions for Vault Silo' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
+
+		const dialog = screen.getByRole('dialog');
+		const toggle = await within(dialog).findByRole('switch', {
+			name: 'Allow users to link their own accounts'
+		});
+		expect(toggle.getAttribute('aria-describedby')).toBe('edit-server-self-linking-desc');
+		expect(dialog.textContent).toContain('requires Device Login enabled in Silo');
+		expect(dialog.textContent).toContain('PIN-protected household profiles');
+		expect(dialog.textContent).toContain('only an admin can change or remove links');
+		expect(within(dialog).queryByTestId('edit-server-manual-code-hint')).toBeNull();
+
+		// Toggling on with blank External URL reveals contextual manual-code hint; filling External URL hides it
+		await fireEvent.click(toggle);
+		expect(within(dialog).getByTestId('edit-server-manual-code-hint').textContent).toContain(
+			'Without an External URL, viewers will enter the verification code manually'
+		);
+		const extUrlInput = within(dialog).getByLabelText(/External URL/i);
+		await fireEvent.input(extUrlInput, { target: { value: 'https://silo.example.com' } });
+		expect(within(dialog).queryByTestId('edit-server-manual-code-hint')).toBeNull();
+		await fireEvent.input(extUrlInput, { target: { value: '' } });
+		expect(within(dialog).getByTestId('edit-server-manual-code-hint')).toBeTruthy();
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-silo-sl' } },
+				body: expect.objectContaining({ allowSelfLinking: true })
+			});
+			const warningBanner = screen.getByTestId('self-linking-warning-banner');
+			expect(warningBanner.textContent).toContain('Device Login is currently disabled or unavailable on this Silo server.');
 		});
 	});
 });

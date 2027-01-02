@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.PlexSelfLinkVerificationProvider
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.adapter.silo.SiloSelfLinkVerificationProvider
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
@@ -380,6 +381,7 @@ internal fun createSelfServiceMediaLinkService(
                     sessionSecret = appConfig.auth.sessionSecret,
                     plexTvBaseUrl = appConfig.mediaServers.plexTvBaseUrl,
                 ),
+                SiloSelfLinkVerificationProvider(mediaInfrastructure.siloDeviceLoginClient),
             ),
         syncServerUsers = { serverId -> mediaServerRegistry.syncUsersOf(serverId) },
         onAccountLinksChanged = { accountId ->

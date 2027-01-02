@@ -4,6 +4,7 @@ import type { ProblemDetails } from './types';
 
 export class MiruApiError extends Error {
 	readonly status: number;
+	readonly type?: string;
 	readonly title: string;
 	readonly detail: string;
 	readonly fieldErrors?: Record<string, string>;
@@ -13,6 +14,7 @@ export class MiruApiError extends Error {
 		super(detail);
 		this.name = 'MiruApiError';
 		this.status = status;
+		this.type = problem?.type || undefined;
 		this.title = problem?.title || 'Error';
 		this.detail = detail;
 		this.fieldErrors = problem?.errors ?? undefined;

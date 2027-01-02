@@ -116,7 +116,22 @@
 				: capabilitiesStore.seerrIntegrationEnabled || serversStore.hasMediaRequestServer)
 	);
 	const showZombieRequestsTab = $derived(authStore.isAdmin && requestsFeatureEnabled);
-	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
+	// Avoid transiently falling back to 'overview' (and firing Overview API queries) on cold load
+	// of ?tab=request-funnel / ?tab=zombie-requests while capabilities or Silo source discovery resolve.
+	const requestTabPendingResolution = $derived(
+		activeTab !== 'overview' &&
+			authStore.isAdmin &&
+			(!capabilitiesStore.loaded ||
+				(capabilitiesStore.mediaRequestsEnabled &&
+					!capabilitiesStore.seerrIntegrationEnabled &&
+					(!serversStore.loaded ||
+						(!serversStore.hasMediaRequestServer &&
+							requestsSummaryQuery.data === null &&
+							requestsSummaryQuery.fetching))))
+	);
+	const effectiveTab = $derived<LibrariesTab>(
+		showZombieRequestsTab || requestTabPendingResolution ? activeTab : 'overview'
+	);
 	const requestFunnelPanel = createLazyComponent(loadRequestFunnelPanel);
 	const zombieRequestsPanel = createLazyComponent(loadZombieRequestsPanel);
 
@@ -242,12 +257,16 @@
 	const suggestionsQuery = createMiruQuery<LibraryBundleSuggestionDto[]>(() => ({
 		key: queryKeys.adminLibraryBundleSuggestions(),
 		enabled:
+			effectiveTab === 'overview' &&
 			authStore.isAdmin &&
 			!authStore.isUnlinkedUser &&
 			selectedServerId === null &&
 			serversStore.libraryServers.length >= 2 &&
+			librariesQuery.hasLoaded &&
+			!librariesQuery.isPlaceholderData &&
 			rawBundles.length === 0 &&
 			!dismissOverlapPrompt,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
 		keepPreviousData: false,
 		fetcher: (signal) =>
 			api
@@ -264,7 +283,7 @@
 		const bundled = requestBundledParam;
 		return {
 			key: queryKeys.librariesRecent(sid, bundled !== false),
-			enabled: !authStore.isUnlinkedUser,
+			enabled: effectiveTab === 'overview' && !authStore.isUnlinkedUser,
 			keepPreviousData: true,
 			fetcher: (signal) =>
 				api
@@ -288,7 +307,7 @@
 		const bundled = requestBundledParam;
 		return {
 			key: queryKeys.librariesHygiene(sid, bundled !== false),
-			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			enabled: effectiveTab === 'overview' && authStore.isAdmin && !authStore.isUnlinkedUser,
 			keepPreviousData: false,
 			clearOnError: true,
 			fetcher: (signal) =>
@@ -312,7 +331,7 @@
 		const bundled = requestBundledParam;
 		return {
 			key: queryKeys.librariesStorageRoi(range, sid, bundled !== false),
-			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			enabled: effectiveTab === 'overview' && authStore.isAdmin && !authStore.isUnlinkedUser,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load storage ROI report',
 			fetcher: (signal) =>

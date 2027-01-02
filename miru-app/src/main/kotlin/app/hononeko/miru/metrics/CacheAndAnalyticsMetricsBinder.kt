@@ -100,7 +100,7 @@ class CacheAndAnalyticsMetricsBinder(
     fun recordStatsCacheInvalidation(scope: StatsCacheInvalidationScope) {
         Counter
             .builder(MiruMetricNames.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL)
-            .description("Total StatsResultCache invalidations by scope (all, playback, library, user)")
+            .description("Total StatsResultCache invalidations by scope (all, playback, library, user, requests)")
             .tag(MiruMetricNames.TAG_SCOPE, scope.label)
             .register(registry)
             .increment()

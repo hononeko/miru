@@ -682,6 +682,36 @@ internal fun buildUserLibraryAccessRecords(
         }
     }
 
+internal fun haveSameUserLibraryAccess(
+    existing: List<UserLibraryAccessRecord>,
+    incoming: List<UserLibraryAccessRecord>,
+): Boolean = normalizeUserLibraryAccess(existing) == normalizeUserLibraryAccess(incoming)
+
+private fun normalizeUserLibraryAccess(
+    records: List<UserLibraryAccessRecord>,
+): Map<String, Pair<Boolean, Set<String>>> {
+    val normalized = HashMap<String, Pair<Boolean, Set<String>>>(records.size)
+    for (record in records) {
+        val externalId = record.externalUserId.trim()
+        if (externalId.isEmpty()) continue
+        val cleanKeys =
+            if (record.allLibraries) {
+                emptySet()
+            } else {
+                record.sectionKeys.mapNotNullTo(HashSet()) { it.trim().takeIf(String::isNotEmpty) }
+            }
+        val prev = normalized[externalId]
+        normalized[externalId] =
+            if (prev == null) {
+                record.allLibraries to cleanKeys
+            } else {
+                val combinedAll = prev.first || record.allLibraries
+                combinedAll to if (combinedAll) emptySet() else (prev.second + cleanKeys)
+            }
+    }
+    return normalized
+}
+
 /**
  * Streaming, strictly-bounded aggregator for newly added library items during deep and incremental
  * scans. Groups items incrementally by `(mediaType, grandparentTitle ?: ratingKey)` without

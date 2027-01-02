@@ -218,12 +218,17 @@
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
 	const showNotificationsTab = $derived(capabilitiesStore.notificationsEnabled);
+	const hasServerPluginOrWebhookIntegration = $derived(
+		serversStore.configuredServers.some((srv) => srv.serverType.toLowerCase() === 'silo') ||
+			adminServers.some((srv) => srv.configured && srv.serverType.toLowerCase() === 'silo')
+	);
 	const hasCapabilityIntegrationServer = $derived(
-		(capabilitiesStore.mediaRequestsEnabled &&
-			(serversStore.hasMediaRequestServer ||
-				adminServers.some(
-					(srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true
-				))) ||
+		hasServerPluginOrWebhookIntegration ||
+			(capabilitiesStore.mediaRequestsEnabled &&
+				(serversStore.hasMediaRequestServer ||
+					adminServers.some(
+						(srv) => srv.configured && srv.capabilities?.supportsMediaRequests === true
+					))) ||
 			(capabilitiesStore.reportedIssuesEnabled &&
 				(serversStore.hasReportedIssueServer ||
 					adminServers.some(

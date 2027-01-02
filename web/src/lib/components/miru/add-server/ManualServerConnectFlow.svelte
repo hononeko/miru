@@ -25,6 +25,7 @@
 	} from '$lib/providers/registry';
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import LibraryProbeStep from './LibraryProbeStep.svelte';
 	import ServerConnectedCard from './ServerConnectedCard.svelte';
 	import ServerInboundWebhookSection from '$components/miru/integrations/ServerInboundWebhookSection.svelte';
@@ -408,6 +409,14 @@
 		</div>
 	</div>
 {:else if step === 'done' && result}
+	{@const activeRequestsSupport =
+		providerDescriptor.capabilities.supportsMediaRequests &&
+		capabilitiesStore.mediaRequestsEnabled}
+	{@const activeIssuesSupport =
+		providerDescriptor.capabilities.supportsReportedIssues &&
+		capabilitiesStore.reportedIssuesEnabled}
+	{@const isSiloServer = result.serverType.toLowerCase() === 'silo'}
+	{@const hasActiveServerIntegrations = isSiloServer || activeRequestsSupport || activeIssuesSupport}
 	<div class="flex flex-col gap-4">
 		<ServerConnectedCard
 			serverName={result.serverName}
@@ -419,13 +428,13 @@
 			totalLibraries={lastSavedTotalLibraries}
 			excludedFromServer={result.excludedLibraryCount}
 			showHistoryImportHandoff={!reconnectServer && supportsHistoryExport}
-			showIntegrationsHandoff={!reconnectServer &&
-				(providerDescriptor.capabilities.supportsMediaRequests ||
-					providerDescriptor.capabilities.supportsReportedIssues)}
+			showIntegrationsHandoff={!reconnectServer && hasActiveServerIntegrations}
+			showIntegrationsRequests={activeRequestsSupport}
+			showIntegrationsIssues={activeIssuesSupport}
 			{hadExistingServersOnOpen}
 			{onClose}
 		/>
-		{#if !reconnectServer && result.serverType.toLowerCase() === 'silo' && result.serverId}
+		{#if !reconnectServer && result.serverType.toLowerCase() === 'silo' && result.serverId && hasActiveServerIntegrations}
 			<div class="rounded-xl border border-border bg-surface px-4 py-3.5">
 				<ServerInboundWebhookSection
 					source={{

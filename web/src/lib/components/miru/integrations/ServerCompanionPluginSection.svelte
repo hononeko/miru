@@ -45,6 +45,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	const CATALOG_REPOSITORY_URL =
@@ -101,11 +102,16 @@
 	const pluginsSettingsHref = $derived(buildSiloAdminHref('/admin/settings/plugins'));
 	const issuesSettingsHref = $derived(buildSiloAdminHref('/admin/settings/issues'));
 
-	const COMPANION_MANUAL_PRESET: InboundWebhookComposerPreset = {
+	const reportedIssuesFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled
+	);
+	const companionManualPreset = $derived<InboundWebhookComposerPreset>({
 		presetClassifier: 'silo',
 		presetHmacScheme: 'miru_v1',
-		presetTopics: ['reported_issues', 'library_catalog', 'live_sessions']
-	};
+		presetTopics: reportedIssuesFeatureEnabled
+			? ['reported_issues', 'library_catalog', 'live_sessions']
+			: ['library_catalog', 'live_sessions']
+	});
 
 	const defaultOrigin =
 		typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
@@ -184,7 +190,9 @@
 	const pluginApiSupported = $derived(status?.pluginApiSupported !== false);
 	const pluginInstalled = $derived(status?.pluginInstalled === true);
 	const pluginEnabled = $derived(status?.pluginEnabled === true);
-	const trackerCapabilityAvailable = $derived(status?.trackerCapabilityAvailable === true);
+	const trackerCapabilityAvailable = $derived(
+		status?.trackerCapabilityAvailable === true && reportedIssuesFeatureEnabled
+	);
 	const eventPushEnvManaged = $derived(eventPush?.envManaged === true);
 	const paired = $derived(status?.paired === true);
 	const anyBusy = $derived(pairing || testing || unpairing);
@@ -198,6 +206,12 @@
 			!eventPushTestError &&
 			(trackerTestResult ? trackerTestResult.ok : true) &&
 			(eventPushTestResult ? eventPushTestResult.ok : true)
+	);
+	const canEditPaired = $derived(
+		reportedIssuesFeatureEnabled || !eventPushEnvManaged
+	);
+	const canTestPaired = $derived(
+		Boolean(status && (status.eventPushPaired || (reportedIssuesFeatureEnabled && status.issueTrackerPaired)))
 	);
 	const effectiveConfigureTracker = $derived(configureIssueTracker && trackerCapabilityAvailable);
 	const effectiveConfigureEventPush = $derived(configureEventPush && !eventPushEnvManaged);
@@ -229,8 +243,9 @@
 			status.eventPush?.miruBaseUrl ??
 			defaultOrigin;
 		configureIssueTracker =
-			status.issueTrackerPaired ||
-			(!status.paired && status.trackerCapabilityAvailable === true);
+			reportedIssuesFeatureEnabled &&
+			(status.issueTrackerPaired ||
+				(!status.paired && status.trackerCapabilityAvailable === true));
 		configureEventPush =
 			!eventPushEnvManaged && (status.eventPushPaired || !status.paired);
 		pushCatalogEvents = status.eventPush?.pushCatalogEvents ?? true;
@@ -291,8 +306,9 @@
 		}
 		const willConfigureEventPush = effectiveConfigureEventPush && (pushCatalogEvents || pushSessionEvents);
 		if (!effectiveConfigureTracker && !willConfigureEventPush) {
-			actionError =
-				'Turn on Bidirectional issue tracker or Real-time catalog & session push (with at least one push topic) to pair.';
+			actionError = reportedIssuesFeatureEnabled
+				? 'Turn on Bidirectional issue tracker or Real-time catalog & session push (with at least one push topic) to pair.'
+				: 'Turn on Real-time catalog & session push (with at least one push topic) to pair.';
 			return;
 		}
 		if (needsReplaceConfirmation) {
@@ -498,7 +514,9 @@
 				data-testid="companion-plugin-subtitle"
 				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
 			>
-				Instant reported issues, two-way triage and replies, plus live catalog and session push.
+				{reportedIssuesFeatureEnabled
+					? 'Instant reported issues, two-way triage and replies, plus live catalog and session push.'
+					: 'Live catalog and session push straight from the companion plugin.'}
 			</p>
 		</div>
 		<div class="-my-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0 sm:my-0 sm:gap-y-1 sm:pt-0.5">
@@ -578,10 +596,12 @@
 							</li>
 						</ol>
 
-						<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
-							<strong class="font-semibold text-fg-secondary">Pre-existing issues:</strong>
-							Issues reported under <code class="font-mono text-fg-secondary">Silo only</code> stay view-only in Miru; new issues filed after switching <strong class="font-semibold text-fg-secondary">Send issues to → Miru</strong> are interactive immediately.
-						</p>
+						{#if reportedIssuesFeatureEnabled}
+							<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
+								<strong class="font-semibold text-fg-secondary">Pre-existing issues:</strong>
+								Issues reported under <code class="font-mono text-fg-secondary">Silo only</code> stay view-only in Miru; new issues filed after switching <strong class="font-semibold text-fg-secondary">Send issues to → Miru</strong> are interactive immediately.
+							</p>
+						{/if}
 
 						<div class="border-t border-border/70 pt-2.5">
 							<button
@@ -613,12 +633,18 @@
 										<li>
 											In <strong class="font-semibold text-fg-primary">Admin → Webhooks → Inbound</strong>, create a Silo endpoint with <code class="font-mono text-fg-primary">miru_v1</code> HMAC or <code class="font-mono text-fg-primary">Bearer Token</code> (not <code class="font-mono text-fg-primary">silo_v1</code>).
 										</li>
-										<li>
-											In {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-primary">+ Add tracker → Miru</strong>, paste Miru’s <strong class="font-semibold text-fg-primary">Webhook Secret</strong> into Silo’s <strong class="font-semibold text-fg-primary">API key</strong> field (not a Miru admin key) and paste the <strong class="font-semibold text-fg-primary">Endpoint ID</strong>.
-										</li>
-										<li>
-											Switch <strong class="font-semibold text-fg-primary">General → Send issues to</strong> from <code class="font-mono text-fg-primary">Silo only</code> to Miru.
-										</li>
+										{#if reportedIssuesFeatureEnabled}
+											<li>
+												In {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-primary">+ Add tracker → Miru</strong>, paste Miru’s <strong class="font-semibold text-fg-primary">Webhook Secret</strong> into Silo’s <strong class="font-semibold text-fg-primary">API key</strong> field (not a Miru admin key) and paste the <strong class="font-semibold text-fg-primary">Endpoint ID</strong>.
+											</li>
+											<li>
+												Switch <strong class="font-semibold text-fg-primary">General → Send issues to</strong> from <code class="font-mono text-fg-primary">Silo only</code> to Miru.
+											</li>
+										{:else}
+											<li>
+												Configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion with Miru’s Base URL, Endpoint ID, and Webhook Secret.
+											</li>
+										{/if}
 									</ul>
 								</div>
 							{/if}
@@ -641,7 +667,7 @@
 			{#if onOpenInboundWebhooks}
 				<button
 					type="button"
-					onclick={() => onOpenInboundWebhooks(endpoint ? undefined : COMPANION_MANUAL_PRESET)}
+					onclick={() => onOpenInboundWebhooks(endpoint ? undefined : companionManualPreset)}
 					class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 				>
 					<ArrowDownLeft class="h-3 w-3" aria-hidden="true" />
@@ -842,20 +868,28 @@
 									In Miru → Admin → Webhooks (or click <strong class="font-semibold text-fg-secondary">Manual setup in Webhooks</strong> above), create a Silo inbound endpoint with auth
 									<code class="font-mono text-fg-primary">{status.recommendedAuthMode === 'hmac_sha256' ? 'HMAC-SHA256 (Miru / miru_v1)' : 'Bearer Token'}</code>
 									(do not use <code class="font-mono text-fg-primary">silo_v1</code>) and topics
-									<code class="font-mono text-fg-primary">reported_issues</code>,
+									{#if reportedIssuesFeatureEnabled}
+										<code class="font-mono text-fg-primary">reported_issues</code>,
+									{/if}
 									<code class="font-mono text-fg-primary">library_catalog</code>,
 									<code class="font-mono text-fg-primary">live_sessions</code>.
 								</li>
-								<li>
-									In {source.displayName} → {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-secondary">+ Add tracker → Miru</strong>, enter Miru’s Base URL, paste Miru’s
-									<strong class="font-semibold text-fg-secondary">Webhook Secret</strong> into Silo’s
-									<strong class="font-semibold text-fg-secondary">API key</strong> field (not a Miru admin API key), paste the
-									<strong class="font-semibold text-fg-secondary">Endpoint ID</strong>, and enable comment sharing if desired.
-								</li>
-								<li>
-									Under <strong class="font-semibold text-fg-secondary">General → Send issues to</strong>, switch from
-									<code class="font-mono text-fg-primary">Silo only</code> to your Miru tracker. (Optional: also configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion.)
-								</li>
+								{#if reportedIssuesFeatureEnabled}
+									<li>
+										In {source.displayName} → {@render siloSettingsLink(issuesSettingsHref, 'Settings → Issues', '/admin/settings/issues')} → <strong class="font-semibold text-fg-secondary">+ Add tracker → Miru</strong>, enter Miru’s Base URL, paste Miru’s
+										<strong class="font-semibold text-fg-secondary">Webhook Secret</strong> into Silo’s
+										<strong class="font-semibold text-fg-secondary">API key</strong> field (not a Miru admin API key), paste the
+										<strong class="font-semibold text-fg-secondary">Endpoint ID</strong>, and enable comment sharing if desired.
+									</li>
+									<li>
+										Under <strong class="font-semibold text-fg-secondary">General → Send issues to</strong>, switch from
+										<code class="font-mono text-fg-primary">Silo only</code> to your Miru tracker. (Optional: also configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion.)
+									</li>
+								{:else}
+									<li>
+										Configure Event Push under {source.displayName} → Settings → Plugins → Miru Companion with Miru’s Base URL, Endpoint ID, and Webhook Secret.
+									</li>
+								{/if}
 							</ol>
 						</div>
 					{/if}
@@ -1093,7 +1127,10 @@
 							type="button"
 							variant="outline"
 							size="sm"
-							disabled={anyBusy}
+							disabled={anyBusy || !canTestPaired}
+							title={!canTestPaired
+								? 'Reported issues are disabled in server configuration; only event push can be tested.'
+								: undefined}
 							onclick={() => void handleTestPairing()}
 							class="min-h-11 bg-surface sm:min-h-8"
 						>
@@ -1109,7 +1146,10 @@
 							type="button"
 							variant="outline"
 							size="sm"
-							disabled={anyBusy}
+							disabled={anyBusy || !canEditPaired}
+							title={!canEditPaired
+								? `Event push is environment-managed in ${source.displayName} and reported issues are disabled.`
+								: undefined}
 							onclick={() => void startEditing()}
 							class="min-h-11 bg-surface sm:min-h-8"
 						>
@@ -1142,7 +1182,11 @@
 			>
 				<p class="leading-relaxed text-fg-muted text-pretty">
 					{#if editing && paired}
-						Updates {source.displayName}’s companion settings and rotates the shared secret automatically. Existing linked issues stay connected.
+						{#if !reportedIssuesFeatureEnabled && status.issueTrackerPaired}
+							Reported issues are disabled by server configuration. Saving changes updates event push, rotates the shared secret, and removes {source.displayName}’s Miru issue tracker connection.
+						{:else}
+							Updates {source.displayName}’s companion settings and rotates the shared secret automatically. Existing linked issues stay connected.
+						{/if}
 					{:else}
 						Creates a paired endpoint using
 						<code class="font-mono text-fg-secondary">{status.recommendedAuthMode === 'hmac_sha256' ? 'HMAC-SHA256' : 'Bearer Token'}</code>
@@ -1188,28 +1232,30 @@
 				</div>
 
 				<div class="flex flex-col gap-2 border-t border-border/70 pt-2.5">
-					<div class="flex items-center justify-between gap-3">
-						<div class="min-w-0">
-							<label
-								for={`companion-tracker-${key}`}
-								id={`companion-tracker-label-${key}`}
-								class="block cursor-pointer font-heading font-semibold text-fg-primary"
-							>
-								Bidirectional issue tracker
-							</label>
-							<p id={`companion-tracker-desc-${key}`} class="mt-0.5 text-fg-muted text-pretty">
-								Registers Miru as {source.displayName}’s active issue tracker (Send issues to → Miru) so new reported issues, status changes, and replies sync both ways.
-							</p>
+					{#if reportedIssuesFeatureEnabled}
+						<div class="flex items-center justify-between gap-3">
+							<div class="min-w-0">
+								<label
+									for={`companion-tracker-${key}`}
+									id={`companion-tracker-label-${key}`}
+									class="block cursor-pointer font-heading font-semibold text-fg-primary"
+								>
+									Bidirectional issue tracker
+								</label>
+								<p id={`companion-tracker-desc-${key}`} class="mt-0.5 text-fg-muted text-pretty">
+									Registers Miru as {source.displayName}’s active issue tracker (Send issues to → Miru) so new reported issues, status changes, and replies sync both ways.
+								</p>
+							</div>
+							<Switch
+								id={`companion-tracker-${key}`}
+								bind:checked={configureIssueTracker}
+								disabled={anyBusy || !trackerCapabilityAvailable}
+								size="sm"
+								aria-labelledby={`companion-tracker-label-${key}`}
+								aria-describedby={`companion-tracker-desc-${key}`}
+							/>
 						</div>
-						<Switch
-							id={`companion-tracker-${key}`}
-							bind:checked={configureIssueTracker}
-							disabled={anyBusy || !trackerCapabilityAvailable}
-							size="sm"
-							aria-labelledby={`companion-tracker-label-${key}`}
-							aria-describedby={`companion-tracker-desc-${key}`}
-						/>
-					</div>
+					{/if}
 
 					{#if effectiveConfigureTracker && conflictingTracker}
 						<div

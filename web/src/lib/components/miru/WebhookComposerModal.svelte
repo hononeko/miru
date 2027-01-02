@@ -500,6 +500,7 @@
 		bind:this={eventPickerRef}
 		{showPresets}
 		{initialCategory}
+		legacyPreservedEvents={editingTarget?.subscribedEvents ?? []}
 		invalidField={pickerInvalidField}
 		bind:selectedEvents={form.events}
 		bind:transcode4kOnly={form.transcode4kOnly}

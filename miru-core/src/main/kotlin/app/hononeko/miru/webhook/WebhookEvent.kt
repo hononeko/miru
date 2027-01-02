@@ -784,8 +784,12 @@ sealed interface WebhookEvent {
         val malformedRows: Int,
         val durationMs: Long,
         override val timestampMs: Long,
-        val source: String = "tautulli",
+        val source: String,
     ) : WebhookEvent {
+        init {
+            require(source.isNotBlank()) { "ImportCompleted source must not be blank" }
+        }
+
         override val eventType: WebhookEventType = WebhookEventType.IMPORT_COMPLETED
         override val userId: String? = null
         override val session: WebhookSessionPayload? = null
@@ -811,8 +815,12 @@ sealed interface WebhookEvent {
         val reason: String,
         val durationMs: Long,
         override val timestampMs: Long,
-        val source: String = "tautulli",
+        val source: String,
     ) : WebhookEvent {
+        init {
+            require(source.isNotBlank()) { "ImportFailed source must not be blank" }
+        }
+
         override val eventType: WebhookEventType = WebhookEventType.IMPORT_FAILED
         override val userId: String? = null
         override val session: WebhookSessionPayload? = null

@@ -478,7 +478,7 @@ class TautulliCompatService(
                             null
                         },
                     librarySectionKeys = query.sectionIds,
-                    mediaTypes = query.mediaTypes,
+                    mediaTypes = resolveAllowedHistoryMediaTypes(query.mediaTypes),
                     startedFromMs = query.after?.startOfDayMs(),
                     startedBeforeMs = query.before?.plusDays(1)?.startOfDayMs(),
                     sortBy = query.sortBy,
@@ -486,8 +486,16 @@ class TautulliCompatService(
                     limit = query.length,
                     offset = query.start,
                 )
+            val totalMediaTypes = resolveAllowedHistoryMediaTypes(null)
+            val total =
+                playbackHistoryRepository
+                    .query(HistoryFilter(serverId = serverId, mediaTypes = totalMediaTypes, limit = 0))
+                    .bind()
+                    .totalCount
+            if (query.mediaTypes != null && filter.mediaTypes?.isEmpty() == true) {
+                return@either TautulliHistory(rows = emptyList(), filteredCount = 0L, totalCount = total)
+            }
             val page = playbackHistoryRepository.query(filter).bind()
-            val total = playbackHistoryRepository.query(HistoryFilter(serverId = serverId, limit = 0)).bind().totalCount
             val users = namedUsers(page.items.map { it.userId }).bind()
             val grandparentKeys =
                 mediaGraphReadRepository
@@ -815,6 +823,24 @@ class TautulliCompatService(
         }
 
     /** The watch time of the user with the Plex account ID [externalUserId] in each window of [queryDays]. */
+    private fun resolveAllowedHistoryMediaTypes(requested: Set<String>?): Set<String>? {
+        val allowed =
+            buildSet {
+                add("movie")
+                add("episode")
+                add("clip")
+                if (featurePolicy.isMusicEnabled) add("track")
+                if (featurePolicy.isLiveTvEnabled) add("live_tv")
+            }
+        if (requested != null) {
+            return requested.filterTo(LinkedHashSet()) { featurePolicy.isSessionMediaTypeAllowed(it) }
+        }
+        return if (featurePolicy.isMusicEnabled && featurePolicy.isLiveTvEnabled) null else allowed
+    }
+
+    private fun watchTimeMediaTypes(): Set<String> =
+        if (featurePolicy.isMusicEnabled) WATCH_TIME_MEDIA_TYPES else VOD_WATCH_TIME_MEDIA_TYPES
+
     suspend fun userWatchTimeStats(
         serverRef: String,
         externalUserId: String,
@@ -829,7 +855,7 @@ class TautulliCompatService(
                     .forEachWatchTimePlay(
                         serverId = serverId,
                         userId = user.id,
-                        mediaTypes = WATCH_TIME_MEDIA_TYPES,
+                        mediaTypes = watchTimeMediaTypes(),
                         onRow = windows::record,
                     ).bind()
             }
@@ -848,7 +874,7 @@ class TautulliCompatService(
                 serverId = serverId,
                 itemRatingKey = ratingKey,
                 grandparentTitle = grandparents.titleOf(ratingKey),
-                mediaTypes = WATCH_TIME_MEDIA_TYPES,
+                mediaTypes = watchTimeMediaTypes(),
             ) { row ->
                 // The query also finds plays of other shows or artists with the same title
                 if (row.ratingKey == ratingKey || grandparents.resolve(row) == ratingKey) {

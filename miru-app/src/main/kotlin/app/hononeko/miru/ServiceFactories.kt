@@ -471,6 +471,7 @@ internal fun createStreamsAndUsersService(
     libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     identityCache: MediaUserIdentityCache? = null,
+    featurePolicy: MediaFeaturePolicy = MediaFeaturePolicy.NONE,
 ): StreamsAndUsersService =
     StreamsAndUsersService(
         activeSessionRepository = activeSessionRepository,
@@ -498,6 +499,7 @@ internal fun createStreamsAndUsersService(
         onClearSuppressedIgnoredSessions = { serverId ->
             mediaServerRegistry.clearSuppressedIgnoredSessions(serverId)
         },
+        featurePolicy = featurePolicy,
     )
 
 internal fun createS3BackupClient(

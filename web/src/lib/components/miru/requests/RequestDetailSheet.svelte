@@ -23,6 +23,7 @@
 	import { formatBytes, statBarScale } from '$lib/format/numbers';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import RequestActionControls from './RequestActionControls.svelte';
 	import {
@@ -68,14 +69,15 @@
 		onDecision
 	}: Props = $props();
 
-	const open = $derived(requestId !== null);
+	const featureAllowed = $derived(!capabilitiesStore.loaded || capabilitiesStore.mediaRequestsEnabled);
+	const open = $derived(requestId !== null && featureAllowed);
 	let nestedPopoverOpen = $state(false);
 
 	const detailQuery = createMiruQuery<MediaRequestDetailResponse>(() => {
 		const id = requestId;
 		return {
-			key: id ? queryKeys.adminRequestDetail(id) : null,
-			enabled: id !== null,
+			key: id && featureAllowed ? queryKeys.adminRequestDetail(id) : null,
+			enabled: id !== null && featureAllowed,
 			cache: false,
 			fallbackError: "Couldn't load request details.",
 			fetcher: (signal) =>

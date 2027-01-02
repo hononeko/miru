@@ -1,9 +1,11 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.logging.kv
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
@@ -45,6 +47,7 @@ class WebhookService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    private val enabledFeatures: Set<MiruFeature> = MiruFeature.entries.toSet(),
 ) {
     private val logger = LoggerFactory.getLogger(WebhookService::class.java)
 
@@ -132,7 +135,9 @@ class WebhookService(
 
             val name = request.name?.let { validateName(it).bind() } ?: existing.name
             val url = request.url?.let { WebhookUrlSafety.validateUrl(it).bind() } ?: existing.url
-            val events = request.subscribedEvents?.let { validateSubscribedEvents(it).bind() } ?: existing.subscribedEvents
+            val events =
+                request.subscribedEvents?.let { validateSubscribedEvents(it, existingEvents = existing.subscribedEvents).bind() }
+                    ?: existing.subscribedEvents
             val cooldownSeconds = request.cooldownSeconds ?: existing.cooldownSeconds
             val concurrentStreamThreshold = request.concurrentStreamThreshold ?: existing.concurrentStreamThreshold
             val bufferingSpikeThreshold = request.bufferingSpikeThreshold ?: existing.bufferingSpikeThreshold
@@ -449,7 +454,10 @@ class WebhookService(
             trimmed
         }
 
-    private fun validateSubscribedEvents(rawEvents: List<String>): Either<MiruError.ValidationError, List<WebhookEventType>> =
+    private fun validateSubscribedEvents(
+        rawEvents: List<String>,
+        existingEvents: Collection<WebhookEventType> = emptyList(),
+    ): Either<MiruError, List<WebhookEventType>> =
         either {
             ensure(rawEvents.isNotEmpty()) {
                 MiruError.ValidationError(
@@ -473,7 +481,24 @@ class WebhookService(
                     fieldErrors = mapOf("subscribedEvents" to "must only contain: ${WebhookEventType.allKeys.joinToString()}"),
                 )
             }
+            val newlyAdded = resolved - existingEvents.toSet()
+            for (eventType in newlyAdded) {
+                val required = requiredFeatureFor(eventType)
+                if (required != null && required !in enabledFeatures) {
+                    raise(required.disabledError())
+                }
+            }
             WebhookEventType.entries.filter { it in resolved }
+        }
+
+    private fun requiredFeatureFor(eventType: WebhookEventType): MiruFeature? =
+        when (eventType) {
+            WebhookEventType.MEDIA_REQUEST_CREATED,
+            WebhookEventType.MEDIA_REQUEST_FAILED,
+            WebhookEventType.MEDIA_REQUEST_AVAILABLE,
+            -> MiruFeature.MEDIA_REQUESTS
+            WebhookEventType.MEDIA_ISSUE_REPORTED -> MiruFeature.REPORTED_ISSUES
+            else -> null
         }
 
     private fun validateThresholds(
@@ -809,7 +834,7 @@ class WebhookService(
                         } else {
                             existing.serverIds
                         }
-                    val validated = validateSelectedServerIds(candidateIds).bind()
+                    val validated = validateSelectedServerIds(candidateIds, existingServerIds = existing.serverIds).bind()
                     WebhookServerScope.SELECTED to validated
                 }
             }
@@ -827,7 +852,10 @@ class WebhookService(
             trimmed.distinct().sorted()
         }
 
-    private suspend fun validateSelectedServerIds(cleanedIds: List<String>): Either<MiruError, List<String>> =
+    private suspend fun validateSelectedServerIds(
+        cleanedIds: List<String>,
+        existingServerIds: Collection<String> = emptyList(),
+    ): Either<MiruError, List<String>> =
         either {
             ensure(cleanedIds.isNotEmpty()) {
                 MiruError.ValidationError(
@@ -837,13 +865,21 @@ class WebhookService(
             }
             val serverRepo = mediaServerRepository
             if (serverRepo != null) {
-                val knownIds = serverRepo.findAll().bind().map { it.id }.toSet()
-                val unknown = cleanedIds.filterNot { it in knownIds }
+                val serversById = serverRepo.findAll().bind().associateBy { it.id }
+                val unknown = cleanedIds.filterNot { it in serversById }
                 ensure(unknown.isEmpty()) {
                     MiruError.ValidationError(
                         message = "Unknown media server ID(s): ${unknown.joinToString()}",
                         fieldErrors = mapOf("serverIds" to "contains unknown media server ID(s): ${unknown.joinToString()}"),
                     )
+                }
+                val newlySelected = cleanedIds - existingServerIds.toSet()
+                for (serverId in newlySelected) {
+                    val server = serversById[serverId] ?: continue
+                    val required = MediaServerProviderCatalog.descriptorFor(server.serverType)?.requiredFeature
+                    if (required != null && required !in enabledFeatures) {
+                        raise(required.disabledError())
+                    }
                 }
             }
             cleanedIds

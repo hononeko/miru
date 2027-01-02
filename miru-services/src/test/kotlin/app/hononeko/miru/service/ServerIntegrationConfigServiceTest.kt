@@ -257,8 +257,12 @@ class ServerIntegrationConfigServiceTest :
             val gatedSrv = gatedService.listServerConfigs(admin).shouldBeRight().servers.single()
             gatedSrv.supportsRequests shouldBe false
             gatedSrv.requestsEnabled shouldBe false
+            gatedSrv.cachedRequestCount shouldBe 0L
+            gatedSrv.requestsLastError shouldBe null
             gatedSrv.supportsIssues shouldBe false
             gatedSrv.issuesEnabled shouldBe false
+            gatedSrv.cachedIssueCount shouldBe 0L
+            gatedSrv.issuesLastError shouldBe null
 
             gatedService
                 .updateServerConfig(admin, "silo", "srv-silo-1", requestsEnabled = true)

@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.error.UpstreamFailureReason
 import arrow.core.Either
 import arrow.core.left
+import arrow.core.raise.either
 
 /**
  * Bidirectional Anti-Corruption Layer port for a reported media issues provider (such as Silo or Seerr).
@@ -46,6 +47,14 @@ interface CanonicalIssueProvider {
 }
 
 /**
+ * Combined single-pass discovery result from [CanonicalIssueSourceRegistry.discover].
+ */
+data class CanonicalIssueDiscovery(
+    val providers: List<CanonicalIssueProvider>,
+    val availability: CanonicalSourceAvailability,
+)
+
+/**
  * Composite, non-decrypting, fault-isolated discovery port over all configured reported-issue
  * sources (both media-server facets and enabled external integrations).
  */
@@ -58,4 +67,12 @@ interface CanonicalIssueSourceRegistry {
     ): Either<MiruError, CanonicalIssueProvider?>
 
     suspend fun availability(): Either<MiruError, CanonicalSourceAvailability>
+
+    suspend fun discover(): Either<MiruError, CanonicalIssueDiscovery> =
+        either {
+            CanonicalIssueDiscovery(
+                providers = listSources().bind(),
+                availability = availability().bind(),
+            )
+        }
 }

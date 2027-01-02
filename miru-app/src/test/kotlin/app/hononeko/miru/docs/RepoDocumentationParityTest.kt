@@ -430,8 +430,8 @@ private fun emitSampleOperationalEvents(
     emitted.emit(WebhookEvent.UserAccessRevoked("srv-1", "u-1", "ext-1", "alice", 87_000L))
     emitted.emit(WebhookEvent.AuthUnlinkedUserLogin("acc-1", "carol", "OIDC", "carol@example.com", true, 88_000L))
     emitted.emit(WebhookEvent.AuthRateLimited("login", "account", "203.0.113.5", "alice", 60, 89_000L))
-    emitted.emit(WebhookEvent.ImportCompleted("srv-1", "job-1", false, 10, 500, 3, 1, 4_200L, 90_000L))
-    emitted.emit(WebhookEvent.ImportFailed("srv-1", "job-2", false, "corrupt sqlite", 300L, 91_000L))
+    emitted.emit(WebhookEvent.ImportCompleted("srv-1", "job-1", false, 10, 500, 3, 1, 4_200L, 90_000L, "tautulli"))
+    emitted.emit(WebhookEvent.ImportFailed("srv-1", "job-2", false, "corrupt sqlite", 300L, 91_000L, "tautulli"))
     emitted.emit(
         WebhookEvent.BackupCompleted(
             backupId = "miru-backup-20261214T120000Z-manual-abcd1234",

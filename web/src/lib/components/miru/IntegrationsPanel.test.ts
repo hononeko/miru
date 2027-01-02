@@ -231,8 +231,7 @@ describe('IntegrationsPanel', () => {
 					requestsEnabled: true,
 					issuesEnabled: false,
 					externalUrl: null,
-					showExternalUrlToViewers: false,
-					allowTriage: true
+					showExternalUrlToViewers: false
 				}
 			});
 		});
@@ -369,8 +368,7 @@ describe('IntegrationsPanel', () => {
 					requestsEnabled: true,
 					issuesEnabled: true,
 					externalUrl: null,
-					showExternalUrlToViewers: false,
-					allowTriage: true
+					showExternalUrlToViewers: false
 				}
 			});
 		});
@@ -604,8 +602,7 @@ describe('IntegrationsPanel', () => {
 					requestsEnabled: false,
 					issuesEnabled: true,
 					externalUrl: 'https://requests.example.com',
-					showExternalUrlToViewers: true,
-					allowTriage: true
+					showExternalUrlToViewers: true
 				}
 			});
 			expect(toastsStore.items.some((t) => t.title === 'Seerr paused')).toBe(true);

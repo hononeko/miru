@@ -147,7 +147,6 @@ private fun Route.registerSeerrAdminRoutes(
                                 showExternalUrlToViewers = request.showExternalUrlToViewers,
                                 requestsEnabled = request.requestsEnabled,
                                 issuesEnabled = request.issuesEnabled,
-                                allowTriage = request.allowTriage,
                             ).bind()
                             .toDto()
                     }

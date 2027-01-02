@@ -284,6 +284,7 @@ class JellystatImportJobManager(
                     malformedRows = completion.report.malformedRows,
                     durationMs = completion.durationMs,
                     timestampMs = completion.finishedAtMs,
+                    source = "jellystat",
                 )
             },
             onCompletedNotification = { completion ->
@@ -300,6 +301,7 @@ class JellystatImportJobManager(
                     reason = failure.problem.detail,
                     durationMs = failure.durationMs,
                     timestampMs = failure.finishedAtMs,
+                    source = "jellystat",
                 )
             },
             onFailedNotification = { failure, cancelled ->

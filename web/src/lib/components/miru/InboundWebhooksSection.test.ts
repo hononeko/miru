@@ -1154,4 +1154,147 @@ describe('WebhooksPanel Inbound tab integration', () => {
 			capabilitiesStore.reset();
 		}
 	});
+
+	it('hides disabled media_requests and reported_issues topics in composer and falls back to library_catalog', async () => {
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			mediaRequests: false,
+			reportedIssues: false
+		};
+		capabilitiesStore.loaded = true;
+		try {
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/webhooks/inbound') {
+					return {
+						data: {
+							endpoints: [],
+							encryptionKeyConfigured: true,
+							availableClassifiers: ['generic']
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+				data: {
+					endpoint: makeEndpoint({ allowedTopics: ['library_catalog'] }),
+					secret: testToken('inb-gated')
+				},
+				response: new Response(null, { status: 201 })
+			} as never);
+
+			render(InboundWebhooksSection);
+			await waitFor(() => expect(screen.getByText('No inbound webhooks yet')).toBeTruthy());
+
+			await fireEvent.click(screen.getByRole('button', { name: 'Add Inbound Webhook' }));
+			const dialog = await waitFor(() =>
+				screen.getByRole('dialog', { name: 'Add Inbound Webhook' })
+			);
+			expect(within(dialog).queryByText('Media Requests')).toBeNull();
+			expect(within(dialog).queryByText('Reported Issues')).toBeNull();
+			expect(within(dialog).getByText('Library Catalog')).toBeTruthy();
+
+			await fireEvent.input(within(dialog).getByLabelText('Webhook Name'), {
+				target: { value: 'Catalog Hook' }
+			});
+			await fireEvent.click(within(dialog).getByRole('button', { name: 'Create Webhook' }));
+
+			await waitFor(() =>
+				expect(postSpy).toHaveBeenCalledWith(
+					'/api/v1/admin/webhooks/inbound',
+					expect.objectContaining({
+						body: expect.objectContaining({
+							allowedTopics: ['library_catalog']
+						})
+					})
+				)
+			);
+		} finally {
+			capabilitiesStore.reset();
+		}
+	});
+
+	it('reconciles cold-load Create modal topics when capabilities resolve disabled and keeps unchecked legacy topics mounted in Edit mode', async () => {
+		try {
+			// Start with capabilities NOT yet loaded (cold load)
+			capabilitiesStore.reset();
+			const legacyEndpoint = makeEndpoint({
+				id: 'inb-legacy',
+				name: 'Legacy Hook',
+				allowedTopics: ['media_requests', 'library_catalog']
+			});
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/webhooks/inbound') {
+					return {
+						data: {
+							endpoints: [legacyEndpoint],
+							encryptionKeyConfigured: true,
+							availableClassifiers: ['generic']
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}) as never);
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+				data: {
+					endpoint: makeEndpoint({ id: 'inb-cold', allowedTopics: ['library_catalog'] }),
+					secret: testToken('inb-cold')
+				},
+				response: new Response(null, { status: 201 })
+			} as never);
+
+			render(InboundWebhooksSection);
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Legacy Hook' })).toBeTruthy());
+
+			// 1. Open Create modal BEFORE capabilities resolve, then resolve with requests+issues disabled
+			await fireEvent.click(screen.getByRole('button', { name: 'Add Inbound Webhook' }));
+			const createDialog = await waitFor(() =>
+				screen.getByRole('dialog', { name: 'Add Inbound Webhook' })
+			);
+			capabilitiesStore.features = {
+				...capabilitiesStore.features,
+				mediaRequests: false,
+				reportedIssues: false
+			};
+			capabilitiesStore.loaded = true;
+
+			await waitFor(() => {
+				expect(within(createDialog).queryByText('Media Requests')).toBeNull();
+			});
+			await fireEvent.input(within(createDialog).getByLabelText('Webhook Name'), {
+				target: { value: 'Cold Catalog Hook' }
+			});
+			await fireEvent.click(within(createDialog).getByRole('button', { name: 'Create Webhook' }));
+			await waitFor(() =>
+				expect(postSpy).toHaveBeenCalledWith(
+					'/api/v1/admin/webhooks/inbound',
+					expect.objectContaining({
+						body: expect.objectContaining({
+							allowedTopics: ['library_catalog']
+						})
+					})
+				)
+			);
+
+			// 2. Edit legacy endpoint: unchecking disabled Media Requests topic keeps its checkbox mounted for undo before save
+			await fireEvent.click(screen.getAllByRole('button', { name: /^Edit$/i })[0]);
+			const editDialog = await waitFor(() =>
+				screen.getByRole('dialog', { name: /Edit Inbound Webhook · Legacy Hook/i })
+			);
+			const mediaReqLabel = within(editDialog).getByText('Media Requests');
+			await fireEvent.click(mediaReqLabel);
+			// Still mounted so keyboard focus isn't lost and user can re-check before saving
+			expect(within(editDialog).getByText('Media Requests')).toBeTruthy();
+		} finally {
+			capabilitiesStore.reset();
+		}
+	});
 });

@@ -179,12 +179,12 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 			{
 				key: 'media_request.created',
 				label: 'Media Request Created',
-				description: 'A new media request arrives from Silo or Seerr (deduplicated across mirrored sources)'
+				description: 'A new media request arrives from a connected request source (deduplicated across mirrored sources)'
 			},
 			{
 				key: 'media_request.failed',
 				label: 'Media Request Failed',
-				description: 'A media request fails during processing or download on Silo or Seerr'
+				description: 'A media request fails during processing or download on a connected source'
 			},
 			{
 				key: 'media_request.available',
@@ -200,7 +200,7 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 			{
 				key: 'media.issue_reported',
 				label: 'Media Issue Reported',
-				description: 'A new open media issue is reported on Silo or Seerr (deduplicated across mirrored sources)'
+				description: 'A new open media issue is reported on a connected source (deduplicated across mirrored sources)'
 			}
 		]
 	},

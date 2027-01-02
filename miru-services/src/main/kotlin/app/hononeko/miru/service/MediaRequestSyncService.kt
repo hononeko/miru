@@ -2,18 +2,14 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.config.AuthMode
-import app.hononeko.miru.canonical.CanonicalActorRef
 import app.hononeko.miru.canonical.CanonicalRequestMediaType
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizeTmdbPosterPath
 import app.hononeko.miru.notification.UserNotificationEmitter
-import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaRequestCacheRecord
-import app.hononeko.miru.persistence.model.MediaRequestDetailPayload
 import app.hononeko.miru.persistence.model.MediaRequestEntityMetadata
 import app.hononeko.miru.persistence.model.MediaRequestSourceSettingsRecord
 import app.hononeko.miru.persistence.model.MediaRequestSourceStatusRecord
-import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.activeRequestSourceKeys
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -37,8 +33,6 @@ import java.util.UUID
 
 private val mediaRequestSyncLogger = LoggerFactory.getLogger(MediaRequestSyncService::class.java)
 private const val DEFAULT_MEDIA_REQUEST_SYNC_MAX_PAGES = 200
-private const val MEDIA_REQUEST_COMPACT_UUID_LENGTH = 32
-private const val MAX_REDACT_ERROR_LEN = 240
 private const val MAX_TITLE_FALLBACK_LOOKUPS_PER_SYNC = 100
 private const val METADATA_LOOKUP_COOLDOWN_MS = 6L * 60L * 60L * 1_000L
 private const val MAX_METADATA_COOLDOWN_ENTRIES = 2_000
@@ -244,10 +238,22 @@ class MediaRequestSyncService(
             val actorContext = buildActorContext().bind()
             val allSourceSettings = mediaRequestRepository.findAllSourceSettings().bind()
             val activeSourceKeys = activeRequestSourceKeys(allProviders, allSourceSettings)
+            val initialCachedRecords = mediaRequestRepository.findAll().bind()
+            val cachedRecordsByKey =
+                LinkedHashMap<Triple<String, String, String>, MediaRequestCacheRecord>(initialCachedRecords.size).apply {
+                    for (record in initialCachedRecords) {
+                        put(
+                            Triple(
+                                record.sourceType.trim().lowercase(Locale.ROOT),
+                                record.sourceInstanceId,
+                                record.externalRequestId,
+                            ),
+                            record,
+                        )
+                    }
+                }
             val preSyncRecordsById =
-                mediaRequestRepository
-                    .findAll()
-                    .bind()
+                initialCachedRecords
                     .asSequence()
                     .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
                     .associateBy { it.id }
@@ -260,9 +266,9 @@ class MediaRequestSyncService(
             var anyMutation = false
 
             for (provider in providers) {
-                val outcome = syncSingleSource(provider, actorContext.lookup, requestChangeTracker).bind()
-                outcomes += outcome
-                if (!outcome.failed && !outcome.skipped) {
+                val result = syncSingleSource(provider, actorContext.lookup, requestChangeTracker, cachedRecordsByKey).bind()
+                outcomes += result.outcome
+                if (result.mutated) {
                     anyMutation = true
                 }
             }
@@ -271,7 +277,13 @@ class MediaRequestSyncService(
                 onSyncCompleted()
             }
             if (requestChangeTracker.nonBaselineSyncedIds.isNotEmpty()) {
-                notifyRequestChangesBestEffort(requestChangeTracker, actorContext, activeSourceKeys)
+                val afterRecords =
+                    cachedRecordsByKey.values
+                        .asSequence()
+                        .filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
+                        .sortedWith(compareByDescending<MediaRequestCacheRecord> { it.requestedAtMs }.thenByDescending { it.id })
+                        .toList()
+                notifyRequestChangesBestEffort(afterRecords, requestChangeTracker, actorContext)
             }
 
             val nonSkipped = outcomes.filterNot { it.skipped }
@@ -296,11 +308,23 @@ class MediaRequestSyncService(
             )
         }
 
+    private data class SourceSyncResult(
+        val outcome: MediaRequestSourceSyncOutcome,
+        val mutated: Boolean,
+    )
+
+    private data class FetchedRequestPages(
+        val requests: List<CanonicalMediaRequest>,
+        val pagesFetched: Int,
+        val truncated: Boolean,
+    )
+
     private suspend fun syncSingleSource(
         provider: CanonicalRequestProvider,
         actorLookup: CanonicalActorIdentityLookup,
         requestChangeTracker: SyncRequestChangeTracker,
-    ): Either<MiruError, MediaRequestSourceSyncOutcome> =
+        cachedRecordsByKey: MutableMap<Triple<String, String, String>, MediaRequestCacheRecord>,
+    ): Either<MiruError, SourceSyncResult> =
         either {
             val source = provider.source
             val existingStatus = mediaRequestRepository.findSourceStatus(source.providerType, source.instanceId).bind()
@@ -313,26 +337,40 @@ class MediaRequestSyncService(
                 }
             if (!locallyEnabled) {
                 markDisabledSourceBaselineRequired(provider, existingStatus, sourceSettings).bind()
-                return@either MediaRequestSourceSyncOutcome(
-                    sourceType = source.providerType,
-                    sourceInstanceId = source.instanceId,
-                    displayName = source.displayName,
-                    accessMode = CanonicalAccessMode.DISABLED,
-                    skipped = true,
+                return@either SourceSyncResult(
+                    outcome =
+                        MediaRequestSourceSyncOutcome(
+                            sourceType = source.providerType,
+                            sourceInstanceId = source.instanceId,
+                            displayName = source.displayName,
+                            accessMode = CanonicalAccessMode.DISABLED,
+                            skipped = true,
+                        ),
+                    mutated = false,
                 )
             }
 
             val status =
                 when (val statusResult = provider.fetchStatus()) {
-                    is Either.Left -> return@either recordUnavailableSource(provider, existingStatus, null, statusResult.value).bind()
+                    is Either.Left ->
+                        return@either SourceSyncResult(
+                            outcome = recordUnavailableSource(provider, existingStatus, null, statusResult.value).bind(),
+                            mutated = false,
+                        )
                     is Either.Right -> statusResult.value
                 }
 
             if (!status.enabled || status.accessMode == CanonicalAccessMode.DISABLED) {
-                return@either recordDisabledSource(provider, existingStatus, status).bind()
+                return@either SourceSyncResult(
+                    outcome = recordDisabledSource(provider, existingStatus, status).bind(),
+                    mutated = existingStatus?.accessMode != CanonicalAccessMode.DISABLED,
+                )
             }
             if (status.accessMode == CanonicalAccessMode.COUNTS_ONLY) {
-                return@either recordCountsOnlySource(provider, existingStatus, status).bind()
+                return@either SourceSyncResult(
+                    outcome = recordCountsOnlySource(provider, existingStatus, status).bind(),
+                    mutated = existingStatus?.accessMode != CanonicalAccessMode.COUNTS_ONLY,
+                )
             }
             if (status.accessMode == CanonicalAccessMode.UNAVAILABLE) {
                 val unavailableError =
@@ -340,19 +378,54 @@ class MediaRequestSyncService(
                         provider = source.providerType,
                         message = "Request source '${source.displayName}' reported unavailable status",
                     )
-                return@either recordUnavailableSource(provider, existingStatus, status, unavailableError).bind()
+                return@either SourceSyncResult(
+                    outcome = recordUnavailableSource(provider, existingStatus, status, unavailableError).bind(),
+                    mutated = false,
+                )
             }
 
-            val (canonicalRequests, pagesFetched) =
+            val fetched =
                 when (val fetchResult = fetchAllPages(provider)) {
-                    is Either.Left -> return@either recordUnavailableSource(provider, existingStatus, status, fetchResult.value).bind()
+                    is Either.Left ->
+                        return@either SourceSyncResult(
+                            outcome = recordUnavailableSource(provider, existingStatus, status, fetchResult.value).bind(),
+                            mutated = false,
+                        )
                     is Either.Right -> fetchResult.value
                 }
+
+            syncFetchedRequests(
+                provider = provider,
+                status = status,
+                existingStatus = existingStatus,
+                sourceSettings = sourceSettings,
+                fetched = fetched,
+                actorLookup = actorLookup,
+                requestChangeTracker = requestChangeTracker,
+                cachedRecordsByKey = cachedRecordsByKey,
+            ).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun syncFetchedRequests(
+        provider: CanonicalRequestProvider,
+        status: app.hononeko.miru.requests.CanonicalRequestSourceStatus,
+        existingStatus: MediaRequestSourceStatusRecord?,
+        sourceSettings: MediaRequestSourceSettingsRecord?,
+        fetched: FetchedRequestPages,
+        actorLookup: CanonicalActorIdentityLookup,
+        requestChangeTracker: SyncRequestChangeTracker,
+        cachedRecordsByKey: MutableMap<Triple<String, String, String>, MediaRequestCacheRecord>,
+    ): Either<MiruError, SourceSyncResult> =
+        either {
+            val source = provider.source
+            val canonicalRequests = fetched.requests
+            val pagesFetched = fetched.pagesFetched
 
             val mediaEntityLookup = buildMediaEntityLookup(canonicalRequests).bind()
             val matchedEntityIds = canonicalRequests.mapNotNullTo(LinkedHashSet()) { mediaEntityLookup.resolve(it) }
             val entityMetadata = mediaRequestRepository.resolveMediaMetadataForEntities(matchedEntityIds).bind()
-            val allCachedRecords = mediaRequestRepository.findAll().bind()
+            val allCachedRecords = cachedRecordsByKey.values.toList()
             val normalizedSourceType = source.providerType.trim().lowercase(Locale.ROOT)
             val existingByExternalId =
                 allCachedRecords
@@ -396,16 +469,39 @@ class MediaRequestSyncService(
                     )
                 }
 
+            val changedRecords =
+                records.filter { candidate ->
+                    val existing = existingByExternalId[candidate.externalRequestId]
+                    existing == null || !candidate.hasSameContentIgnoringSyncedAt(existing)
+                }
             val activeExternalIds = records.mapTo(HashSet(records.size)) { it.externalRequestId }
             val statusRecord = buildSyncedStatusRecord(provider, status, syncedAtMs)
+            if (fetched.truncated) {
+                mediaRequestSyncLogger.warn(
+                    "Media request pagination reached cap ({} pages) for {}:{}; skipping prune to prevent data loss",
+                    pagesFetched,
+                    normalizedSourceType,
+                    source.instanceId,
+                )
+            }
             val prunedCount =
                 persistSyncedRequests(
                     provider = provider,
-                    records = records,
+                    recordsToUpsert = changedRecords,
                     activeExternalIds = activeExternalIds,
                     statusRecord = statusRecord,
                     clearBaselineRequired = sourceSettings?.baselineRequired == true,
+                    skipPrune = fetched.truncated,
                 ).bind()
+
+            for (record in changedRecords) {
+                cachedRecordsByKey[Triple(normalizedSourceType, source.instanceId, record.externalRequestId)] = record
+            }
+            if (!fetched.truncated && prunedCount > 0) {
+                cachedRecordsByKey.keys.removeAll { (srcType, srcInst, extId) ->
+                    srcType == normalizedSourceType && srcInst == source.instanceId && extId !in activeExternalIds
+                }
+            }
 
             val isBaseline =
                 existingStatus?.lastSyncedAtMs == null ||
@@ -416,38 +512,56 @@ class MediaRequestSyncService(
                 source.providerType, source.instanceId, source.displayName, isBaseline, records, existingByExternalId,
             )
 
-            MediaRequestSourceSyncOutcome(
-                sourceType = source.providerType,
-                sourceInstanceId = source.instanceId,
-                displayName = source.displayName,
-                accessMode = status.accessMode,
-                syncedCount = records.size,
-                matchedMediaCount = records.count { it.mediaEntityId != null },
-                matchedUserCount = records.count { it.miruUserId != null || it.miruAccountId != null },
-                prunedCount = prunedCount,
-                pagesFetched = pagesFetched,
+            val statusAccessChanged =
+                existingStatus == null ||
+                    existingStatus.accessMode != status.accessMode ||
+                    existingStatus.requestsEnabled != statusRecord.requestsEnabled
+            val mutated = changedRecords.isNotEmpty() || prunedCount > 0 || statusAccessChanged
+            SourceSyncResult(
+                outcome =
+                    MediaRequestSourceSyncOutcome(
+                        sourceType = source.providerType,
+                        sourceInstanceId = source.instanceId,
+                        displayName = source.displayName,
+                        accessMode = status.accessMode,
+                        syncedCount = records.size,
+                        matchedMediaCount = records.count { it.mediaEntityId != null },
+                        matchedUserCount = records.count { it.miruUserId != null || it.miruAccountId != null },
+                        prunedCount = prunedCount,
+                        pagesFetched = pagesFetched,
+                    ),
+                mutated = mutated,
             )
         }
 
+    private fun MediaRequestCacheRecord.hasSameContentIgnoringSyncedAt(existing: MediaRequestCacheRecord): Boolean =
+        copy(syncedAtMs = existing.syncedAtMs) == existing
+
+    @Suppress("LongParameterList")
     private suspend fun persistSyncedRequests(
         provider: CanonicalRequestProvider,
-        records: List<MediaRequestCacheRecord>,
+        recordsToUpsert: List<MediaRequestCacheRecord>,
         activeExternalIds: Set<String>,
         statusRecord: MediaRequestSourceStatusRecord,
         clearBaselineRequired: Boolean,
+        skipPrune: Boolean,
     ): Either<MiruError, Int> =
         transactionRunner.withTransaction("media_requests_sync_source") {
             val source = provider.source
-            if (records.isNotEmpty()) {
-                mediaRequestRepository.upsertBatch(records).map {}.bind()
+            if (recordsToUpsert.isNotEmpty()) {
+                mediaRequestRepository.upsertBatch(recordsToUpsert).map {}.bind()
             }
             val pruned =
-                mediaRequestRepository
-                    .pruneNotInForSource(
-                        sourceType = source.providerType,
-                        sourceInstanceId = source.instanceId,
-                        activeExternalIds = activeExternalIds,
-                    ).bind()
+                if (skipPrune) {
+                    0
+                } else {
+                    mediaRequestRepository
+                        .pruneNotInForSource(
+                            sourceType = source.providerType,
+                            sourceInstanceId = source.instanceId,
+                            activeExternalIds = activeExternalIds,
+                        ).bind()
+                }
             mediaRequestRepository.upsertSourceStatus(statusRecord).map {}.bind()
             if (clearBaselineRequired) {
                 mediaRequestRepository.clearBaselineRequired(source.providerType, source.instanceId).map {}.bind()
@@ -608,12 +722,13 @@ class MediaRequestSyncService(
 
     private suspend fun fetchAllPages(
         provider: CanonicalRequestProvider,
-    ): Either<MiruError, Pair<List<CanonicalMediaRequest>, Int>> =
+    ): Either<MiruError, FetchedRequestPages> =
         either {
             val byId = LinkedHashMap<String, CanonicalMediaRequest>()
             val seenCursors = HashSet<String>()
             var cursor: String? = null
             var pagesFetched = 0
+            var truncated = false
 
             while (pagesFetched < maxPages) {
                 val page = provider.fetchRequestsPage(cursor = cursor, pageSize = pageSize).bind()
@@ -622,11 +737,22 @@ class MediaRequestSyncService(
                     byId[item.externalId] = item
                 }
                 val next = page.nextCursor?.trim()?.takeIf(String::isNotEmpty) ?: break
-                if (!seenCursors.add(next)) break
+                if (!seenCursors.add(next)) {
+                    truncated = true
+                    break
+                }
+                if (pagesFetched >= maxPages) {
+                    truncated = true
+                    break
+                }
                 cursor = next
             }
 
-            byId.values.toList() to pagesFetched
+            FetchedRequestPages(
+                requests = byId.values.toList(),
+                pagesFetched = pagesFetched,
+                truncated = truncated,
+            )
         }
 
     private suspend fun buildMediaEntityLookup(
@@ -878,31 +1004,11 @@ class MediaRequestSyncService(
         return CanonicalMediaTitleInfo(title = title.orEmpty(), year = year, posterPath = posterPath)
     }
 
-    private suspend fun notifyRequestChangesBestEffort(
+    private fun notifyRequestChangesBestEffort(
+        afterRecords: List<MediaRequestCacheRecord>,
         tracker: SyncRequestChangeTracker,
         actorContext: MediaRequestActorContext,
-        activeSourceKeys: Set<Pair<String, String>>,
     ) {
-        val afterRecords =
-            Either
-                .catch { mediaRequestRepository.findAll() }
-                .fold(
-                    ifLeft = { err ->
-                        mediaRequestSyncLogger.warn("Failed to load synced media requests for notifications: {}", err.message)
-                        return
-                    },
-                    ifRight = { result ->
-                        result.fold(
-                            ifLeft = { err ->
-                                mediaRequestSyncLogger.warn("Failed to load synced media requests for notifications: {}", err.message)
-                                return
-                            },
-                            ifRight = { records ->
-                                records.filter { (it.sourceType.lowercase(Locale.ROOT) to it.sourceInstanceId) in activeSourceKeys }
-                            },
-                        )
-                    },
-                )
         val plan = selectRequestNotifications(afterRecords, tracker)
         dispatchMediaRequestNotifications(
             plan = plan,
@@ -926,224 +1032,4 @@ class MediaRequestSyncService(
                 authMode = authMode,
             )
         }
-}
-
-internal fun toCacheRecord(
-    provider: CanonicalRequestProvider,
-    req: CanonicalMediaRequest,
-    mediaEntityId: Long?,
-    entityMetadata: Map<Long, MediaRequestEntityMetadata>,
-    actorLookup: CanonicalActorIdentityLookup,
-    syncedAtMs: Long,
-    idGenerator: () -> String,
-    existingRecord: MediaRequestCacheRecord? = null,
-    fallbackTitleInfo: CanonicalMediaTitleInfo? = null,
-): MediaRequestCacheRecord {
-    val source = provider.source
-    val meta = mediaEntityId?.let { entityMetadata[it] }
-    val (resolvedUserId, resolvedAccountId) = actorLookup.resolve(req.requester, source.serverId)
-    val primaryMirror = req.mirrorRefs.firstOrNull()
-    val resolvedExternalRequesterId =
-        req.requester?.externalUserId
-            ?: req.requester?.externalProfileId
-            ?: req.requester?.plexId
-            ?: req.requester?.jellyfinUserId
-            ?: existingRecord?.externalRequesterId
-    return MediaRequestCacheRecord(
-        id = existingRecord?.id ?: idGenerator(),
-        sourceType = source.providerType.trim().lowercase(Locale.ROOT),
-        sourceInstanceId = source.instanceId,
-        serverId = source.serverId,
-        externalRequestId = req.externalId,
-        requestStatus = req.status,
-        mediaStatus = req.mediaStatus,
-        is4k = req.is4k,
-        mediaType = req.mediaType,
-        title =
-            req.title
-                ?: meta?.title
-                ?: existingRecord?.title
-                ?: fallbackTitleInfo?.title?.trim()?.takeIf(String::isNotEmpty),
-        year = req.year ?: meta?.year ?: existingRecord?.year ?: fallbackTitleInfo?.year,
-        seasons = req.seasons,
-        tmdbId = req.externalIds.tmdbId ?: existingRecord?.tmdbId,
-        tvdbId = req.externalIds.tvdbId ?: existingRecord?.tvdbId,
-        ratingKey = req.externalIds.ratingKey ?: req.externalIds.contentId ?: existingRecord?.ratingKey,
-        ratingKey4k = req.externalIds.ratingKey4k ?: existingRecord?.ratingKey4k,
-        jellyfinMediaId = req.externalIds.jellyfinMediaId ?: existingRecord?.jellyfinMediaId,
-        jellyfinMediaId4k = req.externalIds.jellyfinMediaId4k ?: existingRecord?.jellyfinMediaId4k,
-        mediaEntityId = mediaEntityId ?: existingRecord?.mediaEntityId,
-        externalRequesterId = resolvedExternalRequesterId,
-        miruUserId = resolvedUserId ?: existingRecord?.miruUserId,
-        miruAccountId = resolvedAccountId ?: existingRecord?.miruAccountId,
-        requesterDisplayName = req.requester?.displayName ?: existingRecord?.requesterDisplayName,
-        sourceOrigin = req.sourceOrigin,
-        mirroredProviderHint = primaryMirror?.providerHint,
-        mirroredExternalId = primaryMirror?.externalId,
-        detail =
-            MediaRequestDetailPayload(
-                outcomeReason = req.outcomeReason,
-                targets = req.targets,
-                download = req.download,
-                seasonProgress = req.seasonProgress,
-                mirrorRefs = req.mirrorRefs,
-                posterPath =
-                    normalizeTmdbPosterPath(fallbackTitleInfo?.posterPath)
-                        ?: normalizeTmdbPosterPath(existingRecord?.detail?.posterPath),
-            ),
-        requestedAtMs = req.requestedAtMs,
-        approvedAtMs = req.approvedAtMs,
-        availableAtMs = req.availableAtMs,
-        updatedAtMs = req.updatedAtMs,
-        syncedAtMs = syncedAtMs,
-    )
-}
-
-internal fun redactRequestSyncError(error: MiruError): String =
-    when (error) {
-        is MiruError.UpstreamAuthError ->
-            (error.detail ?: error.message).trim().take(MAX_REDACT_ERROR_LEN)
-        is MiruError.UpstreamUnavailable ->
-            "Upstream provider '${error.provider}' is currently unavailable"
-        is MiruError.Conflict -> error.message.trim().take(MAX_REDACT_ERROR_LEN)
-        is MiruError.ValidationError -> error.message.trim().take(MAX_REDACT_ERROR_LEN)
-        else -> "Sync failed due to an internal error"
-    }
-
-internal class CanonicalMediaEntityLookup(
-    private val guidsByType: Map<CanonicalRequestMediaType, Map<String, Long>>,
-    private val keysByType: Map<CanonicalRequestMediaType, Map<String, Long>>,
-) {
-    fun resolve(request: CanonicalMediaRequest): Long? {
-        val guids = guidsByType[request.mediaType].orEmpty()
-        val byGuid =
-            request.externalIds.tmdbId?.let { guids["tmdb://$it"] }
-                ?: request.externalIds.tvdbId?.let { guids["tvdb://$it"] }
-                ?: request.externalIds.imdbId?.trim()?.let { guids["imdb://$it"] }
-        if (byGuid != null) return byGuid
-
-        val keys = keysByType[request.mediaType].orEmpty()
-        return request.candidateMediaKeys().firstNotNullOfOrNull { keys[it] }
-    }
-}
-
-internal fun CanonicalMediaRequest.candidateMediaKeys(): List<String> {
-    val ext = externalIds
-    val raw =
-        if (is4k) {
-            listOf(ext.ratingKey4k, ext.jellyfinMediaId4k, ext.ratingKey, ext.jellyfinMediaId, ext.contentId, ext.seriesId)
-        } else {
-            listOf(ext.ratingKey, ext.jellyfinMediaId, ext.contentId, ext.seriesId, ext.ratingKey4k, ext.jellyfinMediaId4k)
-        }
-    return raw.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.distinct()
-}
-
-internal class CanonicalActorIdentityLookup(
-    private val userByServerAndExternalId: Map<Pair<String, String>, UserRecord>,
-    private val userByExternalId: Map<String, UserRecord>,
-    private val userByNormalizedUuid: Map<String, UserRecord>,
-    private val userByEmail: Map<String, UserRecord>,
-    private val mediaUserToAccount: Map<String, String>,
-    private val accountByEmail: Map<String, AuthAccountRecord>,
-) {
-    fun resolve(
-        actor: CanonicalActorRef?,
-        serverId: String?,
-    ): Pair<String?, String?> {
-        if (actor == null || actor.isEmpty) return null to null
-        val matchedUser =
-            matchByServerExternalId(serverId, actor.externalUserId)
-                ?: matchByServerExternalId(serverId, actor.externalProfileId)
-                ?: matchByExternalId(actor.plexId)
-                ?: matchByUuidOrExternalId(actor.jellyfinUserId)
-                ?: matchByEmail(actor.email)
-        val miruUserId = matchedUser?.id
-        val miruAccountId =
-            miruUserId?.let { mediaUserToAccount[it] }
-                ?: actor.email
-                    ?.trim()
-                    ?.lowercase(Locale.ROOT)
-                    ?.takeIf(String::isNotEmpty)
-                    ?.let { accountByEmail[it]?.id }
-        return miruUserId to miruAccountId
-    }
-
-    private fun matchByServerExternalId(
-        serverId: String?,
-        externalId: String?,
-    ): UserRecord? {
-        val sid = serverId?.trim()?.takeIf(String::isNotEmpty) ?: return null
-        val normalized = externalId?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: return null
-        return userByServerAndExternalId[sid to normalized]
-    }
-
-    private fun matchByExternalId(externalId: String?): UserRecord? {
-        val normalized = externalId?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: return null
-        return userByExternalId[normalized]
-    }
-
-    private fun matchByUuidOrExternalId(raw: String?): UserRecord? {
-        val trimmed = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: return null
-        return userByExternalId[trimmed] ?: userByNormalizedUuid[trimmed.replace("-", "")]
-    }
-
-    private fun matchByEmail(email: String?): UserRecord? {
-        val normalized = email?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) ?: return null
-        return userByEmail[normalized]
-    }
-
-    companion object {
-        fun from(
-            users: List<UserRecord>,
-            mediaUserToAccount: Map<String, String>,
-            accounts: List<AuthAccountRecord>,
-        ): CanonicalActorIdentityLookup {
-            val orderedUsers = users.sortedWith(compareBy<UserRecord>({ it.isDeactivated }, { it.id }))
-            val userByServerAndExternalId = HashMap<Pair<String, String>, UserRecord>(orderedUsers.size)
-            val userByExternalId = HashMap<String, UserRecord>(orderedUsers.size)
-            val userByNormalizedUuid = HashMap<String, UserRecord>(orderedUsers.size)
-            val userByEmail = HashMap<String, UserRecord>(orderedUsers.size)
-
-            for (user in orderedUsers) {
-                val extKey = user.externalUserId.trim().lowercase(Locale.ROOT)
-                if (extKey.isNotEmpty()) {
-                    userByServerAndExternalId.putIfAbsent(user.serverId to extKey, user)
-                    userByExternalId.putIfAbsent(extKey, user)
-                    val compactUuid = extKey.replace("-", "")
-                    if (compactUuid.length == MEDIA_REQUEST_COMPACT_UUID_LENGTH) {
-                        userByNormalizedUuid.putIfAbsent(compactUuid, user)
-                    }
-                }
-                val emailKey = user.email?.trim()?.lowercase(Locale.ROOT)
-                if (!emailKey.isNullOrEmpty()) {
-                    userByEmail.putIfAbsent(emailKey, user)
-                }
-            }
-
-            val orderedAccounts =
-                accounts.sortedWith(
-                    compareBy<AuthAccountRecord>(
-                        { it.disabled },
-                        { it.authProvider == "UNCLAIMED" },
-                        { it.id },
-                    ),
-                )
-            val accountByEmail = HashMap<String, AuthAccountRecord>(orderedAccounts.size)
-            for (account in orderedAccounts) {
-                val emailKey = account.email?.trim()?.lowercase(Locale.ROOT)
-                if (!emailKey.isNullOrEmpty()) {
-                    accountByEmail.putIfAbsent(emailKey, account)
-                }
-            }
-
-            return CanonicalActorIdentityLookup(
-                userByServerAndExternalId = userByServerAndExternalId,
-                userByExternalId = userByExternalId,
-                userByNormalizedUuid = userByNormalizedUuid,
-                userByEmail = userByEmail,
-                mediaUserToAccount = mediaUserToAccount,
-                accountByEmail = accountByEmail,
-            )
-        }
-    }
 }

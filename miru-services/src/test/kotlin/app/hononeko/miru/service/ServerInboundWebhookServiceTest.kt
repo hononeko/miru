@@ -28,6 +28,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -121,6 +122,8 @@ class ServerInboundWebhookServiceTest :
             fixedId: String = UUID.fromString("11111111-2222-3333-4444-555555555555").toString(),
             idSequence: (() -> String)? = null,
             scopedReadOnlyKey: Boolean = false,
+            mediaRequestsEnabled: Boolean = true,
+            reportedIssuesEnabled: Boolean = true,
         ): Pair<ServerInboundWebhookService, InboundWebhookService> {
             val serverRepo =
                 mockk<MediaServerRepository> {
@@ -145,6 +148,8 @@ class ServerInboundWebhookServiceTest :
                     adapterResolver = ServerAdapterResolver.of(adapterForServer = { if (it == "srv-silo-1") adapter else null }),
                     inboundWebhookService = inboundService,
                     isScopedReadOnlyKeyProvider = { _, _ -> scopedReadOnlyKey },
+                    mediaRequestsEnabled = mediaRequestsEnabled,
+                    reportedIssuesEnabled = reportedIssuesEnabled,
                 )
             return service to inboundService
         }
@@ -431,5 +436,84 @@ class ServerInboundWebhookServiceTest :
             service.cleanupAutoConfiguredWebhooksForDisconnect("silo", "srv-silo-1")
             coVerify(exactly = 1) { cap.deleteRemoteWebhookChannel("silo-ch-new") }
             service.getStatus(admin, "silo", "srv-silo-1").shouldBeRight().endpoint shouldBe null
+        }
+
+        test("respects mediaRequestsEnabled and reportedIssuesEnabled flags on autoConfigure and rejects empty topic set with 409") {
+            val capturedRequests = mutableListOf<app.hononeko.miru.adapter.RemoteWebhookChannelCreateRequest>()
+            val cap =
+                mockk<ServerWebhookAutoConfigCapability> {
+                    every { classifierKey } returns "silo"
+                    every { authMode } returns InboundWebhookAuthMode.HMAC_SHA256
+                    every { hmacScheme } returns InboundWebhookHmacScheme.SILO_V1
+                    every { requiresHttpsUrl } returns true
+                    coEvery { listRemoteWebhookChannels() } returns emptyList<RemoteWebhookChannelSummary>().right()
+                    coEvery { createRemoteWebhookChannel(any()) } answers {
+                        capturedRequests += firstArg<app.hononeko.miru.adapter.RemoteWebhookChannelCreateRequest>()
+                        CreatedRemoteWebhookChannel(
+                            id = "silo-ch-gated-${capturedRequests.size}",
+                            name = "Miru",
+                            urlHost = "miru.example.com",
+                            signingSecret = "gated_silo_secret_0123456789abcd",
+                        ).right()
+                    }
+                    coEvery { deleteRemoteWebhookChannel(any()) } returns Unit.right()
+                }
+
+            val (issuesOnlyService, _) =
+                buildFixture(
+                    remoteCapability = cap,
+                    mediaRequestsEnabled = false,
+                    reportedIssuesEnabled = true,
+                )
+            // Silo server channels only emit requests/catalog (issues use Companion Plugin),
+            // so requests=false & includeLibraryCatalog=false must fail closed with 409 instead of
+            // creating a dead zero-event channel on Silo.
+            issuesOnlyService
+                .autoConfigure(
+                    admin,
+                    "silo",
+                    "srv-silo-1",
+                    AutoConfigureServerWebhookCommand("https://miru.example.com", includeLibraryCatalog = false, sendTest = false),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+            capturedRequests shouldBe emptyList()
+
+            val issuesWithCatalog =
+                issuesOnlyService
+                    .autoConfigure(
+                        admin,
+                        "silo",
+                        "srv-silo-1",
+                        AutoConfigureServerWebhookCommand("https://miru.example.com", includeLibraryCatalog = true, sendTest = false),
+                    ).shouldBeRight()
+            issuesWithCatalog.endpoint.allowedTopics.shouldContainExactly(InboundWebhookTopic.LIBRARY_CATALOG)
+            capturedRequests.last().notifyRequests shouldBe false
+            capturedRequests.last().notifyCatalog shouldBe true
+
+            val (neitherService, _) =
+                buildFixture(
+                    remoteCapability = cap,
+                    mediaRequestsEnabled = false,
+                    reportedIssuesEnabled = false,
+                )
+            neitherService
+                .autoConfigure(
+                    admin,
+                    "silo",
+                    "srv-silo-1",
+                    AutoConfigureServerWebhookCommand("https://miru.example.com", includeLibraryCatalog = false, sendTest = false),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            val catalogOnly =
+                neitherService
+                    .autoConfigure(
+                        admin,
+                        "silo",
+                        "srv-silo-1",
+                        AutoConfigureServerWebhookCommand("https://miru.example.com", includeLibraryCatalog = true, sendTest = false),
+                    ).shouldBeRight()
+            catalogOnly.endpoint.allowedTopics.shouldContainExactly(InboundWebhookTopic.LIBRARY_CATALOG)
+            capturedRequests.last().notifyRequests shouldBe false
         }
     })

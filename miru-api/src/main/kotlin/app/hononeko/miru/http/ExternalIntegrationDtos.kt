@@ -37,12 +37,11 @@ data class UpsertSeerrConfigRequest(
     val showExternalUrlToViewers: Boolean = false,
     val requestsEnabled: Boolean? = null,
     val issuesEnabled: Boolean? = null,
-    val allowTriage: Boolean = true,
 ) {
     override fun toString(): String =
         "UpsertSeerrConfigRequest(baseUrl=$baseUrl, externalUrl=$externalUrl, " +
             "showExternalUrlToViewers=$showExternalUrlToViewers, requestsEnabled=$requestsEnabled, " +
-            "issuesEnabled=$issuesEnabled, allowTriage=$allowTriage, " +
+            "issuesEnabled=$issuesEnabled, " +
             "apiKey=${if (apiKey != null) "***" else "null"}, enabled=$enabled)"
 }
 

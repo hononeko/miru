@@ -35,6 +35,7 @@ private const val MAX_ATTEMPTS_PER_ACCOUNT = 2
 private const val ATTEMPT_TTL_MS = 180_000L
 private const val EXPIRED_ATTEMPT_RETENTION_MS = 300_000L
 private const val USER_SYNC_COOLDOWN_MS = 120_000L
+private const val SELF_LINK_SYNC_LOCK_STRIPES = 64
 private const val MIN_POLL_INTERVAL_SECONDS = 2
 private const val MAX_ATTEMPT_ID_LENGTH = 128
 private const val MAX_DEVICE_NAME_LENGTH = 64
@@ -108,7 +109,7 @@ class SelfServiceMediaLinkService(
 
     private val attemptsMutex = Mutex()
     private val attempts = linkedMapOf<String, PendingAttempt>()
-    private val serverSyncMutexes = ConcurrentHashMap<String, Mutex>()
+    private val serverSyncLockStripes = Array(SELF_LINK_SYNC_LOCK_STRIPES) { Mutex() }
     private val lastUserSyncAtMs = ConcurrentHashMap<String, Long>()
 
     /** Runs the provider's non-blocking capability warning check when an admin enables self-linking. */
@@ -796,7 +797,7 @@ class SelfServiceMediaLinkService(
         }
 
     private suspend fun triggerUserSyncWithCooldown(serverId: String) {
-        val syncMutex = serverSyncMutexes.computeIfAbsent(serverId) { Mutex() }
+        val syncMutex = serverSyncLockStripes[Math.floorMod(serverId.hashCode(), serverSyncLockStripes.size)]
         syncMutex.withLock {
             val nowMs = clock()
             val lastSync = lastUserSyncAtMs[serverId]

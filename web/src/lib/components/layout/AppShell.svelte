@@ -421,15 +421,6 @@
 	});
 
 	$effect(() => {
-		if (typeof document === 'undefined') return;
-		if (desktopCollapsed) {
-			document.documentElement.dataset.sidebarCollapsed = 'true';
-		} else {
-			delete document.documentElement.dataset.sidebarCollapsed;
-		}
-	});
-
-	$effect(() => {
 		if (!isTabletOverlay) return;
 		return lockPageScroll();
 	});

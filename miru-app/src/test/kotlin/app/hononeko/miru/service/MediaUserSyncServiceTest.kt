@@ -702,4 +702,42 @@ class MediaUserSyncServiceTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("syncOnce skips userRepository.upsert when user fields are unchanged despite advancing clock") {
+            val baseRepo = InMemorySyncUserRepository()
+            val upsertCount = AtomicInteger(0)
+            val countingRepo =
+                object : UserRepository by baseRepo {
+                    override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> {
+                        upsertCount.incrementAndGet()
+                        return baseRepo.upsert(user)
+                    }
+                }
+            val nowMs = AtomicLong(100_000L)
+            val users =
+                listOf(
+                    MediaUser(
+                        externalId = "u-1",
+                        username = "alice",
+                        displayName = "Alice",
+                        email = "alice@example.com",
+                        thumbUrl = "https://plex.tv/u/1",
+                        isAdmin = false,
+                    ),
+                )
+            val service =
+                MediaUserSyncService(
+                    adapter = FakeUserAdapter(rosterComplete = true) { users.right() },
+                    serverIdProvider = { "srv-1".right() },
+                    userRepository = countingRepo,
+                    clock = { nowMs.get() },
+                )
+
+            service.syncOnce().shouldBeRight() shouldBe 1
+            upsertCount.get() shouldBe 1
+
+            nowMs.set(500_000L)
+            service.syncOnce().shouldBeRight() shouldBe 1
+            upsertCount.get() shouldBe 1
+        }
     })

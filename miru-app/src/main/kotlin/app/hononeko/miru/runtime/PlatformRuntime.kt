@@ -11,6 +11,7 @@ import app.hononeko.miru.artwork.runtime.NativeImageTranscoder
 import app.hononeko.miru.artwork.runtime.TieredArtworkCache
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.domain.BoundedTtlCache
 import app.hononeko.miru.metrics.MiruMetricsTelemetry
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
@@ -34,6 +35,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+
+private const val ANONYMOUS_USER_CACHE_MAX_ENTRIES = 10_000
+private const val ANONYMOUS_USER_CACHE_TTL_MS = 600_000L
 
 internal data class WebhookServicesBundle(
     val scope: CoroutineScope,
@@ -196,6 +200,11 @@ internal fun createWebhookServices(
                 deliverySink = dispatcher,
                 scope = scope,
             )
+        val anonymousUserCache =
+            BoundedTtlCache<String, Boolean>(
+                maxEntries = ANONYMOUS_USER_CACHE_MAX_ENTRIES,
+                defaultTtlMs = ANONYMOUS_USER_CACHE_TTL_MS,
+            )
         val sessionSource =
             SessionWebhookSource(
                 rail = rail,
@@ -218,7 +227,13 @@ internal fun createWebhookServices(
                     mediaServerRegistry.capabilitiesForServer(serverId).supportsUserIdentity
                 },
                 isAnonymousUserProvider = { uid ->
-                    userRepository.findById(uid).getOrNull()?.let { ViewerIdentity.isAnonymousStorageId(it.externalUserId) } == true
+                    anonymousUserCache.get(uid)
+                        ?: run {
+                            val user = userRepository.findById(uid).getOrNull() ?: return@run false
+                            val anonymous = ViewerIdentity.isAnonymousStorageId(user.externalUserId)
+                            anonymousUserCache.put(uid, anonymous)
+                            anonymous
+                        }
                 },
             )
         val healthSource = ServerHealthWebhookSource(emitter = rail)
@@ -244,6 +259,7 @@ internal fun createWebhookServices(
                 serverInfoByIdProvider = { sid -> mediaServerRegistry.serverSummaryById(sid)?.toWebhookServerPayload() },
                 mediaServerRepository = mediaServerRepository,
                 probeRateLimiter = probeRateLimiter,
+                enabledFeatures = appConfig.enabledFeatures(),
             )
         WebhookServicesBundle(
             scope = scope,

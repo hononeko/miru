@@ -103,6 +103,30 @@
 	const isEdit = $derived(editingEndpoint !== null);
 	const hasSeerrClassifier = $derived(availableClassifiers.includes('seerr'));
 	const seerrEnabled = $derived(capabilitiesStore.seerrIntegrationEnabled);
+	const mediaRequestsFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.mediaRequestsEnabled
+	);
+	const reportedIssuesFeatureEnabled = $derived(
+		!capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled
+	);
+	function isTopicEnabled(topic: InboundWebhookTopic): boolean {
+		if (topic === 'media_requests') return mediaRequestsFeatureEnabled;
+		if (topic === 'reported_issues') return reportedIssuesFeatureEnabled;
+		return true;
+	}
+	const visibleTopicOptions = $derived(
+		INBOUND_TOPIC_OPTIONS.filter(
+			(opt) =>
+				isTopicEnabled(opt.value) ||
+				(editingEndpoint?.allowedTopics.includes(opt.value) ?? false)
+		)
+	);
+	const defaultCreateTopics = $derived.by<InboundWebhookTopic[]>(() => {
+		const defaults: InboundWebhookTopic[] = [];
+		if (mediaRequestsFeatureEnabled) defaults.push('media_requests');
+		if (reportedIssuesFeatureEnabled) defaults.push('reported_issues');
+		return defaults.length > 0 ? defaults : ['library_catalog'];
+	});
 	const needsUncopiedReplaceConfirm = $derived(!isEdit && Boolean(uncopiedSecretWebhookName));
 	const modalTitle = $derived(
 		editingEndpoint ? `Edit Inbound Webhook · ${editingEndpoint.name}` : 'Add Inbound Webhook'
@@ -214,12 +238,12 @@
 							? 'generic'
 							: (availableClassifiers[0] ?? 'generic');
 				const isSiloPreset = resolvedClassifier === 'silo';
+				const filteredInitialTopics =
+					initialTopics?.filter((topic) => isTopicEnabled(topic)) ?? [];
 				name = '';
 				classifierKey = resolvedClassifier;
 				allowedTopics =
-					initialTopics && initialTopics.length > 0
-						? [...initialTopics]
-						: ['media_requests', 'reported_issues'];
+					filteredInitialTopics.length > 0 ? filteredInitialTopics : [...defaultCreateTopics];
 				authMode = isSiloPreset && encryptionKeyConfigured ? 'hmac_sha256' : 'bearer_token';
 				hmacScheme = initialHmacScheme ?? (isSiloPreset ? 'silo_v1' : 'miru_v1');
 				authHeaderName = 'X-Webhook-Token';
@@ -250,6 +274,33 @@
 	$effect(() => {
 		if (!isDirty && confirmDiscardOpen) {
 			confirmDiscardOpen = false;
+		}
+	});
+
+	// If the Create modal opened before capabilities resolved, reconcile away any topics that
+	// turned out to be disabled by server config so submit cannot wedge on hidden 409 topics.
+	$effect(() => {
+		if (!open || isEdit || !capabilitiesStore.loaded) return;
+		const filtered = allowedTopics.filter((topic) => isTopicEnabled(topic));
+		if (filtered.length !== allowedTopics.length) {
+			const nextTopics = filtered.length > 0 ? filtered : [...defaultCreateTopics];
+			const wasClean = !isDirty;
+			allowedTopics = nextTopics;
+			if (wasClean) {
+				initialSnapshot = JSON.stringify({
+					name: name.trim(),
+					classifierKey,
+					allowedTopics: [...nextTopics].sort(),
+					authMode: 'create',
+					hmacScheme: authMode === 'hmac_sha256' ? hmacScheme : 'miru_v1',
+					authHeaderName:
+						authMode === 'header_token' && authHeaderName.trim() !== 'X-Webhook-Token'
+							? authHeaderName.trim()
+							: '',
+					signingSecret: '',
+					enabled
+				});
+			}
 		}
 	});
 
@@ -670,7 +721,7 @@
 				Choose which sync domains this webhook is allowed to trigger.
 			</p>
 			<div class="flex flex-col gap-2 pt-0.5">
-				{#each INBOUND_TOPIC_OPTIONS as topic (topic.value)}
+				{#each visibleTopicOptions as topic (topic.value)}
 					{@const checked = allowedTopics.includes(topic.value)}
 					<label
 						class={cn(

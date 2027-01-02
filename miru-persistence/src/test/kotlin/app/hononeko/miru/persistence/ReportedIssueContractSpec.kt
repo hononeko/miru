@@ -1463,4 +1463,74 @@ fun reportedIssueContractSpec(handleProvider: () -> DatabaseHandle) =
 
             serverRepo.delete(serverId).shouldBeRight()
         }
+
+        test("findMirrorCandidates scopes across TV family, case-insensitive imdbId, and mirror external IDs") {
+            val handle = handleProvider()
+            val repo = ExposedReportedIssueRepository(handle)
+
+            val showIssue =
+                ReportedIssueCacheRecord(
+                    id = "ri-cand-show",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-cand-ri",
+                    externalIssueId = "silo-iss-1",
+                    status = CanonicalIssueStatus.OPEN,
+                    category = CanonicalIssueCategory.AUDIO,
+                    mediaType = CanonicalMediaType.EPISODE,
+                    title = "Andor",
+                    seasonNumber = 1,
+                    episodeNumber = 1,
+                    imdbId = "TT9253284",
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "99",
+                    reportedAtMs = 5_000L,
+                    updatedAtMs = 5_000L,
+                    firstSeenAtMs = 5_000L,
+                    syncedAtMs = 5_000L,
+                )
+            val seerrMirror =
+                showIssue.copy(
+                    id = "ri-cand-seerr",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-ri",
+                    externalIssueId = "99",
+                    mediaType = CanonicalMediaType.SHOW,
+                    imdbId = "tt9253284",
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                    reportedAtMs = 4_900L,
+                )
+            val urlMirrorOnly =
+                showIssue.copy(
+                    id = "ri-cand-url",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-ri-2",
+                    externalIssueId = "100",
+                    mediaType = CanonicalMediaType.SHOW,
+                    imdbId = null,
+                    mirroredProviderHint = "silo",
+                    mirroredExternalId = "silo-iss-1",
+                    reportedAtMs = 4_800L,
+                )
+            val unrelatedMovie =
+                showIssue.copy(
+                    id = "ri-cand-movie",
+                    externalIssueId = "silo-iss-2",
+                    mediaType = CanonicalMediaType.MOVIE,
+                    imdbId = "tt0000001",
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                )
+            repo.upsertBatch(listOf(showIssue, seerrMirror, urlMirrorOnly, unrelatedMovie)).shouldBeRight() shouldBe 4
+
+            val candidates = repo.findMirrorCandidates(showIssue).shouldBeRight().map { it.id }
+            candidates shouldContainExactly listOf("ri-cand-show", "ri-cand-seerr", "ri-cand-url")
+
+            // Querying by partner B (imdbId) expands through showIssue to also pull URL-only partner C
+            repo.findMirrorCandidates(seerrMirror).shouldBeRight().map { it.id } shouldContainExactly
+                listOf("ri-cand-show", "ri-cand-seerr", "ri-cand-url")
+
+            repo.deleteBySourceType("silo").shouldBeRight()
+            repo.deleteBySourceType("seerr").shouldBeRight()
+        }
     }

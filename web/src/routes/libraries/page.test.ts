@@ -1780,4 +1780,134 @@ describe('Libraries page', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('skips overview recent, hygiene, storage-roi, and bundle suggestion queries when landing directly on ?tab=request-funnel', async () => {
+		window.history.replaceState({}, '', '/libraries?tab=request-funnel');
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true
+		};
+		capabilitiesStore.loaded = true;
+
+		const requestedUrls: string[] = [];
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			requestedUrls.push(url);
+			if (url === '/api/v1/stats/request-funnel') {
+				return {
+					data: {
+						seerrConfigured: true,
+						seerrEnabled: true,
+						cachedRequestCount: 0,
+						range: '90d',
+						mediaType: null,
+						stages: {
+							requestedCount: 0,
+							availableCount: 0,
+							startedByAnyoneCount: 0,
+							completedByAnyoneCount: 0,
+							startedByRequesterCount: 0,
+							completedByRequesterCount: 0,
+							availableRatePercent: 0,
+							watchedByAnyoneRatePercent: 0,
+							completedByAnyoneRatePercent: 0,
+							watchedByRequesterRatePercent: 0,
+							completedByRequesterRatePercent: 0
+						},
+						medianHoursToAvailable: null,
+						medianHoursToFirstWatch: null,
+						medianHoursToRequesterWatch: null,
+						monthlySeries: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/request-funnel/requesters') {
+				return {
+					data: { totalCount: 0, limit: 25, offset: 0, items: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: { libraries: [], bundles: [] },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(LibrariesPage);
+		await waitFor(() => {
+			expect(requestedUrls).toContain('/api/v1/stats/request-funnel');
+		});
+
+		expect(requestedUrls).not.toContain('/api/v1/libraries/recent');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/hygiene');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/storage-roi');
+		expect(requestedUrls).not.toContain('/api/v1/admin/library-bundles/suggestions');
+	});
+
+	it('holds overview queries on cold load of ?tab=request-funnel until capabilities resolve', async () => {
+		window.history.replaceState({}, '', '/libraries?tab=request-funnel');
+		capabilitiesStore.reset();
+		serversStore.servers = [];
+		serversStore.loaded = false;
+
+		const requestedUrls: string[] = [];
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			requestedUrls.push(url);
+			if (url === '/api/v1/stats/request-funnel') {
+				return {
+					data: {
+						seerrConfigured: true,
+						seerrEnabled: true,
+						cachedRequestCount: 0,
+						range: '90d',
+						mediaType: null,
+						stages: {
+							requestedCount: 0,
+							availableCount: 0,
+							startedByAnyoneCount: 0,
+							completedByAnyoneCount: 0,
+							startedByRequesterCount: 0,
+							completedByRequesterCount: 0,
+							availableRatePercent: 0,
+							watchedByAnyoneRatePercent: 0,
+							completedByAnyoneRatePercent: 0,
+							watchedByRequesterRatePercent: 0,
+							completedByRequesterRatePercent: 0
+						},
+						medianHoursToAvailable: null,
+						medianHoursToFirstWatch: null,
+						medianHoursToRequesterWatch: null,
+						monthlySeries: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: { libraries: [], bundles: [] },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(LibrariesPage);
+		await Promise.resolve();
+		// Before capabilities load, overview queries must NOT have fired
+		expect(requestedUrls).not.toContain('/api/v1/libraries/recent');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/hygiene');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/storage-roi');
+
+		// Once capabilities resolve with Seerr/requests enabled, request-funnel loads without ever firing overview
+		capabilitiesStore.features = {
+			...capabilitiesStore.features,
+			seerrIntegration: true,
+			mediaRequests: true
+		};
+		capabilitiesStore.loaded = true;
+		await waitFor(() => {
+			expect(requestedUrls).toContain('/api/v1/stats/request-funnel');
+		});
+		expect(requestedUrls).not.toContain('/api/v1/libraries/recent');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/hygiene');
+		expect(requestedUrls).not.toContain('/api/v1/libraries/storage-roi');
+	});
 });

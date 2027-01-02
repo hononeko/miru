@@ -297,11 +297,11 @@ class MediaDetailsServiceEdgeTest :
                 .shouldBeRight()
                 .matches
                 .shouldBeEmpty()
-            // Archived historical track lookup and live movies continue working
+            // Archived historical track lookup also returns 409 Conflict when MUSIC is disabled, while live movies continue working
             disabledService
                 .getMediaDetails(admin, "trk-1", serverId = "srv-1", archivedOnly = true)
-                .shouldBeRight()
-                .shouldBeInstanceOf<MediaDetailsResult.Archived>()
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
             disabledService
                 .getMediaDetails(admin, "mov-1", serverId = "srv-1")
                 .shouldBeRight()

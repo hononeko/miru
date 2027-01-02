@@ -39,6 +39,7 @@
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { toastsStore } from '$stores/toasts.svelte';
 
 	type Props = {
@@ -133,14 +134,31 @@
 		}
 		const closedPwaReady =
 			browserNotificationsStore.serverPushEnabled && browserNotificationsStore.pushSupported;
+		const requestsOn = !capabilitiesStore.loaded || capabilitiesStore.mediaRequestsEnabled;
+		const issuesOn = !capabilitiesStore.loaded || capabilitiesStore.reportedIssuesEnabled;
 		if (authStore.isAdmin) {
+			const subjects: string[] = [];
+			if (requestsOn) subjects.push('requests');
+			if (issuesOn) subjects.push('reported issues');
+			subjects.push('background tasks');
+			const subjectText =
+				subjects.length === 1
+					? subjects[0]
+					: subjects.length === 2
+						? `${subjects[0]} and ${subjects[1]}`
+						: `${subjects.slice(0, -1).join(', ')}, and ${subjects[subjects.length - 1]}`;
 			return closedPwaReady
-				? 'Show OS alerts on this device for requests, reported issues, and background tasks — even when the installed PWA is closed.'
-				: 'Show OS alerts on this device for requests, reported issues, and background tasks while Miru is in a hidden tab.';
+				? `Show OS alerts on this device for ${subjectText} — even when the installed PWA is closed.`
+				: `Show OS alerts on this device for ${subjectText} while Miru is in a hidden tab.`;
+		}
+		if (requestsOn) {
+			return closedPwaReady
+				? 'Show OS alerts on this device when your requested titles become available — even when the installed PWA is closed.'
+				: 'Show OS alerts on this device when your requested titles become available while Miru is in a hidden tab.';
 		}
 		return closedPwaReady
-			? 'Show OS alerts on this device when your requested titles become available — even when the installed PWA is closed.'
-			: 'Show OS alerts on this device when your requested titles become available while Miru is in a hidden tab.';
+			? 'Show OS alerts on this device for enabled Miru notifications — even when the installed PWA is closed.'
+			: 'Show OS alerts on this device for enabled Miru notifications while Miru is in a hidden tab.';
 	});
 
 	async function handleBrowserNotificationsToggle(next: boolean) {

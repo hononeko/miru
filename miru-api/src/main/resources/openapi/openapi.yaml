@@ -24496,10 +24496,6 @@ components:
           type: boolean
           nullable: true
           description: Enable Seerr Reported Issues in Miru (falls back to `enabled` when omitted).
-        allowTriage:
-          type: boolean
-          default: true
-          description: Deprecated and ignored; inline triage posture is controlled solely by `MEDIA_REQUESTS_ALLOW_TRIAGE`.
 
     ServerIntegrationConfigDto:
       type: object
@@ -25883,12 +25879,9 @@ components:
       type: object
       required:
         - syncEnabled
-        - allowTriage
         - showExternalUrlToViewers
       properties:
         syncEnabled:
-          type: boolean
-        allowTriage:
           type: boolean
         showExternalUrlToViewers:
           type: boolean

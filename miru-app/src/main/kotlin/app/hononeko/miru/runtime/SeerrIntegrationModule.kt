@@ -36,6 +36,8 @@ class SeerrActivatedIntegration(
     private val externalIntegrationService: ExternalIntegrationService? = null,
     private val concreteSeerrClient: KtorSeerrClient? = seerrClient as? KtorSeerrClient,
     private val allowTriageByConfig: Boolean = true,
+    private val mediaRequestsEnabledByConfig: Boolean = true,
+    private val reportedIssuesEnabledByConfig: Boolean = true,
     val seerrWebhookSettingsPort: SeerrWebhookSettingsPort? = concreteSeerrClient,
     private val seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { null },
 ) : ActivatedExternalIntegration {
@@ -44,6 +46,7 @@ class SeerrActivatedIntegration(
     override val scheduledJobs: List<ScheduledJobDefinition> = emptyList()
 
     override suspend fun canonicalRequestSources(): List<CanonicalExternalSourceContribution<CanonicalRequestProvider>> {
+        if (!mediaRequestsEnabledByConfig) return emptyList()
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
         return resolveCanonicalContribution(
@@ -61,6 +64,7 @@ class SeerrActivatedIntegration(
     }
 
     override suspend fun canonicalIssueSources(): List<CanonicalExternalSourceContribution<CanonicalIssueProvider>> {
+        if (!reportedIssuesEnabledByConfig) return emptyList()
         val service = externalIntegrationService ?: return emptyList()
         val client = concreteSeerrClient ?: return emptyList()
         return resolveCanonicalContribution(
@@ -120,18 +124,9 @@ class SeerrActivatedIntegration(
         service: ExternalIntegrationService,
     ): Either<MiruError, SeerrResolvedCredentials> =
         either {
-            val summary =
-                service.get(IntegrationType.SEERR).bind()
-                    ?: raise(MiruError.NotFound("External integration", IntegrationType.SEERR.wireValue))
-            if (!summary.enabled) {
-                raise(MiruError.Conflict("Seerr integration is disabled"))
-            }
             val resolved =
-                service.resolve(IntegrationType.SEERR).bind()
+                service.resolve(IntegrationType.SEERR, requireEnabled = true).bind()
                     ?: raise(MiruError.NotFound("External integration", IntegrationType.SEERR.wireValue))
-            if (!resolved.enabled) {
-                raise(MiruError.Conflict("Seerr integration is disabled"))
-            }
             val apiKey =
                 resolved.secret?.takeIf { it.isNotBlank() }
                     ?: raise(
@@ -172,12 +167,14 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
                     mediaRequestClient = seerrClient,
                     encryptionKey = context.appConfig.security.encryptionKey,
                     transactionRunner = context.transactionRunner,
-                    onConfigChanged = context.onCacheInvalidated,
+                    onConfigChanged = { context.statsCache?.invalidateRequests() ?: context.onCacheInvalidated() },
                     onConfigEnabled = context.onRequestSourceActivated,
                     onIssuesEnabled = context.onIssueSourceActivated,
                     reportedIssueRepository = context.repositories.reportedIssueRepository,
                     inboundWebhookRepository = context.repositories.inboundWebhookRepository,
                     allowTriageByConfig = context.appConfig.requests.allowTriage,
+                    mediaRequestsEnabledByConfig = context.appConfig.requests.enabled,
+                    reportedIssuesEnabledByConfig = context.appConfig.issues.enabled,
                     onBeforeDelete = { context.seerrInboundWebhookServiceProvider()?.cleanupForSeerrRemovalLocked() },
                     withDeleteLock = { block ->
                         val webhookService = context.seerrInboundWebhookServiceProvider()
@@ -200,6 +197,8 @@ object SeerrIntegrationModule : ExternalIntegrationModule {
             externalIntegrationService = context.externalIntegrationService,
             concreteSeerrClient = seerrClient,
             allowTriageByConfig = context.appConfig.requests.allowTriage,
+            mediaRequestsEnabledByConfig = context.appConfig.requests.enabled,
+            reportedIssuesEnabledByConfig = context.appConfig.issues.enabled,
             seerrWebhookSettingsPort = seerrClient,
             seerrInboundWebhookServiceProvider = context.seerrInboundWebhookServiceProvider,
         )

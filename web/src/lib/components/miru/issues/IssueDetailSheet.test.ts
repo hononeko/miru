@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReportedIssueDetailResponse, ReportedIssueItemDto } from '$api/types';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 
 const apiMocks = vi.hoisted(() => ({
 	GET: vi.fn(),
@@ -82,6 +83,7 @@ describe('IssueDetailSheet', () => {
 
 	afterEach(() => {
 		cleanup();
+		capabilitiesStore.reset();
 	});
 
 	it('defaults reply composer to Internal note when supportsInternalNotes is true and allows switching to Reporter reply', async () => {
@@ -276,5 +278,21 @@ describe('IssueDetailSheet', () => {
 		});
 		expect(onClose).not.toHaveBeenCalled();
 		expect(await screen.findByRole('button', { name: 'Reopen' })).toBeTruthy();
+	});
+
+	it('does not fetch issue detail when capabilities loaded with reportedIssues disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, reportedIssues: false };
+		capabilitiesStore.loaded = true;
+
+		render(IssueDetailSheet, {
+			props: {
+				issueId: 'issue-sheet-1',
+				onClose: vi.fn()
+			}
+		});
+
+		await Promise.resolve();
+		expect(apiMocks.GET).not.toHaveBeenCalled();
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
 	});
 });

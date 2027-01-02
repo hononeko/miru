@@ -54,10 +54,13 @@
 	const headingId = $derived(`server-integration-heading-${source.sourceType}-${source.sourceInstanceId}`);
 	const panelId = $derived(`server-integration-body-${source.sourceType}-${source.sourceInstanceId}`);
 	const providerBadgeLabel = $derived(getProviderBadgeLabel(source.sourceType));
+	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
+	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
+	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
 	const integrationSummary = $derived.by(() => {
 		const parts: string[] = [];
-		if (source.supportsRequests) parts.push('media requests');
-		if (source.supportsIssues) parts.push('reported issues');
+		if (source.supportsRequests && envMediaRequestsEnabled) parts.push('media requests');
+		if (source.supportsIssues && envReportedIssuesEnabled) parts.push('reported issues');
 		if (source.supportsCompanionPlugin) parts.push('companion plugin');
 		if (source.supportsInboundWebhookAutoConfig) parts.push('instant sync webhook');
 		if (parts.length === 0) return `Manage integration settings for ${source.displayName}.`;
@@ -87,10 +90,6 @@
 		}
 	});
 
-	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
-	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
-	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
-
 	const showRequestsToggle = $derived(source.supportsRequests && envMediaRequestsEnabled);
 	const showIssuesToggle = $derived(source.supportsIssues && envReportedIssuesEnabled);
 	const anyVisibleToggle = $derived(showRequestsToggle || showIssuesToggle);
@@ -118,6 +117,9 @@
 		tone: 'success' | 'warning' | 'danger' | 'neutral';
 		label: string;
 	} => {
+		if (!anyVisibleToggle) {
+			return { tone: 'neutral', label: 'Connected' };
+		}
 		const reqOn = showRequestsToggle && displayedRequestsEnabled;
 		const issOn = showIssuesToggle && displayedIssuesEnabled;
 		if (!reqOn && !issOn) {
@@ -159,7 +161,8 @@
 	});
 
 	const syncPaused = $derived(
-		!(showRequestsToggle && displayedRequestsEnabled) &&
+		anyVisibleToggle &&
+			!(showRequestsToggle && displayedRequestsEnabled) &&
 			!(showIssuesToggle && displayedIssuesEnabled)
 	);
 

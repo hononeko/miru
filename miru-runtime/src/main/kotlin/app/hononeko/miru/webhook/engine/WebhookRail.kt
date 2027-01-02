@@ -217,6 +217,9 @@ class WebhookRail(
                 ),
             ).isSuccess
 
+    /** Returns currently enabled outbound webhook targets (typically served from an in-memory cache). */
+    internal suspend fun enabledTargets(): List<WebhookTargetRecord> = targetProvider.enabledTargets()
+
     /** Synchronously evaluates a single [event], enqueues matched deliveries, and returns all matches. */
     suspend fun process(event: WebhookEvent): List<OutboundWebhookMatch> {
         val targets = targetProvider.enabledTargets()

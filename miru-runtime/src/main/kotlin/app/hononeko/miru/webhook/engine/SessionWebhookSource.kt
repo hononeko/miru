@@ -4,6 +4,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.MediaPlaybackSemantics
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.domain.is4kResolution
 import app.hononeko.miru.session.event.SessionEvent
@@ -47,6 +48,7 @@ class SessionWebhookSource(
     private val deviceSeenChecker: (suspend (userId: String, playerMachineId: String) -> Boolean?)? = null,
     private val supportsUserIdentityProvider: suspend (serverId: String) -> Boolean = { true },
     private val isAnonymousUserProvider: suspend (userId: String) -> Boolean = { false },
+    private val enabledTargetsProvider: (suspend () -> List<WebhookTargetRecord>)? = null,
 ) {
     constructor(
         rail: WebhookRail,
@@ -66,6 +68,7 @@ class SessionWebhookSource(
         deviceSeenChecker = deviceSeenChecker,
         supportsUserIdentityProvider = supportsUserIdentityProvider,
         isAnonymousUserProvider = isAnonymousUserProvider,
+        enabledTargetsProvider = rail::enabledTargets,
     )
 
     init {
@@ -83,56 +86,59 @@ class SessionWebhookSource(
         event: SessionEvent,
         activeSessions: List<ActiveSessionRecord>,
     ) {
-        val supportsUserIdentity =
+        val enabledTargets = enabledTargetsProvider?.invoke()
+        val subscribedTypes: Set<WebhookEventType>? =
+            enabledTargets?.let { targets ->
+                if (targets.isEmpty()) {
+                    emptySet()
+                } else {
+                    targets.flatMapTo(HashSet()) { it.subscribedEvents }
+                }
+            }
+        val activeSession =
             when (event) {
-                is SessionEvent.SessionStarted ->
-                    supportsUserIdentityProvider(event.session.serverId) && !isAnonymousUserProvider(event.session.userId)
-                is SessionEvent.SessionUpdated ->
-                    supportsUserIdentityProvider(event.session.serverId) && !isAnonymousUserProvider(event.session.userId)
-                is SessionEvent.SessionStopped -> true
+                is SessionEvent.SessionStarted -> event.session
+                is SessionEvent.SessionUpdated -> event.session
+                is SessionEvent.SessionStopped -> null
+            }
+        val concurrentSubscribed = subscribedTypes == null || WebhookEventType.STREAM_CONCURRENT_LIMIT in subscribedTypes
+        val hasElevatedConcurrencyCandidate =
+            concurrentSubscribed &&
+                activeSession != null &&
+                activeSessions.count { active ->
+                    active.userId == activeSession.userId &&
+                        !active.state.equals("stopped", ignoreCase = true) &&
+                        active.missedPolls == 0
+                } > WebhookTargetRecord.MIN_CONCURRENT_STREAM_THRESHOLD
+        val supportsUserIdentity =
+            if (activeSession != null && hasElevatedConcurrencyCandidate) {
+                supportsUserIdentityProvider(activeSession.serverId) && !isAnonymousUserProvider(activeSession.userId)
+            } else {
+                true
             }
         var newDeviceCandidate: ActiveSessionRecord? = null
         mutex.withLock {
             when (event) {
-                is SessionEvent.SessionStopped -> {
-                    cleanupStoppedSessionLocked(event, activeSessions)
-                    if (!event.suppressStopWebhook) {
-                        emitPlaybackStoppedLocked(event)
-                        emitPlaybackWatchedIfNeededLocked(event)
-                    }
-                    syncBandwidthOnStopLocked(event.serverId, activeSessions)
-                }
-
-                is SessionEvent.SessionStarted -> {
-                    emitPlaybackStartedLocked(event)
-                    detectTranscodeStartedLocked(event.session, event.timestampMs)
-                    if (supportsUserIdentity) {
-                        detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
-                    }
-                    detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs)
-                    if (event.session.state.equals("buffering", ignoreCase = true)) {
-                        detectBufferingSpikeLocked(event.session, event.timestampMs)
-                    }
-                    newDeviceCandidate = checkNewDeviceCandidateLocked(event.session)
-                }
-
-                is SessionEvent.SessionUpdated -> {
-                    detectPauseResumeLocked(event)
-                    if (event.streamDecisionChanged) {
-                        emitStreamDecisionChangedLocked(event)
-                    }
-                    detectTranscodeStartedLocked(event.session, event.timestampMs)
-                    if (supportsUserIdentity) {
-                        detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs)
-                    }
-                    detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs)
-                    val transitionedToBuffering =
-                        event.session.state.equals("buffering", ignoreCase = true) &&
-                            !event.previousState.equals("buffering", ignoreCase = true)
-                    if (transitionedToBuffering) {
-                        detectBufferingSpikeLocked(event.session, event.timestampMs)
-                    }
-                }
+                is SessionEvent.SessionStopped -> handleStoppedEventLocked(event, activeSessions, subscribedTypes)
+                is SessionEvent.SessionStarted ->
+                    newDeviceCandidate =
+                        handleStartedEventLocked(
+                            event = event,
+                            activeSessions = activeSessions,
+                            supportsUserIdentity = supportsUserIdentity,
+                            concurrentSubscribed = concurrentSubscribed,
+                            enabledTargets = enabledTargets,
+                            subscribedTypes = subscribedTypes,
+                        )
+                is SessionEvent.SessionUpdated ->
+                    handleUpdatedEventLocked(
+                        event = event,
+                        activeSessions = activeSessions,
+                        supportsUserIdentity = supportsUserIdentity,
+                        concurrentSubscribed = concurrentSubscribed,
+                        enabledTargets = enabledTargets,
+                        subscribedTypes = subscribedTypes,
+                    )
             }
         }
         val candidate = newDeviceCandidate
@@ -140,6 +146,81 @@ class SessionWebhookSource(
             checkAndEmitNewDevice(candidate, event.timestampMs)
         }
     }
+
+    private fun handleStoppedEventLocked(
+        event: SessionEvent.SessionStopped,
+        activeSessions: List<ActiveSessionRecord>,
+        subscribedTypes: Set<WebhookEventType>?,
+    ) {
+        cleanupStoppedSessionLocked(event, activeSessions)
+        if (!event.suppressStopWebhook) {
+            if (isSubscribed(subscribedTypes, WebhookEventType.PLAYBACK_STOPPED)) {
+                emitPlaybackStoppedLocked(event)
+            }
+            if (isSubscribed(subscribedTypes, WebhookEventType.PLAYBACK_WATCHED)) {
+                emitPlaybackWatchedIfNeededLocked(event)
+            }
+        }
+        syncBandwidthOnStopLocked(event.serverId, activeSessions)
+    }
+
+    @Suppress("LongParameterList")
+    private fun handleStartedEventLocked(
+        event: SessionEvent.SessionStarted,
+        activeSessions: List<ActiveSessionRecord>,
+        supportsUserIdentity: Boolean,
+        concurrentSubscribed: Boolean,
+        enabledTargets: List<WebhookTargetRecord>?,
+        subscribedTypes: Set<WebhookEventType>?,
+    ): ActiveSessionRecord? {
+        if (isSubscribed(subscribedTypes, WebhookEventType.PLAYBACK_STARTED)) {
+            emitPlaybackStartedLocked(event)
+        }
+        detectTranscodeStartedLocked(event.session, event.timestampMs, subscribedTypes)
+        if (supportsUserIdentity) {
+            detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs, concurrentSubscribed)
+        }
+        detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs, enabledTargets)
+        if (event.session.state.equals("buffering", ignoreCase = true)) {
+            detectBufferingSpikeLocked(event.session, event.timestampMs, subscribedTypes)
+        }
+        return if (isSubscribed(subscribedTypes, WebhookEventType.USER_NEW_DEVICE)) {
+            checkNewDeviceCandidateLocked(event.session)
+        } else {
+            null
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun handleUpdatedEventLocked(
+        event: SessionEvent.SessionUpdated,
+        activeSessions: List<ActiveSessionRecord>,
+        supportsUserIdentity: Boolean,
+        concurrentSubscribed: Boolean,
+        enabledTargets: List<WebhookTargetRecord>?,
+        subscribedTypes: Set<WebhookEventType>?,
+    ) {
+        detectPauseResumeLocked(event, subscribedTypes)
+        if (event.streamDecisionChanged && isSubscribed(subscribedTypes, WebhookEventType.STREAM_DECISION_CHANGED)) {
+            emitStreamDecisionChangedLocked(event)
+        }
+        detectTranscodeStartedLocked(event.session, event.timestampMs, subscribedTypes)
+        if (supportsUserIdentity) {
+            detectConcurrentLimitLocked(event.session, activeSessions, event.timestampMs, concurrentSubscribed)
+        }
+        detectBandwidthThresholdLocked(event.serverId, activeSessions, event.timestampMs, enabledTargets)
+        val transitionedToBuffering =
+            event.session.state.equals("buffering", ignoreCase = true) &&
+                !event.previousState.equals("buffering", ignoreCase = true)
+        if (transitionedToBuffering) {
+            detectBufferingSpikeLocked(event.session, event.timestampMs, subscribedTypes)
+        }
+    }
+
+    private fun isSubscribed(
+        subscribedTypes: Set<WebhookEventType>?,
+        eventType: WebhookEventType,
+    ): Boolean = subscribedTypes == null || eventType in subscribedTypes
 
     private fun checkNewDeviceCandidateLocked(session: ActiveSessionRecord): ActiveSessionRecord? {
         if (deviceSeenChecker == null) return null
@@ -240,13 +321,16 @@ class SessionWebhookSource(
         )
     }
 
-    private fun detectPauseResumeLocked(event: SessionEvent.SessionUpdated) {
+    private fun detectPauseResumeLocked(
+        event: SessionEvent.SessionUpdated,
+        subscribedTypes: Set<WebhookEventType>?,
+    ) {
         val session = event.session
         val nowPaused = session.state.equals("paused", ignoreCase = true)
         val wasPaused = event.previousState.equals("paused", ignoreCase = true)
         val nowPlaying = session.state.equals("playing", ignoreCase = true)
         when {
-            nowPaused && !wasPaused ->
+            nowPaused && !wasPaused && isSubscribed(subscribedTypes, WebhookEventType.PLAYBACK_PAUSED) ->
                 emitter.emit(
                     WebhookEvent.PlaybackPaused(
                         serverId = event.serverId,
@@ -262,7 +346,7 @@ class SessionWebhookSource(
                     ),
                 )
 
-            nowPlaying && wasPaused ->
+            nowPlaying && wasPaused && isSubscribed(subscribedTypes, WebhookEventType.PLAYBACK_RESUMED) ->
                 emitter.emit(
                     WebhookEvent.PlaybackResumed(
                         serverId = event.serverId,
@@ -298,6 +382,7 @@ class SessionWebhookSource(
     private fun detectTranscodeStartedLocked(
         session: ActiveSessionRecord,
         nowMs: Long,
+        subscribedTypes: Set<WebhookEventType>?,
     ) {
         val nowTranscoding = isVideoTranscoding(session)
         val wasTranscoding = session.key in transcodingSessions
@@ -306,7 +391,7 @@ class SessionWebhookSource(
             return
         }
         transcodingSessions.add(session.key)
-        if (wasTranscoding) return
+        if (wasTranscoding || !isSubscribed(subscribedTypes, WebhookEventType.TRANSCODE_STARTED)) return
 
         val is4k = is4kResolution(session.streamTech.videoResolution)
         emitter.emit(WebhookEvent.TranscodeStarted.fromSession(session = session, is4k = is4k, timestampMs = nowMs))
@@ -316,7 +401,14 @@ class SessionWebhookSource(
         session: ActiveSessionRecord,
         activeSessions: List<ActiveSessionRecord>,
         nowMs: Long,
+        concurrentSubscribed: Boolean,
     ) {
+        if (!concurrentSubscribed) {
+            if (elevatedConcurrentUsers.remove(session.userId)) {
+                onConcurrentStreamsChanged(session.userId, 0, false)
+            }
+            return
+        }
         val userStreams =
             activeSessions.filter { active ->
                 active.userId == session.userId && !active.state.equals("stopped", ignoreCase = true)
@@ -350,7 +442,19 @@ class SessionWebhookSource(
         serverId: String,
         activeSessions: List<ActiveSessionRecord>,
         nowMs: Long,
+        enabledTargets: List<WebhookTargetRecord>?,
     ) {
+        val bandwidthTargets =
+            enabledTargets?.filter { target ->
+                WebhookEventType.BANDWIDTH_THRESHOLD in target.subscribedEvents && target.matchesServer(serverId)
+            }
+        if (bandwidthTargets != null && bandwidthTargets.isEmpty()) {
+            if (elevatedBandwidthServers.remove(serverId)) {
+                onBandwidthChanged(serverId, 0, 0)
+            }
+            return
+        }
+
         val liveServerStreams =
             activeSessions.filter { active ->
                 active.serverId == serverId && !active.state.equals("stopped", ignoreCase = true) && active.missedPolls == 0
@@ -358,9 +462,17 @@ class SessionWebhookSource(
         val wanStreams = liveServerStreams.filter { it.player.location.equals("wan", ignoreCase = true) }
         val wanKbps = wanStreams.sumOf { (it.streamTech.bandwidthKbps ?: 0).coerceAtLeast(0) }
         val totalKbps = liveServerStreams.sumOf { (it.streamTech.bandwidthKbps ?: 0).coerceAtLeast(0) }
-        val minTriggerKbps = WebhookTargetRecord.MIN_BANDWIDTH_THRESHOLD_MBPS * KBPS_PER_MBPS
+        val anyTargetExceeded =
+            if (bandwidthTargets != null) {
+                bandwidthTargets.any { target ->
+                    val targetEffectiveKbps = if (target.bandwidthWanOnly) wanKbps else totalKbps
+                    targetEffectiveKbps > target.bandwidthThresholdMbps * KBPS_PER_MBPS
+                }
+            } else {
+                totalKbps > WebhookTargetRecord.MIN_BANDWIDTH_THRESHOLD_MBPS * KBPS_PER_MBPS
+            }
 
-        if (totalKbps > minTriggerKbps) {
+        if (anyTargetExceeded) {
             elevatedBandwidthServers.add(serverId)
             emitter.emit(
                 WebhookEvent.BandwidthThreshold(
@@ -400,6 +512,7 @@ class SessionWebhookSource(
     private fun detectBufferingSpikeLocked(
         session: ActiveSessionRecord,
         nowMs: Long,
+        subscribedTypes: Set<WebhookEventType>?,
     ) {
         val timestamps = bufferingTimestamps.getOrPut(session.key) { ArrayDeque() }
         timestamps.addLast(nowMs)
@@ -408,6 +521,7 @@ class SessionWebhookSource(
             timestamps.removeFirst()
         }
         if (timestamps.size < WebhookTargetRecord.MIN_BUFFERING_SPIKE_THRESHOLD) return
+        if (!isSubscribed(subscribedTypes, WebhookEventType.STREAM_BUFFERING_SPIKE)) return
 
         emitter.emit(
             WebhookEvent.StreamBufferingSpike(

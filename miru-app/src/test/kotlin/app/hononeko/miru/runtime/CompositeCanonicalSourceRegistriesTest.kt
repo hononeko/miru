@@ -43,7 +43,11 @@ class CompositeCanonicalSourceRegistriesTest :
         val siloKey = TestCredentials.siloApiKey(seed = "composite-silo")
         val seerrKey = TestCredentials.apiKey(prefix = "seerr", seed = "composite-seerr")
 
-        fun testAppConfig(seerrEnabled: Boolean): AppConfig =
+        fun testAppConfig(
+            seerrEnabled: Boolean,
+            mediaRequestsEnabled: Boolean = true,
+            reportedIssuesEnabled: Boolean = true,
+        ): AppConfig =
             AppConfigLoader
                 .load(
                     env =
@@ -52,6 +56,8 @@ class CompositeCanonicalSourceRegistriesTest :
                             "AUTH_MODE" to "none",
                             "MIRU_ENCRYPTION_KEY" to encryptionKey,
                             "ENABLE_SEERR_INTEGRATION" to seerrEnabled.toString(),
+                            "ENABLE_MEDIA_REQUESTS" to mediaRequestsEnabled.toString(),
+                            "ENABLE_REPORTED_ISSUES" to reportedIssuesEnabled.toString(),
                         ),
                 ).shouldBeRight()
 
@@ -221,15 +227,20 @@ class CompositeCanonicalSourceRegistriesTest :
                 // Corrupt encryption key only fails lazily when Seerr actually attempts a network call
                 foundSeerr.fetchStatus().shouldBeLeft()
 
-                // Availability reflects both configured and enabled sources
-                val avail = reqRegistry.availability().shouldBeRight()
+                // Availability reflects both configured and enabled sources (and matches single-pass discover())
+                val reqDiscovery = reqRegistry.discover().shouldBeRight()
+                reqDiscovery.providers shouldHaveSize 2
+                val avail = reqDiscovery.availability
                 avail.configuredSourceCount shouldBe 2
                 avail.enabledSourceCount shouldBe 2
                 avail.unconfiguredEnabledIntegrations.shouldBeEmpty()
+                reqRegistry.availability().shouldBeRight() shouldBe avail
 
                 // Same dynamic discovery holds for issues
-                val issueSources = issueRegistry.listSources().shouldBeRight()
+                val issueDiscovery = issueRegistry.discover().shouldBeRight()
+                val issueSources = issueDiscovery.providers
                 issueSources shouldHaveSize 2
+                issueDiscovery.availability.configuredSourceCount shouldBe 2
                 issueRegistry.findSource("silo", siloServerId).shouldBeRight().shouldNotBeNull()
                     .buildDeepLinkUrl("iss-9") shouldBe "https://silo.example.com/admin/issues?issue=iss-9"
                 issueRegistry.findSource("seerr", "ext-seerr-1").shouldBeRight().shouldNotBeNull()
@@ -270,6 +281,37 @@ class CompositeCanonicalSourceRegistriesTest :
                     )
 
                 mediaRegistry.stop()
+            } finally {
+                sharedEngine.close()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("SeerrIntegrationModule omits request or issue contributions when globally disabled") {
+            val dir = Files.createTempDirectory("miru-canon-flags-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val sharedEngine = SharedMediaServerHttpEngine()
+            try {
+                val serverRepo = ExposedMediaServerRepository(db)
+                val extRepo = ExposedExternalIntegrationRepository(db)
+                val mediaRegistry = MediaServerRegistry(mediaServerRepository = serverRepo)
+                val integrationRuntime =
+                    createIntegrationRuntime(
+                        appConfig = testAppConfig(seerrEnabled = true, mediaRequestsEnabled = false, reportedIssuesEnabled = false),
+                        externalIntegrationRepository = extRepo,
+                        mediaServerHttpEngine = sharedEngine,
+                    )
+                val reqRegistry = CompositeCanonicalRequestSourceRegistry(mediaRegistry, serverRepo, integrationRuntime)
+                val issueRegistry = CompositeCanonicalIssueSourceRegistry(mediaRegistry, serverRepo, integrationRuntime)
+
+                val reqDisc = reqRegistry.discover().shouldBeRight()
+                reqDisc.providers.shouldBeEmpty()
+                reqDisc.availability.hasAnySource shouldBe false
+
+                val issueDisc = issueRegistry.discover().shouldBeRight()
+                issueDisc.providers.shouldBeEmpty()
+                issueDisc.availability.hasAnySource shouldBe false
             } finally {
                 sharedEngine.close()
                 db.close()

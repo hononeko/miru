@@ -700,4 +700,46 @@ class SessionStateEngineTrackingIgnoreTest :
                 env.history.query(HistoryFilter(userId = probe.id)).shouldBeRight().items.shouldBeEmpty()
             }
         }
+
+        test("reconcile snapshots ignored users outside the active write transaction instead of per session") {
+            makeTestEnv().use { env ->
+                env.seedServer()
+                var ignoredCallsInWriteTx = 0
+                var ignoredCallsOutsideTx = 0
+                val trackingEngine =
+                    SessionStateEngine(
+                        serverIdProvider = { IGNORE_TEST_SERVER_ID.right() },
+                        userRepository = env.users,
+                        activeSessionRepository = env.sessions,
+                        playbackHistoryRepository = env.history,
+                        transactionRunner = env.tx,
+                        clock = { env.nowMs },
+                        ignoredUserIdsProvider = { serverId ->
+                            if (app.hononeko.miru.persistence.port.isInActiveWriteTransaction()) {
+                                ignoredCallsInWriteTx += 1
+                            } else {
+                                ignoredCallsOutsideTx += 1
+                            }
+                            env.users
+                                .findAllTrackingIgnored()
+                                .getOrNull()
+                                .orEmpty()
+                                .filter { it.serverId == serverId }
+                                .mapTo(HashSet()) { it.id }
+                        },
+                    )
+
+                trackingEngine
+                    .reconcile(
+                        listOf(
+                            snap("ext-1", "alice", "sk-1", "rk-1"),
+                            snap("ext-2", "bob", "sk-2", "rk-2"),
+                            snap("ext-3", "carol", "sk-3", "rk-3"),
+                        ),
+                        ReconcileTrigger.PERIODIC,
+                    ).shouldBeRight()
+                ignoredCallsInWriteTx shouldBe 0
+                (ignoredCallsOutsideTx >= 1) shouldBe true
+            }
+        }
     })

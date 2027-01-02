@@ -35,6 +35,13 @@ object MediaPlaybackSemantics {
     /** Ephemeral Live TV broadcasts are excluded from `media_entities` to prevent unbounded entity bloat. */
     fun tracksCanonicalMediaEntity(raw: String?): Boolean = !isLiveTv(raw)
 
+    /** Leaf media types (`episode` -> show, `track` -> artist) that can carry a `grandparent_rating_key`. */
+    fun hasGrandparentHierarchy(raw: String?): Boolean =
+        when (normalize(raw)) {
+            MEDIA_TYPE_EPISODE, MEDIA_TYPE_TRACK -> true
+            else -> false
+        }
+
     /**
      * Returns the canonical rollup grouping key for media types aggregated in
      * `monthly_media_rollups` / `server_monthly_media_rollups` / `yearly_media_rollups`,

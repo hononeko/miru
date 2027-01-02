@@ -9015,6 +9015,12 @@ private fun FunSpecRootScope.wrappedPatternsPersistenceTests(ctxProvider: () -> 
             snapshots.find("account:a2", 2024, "").shouldBeRight().shouldBeNull()
             snapshots.find("account:a3", 2024, "").shouldBeRight() shouldBe snap3
 
+            val snap3Current = snap3.copy(utcYear = 2026)
+            snapshots.upsert(snap3Current).shouldBeRight()
+            snapshots.deleteForYear(2026).shouldBeRight() shouldBe 1
+            snapshots.find("account:a3", 2026, "").shouldBeRight().shouldBeNull()
+            snapshots.find("account:a3", 2024, "").shouldBeRight() shouldBe snap3
+
             snapshots.deleteAll().shouldBeRight() shouldBe 1
             snapshots.find("account:a3", 2024, "").shouldBeRight().shouldBeNull()
         }

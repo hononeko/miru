@@ -836,4 +836,103 @@ class LibraryStatsCollectorConcurrencyAndBoundsTest :
                 scope.cancel()
             }
         }
+
+        test("syncLibraryAccess skips replaceUserLibraryAccess and onLibrarySynced when grants are unchanged") {
+            var storedAccess = emptyList<app.hononeko.miru.persistence.model.UserLibraryAccessRecord>()
+            var replaceCalls = 0
+            var syncedCallbacks = 0
+            val repo =
+                mockk<LibraryRepository>(relaxed = true).apply {
+                    coEvery { findUserLibraryAccessByServer("srv-1") } answers { storedAccess.right() }
+                    coEvery { replaceUserLibraryAccess("srv-1", any()) } answers {
+                        replaceCalls += 1
+                        storedAccess = secondArg()
+                        Unit.right()
+                    }
+                }
+            var grants =
+                listOf(
+                    app.hononeko.miru.adapter.MediaUserLibraryAccess(
+                        externalUserId = "ext-1",
+                        allLibraries = false,
+                        sectionKeys = setOf("1", "2"),
+                    ),
+                )
+            val adapter =
+                object : MediaServerAdapter, LibraryCatalogCapability {
+                    override val serverType: String = "plex"
+                    override val capabilities = MediaServerCapabilities(supportsLibraries = true, supportsLibraryAccess = true)
+
+                    override suspend fun checkHealth() = ServerIdentity("m", "Plex", "1").right()
+
+                    override suspend fun fetchActiveSessions() = emptyList<ActiveStreamSnapshot>().right()
+
+                    override fun mediaArtworkPath(
+                        ratingKey: String,
+                        isBackdrop: Boolean,
+                    ): String? = null
+
+                    override suspend fun fetchArtwork(
+                        path: String,
+                        width: Int?,
+                        height: Int?,
+                    ) = MiruError.NotFound("art", path).left()
+
+                    override suspend fun fetchLibrarySections() = emptyList<LibrarySectionInfo>().right()
+
+                    override suspend fun fetchLibraryCount(
+                        sectionKey: String,
+                        itemType: LibraryItemType?,
+                    ) = 0.right()
+
+                    override suspend fun fetchLibraryItems(
+                        sectionKey: String,
+                        start: Int,
+                        size: Int,
+                        itemType: LibraryItemType?,
+                    ) = LibraryItemsPage(0, start, emptyList()).right()
+
+                    override suspend fun fetchUserLibraryAccess() = grants.right()
+                }
+            val nowMs = AtomicLong(1_000L)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val collector =
+                    LibraryStatsCollector(
+                        adapter = adapter,
+                        serverIdProvider = { "srv-1".right() },
+                        libraryRepository = repo,
+                        scope = scope,
+                        clock = { nowMs.get() },
+                        enablePeriodicLoop = false,
+                        onLibrarySynced = { syncedCallbacks += 1 },
+                    )
+
+                collector.syncLibraryAccess().shouldBeRight() shouldBe 1
+                replaceCalls shouldBe 1
+                syncedCallbacks shouldBe 1
+
+                // Same grants with advancing clock: zero DB writes and zero cache invalidation callbacks
+                nowMs.set(50_000L)
+                collector.syncLibraryAccess().shouldBeRight() shouldBe 1
+                replaceCalls shouldBe 1
+                syncedCallbacks shouldBe 1
+
+                // Changed grant triggers replace and invalidation callback
+                grants =
+                    listOf(
+                        app.hononeko.miru.adapter.MediaUserLibraryAccess(
+                            externalUserId = "ext-1",
+                            allLibraries = true,
+                            sectionKeys = emptySet(),
+                        ),
+                    )
+                nowMs.set(60_000L)
+                collector.syncLibraryAccess().shouldBeRight() shouldBe 1
+                replaceCalls shouldBe 2
+                syncedCallbacks shouldBe 2
+            } finally {
+                scope.cancel()
+            }
+        }
     })

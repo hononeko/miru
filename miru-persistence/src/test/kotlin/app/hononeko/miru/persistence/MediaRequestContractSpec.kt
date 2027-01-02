@@ -118,6 +118,28 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
 
             val fetched = repo.findById("mr-uuid-1").shouldBeRight().shouldNotBeNull()
             fetched.seasons shouldContainExactly listOf(1, 2)
+
+            // Batch upsert with duplicate external keys deduplicates (last-write-wins) and preserves stable id
+            val batchCount =
+                repo
+                    .upsertBatch(
+                        listOf(
+                            rec1.copy(
+                                id = "mr-uuid-dup-1",
+                                requestStatus = CanonicalRequestStatus.APPROVED,
+                                syncedAtMs = 31_000L,
+                            ),
+                            rec1.copy(
+                                id = "mr-uuid-dup-2",
+                                requestStatus = CanonicalRequestStatus.COMPLETED,
+                                syncedAtMs = 32_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+            batchCount shouldBe 1
+            val afterBatch = repo.findById("mr-uuid-1").shouldBeRight().shouldNotBeNull()
+            afterBatch.requestStatus shouldBe CanonicalRequestStatus.COMPLETED
+            afterBatch.syncedAtMs shouldBe 32_000L
             fetched.detail.download?.percent shouldBe 45
             fetched.detail.seasonProgress shouldHaveSize 1
             fetched.detail.targets shouldHaveSize 1
@@ -833,5 +855,114 @@ fun mediaRequestContractSpec(handleProvider: () -> DatabaseHandle) =
 
             serverRepo.delete(serverId).shouldBeRight()
             repo.findSourceSettings("silo", serverId).shouldBeRight().shouldBeNull()
+        }
+
+        test("findMirrorCandidates scopes lookups to compatible mediaType + shared identity IDs and short-circuits null-identity rows") {
+            val handle = handleProvider()
+            val repo = ExposedMediaRequestRepository(handle)
+
+            val siloReq =
+                MediaRequestCacheRecord(
+                    id = "mr-cand-silo",
+                    sourceType = "silo",
+                    sourceInstanceId = "srv-cand-1",
+                    externalRequestId = "silo-100",
+                    requestStatus = CanonicalRequestStatus.PENDING,
+                    mediaStatus = CanonicalMediaAvailabilityStatus.PENDING,
+                    mediaType = CanonicalRequestMediaType.MOVIE,
+                    title = "Arrival",
+                    tmdbId = 329865L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "42",
+                    requestedAtMs = 5_000L,
+                    syncedAtMs = 5_000L,
+                )
+            val seerrMirror =
+                siloReq.copy(
+                    id = "mr-cand-seerr",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-cand",
+                    externalRequestId = "42",
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                    requestedAtMs = 4_900L,
+                )
+            val unrelatedMovie =
+                siloReq.copy(
+                    id = "mr-cand-other",
+                    externalRequestId = "silo-200",
+                    title = "Dune",
+                    tmdbId = 438631L,
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                )
+            val sameTmdbTvShow =
+                siloReq.copy(
+                    id = "mr-cand-tv",
+                    externalRequestId = "silo-300",
+                    mediaType = CanonicalRequestMediaType.TV,
+                    title = "Same TMDB TV",
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                )
+            val noIdentityReq =
+                siloReq.copy(
+                    id = "mr-cand-noid",
+                    externalRequestId = "silo-400",
+                    tmdbId = null,
+                    tvdbId = null,
+                    mediaEntityId = null,
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                )
+            repo.upsertBatch(listOf(siloReq, seerrMirror, unrelatedMovie, sameTmdbTvShow, noIdentityReq)).shouldBeRight() shouldBe 5
+
+            val candidates = repo.findMirrorCandidates(siloReq).shouldBeRight().map { it.id }
+            candidates shouldContainExactly listOf("mr-cand-silo", "mr-cand-seerr")
+
+            // 2-hop multi-partner bridge: partner B (tmdbId) discovers Origin A (tmdbId+tvdbId) and expands to partner C (tvdbId)
+            val bridgeOrigin =
+                siloReq.copy(
+                    id = "mr-bridge-origin",
+                    externalRequestId = "silo-bridge",
+                    tmdbId = 700001L,
+                    tvdbId = 800001L,
+                    mirroredProviderHint = "seerr",
+                    mirroredExternalId = "b1",
+                    requestedAtMs = 6_000L,
+                )
+            val bridgePartnerB =
+                bridgeOrigin.copy(
+                    id = "mr-bridge-b",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-b",
+                    externalRequestId = "b1",
+                    tmdbId = 700001L,
+                    tvdbId = null,
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                    requestedAtMs = 5_900L,
+                )
+            val bridgePartnerC =
+                bridgeOrigin.copy(
+                    id = "mr-bridge-c",
+                    sourceType = "seerr",
+                    sourceInstanceId = "int-seerr-c",
+                    externalRequestId = "c1",
+                    tmdbId = null,
+                    tvdbId = 800001L,
+                    mirroredProviderHint = null,
+                    mirroredExternalId = null,
+                    requestedAtMs = 5_800L,
+                )
+            repo.upsertBatch(listOf(bridgeOrigin, bridgePartnerB, bridgePartnerC)).shouldBeRight() shouldBe 3
+            repo.findMirrorCandidates(bridgePartnerB).shouldBeRight().map { it.id } shouldContainExactly
+                listOf("mr-bridge-origin", "mr-bridge-b", "mr-bridge-c")
+
+            val shortCircuited = repo.findMirrorCandidates(noIdentityReq).shouldBeRight().map { it.id }
+            shortCircuited shouldContainExactly listOf("mr-cand-noid")
+
+            repo.deleteBySourceType("silo").shouldBeRight()
+            repo.deleteBySourceType("seerr").shouldBeRight()
         }
     }

@@ -196,87 +196,89 @@ class SeerrInboundWebhookService(
         principal: MiruPrincipal,
         command: AutoConfigureSeerrWebhookCommand,
     ): Either<MiruError, AutoConfiguredSeerrWebhookResult> =
-        seerrLock.withLock {
-            either {
-                principal.requireAdmin().bind()
-                ensureAnySyncFeatureEnabled().bind()
-                val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
-                val ctx = resolveSeerrCredentialsAndSettings().bind()
+        either {
+            principal.requireAdmin().bind()
+            ensureAnySyncFeatureEnabled().bind()
+            seerrLock.withLock {
+                either {
+                    val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
+                    val ctx = resolveSeerrCredentialsAndSettings().bind()
 
-                val existing =
-                    inboundWebhookService
-                        .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, ctx.instanceId)
-                        .bind()
-                ensure(existing.isEmpty()) {
-                    MiruError.Conflict(
-                        "An inbound webhook is already configured for Seerr. Edit or remove it first, or rotate its secret.",
+                    val existing =
+                        inboundWebhookService
+                            .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, ctx.instanceId)
+                            .bind()
+                    ensure(existing.isEmpty()) {
+                        MiruError.Conflict(
+                            "An inbound webhook is already configured for Seerr. Edit or remove it first, or rotate its secret.",
+                        )
+                    }
+
+                    val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
+                    ensureOverwriteAllowed(
+                        remote = remote,
+                        ownedEndpointId = null,
+                        ownedReceiverBaseUrl = null,
+                        overwriteExisting = command.overwriteExisting,
+                    ).bind()
+
+                    val desiredTopics = desiredTopicsFor(ctx.settings)
+                    val created =
+                        inboundWebhookService
+                            .createEndpoint(
+                                principal = principal,
+                                command =
+                                    CreateInboundWebhookCommand(
+                                        name = SEERR_AUTO_ENDPOINT_NAME,
+                                        classifierKey = SeerrInboundWebhookClassifier.CLASSIFIER_KEY,
+                                        sourceType = IntegrationType.SEERR.wireValue,
+                                        sourceInstanceId = ctx.instanceId,
+                                        allowedTopics = desiredTopics,
+                                        authMode = InboundWebhookAuthMode.BEARER_TOKEN,
+                                        externalWebhookId = SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
+                                        receiverBaseUrl = normalizedBaseUrl,
+                                        enabled = true,
+                                    ),
+                            ).bind()
+
+                    val targetRemote =
+                        buildMiruSeerrWebhookSettings(
+                            normalizedBaseUrl = normalizedBaseUrl,
+                            endpointId = created.endpoint.id,
+                            rawSecret = created.secret,
+                            topics = desiredTopics,
+                        )
+
+                    pushRemoteSettingsWithRollback(
+                        ctx = ctx,
+                        targetRemote = targetRemote,
+                        rollback = {
+                            inboundWebhookService.deleteEndpointInternal(created.endpoint.id).onLeft { rollbackErr ->
+                                logger.warn(
+                                    "Failed rolling back Seerr inbound webhook endpoint {} {}",
+                                    kv("endpointId", created.endpoint.id),
+                                    kv("error", rollbackErr.message),
+                                )
+                            }
+                        },
+                    ).bind()
+
+                    logger.info(
+                        "Auto-configured Seerr inbound webhook {} {} {}",
+                        kv("event", "seerr_inbound_webhook_auto_configured"),
+                        kv("actor", principal.username),
+                        kv("endpointId", created.endpoint.id),
+                    )
+
+                    runOptionalTestAndReload(
+                        principal = principal,
+                        ctx = ctx,
+                        endpoint = created.endpoint,
+                        remoteSettings = targetRemote,
+                        sendTest = command.sendTest,
                     )
                 }
-
-                val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
-                ensureOverwriteAllowed(
-                    remote = remote,
-                    ownedEndpointId = null,
-                    ownedReceiverBaseUrl = null,
-                    overwriteExisting = command.overwriteExisting,
-                ).bind()
-
-                val desiredTopics = desiredTopicsFor(ctx.settings)
-                val created =
-                    inboundWebhookService
-                        .createEndpoint(
-                            principal = principal,
-                            command =
-                                CreateInboundWebhookCommand(
-                                    name = SEERR_AUTO_ENDPOINT_NAME,
-                                    classifierKey = SeerrInboundWebhookClassifier.CLASSIFIER_KEY,
-                                    sourceType = IntegrationType.SEERR.wireValue,
-                                    sourceInstanceId = ctx.instanceId,
-                                    allowedTopics = desiredTopics,
-                                    authMode = InboundWebhookAuthMode.BEARER_TOKEN,
-                                    externalWebhookId = SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
-                                    receiverBaseUrl = normalizedBaseUrl,
-                                    enabled = true,
-                                ),
-                        ).bind()
-
-                val targetRemote =
-                    buildMiruSeerrWebhookSettings(
-                        normalizedBaseUrl = normalizedBaseUrl,
-                        endpointId = created.endpoint.id,
-                        rawSecret = created.secret,
-                        topics = desiredTopics,
-                    )
-
-                pushRemoteSettingsWithRollback(
-                    ctx = ctx,
-                    targetRemote = targetRemote,
-                    rollback = {
-                        inboundWebhookService.deleteEndpointInternal(created.endpoint.id).onLeft { rollbackErr ->
-                            logger.warn(
-                                "Failed rolling back Seerr inbound webhook endpoint {} {}",
-                                kv("endpointId", created.endpoint.id),
-                                kv("error", rollbackErr.message),
-                            )
-                        }
-                    },
-                ).bind()
-
-                logger.info(
-                    "Auto-configured Seerr inbound webhook {} {} {}",
-                    kv("event", "seerr_inbound_webhook_auto_configured"),
-                    kv("actor", principal.username),
-                    kv("endpointId", created.endpoint.id),
-                )
-
-                runOptionalTestAndReload(
-                    principal = principal,
-                    ctx = ctx,
-                    endpoint = created.endpoint,
-                    remoteSettings = targetRemote,
-                    sendTest = command.sendTest,
-                )
-            }
+            }.bind()
         }
 
     /**
@@ -289,260 +291,270 @@ class SeerrInboundWebhookService(
         principal: MiruPrincipal,
         command: AutoConfigureSeerrWebhookCommand,
     ): Either<MiruError, AutoConfiguredSeerrWebhookResult> =
-        seerrLock.withLock {
-            either {
-                principal.requireAdmin().bind()
-                ensureAnySyncFeatureEnabled().bind()
-                val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
-                val ctx = resolveSeerrCredentialsAndSettings().bind()
+        either {
+            principal.requireAdmin().bind()
+            ensureAnySyncFeatureEnabled().bind()
+            seerrLock.withLock {
+                either {
+                    val normalizedBaseUrl = validateSeerrMiruBaseUrl(command.miruBaseUrl).bind()
+                    val ctx = resolveSeerrCredentialsAndSettings().bind()
 
-                val existing =
-                    inboundWebhookService
-                        .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, ctx.instanceId)
-                        .bind()
-                val targetEndpoint =
-                    pickPrimaryEndpoint(existing)
-                        ?: raise(MiruError.NotFound(resource = "Inbound webhook for Seerr", id = ctx.instanceId))
-                ensureBearerAuthMode(targetEndpoint).bind()
+                    val existing =
+                        inboundWebhookService
+                            .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, ctx.instanceId)
+                            .bind()
+                    val targetEndpoint =
+                        pickPrimaryEndpoint(existing)
+                            ?: raise(MiruError.NotFound(resource = "Inbound webhook for Seerr", id = ctx.instanceId))
+                    ensureBearerAuthMode(targetEndpoint).bind()
 
-                val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
-                ensureOverwriteAllowed(
-                    remote = remote,
-                    ownedEndpointId = targetEndpoint.id,
-                    ownedReceiverBaseUrl = targetEndpoint.receiverBaseUrl,
-                    overwriteExisting = command.overwriteExisting,
-                ).bind()
+                    val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
+                    ensureOverwriteAllowed(
+                        remote = remote,
+                        ownedEndpointId = targetEndpoint.id,
+                        ownedReceiverBaseUrl = targetEndpoint.receiverBaseUrl,
+                        overwriteExisting = command.overwriteExisting,
+                    ).bind()
 
-                val alreadyOwnedRemotely =
-                    seerrWebhookTargetsMiruEndpoint(
-                        remoteWebhookUrl = remote.webhookUrl,
-                        endpointId = targetEndpoint.id,
-                        expectedBaseUrl = targetEndpoint.receiverBaseUrl,
-                    )
-                val preservedHeaders =
-                    if (alreadyOwnedRemotely) {
-                        stripAuthorizationCustomHeaders(remote.customHeaders)
-                    } else {
-                        emptyList()
-                    }
-                val desiredTopics =
-                    if (!effectiveRequestsEnabled(ctx.settings) && !effectiveIssuesEnabled(ctx.settings)) {
-                        targetEndpoint.allowedTopics
-                            .filter(::isTopicEnvEnabled)
-                            .ifEmpty { desiredTopicsFor(ctx.settings) }
-                    } else {
-                        desiredTopicsFor(ctx.settings)
-                    }
-                val reconfigured =
-                    inboundWebhookService
-                        .reconfigureEndpointWithFreshSecret(
-                            principal = principal,
+                    val alreadyOwnedRemotely =
+                        seerrWebhookTargetsMiruEndpoint(
+                            remoteWebhookUrl = remote.webhookUrl,
                             endpointId = targetEndpoint.id,
-                            allowedTopics = desiredTopics,
-                            externalWebhookId = SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
-                            receiverBaseUrl = normalizedBaseUrl,
-                            classifierKey = SeerrInboundWebhookClassifier.CLASSIFIER_KEY,
-                            enabled = true,
-                        ).bind()
+                            expectedBaseUrl = targetEndpoint.receiverBaseUrl,
+                        )
+                    val preservedHeaders =
+                        if (alreadyOwnedRemotely) {
+                            stripAuthorizationCustomHeaders(remote.customHeaders)
+                        } else {
+                            emptyList()
+                        }
+                    val desiredTopics =
+                        if (!effectiveRequestsEnabled(ctx.settings) && !effectiveIssuesEnabled(ctx.settings)) {
+                            targetEndpoint.allowedTopics
+                                .filter(::isTopicEnvEnabled)
+                                .ifEmpty { desiredTopicsFor(ctx.settings) }
+                        } else {
+                            desiredTopicsFor(ctx.settings)
+                        }
+                    val reconfigured =
+                        inboundWebhookService
+                            .reconfigureEndpointWithFreshSecret(
+                                principal = principal,
+                                endpointId = targetEndpoint.id,
+                                allowedTopics = desiredTopics,
+                                externalWebhookId = SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
+                                receiverBaseUrl = normalizedBaseUrl,
+                                classifierKey = SeerrInboundWebhookClassifier.CLASSIFIER_KEY,
+                                enabled = true,
+                            ).bind()
 
-                val targetRemote =
-                    buildMiruSeerrWebhookSettings(
-                        normalizedBaseUrl = normalizedBaseUrl,
-                        endpointId = reconfigured.rotated.endpoint.id,
-                        rawSecret = reconfigured.rotated.secret,
-                        topics = desiredTopics,
-                        customHeaders = preservedHeaders,
+                    val targetRemote =
+                        buildMiruSeerrWebhookSettings(
+                            normalizedBaseUrl = normalizedBaseUrl,
+                            endpointId = reconfigured.rotated.endpoint.id,
+                            rawSecret = reconfigured.rotated.secret,
+                            topics = desiredTopics,
+                            customHeaders = preservedHeaders,
+                        )
+
+                    pushRemoteSettingsWithRollback(
+                        ctx = ctx,
+                        targetRemote = targetRemote,
+                        rollback = {
+                            inboundWebhookService.restoreEndpointSnapshot(reconfigured.previousRecord).onLeft { rollbackErr ->
+                                logger.warn(
+                                    "Failed restoring Seerr inbound webhook snapshot after remote error {} {}",
+                                    kv("endpointId", targetEndpoint.id),
+                                    kv("error", rollbackErr.message),
+                                )
+                            }
+                        },
+                    ).bind()
+
+                    logger.info(
+                        "Reconfigured Seerr inbound webhook {} {} {}",
+                        kv("event", "seerr_inbound_webhook_reconfigured"),
+                        kv("actor", principal.username),
+                        kv("endpointId", reconfigured.rotated.endpoint.id),
                     )
 
-                pushRemoteSettingsWithRollback(
-                    ctx = ctx,
-                    targetRemote = targetRemote,
-                    rollback = {
-                        inboundWebhookService.restoreEndpointSnapshot(reconfigured.previousRecord).onLeft { rollbackErr ->
-                            logger.warn(
-                                "Failed restoring Seerr inbound webhook snapshot after remote error {} {}",
-                                kv("endpointId", targetEndpoint.id),
-                                kv("error", rollbackErr.message),
-                            )
-                        }
-                    },
-                ).bind()
-
-                logger.info(
-                    "Reconfigured Seerr inbound webhook {} {} {}",
-                    kv("event", "seerr_inbound_webhook_reconfigured"),
-                    kv("actor", principal.username),
-                    kv("endpointId", reconfigured.rotated.endpoint.id),
-                )
-
-                runOptionalTestAndReload(
-                    principal = principal,
-                    ctx = ctx,
-                    endpoint = reconfigured.rotated.endpoint,
-                    remoteSettings = targetRemote,
-                    sendTest = command.sendTest,
-                )
-            }
+                    runOptionalTestAndReload(
+                        principal = principal,
+                        ctx = ctx,
+                        endpoint = reconfigured.rotated.endpoint,
+                        remoteSettings = targetRemote,
+                        sendTest = command.sendTest,
+                    )
+                }
+            }.bind()
         }
 
     suspend fun testConfiguredWebhook(principal: MiruPrincipal): Either<MiruError, SeerrInboundWebhookTestOutcome> =
-        seerrLock.withLock {
-            either {
-                principal.requireAdmin().bind()
-                val ctx = resolveSeerrCredentialsAndSettings().bind()
-                val endpoint = findSeerrEndpointOrRaise(principal, ctx.instanceId).bind()
-                ensureBearerAuthMode(endpoint).bind()
-                ensure(endpoint.enabled) {
-                    MiruError.Conflict(
-                        "This Seerr inbound webhook endpoint is currently disabled in Miru. Re-enable it in Webhooks before testing.",
-                    )
-                }
-                val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
-                ensure(
-                    seerrWebhookTargetsMiruEndpoint(
-                        remoteWebhookUrl = remote.webhookUrl,
-                        endpointId = endpoint.id,
-                        expectedBaseUrl = endpoint.receiverBaseUrl,
-                    ),
-                ) {
-                    MiruError.Conflict(
-                        "Seerr's webhook settings do not currently point to this Miru endpoint. Edit or re-apply the webhook first.",
-                    )
-                }
-
-                val safePayload =
-                    if (isValidJsonObject(remote.jsonPayload)) {
-                        remote.jsonPayload
-                    } else {
-                        MIRU_SEERR_WEBHOOK_JSON_TEMPLATE
-                    }
-                val testSettings =
-                    remote.copy(
-                        enabled = true,
-                        jsonPayload = safePayload,
-                        customHeaders = stripAuthorizationCustomHeaders(remote.customHeaders),
-                    )
-                val rawResult = seerrWebhookClient.testWebhookSettings(ctx.baseUrl, ctx.apiKey, testSettings).bind()
-                val testResult =
-                    if (rawResult.ok && !remote.enabled) {
-                        rawResult.copy(
-                            message =
-                                "Test notification delivered from Seerr, but Seerr's webhook agent is currently disabled upstream. " +
-                                    "Click Edit to re-enable live deliveries.",
+        either {
+            principal.requireAdmin().bind()
+            ensureAnySyncFeatureEnabled().bind()
+            seerrLock.withLock {
+                either {
+                    val ctx = resolveSeerrCredentialsAndSettings().bind()
+                    val endpoint = findSeerrEndpointOrRaise(principal, ctx.instanceId).bind()
+                    ensureBearerAuthMode(endpoint).bind()
+                    ensure(endpoint.enabled) {
+                        MiruError.Conflict(
+                            "This Seerr inbound webhook endpoint is currently disabled in Miru. Re-enable it in Webhooks before testing.",
                         )
-                    } else {
-                        rawResult
                     }
-                val reloaded = reloadEndpoint(principal, ctx.instanceId, endpoint)
-                SeerrInboundWebhookTestOutcome(endpoint = reloaded, testResult = testResult)
-            }
+                    val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
+                    ensure(
+                        seerrWebhookTargetsMiruEndpoint(
+                            remoteWebhookUrl = remote.webhookUrl,
+                            endpointId = endpoint.id,
+                            expectedBaseUrl = endpoint.receiverBaseUrl,
+                        ),
+                    ) {
+                        MiruError.Conflict(
+                            "Seerr's webhook settings do not currently point to this Miru endpoint. Edit or re-apply the webhook first.",
+                        )
+                    }
+
+                    val safePayload =
+                        if (isValidJsonObject(remote.jsonPayload)) {
+                            remote.jsonPayload
+                        } else {
+                            MIRU_SEERR_WEBHOOK_JSON_TEMPLATE
+                        }
+                    val testSettings =
+                        remote.copy(
+                            enabled = true,
+                            jsonPayload = safePayload,
+                            customHeaders = stripAuthorizationCustomHeaders(remote.customHeaders),
+                        )
+                    val rawResult = seerrWebhookClient.testWebhookSettings(ctx.baseUrl, ctx.apiKey, testSettings).bind()
+                    val testResult =
+                        if (rawResult.ok && !remote.enabled) {
+                            rawResult.copy(
+                                message =
+                                    "Test notification delivered from Seerr, but Seerr's webhook agent is currently disabled upstream. " +
+                                        "Click Edit to re-enable live deliveries.",
+                            )
+                        } else {
+                            rawResult
+                        }
+                    val reloaded = reloadEndpoint(principal, ctx.instanceId, endpoint)
+                    SeerrInboundWebhookTestOutcome(endpoint = reloaded, testResult = testResult)
+                }
+            }.bind()
         }
 
     suspend fun rotateConfiguredWebhookSecret(principal: MiruPrincipal): Either<MiruError, InboundWebhookEndpointItem> =
-        seerrLock.withLock {
-            either {
-                principal.requireAdmin().bind()
-                val ctx = resolveSeerrCredentialsAndSettings().bind()
-                val endpoint = findSeerrEndpointOrRaise(principal, ctx.instanceId).bind()
-                ensureBearerAuthMode(endpoint).bind()
-                val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
-                ensure(
-                    seerrWebhookTargetsMiruEndpoint(
-                        remoteWebhookUrl = remote.webhookUrl,
-                        endpointId = endpoint.id,
-                        expectedBaseUrl = endpoint.receiverBaseUrl,
-                    ),
-                ) {
-                    MiruError.Conflict(
-                        "Seerr's webhook settings do not currently point to this Miru endpoint. " +
-                            "Refusing to rotate the authorization header on an unrelated webhook.",
-                    )
-                }
-
-                val reconfigured =
-                    inboundWebhookService
-                        .reconfigureEndpointWithFreshSecret(
-                            principal = principal,
+        either {
+            principal.requireAdmin().bind()
+            ensureAnySyncFeatureEnabled().bind()
+            seerrLock.withLock {
+                either {
+                    val ctx = resolveSeerrCredentialsAndSettings().bind()
+                    val endpoint = findSeerrEndpointOrRaise(principal, ctx.instanceId).bind()
+                    ensureBearerAuthMode(endpoint).bind()
+                    val remote = seerrWebhookClient.getWebhookSettings(ctx.baseUrl, ctx.apiKey).bind()
+                    ensure(
+                        seerrWebhookTargetsMiruEndpoint(
+                            remoteWebhookUrl = remote.webhookUrl,
                             endpointId = endpoint.id,
-                            allowedTopics = endpoint.allowedTopics,
-                            externalWebhookId = endpoint.externalWebhookId ?: SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
-                            receiverBaseUrl = endpoint.receiverBaseUrl,
-                            enabled = endpoint.enabled,
-                        ).bind()
-
-                val safePayload =
-                    if (isValidJsonObject(remote.jsonPayload)) {
-                        remote.jsonPayload
-                    } else {
-                        MIRU_SEERR_WEBHOOK_JSON_TEMPLATE
+                            expectedBaseUrl = endpoint.receiverBaseUrl,
+                        ),
+                    ) {
+                        MiruError.Conflict(
+                            "Seerr's webhook settings do not currently point to this Miru endpoint. " +
+                                "Refusing to rotate the authorization header on an unrelated webhook.",
+                        )
                     }
-                val updatedRemote =
-                    remote.copy(
-                        enabled = remote.enabled,
-                        authHeader = "Bearer ${reconfigured.rotated.secret}",
-                        jsonPayload = safePayload,
-                        customHeaders = stripAuthorizationCustomHeaders(remote.customHeaders),
-                    )
-                pushRemoteSettingsWithRollback(
-                    ctx = ctx,
-                    targetRemote = updatedRemote,
-                    rollback = {
-                        inboundWebhookService.restoreEndpointSnapshot(reconfigured.previousRecord).onLeft { rollbackErr ->
-                            logger.warn(
-                                "Failed restoring Seerr inbound webhook secret after remote rotation failure {} {}",
-                                kv("endpointId", endpoint.id),
-                                kv("error", rollbackErr.message),
-                            )
-                        }
-                    },
-                ).bind()
 
-                logger.info(
-                    "Rotated Seerr inbound webhook secret {} {} {}",
-                    kv("event", "seerr_inbound_webhook_secret_rotated"),
-                    kv("actor", principal.username),
-                    kv("endpointId", reconfigured.rotated.endpoint.id),
-                )
-                reconfigured.rotated.endpoint
-            }
+                    val reconfigured =
+                        inboundWebhookService
+                            .reconfigureEndpointWithFreshSecret(
+                                principal = principal,
+                                endpointId = endpoint.id,
+                                allowedTopics = endpoint.allowedTopics,
+                                externalWebhookId = endpoint.externalWebhookId ?: SEERR_MANAGED_WEBHOOK_EXTERNAL_ID,
+                                receiverBaseUrl = endpoint.receiverBaseUrl,
+                                enabled = endpoint.enabled,
+                            ).bind()
+
+                    val safePayload =
+                        if (isValidJsonObject(remote.jsonPayload)) {
+                            remote.jsonPayload
+                        } else {
+                            MIRU_SEERR_WEBHOOK_JSON_TEMPLATE
+                        }
+                    val updatedRemote =
+                        remote.copy(
+                            enabled = remote.enabled,
+                            authHeader = "Bearer ${reconfigured.rotated.secret}",
+                            jsonPayload = safePayload,
+                            customHeaders = stripAuthorizationCustomHeaders(remote.customHeaders),
+                        )
+                    pushRemoteSettingsWithRollback(
+                        ctx = ctx,
+                        targetRemote = updatedRemote,
+                        rollback = {
+                            inboundWebhookService.restoreEndpointSnapshot(reconfigured.previousRecord).onLeft { rollbackErr ->
+                                logger.warn(
+                                    "Failed restoring Seerr inbound webhook secret after remote rotation failure {} {}",
+                                    kv("endpointId", endpoint.id),
+                                    kv("error", rollbackErr.message),
+                                )
+                            }
+                        },
+                    ).bind()
+
+                    logger.info(
+                        "Rotated Seerr inbound webhook secret {} {} {}",
+                        kv("event", "seerr_inbound_webhook_secret_rotated"),
+                        kv("actor", principal.username),
+                        kv("endpointId", reconfigured.rotated.endpoint.id),
+                    )
+                    reconfigured.rotated.endpoint
+                }
+            }.bind()
         }
 
     suspend fun removeConfiguredWebhook(principal: MiruPrincipal): Either<MiruError, RemoveSeerrInboundWebhookResult> =
-        seerrLock.withLock {
-            either {
-                principal.requireAdmin().bind()
-                val summary =
-                    externalIntegrationService.get(IntegrationType.SEERR).bind()
-                        ?: raise(MiruError.NotFound(resource = "External integration", id = IntegrationType.SEERR.wireValue))
-                val endpoints =
-                    inboundWebhookService
-                        .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, summary.id)
-                        .bind()
-                ensure(endpoints.isNotEmpty()) {
-                    MiruError.NotFound(resource = "Inbound webhook for Seerr", id = summary.id)
-                }
-
-                val remoteCleanupWarning =
-                    when (val outcome = disableRemoteWebhookIfPointingToMiru(endpoints)) {
-                        RemoteCleanupOutcome.Clean -> null
-                        is RemoteCleanupOutcome.Warning -> outcome.message
+        either {
+            principal.requireAdmin().bind()
+            seerrLock.withLock {
+                either {
+                    val summary =
+                        externalIntegrationService.get(IntegrationType.SEERR).bind()
+                            ?: raise(MiruError.NotFound(resource = "External integration", id = IntegrationType.SEERR.wireValue))
+                    val endpoints =
+                        inboundWebhookService
+                            .findEndpointsBySource(principal, IntegrationType.SEERR.wireValue, summary.id)
+                            .bind()
+                    ensure(endpoints.isNotEmpty()) {
+                        MiruError.NotFound(resource = "Inbound webhook for Seerr", id = summary.id)
                     }
 
-                for (endpoint in endpoints) {
-                    inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
-                }
+                    val remoteCleanupWarning =
+                        when (val outcome = disableRemoteWebhookIfPointingToMiru(endpoints)) {
+                            RemoteCleanupOutcome.Clean -> null
+                            is RemoteCleanupOutcome.Warning -> outcome.message
+                        }
 
-                logger.info(
-                    "Removed Seerr inbound webhook {} {} {}",
-                    kv("event", "seerr_inbound_webhook_removed"),
-                    kv("actor", principal.username),
-                    kv("count", endpoints.size),
-                )
-                RemoveSeerrInboundWebhookResult(
-                    removed = true,
-                    remoteCleanupWarning = remoteCleanupWarning,
-                )
-            }
+                    for (endpoint in endpoints) {
+                        inboundWebhookService.deleteEndpoint(principal, endpoint.id).bind()
+                    }
+
+                    logger.info(
+                        "Removed Seerr inbound webhook {} {} {}",
+                        kv("event", "seerr_inbound_webhook_removed"),
+                        kv("actor", principal.username),
+                        kv("count", endpoints.size),
+                    )
+                    RemoveSeerrInboundWebhookResult(
+                        removed = true,
+                        remoteCleanupWarning = remoteCleanupWarning,
+                    )
+                }
+            }.bind()
         }
 
     /**

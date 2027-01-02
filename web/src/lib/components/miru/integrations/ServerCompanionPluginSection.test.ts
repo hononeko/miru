@@ -10,6 +10,7 @@ import type {
 	UnpairServerCompanionPluginResponse
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import ServerCompanionPluginSection from './ServerCompanionPluginSection.svelte';
 
 function makeSource(overrides: Partial<ServerIntegrationConfigDto> = {}): ServerIntegrationConfigDto {
@@ -370,5 +371,100 @@ describe('ServerCompanionPluginSection', () => {
 		const confirmButtons = screen.getAllByRole('button', { name: /^Unpair$/i });
 		await fireEvent.click(confirmButtons[confirmButtons.length - 1]);
 		await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+	});
+
+	it('hides issue tracker toggle, sends configureIssueTracker=false, and omits reported_issues preset when reportedIssues is disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, reportedIssues: false };
+		capabilitiesStore.loaded = true;
+		try {
+			const pairedStatus = makeStatus({
+				paired: true,
+				issueTrackerPaired: false,
+				eventPushPaired: true,
+				trackerCapabilityAvailable: false,
+				endpoint: makeEndpoint({ allowedTopics: ['library_catalog', 'live_sessions'] })
+			});
+			vi.spyOn(api, 'GET').mockResolvedValue(okResponse(makeStatus()) as never);
+			const postSpy = vi.spyOn(api, 'POST').mockResolvedValue(
+				okResponse<PairServerCompanionPluginResponse>({
+					status: pairedStatus,
+					trackerTestResult: undefined,
+					trackerTestError: null,
+					eventPushTestResult: { ok: true, message: 'Event push OK' },
+					eventPushTestError: null
+				}) as never
+			);
+			const onOpenInboundWebhooks = vi.fn();
+
+			render(ServerCompanionPluginSection, {
+				props: { source: makeSource(), onOpenInboundWebhooks }
+			});
+			await screen.findByTestId('companion-plugin-pair-form');
+
+			expect(screen.queryByText('Bidirectional issue tracker')).toBeNull();
+
+			await fireEvent.click(screen.getByRole('button', { name: /Manual setup in Webhooks/i }));
+			expect(onOpenInboundWebhooks).toHaveBeenCalledWith(
+				expect.objectContaining({
+					presetTopics: ['library_catalog', 'live_sessions']
+				})
+			);
+
+			const urlInput = screen.getByLabelText(/Miru Base URL/i) as HTMLInputElement;
+			await fireEvent.input(urlInput, { target: { value: 'https://miru.example.com' } });
+			await fireEvent.click(screen.getByRole('button', { name: /Pair companion plugin/i }));
+
+			await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+			expect(postSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/pair',
+				expect.objectContaining({
+					body: expect.objectContaining({
+						configureIssueTracker: false,
+						configureEventPush: true
+					})
+				})
+			);
+		} finally {
+			capabilitiesStore.reset();
+		}
+	});
+
+	it('warns before removing legacy tracker on edit and disables dead-end test/edit when reportedIssues is disabled', async () => {
+		capabilitiesStore.features = { ...capabilitiesStore.features, reportedIssues: false };
+		capabilitiesStore.loaded = true;
+		try {
+			const trackerAndEventPush = makeStatus({
+				paired: true,
+				issueTrackerPaired: true,
+				eventPushPaired: true,
+				trackerCapabilityAvailable: false,
+				endpoint: makeEndpoint({ allowedTopics: ['reported_issues', 'library_catalog', 'live_sessions'] }),
+				eventPush: {
+					configured: true,
+					enabled: true,
+					miruBaseUrl: 'https://miru.example.com',
+					endpointId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+					endpointMatches: true,
+					pushCatalogEvents: true,
+					pushSessionEvents: true,
+					allowPrivateUrls: true,
+					secretConfigured: true,
+					envManaged: false,
+					envManagedFields: []
+				}
+			});
+			vi.spyOn(api, 'GET').mockResolvedValue(okResponse(trackerAndEventPush) as never);
+
+			render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+			await screen.findByTestId('companion-plugin-paired-card');
+
+			// Edit opens honest warning instead of promising existing linked issues stay connected
+			await fireEvent.click(screen.getByRole('button', { name: /^Edit$/i }));
+			const form = await screen.findByTestId('companion-plugin-pair-form');
+			expect(form.textContent).toContain('removes Home Silo’s Miru issue tracker connection');
+			expect(form.textContent).not.toContain('Existing linked issues stay connected');
+		} finally {
+			capabilitiesStore.reset();
+		}
 	});
 });

@@ -20,16 +20,16 @@ internal class SessionUserResolver(
     private val userRepository: UserRepository,
     private val idGenerator: () -> String,
     private val localOwnerPolicy: LocalOwnerPolicy?,
-    private val resolveIgnoredUserIds: suspend (serverId: String) -> Set<String>,
 ) {
     suspend fun Raise<MiruError>.resolveNewSessionUser(
         serverId: String,
         user: StreamUser,
         preLookedUp: UserRecord?,
         nowMs: Long,
+        ignoredUserIds: Set<String>,
     ): String? {
         if (preLookedUp != null) {
-            if (preLookedUp.trackingIgnored || preLookedUp.id in resolveIgnoredUserIds(serverId)) {
+            if (preLookedUp.trackingIgnored || preLookedUp.id in ignoredUserIds) {
                 return null
             }
             if (preLookedUp.isDeactivated) {
@@ -43,19 +43,20 @@ internal class SessionUserResolver(
                 return preLookedUp.id
             }
         }
-        return resolveUserId(serverId, user, nowMs)
+        return resolveUserId(serverId, user, nowMs, ignoredUserIds)
     }
 
     private suspend fun Raise<MiruError>.resolveUserId(
         serverId: String,
         user: StreamUser,
         nowMs: Long,
+        ignoredUserIds: Set<String>,
     ): String? {
         val identity = user.identity
         val storageExternalId = identity.storageExternalId
         val existing = userRepository.findByExternalId(serverId, storageExternalId).bind()
         if (existing != null) {
-            if (existing.trackingIgnored || existing.id in resolveIgnoredUserIds(serverId)) {
+            if (existing.trackingIgnored || existing.id in ignoredUserIds) {
                 return null
             }
             if (existing.isDeactivated) {
@@ -75,7 +76,7 @@ internal class SessionUserResolver(
                     val existingUsers = userRepository.findByServer(serverId).bind()
                     val matchedOwner = policy.findFallbackOwner(existingUsers, identity.username)
                     if (matchedOwner != null) {
-                        if (matchedOwner.trackingIgnored || matchedOwner.id in resolveIgnoredUserIds(serverId)) {
+                        if (matchedOwner.trackingIgnored || matchedOwner.id in ignoredUserIds) {
                             return null
                         }
                         userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).map {}.bind()

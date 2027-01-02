@@ -227,6 +227,9 @@
 		if (type === 'plex') {
 			return 'Viewers with Miru logins verify via plex.tv without sharing passwords with Miru (Plex Managed Home profiles still require an administrator to link). Viewers can add links only.';
 		}
+		if (type === 'silo') {
+			return 'Viewers with Miru logins verify via Silo Device Login without passwords (PIN-protected household profiles still require an administrator to link; setting External URL enables a one-tap approval link). Viewers can add links only.';
+		}
 		return 'Viewers with Miru logins can verify and link their own profile on this server without passwords. Viewers can add links only.';
 	});
 </script>

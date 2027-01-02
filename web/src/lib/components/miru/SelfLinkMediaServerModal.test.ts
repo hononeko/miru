@@ -25,6 +25,14 @@ const plexOption: SelfLinkServerOptionDto = {
 	flowType: 'PLEX_PIN_OAUTH'
 };
 
+const siloOption: SelfLinkServerOptionDto = {
+	serverId: 'srv-silo',
+	serverSlug: 'vault-silo',
+	serverName: 'Vault Silo',
+	serverType: 'silo',
+	flowType: 'SILO_DEVICE_LOGIN'
+};
+
 const unlinkedPrincipal: PrincipalResponse = {
 	accountId: 'acc-elena',
 	username: 'elena',
@@ -603,5 +611,266 @@ describe('SelfLinkMediaServerModal', () => {
 			'/api/v1/auth/me/media-links/attempts/{attemptId}',
 			{ params: { path: { attemptId: 'att-4' } } }
 		);
+	});
+
+	it('completes Silo Device Login with 4+4 code, raw auto-copy, verificationUrl button, OPENED announcement, and multi-profile confirmation', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2027-01-02T12:00:00Z'));
+		const now = Date.now();
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', {
+			value: { writeText },
+			configurable: true
+		});
+
+		const onlinked = vi.fn();
+		let pollCount = 0;
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/auth/me/media-links/start') {
+				return ok({
+					attemptId: 'att-silo-1',
+					serverId: 'srv-silo',
+					serverName: 'Vault Silo',
+					serverType: 'silo',
+					flowType: 'SILO_DEVICE_LOGIN',
+					code: '48217730',
+					authUrl: null,
+					verificationUrl: 'https://silo.example.com/activate?user_code=48217730',
+					expiresAtMs: now + 180_000,
+					pollIntervalSeconds: 3
+				});
+			}
+			if (url === '/api/v1/auth/me/media-links/attempts/{attemptId}/poll') {
+				pollCount += 1;
+				if (pollCount === 1) {
+					return ok({
+						attemptId: 'att-silo-1',
+						status: 'PENDING',
+						expiresAtMs: now + 177_000,
+						pollIntervalSeconds: 3,
+						candidates: [],
+						pinProtectedProfilesExcluded: false
+					});
+				}
+				if (pollCount === 2) {
+					return ok({
+						attemptId: 'att-silo-1',
+						status: 'OPENED',
+						expiresAtMs: now + 174_000,
+						pollIntervalSeconds: 3,
+						candidates: [],
+						pinProtectedProfilesExcluded: false
+					});
+				}
+				return ok({
+					attemptId: 'att-silo-1',
+					status: 'CONFIRM_REQUIRED',
+					expiresAtMs: now + 171_000,
+					candidate: null,
+					candidates: [
+						{
+							mediaUserId: 'u-silo-elena',
+							serverId: 'srv-silo',
+							username: 'elena_silo',
+							displayName: 'Elena'
+						},
+						{
+							mediaUserId: 'u-silo-kids',
+							serverId: 'srv-silo',
+							username: 'kids_silo',
+							displayName: 'Kids'
+						}
+					],
+					pinProtectedProfilesExcluded: true
+				});
+			}
+			if (url === '/api/v1/auth/me/media-links/attempts/{attemptId}/confirm') {
+				return ok({
+					attemptId: 'att-silo-1',
+					status: 'LINKED',
+					serverId: 'srv-silo',
+					mediaUserId: 'u-silo-kids',
+					username: 'kids_silo',
+					displayName: 'Kids',
+					linkSource: 'SELF_VERIFIED'
+				});
+			}
+			return ok({});
+		}) as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/auth/me') {
+				return ok({ ...unlinkedPrincipal, linkedMediaUserIds: ['u-silo-kids'] });
+			}
+			return ok({ servers: [] });
+		}) as never);
+
+		render(SelfLinkMediaServerModal, {
+			props: {
+				open: true,
+				options: [siloOption],
+				onlinked
+			}
+		});
+
+		const dialog = screen.getByRole('dialog');
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('self-link-silo-code').textContent?.trim()).toBe('4821 7730');
+		});
+		expect(dialog.textContent).toContain('Waiting for Silo approval…');
+		expect(dialog.textContent).toContain('Miru (@elena)');
+
+		// Auto-copies raw unspaced code
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith('48217730');
+			expect(within(dialog).getByRole('button', { name: 'Code copied' })).toBeTruthy();
+		});
+
+		// verificationUrl renders Open Silo approval page link
+		const approvalLink = within(dialog).getByRole('link', { name: 'Open Silo approval page' });
+		expect(approvalLink.getAttribute('href')).toBe('https://silo.example.com/activate?user_code=48217730');
+		expect(approvalLink.getAttribute('target')).toBe('_blank');
+		expect(approvalLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+		// Poll 1: PENDING -> stays Waiting
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(pollCount).toBe(1);
+		expect(dialog.textContent).toContain('Waiting for Silo approval…');
+
+		// Poll 2: OPENED -> updates visible indicator and announces once via persistent sr-only live region
+		await vi.advanceTimersByTimeAsync(3_000);
+		await waitFor(() => {
+			expect(dialog.textContent).toContain('Continue approval in Silo…');
+			expect(within(dialog).getByRole('status').textContent).toContain(
+				'Verification opened in Silo. Continue approval there, then return here to confirm.'
+			);
+		});
+
+		// Poll 3: multi-profile CONFIRM_REQUIRED with pinProtectedProfilesExcluded=true
+		await vi.advanceTimersByTimeAsync(3_000);
+		const kidsRadio = await within(dialog).findByRole('radio', { name: /Kids/i });
+		expect(dialog.textContent).toContain('Linking to Miru');
+		expect(dialog.textContent).toContain('@elena');
+		expect(dialog.textContent).toContain('Only an administrator can change or remove links afterward.');
+		expect(dialog.textContent).toContain('PIN-protected profiles were excluded');
+
+		await fireEvent.click(kidsRadio);
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm link' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith(
+				'/api/v1/auth/me/media-links/attempts/{attemptId}/confirm',
+				{
+					params: { path: { attemptId: 'att-silo-1' } },
+					body: { mediaUserId: 'u-silo-kids' }
+				}
+			);
+			expect(onlinked).toHaveBeenCalledWith(
+				expect.objectContaining({
+					status: 'LINKED',
+					mediaUserId: 'u-silo-kids',
+					linkSource: 'SELF_VERIFIED'
+				}),
+				'Vault Silo'
+			);
+		});
+	});
+
+	it('omits Silo approval link when verificationUrl is null, hides PIN note when false, and renders DENIED/CANCELED/EXPIRED/NOT_FOUND/FAILED states', async () => {
+		vi.useFakeTimers();
+		const now = Date.now();
+		type SiloPollMode = 'CONFIRM_NO_PIN' | 'DENIED' | 'CANCELED' | 'EXPIRED' | 'NOT_FOUND' | 'FAILED';
+		let startSeq = 0;
+		let pollMode: SiloPollMode = 'CONFIRM_NO_PIN';
+
+		vi.spyOn(api, 'POST').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/auth/me/media-links/start') {
+				startSeq += 1;
+				return ok({
+					attemptId: `att-silo-term-${startSeq}`,
+					serverId: 'srv-silo',
+					serverName: 'Vault Silo',
+					serverType: 'silo',
+					flowType: 'SILO_DEVICE_LOGIN',
+					code: '90123456',
+					authUrl: null,
+					verificationUrl: null,
+					expiresAtMs: now + 180_000,
+					pollIntervalSeconds: 2
+				});
+			}
+			if (pollMode === 'CONFIRM_NO_PIN') {
+				return ok({
+					attemptId: `att-silo-term-${startSeq}`,
+					status: 'CONFIRM_REQUIRED',
+					expiresAtMs: now + 170_000,
+					candidate: null,
+					candidates: [
+						{ mediaUserId: 'u-1', serverId: 'srv-silo', username: 'elena', displayName: 'Elena' },
+						{ mediaUserId: 'u-2', serverId: 'srv-silo', username: 'guest', displayName: 'Guest' }
+					],
+					pinProtectedProfilesExcluded: false
+				});
+			}
+			const messages: Record<string, string> = {
+				DENIED: 'Device login request was denied in Silo.',
+				CANCELED: 'Device login request was canceled.',
+				EXPIRED: 'Silo device login code expired. Start again to generate a new code.',
+				NOT_FOUND: 'No matching active user was found on Vault Silo.',
+				FAILED:
+					'Your Silo account requires a password change before linking. Sign in to Silo to update your password, then try again.'
+			};
+			return ok({
+				attemptId: `att-silo-term-${startSeq}`,
+				status: pollMode,
+				expiresAtMs: now + 170_000,
+				message: messages[pollMode],
+				candidates: [],
+				pinProtectedProfilesExcluded: false
+			});
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(ok({}));
+		vi.spyOn(api, 'GET').mockResolvedValue(ok({ ...unlinkedPrincipal, servers: [] }));
+
+		render(SelfLinkMediaServerModal, {
+			props: {
+				open: true,
+				options: [siloOption]
+			}
+		});
+
+		const dialog = screen.getByRole('dialog');
+		await waitFor(() => {
+			expect(within(dialog).getByTestId('self-link-silo-code').textContent?.trim()).toBe('9012 3456');
+		});
+		// verificationUrl=null -> no external approval button, fallback activation instructions shown
+		expect(within(dialog).queryByRole('link', { name: 'Open Silo approval page' })).toBeNull();
+		expect(dialog.textContent).toContain('device activation page');
+
+		// Confirm with pinProtectedProfilesExcluded=false hides PIN exclusion note
+		await vi.advanceTimersByTimeAsync(2_000);
+		await waitFor(() => expect(within(dialog).getByTestId('self-link-confirm-card')).toBeTruthy());
+		expect(dialog.textContent).not.toContain('PIN-protected profiles were excluded');
+
+		// Verify all Silo terminal states cleanly
+		const cases: Array<{ mode: SiloPollMode; heading: string; expectedText: string }> = [
+			{ mode: 'DENIED', heading: 'Verification unavailable', expectedText: 'denied in Silo' },
+			{ mode: 'CANCELED', heading: 'Verification canceled', expectedText: 'request was canceled' },
+			{ mode: 'EXPIRED', heading: 'Verification expired', expectedText: 'code expired' },
+			{ mode: 'NOT_FOUND', heading: 'No matching user found', expectedText: 'No matching active user' },
+			{ mode: 'FAILED', heading: 'Verification failed', expectedText: 'password change before linking' }
+		];
+
+		for (const item of cases) {
+			cleanup();
+			pollMode = item.mode;
+			render(SelfLinkMediaServerModal, { props: { open: true, options: [siloOption] } });
+			const cur = screen.getByRole('dialog');
+			await waitFor(() => expect(within(cur).getByTestId('self-link-silo-code')).toBeTruthy());
+			await vi.advanceTimersByTimeAsync(2_000);
+			await waitFor(() => {
+				expect(cur.textContent).toContain(item.heading);
+				expect(cur.textContent).toContain(item.expectedText);
+			});
+		}
 	});
 });

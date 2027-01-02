@@ -51,7 +51,20 @@ export function formatSelfLinkFlowLabel(flowType: SelfLinkFlowType): string {
 			return 'Quick Connect';
 		case 'PLEX_PIN_OAUTH':
 			return 'Plex Sign-In';
+		case 'SILO_DEVICE_LOGIN':
+			return 'Silo Device Login';
 	}
+}
+
+/** Formats an 8-character Silo device code in two 4-character groups (`4821 7730`) for scanning. */
+export function formatSiloDeviceCode(code: string | null | undefined): string {
+	const trimmed = code?.trim() ?? '';
+	if (!trimmed) return '';
+	const clean = trimmed.replace(/[\s-]+/g, '');
+	if (clean.length === 8) {
+		return `${clean.slice(0, 4)} ${clean.slice(4)}`;
+	}
+	return trimmed;
 }
 
 /** Formats a remaining millisecond duration as `MM:SS` for verification countdown badges. */

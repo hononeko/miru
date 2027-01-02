@@ -26,7 +26,8 @@
 	import {
 		completeSelfLinkRefresh,
 		formatCountdownMmSs,
-		formatSelfLinkFlowLabel
+		formatSelfLinkFlowLabel,
+		formatSiloDeviceCode
 	} from '$lib/selfLinking';
 	import { cn, safeHttpUrl } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
@@ -162,6 +163,9 @@
 		}
 		if (selectedServer?.flowType === 'QUICK_CONNECT') {
 			return 'Approve this one-time Quick Connect code in Jellyfin to verify your profile.';
+		}
+		if (selectedServer?.flowType === 'SILO_DEVICE_LOGIN') {
+			return 'Approve this one-time device code in Silo to verify your profile without sharing your password.';
 		}
 		if (selectedServer?.flowType === 'PLEX_PIN_OAUTH') {
 			return 'Sign in with Plex to verify your profile once without storing your Plex token.';
@@ -330,7 +334,7 @@
 			reject: (reason: unknown) => void;
 		} | null = null;
 		let autoCopyPromise: Promise<boolean> | null = null;
-		if (server.flowType === 'QUICK_CONNECT') {
+		if (server.flowType === 'QUICK_CONNECT' || server.flowType === 'SILO_DEVICE_LOGIN') {
 			let resolve!: (value: string) => void;
 			let reject!: (reason: unknown) => void;
 			const promise = new Promise<string>((res, rej) => {
@@ -358,10 +362,16 @@
 			}
 
 			const trimmedCode = started.code?.trim() || null;
-			if (started.flowType === 'QUICK_CONNECT' && !trimmedCode) {
+			if (
+				(started.flowType === 'QUICK_CONNECT' || started.flowType === 'SILO_DEVICE_LOGIN') &&
+				!trimmedCode
+			) {
 				codeDeferred?.reject(new Error('Missing code'));
 				cancelAttemptBestEffort(started.attemptId);
-				statusMessage = 'Jellyfin did not return a Quick Connect code. Please try again.';
+				statusMessage =
+					started.flowType === 'SILO_DEVICE_LOGIN'
+						? 'Silo did not return a device login code. Please try again.'
+						: 'Jellyfin did not return a Quick Connect code. Please try again.';
 				step = 'error';
 				void focusStepContainer();
 				return;
@@ -459,10 +469,17 @@
 					pollOpened = false;
 					scheduleNextPoll(token);
 					break;
-				case 'OPENED':
+				case 'OPENED': {
+					const wasOpened = pollOpened;
 					pollOpened = true;
+					if (!wasOpened && selectedServer?.flowType === 'SILO_DEVICE_LOGIN') {
+						announce(
+							'Verification opened in Silo. Continue approval there, then return here to confirm.'
+						);
+					}
 					scheduleNextPoll(token);
 					break;
+				}
 				case 'CONFIRM_REQUIRED': {
 					stopPollTimer();
 					const list =
@@ -914,7 +931,9 @@
 				<p class="font-heading text-sm font-semibold text-fg-primary text-balance">
 					{selectedServer?.flowType === 'PLEX_PIN_OAUTH'
 						? 'Creating Plex sign-in link…'
-						: 'Generating Quick Connect code…'}
+						: selectedServer?.flowType === 'SILO_DEVICE_LOGIN'
+							? 'Generating Silo device code…'
+							: 'Generating Quick Connect code…'}
 				</p>
 				<p class="text-xs text-fg-muted text-pretty">
 					Preparing a one-time verification session for {selectedServer?.serverName ?? 'your media server'}.
@@ -1008,6 +1027,103 @@
 					<ShieldCheck aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
 					<p class="text-pretty">
 						Jellyfin will ask you to approve <strong class="font-semibold text-fg-primary">{miruDeviceLabel}</strong>. Only approve if you started this request.
+					</p>
+				</div>
+			</div>
+		{:else if selectedServer.flowType === 'SILO_DEVICE_LOGIN'}
+			<div class="flex flex-col gap-3 rounded-xl bg-elevated p-3">
+				<div class="flex items-center justify-between gap-2 px-0.5">
+					<div class="flex min-w-0 flex-col gap-1">
+						<ServerBadge
+							serverId={selectedServer.serverId}
+							serverType={selectedServer.serverType}
+							serverName={selectedServer.serverName}
+						/>
+						<span class="inline-flex items-center gap-1.5 text-xs text-fg-secondary">
+							<Loader2
+								aria-hidden="true"
+								class="h-3 w-3 shrink-0 animate-spin text-accent-hi motion-reduce:animate-none"
+							/>
+							{pollRetrying
+								? 'Connection interrupted — retrying…'
+								: pollOpened
+									? 'Continue approval in Silo…'
+									: 'Waiting for Silo approval…'}
+						</span>
+					</div>
+					<Tag
+						tone={isLowTime ? 'warning' : 'accent'}
+						mono
+						aria-label={`Verification expires in ${remainingCountdown}`}
+					>
+						{remainingCountdown}
+					</Tag>
+				</div>
+
+				<div class="flex flex-col items-center gap-2.5 rounded-md bg-canvas px-4 py-5 text-center">
+					<span class="font-heading text-xs font-semibold text-fg-muted">Device login code</span>
+					<p
+						data-testid="self-link-silo-code"
+						class="select-all font-mono text-3xl font-bold tracking-[0.18em] tabular-nums text-accent-hi sm:text-4xl"
+					>
+						{formatSiloDeviceCode(code)}
+					</p>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="min-h-11 sm:min-h-8"
+						onclick={() => void handleCopy('code', code)}
+					>
+						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+							<span
+								class="miru-icon-swap-layer"
+								data-active={copiedKind === 'code' ? 'true' : 'false'}
+							>
+								<Check class="h-3.5 w-3.5 text-success" />
+							</span>
+							<span
+								class="miru-icon-swap-layer"
+								data-active={copiedKind !== 'code' ? 'true' : 'false'}
+							>
+								<Copy class="h-3.5 w-3.5" />
+							</span>
+						</span>
+						<span class={copiedKind === 'code' ? 'text-success' : ''}>
+							{copiedKind === 'code' ? 'Code copied' : 'Copy code'}
+						</span>
+					</Button>
+					{#if copyFailedKind === 'code'}
+						<p class="text-xs text-fg-muted text-pretty">
+							Couldn’t copy automatically — select and copy the code above.
+						</p>
+					{/if}
+				</div>
+
+				{#if verificationUrl}
+					<a
+						href={verificationUrl}
+						target="_blank"
+						rel="noopener noreferrer"
+						class={cn(buttonVariants({ variant: 'primary', size: 'md' }), 'min-h-11 w-full sm:min-h-9')}
+					>
+						<ExternalLink aria-hidden="true" class="h-3.5 w-3.5" />
+						Open Silo approval page
+					</a>
+				{/if}
+
+				<p class="px-0.5 text-xs leading-relaxed text-fg-secondary text-pretty">
+					{#if verificationUrl}
+						Open the Silo approval page above and approve this code, then return here to confirm your profile.
+					{:else}
+						In Silo, open the device activation page and enter this code to approve, then return here to confirm your profile.
+					{/if}
+				</p>
+
+				<div class="flex items-start gap-2 rounded-md bg-canvas/80 px-3 py-2.5 text-xs text-fg-secondary">
+					<ShieldCheck aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-hi" />
+					<p class="text-pretty">
+						Silo will ask you to approve <strong class="font-semibold text-fg-primary">{miruDeviceLabel}</strong>. Only approve if you started this request.
 					</p>
 				</div>
 			</div>

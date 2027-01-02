@@ -62,6 +62,10 @@ import app.hononeko.miru.service.SelfServiceMediaLinkService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
+import app.hononeko.miru.http.externalIntegrationRoutes
+import app.hononeko.miru.http.mediaRequestAnalyticsRoutes
+import app.hononeko.miru.http.mediaRequestRoutes
+import app.hononeko.miru.http.reportedIssueRoutes
 import app.hononeko.miru.http.selfServiceMediaLinkRoutes
 import app.hononeko.miru.http.serverIntegrationRoutes
 import io.ktor.server.routing.Route
@@ -226,6 +230,56 @@ data class IntegrationRouteDeps(
     val issueTrackerReceiverService: IssueTrackerReceiverService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
 ) {
+    fun mountAllRoutes(
+        route: Route,
+        fallbackProbeRateLimiter: AdminProbeRateLimiter,
+        leadershipState: LeadershipState,
+        requestPosterProxy: ArtworkProxyService? = null,
+    ) {
+        val probeLimiter = integrationProbeRateLimiter ?: fallbackProbeRateLimiter
+        if (integrationRuntime != null) {
+            integrationRuntime.registerRoutes(route, leadershipState)
+            route.mediaRequestAnalyticsRoutes(
+                zombieRequestService = zombieRequestService,
+                requestFunnelService = requestFunnelService,
+            )
+        } else {
+            route.externalIntegrationRoutes(
+                seerrIntegrationService = seerrIntegrationService,
+                seerrInboundWebhookService = seerrInboundWebhookService,
+                zombieRequestService = zombieRequestService,
+                requestFunnelService = requestFunnelService,
+                probeRateLimiter = probeLimiter,
+                leadershipState = leadershipState,
+            )
+        }
+        mountServerIntegrationRoutes(route, fallbackProbeRateLimiter, leadershipState)
+        val reqQuery = mediaRequestQueryService
+        val reqTriage = mediaRequestTriageService
+        val reqSync = mediaRequestSyncService
+        if (reqQuery != null && reqTriage != null && reqSync != null) {
+            route.mediaRequestRoutes(
+                queryService = reqQuery,
+                triageService = reqTriage,
+                syncService = reqSync,
+                configService = mediaRequestConfigService,
+                leadershipState = leadershipState,
+                requestPosterProxy = requestPosterProxy,
+            )
+        }
+        val issueQuery = reportedIssueQueryService
+        val issueSync = reportedIssueSyncService
+        if (issueQuery != null && issueSync != null) {
+            route.reportedIssueRoutes(
+                queryService = issueQuery,
+                syncService = issueSync,
+                triageService = reportedIssueTriageService,
+                probeRateLimiter = probeLimiter,
+                leadershipState = leadershipState,
+            )
+        }
+    }
+
     fun mountServerIntegrationRoutes(
         route: Route,
         fallbackProbeRateLimiter: AdminProbeRateLimiter,

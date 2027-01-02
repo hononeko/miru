@@ -29,6 +29,11 @@ private const val DEFAULT_REMOTE_CHANNEL_NAME = "Miru"
 private const val SHORT_ID_PREFIX_LENGTH = 8
 private const val REMOTE_DISCONNECT_CLEANUP_TIMEOUT_MS = 3_000L
 
+internal const val COMPANION_PLUGIN_EXTERNAL_ID_PREFIX: String = "companion:"
+
+internal fun isCompanionPluginEndpoint(endpoint: InboundWebhookEndpointItem): Boolean =
+    endpoint.externalWebhookId?.startsWith(COMPANION_PLUGIN_EXTERNAL_ID_PREFIX) == true
+
 data class ServerInboundWebhookStatus(
     val sourceType: String,
     val sourceInstanceId: String,
@@ -98,7 +103,11 @@ class ServerInboundWebhookService(
             principal.requireAdmin().bind()
             val (server, autoConfig) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
             val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-            val endpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+            val endpoints =
+                inboundWebhookService
+                    .findEndpointsBySource(principal, normalizedType, server.id)
+                    .bind()
+                    .filterNot(::isCompanionPluginEndpoint)
             val primaryEndpoint = endpoints.firstOrNull { !it.externalWebhookId.isNullOrBlank() } ?: endpoints.firstOrNull()
             val scopedReadOnly = isScopedReadOnlyKeyProvider(normalizedType, server.id)
             ServerInboundWebhookStatus(
@@ -127,7 +136,11 @@ class ServerInboundWebhookService(
                 val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
                 val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
 
-                val existing = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                val existing =
+                    inboundWebhookService
+                        .findEndpointsBySource(principal, normalizedType, server.id)
+                        .bind()
+                        .filterNot(::isCompanionPluginEndpoint)
                 ensure(existing.isEmpty()) {
                     MiruError.Conflict(
                         "An inbound webhook is already configured for ${server.name}. Remove it first or rotate its secret.",
@@ -164,7 +177,11 @@ class ServerInboundWebhookService(
                 val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
                 val normalizedBaseUrl = validateAutoConfigPreconditions(server, autoConfig, command.miruBaseUrl).bind()
 
-                val previousEndpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                val previousEndpoints =
+                    inboundWebhookService
+                        .findEndpointsBySource(principal, normalizedType, server.id)
+                        .bind()
+                        .filterNot(::isCompanionPluginEndpoint)
                 val targetEndpoint =
                     previousEndpoints.firstOrNull { !it.externalWebhookId.isNullOrBlank() }
                         ?: previousEndpoints.firstOrNull()
@@ -253,7 +270,7 @@ class ServerInboundWebhookService(
                     .findEndpointsBySourceInternal(normalizedType, normalizedId)
                     .getOrNull()
                     .orEmpty()
-                    .filter { !it.externalWebhookId.isNullOrBlank() }
+                    .filter { !it.externalWebhookId.isNullOrBlank() && !isCompanionPluginEndpoint(it) }
             if (endpoints.isEmpty()) return@withSourceLock
 
             val autoConfig = adapterResolver.adapterForServer(normalizedId)?.webhookAutoConfig
@@ -509,7 +526,11 @@ class ServerInboundWebhookService(
                 principal.requireAdmin().bind()
                 val (server, autoConfig) = resolveServerAndOptionalCapability(sourceType, sourceInstanceId).bind()
                 val normalizedType = server.serverType.trim().lowercase(Locale.ROOT)
-                val endpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+                val endpoints =
+                    inboundWebhookService
+                        .findEndpointsBySource(principal, normalizedType, server.id)
+                        .bind()
+                        .filterNot(::isCompanionPluginEndpoint)
                 ensure(endpoints.isNotEmpty()) {
                     MiruError.NotFound(resource = "Inbound webhook for ${server.name}", id = server.id)
                 }
@@ -553,7 +574,11 @@ class ServerInboundWebhookService(
         server: MediaServerRecord,
     ): Either<MiruError, InboundWebhookEndpointItem> =
         either {
-            val endpoints = inboundWebhookService.findEndpointsBySource(principal, normalizedType, server.id).bind()
+            val endpoints =
+                inboundWebhookService
+                    .findEndpointsBySource(principal, normalizedType, server.id)
+                    .bind()
+                    .filterNot(::isCompanionPluginEndpoint)
             val managed = endpoints.firstOrNull { !it.externalWebhookId.isNullOrBlank() }
             ensure(managed != null) {
                 MiruError.NotFound(

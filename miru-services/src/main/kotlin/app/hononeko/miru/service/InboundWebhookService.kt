@@ -318,6 +318,78 @@ class InboundWebhookService(
         }
 
     /**
+     * Updates an existing managed inbound webhook endpoint's topics, upstream metadata, registered
+     * base URL, and rotates its secret in place, returning the previous record snapshot so callers
+     * can atomically roll back local state if an upstream write fails.
+     */
+    @Suppress("LongParameterList")
+    suspend fun reconfigureEndpointWithFreshSecret(
+        principal: MiruPrincipal,
+        endpointId: String,
+        allowedTopics: List<InboundWebhookTopic>,
+        externalWebhookId: String?,
+        receiverBaseUrl: String?,
+    ): Either<MiruError, ReconfiguredEndpointWithRollback> =
+        either {
+            principal.requireAdmin().bind()
+            val existing =
+                repository.findById(endpointId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+            val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
+            val validatedBaseUrl = validateOptionalReceiverBaseUrl(receiverBaseUrl).bind()
+            val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, customSecret = null).bind()
+            val nowMs = clock()
+
+            val updatedRecord =
+                existing.copy(
+                    allowedTopics = validatedTopics,
+                    externalWebhookId = externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
+                    receiverBaseUrl = validatedBaseUrl,
+                    enabled = true,
+                    updatedAtMs = nowMs,
+                )
+            val changed = repository.update(updatedRecord).bind()
+            ensure(changed) { MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId) }
+            val rotated =
+                repository
+                    .rotateSecret(
+                        id = existing.id,
+                        secretHash = material.secretHash,
+                        encryptedSecret = material.encryptedSecret,
+                        secretPrefix = material.secretPrefix,
+                        updatedAtMs = nowMs,
+                    ).bind()
+                    ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
+
+            logger.info(
+                "Reconfigured inbound webhook endpoint with fresh secret {} {} {} {}",
+                kv("event", "inbound_webhook_reconfigured"),
+                kv("actor", principal.username),
+                kv("endpointId", rotated.id),
+                kv("externalWebhookId", rotated.externalWebhookId),
+            )
+            ReconfiguredEndpointWithRollback(
+                rotated = RotatedInboundWebhookSecretResult(endpoint = rotated.toItem(), secret = material.rawSecret),
+                previousRecord = existing,
+            )
+        }
+
+    /** Restores a previously snapshotted endpoint record after a failed upstream pairing step. */
+    suspend fun restoreEndpointSnapshot(previousRecord: InboundWebhookEndpointRecord): Either<MiruError, Unit> =
+        either {
+            repository.update(previousRecord).map {}.bind()
+            repository
+                .rotateSecret(
+                    id = previousRecord.id,
+                    secretHash = previousRecord.secretHash,
+                    encryptedSecret = previousRecord.encryptedSecret,
+                    secretPrefix = previousRecord.secretPrefix,
+                    updatedAtMs = previousRecord.updatedAtMs,
+                ).map {}
+                .bind()
+        }
+
+    /**
      * Persists an inbound webhook endpoint using a caller-reserved [endpointId] (used by upstream
      * auto-configuration flows that must register the receiver URL upstream before storing the
      * upstream-generated signing secret).

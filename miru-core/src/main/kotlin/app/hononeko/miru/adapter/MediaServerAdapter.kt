@@ -111,6 +111,10 @@ interface MediaServerAdapter {
     val webhookAutoConfig: ServerWebhookAutoConfigCapability?
         get() = this as? ServerWebhookAutoConfigCapability
 
+    /** Typed optional capability for detecting and pairing an upstream Miru companion plugin. */
+    val companionPlugin: ServerCompanionPluginCapability?
+        get() = this as? ServerCompanionPluginCapability
+
     companion object {
         const val DEFAULT_HISTORY_PAGE_SIZE = 200
     }

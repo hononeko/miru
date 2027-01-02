@@ -1,0 +1,320 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type {
+	InboundWebhookEndpointDto,
+	PairServerCompanionPluginResponse,
+	ServerCompanionPluginStatusResponse,
+	ServerIntegrationConfigDto,
+	TestServerCompanionPluginResponse,
+	UnpairServerCompanionPluginResponse
+} from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
+import ServerCompanionPluginSection from './ServerCompanionPluginSection.svelte';
+
+function makeSource(overrides: Partial<ServerIntegrationConfigDto> = {}): ServerIntegrationConfigDto {
+	return {
+		sourceType: 'silo',
+		sourceInstanceId: 'srv-silo-1',
+		displayName: 'Home Silo',
+		serverId: 'srv-silo-1',
+		hasExternalUrl: true,
+		externalUrl: 'https://silo.example.com',
+		showExternalUrlToViewers: false,
+		supportsRequests: true,
+		requestsEnabled: true,
+		requestsAccessMode: 'FULL',
+		requestsEffectiveDecisions: ['approve', 'decline', 'retry', 'cancel'],
+		requestsSupportedDecisions: ['approve', 'decline', 'retry', 'cancel'],
+		cachedRequestCount: 4,
+		requestsLastSyncedAtMs: 1_700_000_000_000,
+		requestsLastError: null,
+		supportsIssues: true,
+		issuesEnabled: true,
+		issuesAccessMode: 'FULL',
+		cachedIssueCount: 1,
+		issuesLastSyncedAtMs: 1_700_000_000_000,
+		issuesLastError: null,
+		updatedAtMs: 1_700_000_000_000,
+		usesManagedRealtimeKey: true,
+		supportsInboundWebhookAutoConfig: true,
+		supportsCompanionPlugin: true,
+		...overrides
+	};
+}
+
+function makeEndpoint(
+	overrides: Partial<InboundWebhookEndpointDto> = {}
+): InboundWebhookEndpointDto {
+	return {
+		id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+		name: 'Home Silo (Companion Plugin)',
+		classifierKey: 'silo',
+		sourceType: 'silo',
+		sourceInstanceId: 'srv-silo-1',
+		allowedTopics: ['reported_issues', 'library_catalog', 'live_sessions'],
+		authMode: 'hmac_sha256',
+		hmacScheme: 'miru_v1',
+		authHeaderName: null,
+		secretPrefix: 'miru_wh_abcd',
+		hasSecret: true,
+		externalWebhookId: 'companion:hononeko.miru',
+		receiverBaseUrl: 'http://miru:8080',
+		enabled: true,
+		receiverPath: '/api/v1/webhooks/inbound/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+		lastReceivedAtMs: null,
+		lastEventLabel: null,
+		createdAtMs: 1_700_000_100_000,
+		updatedAtMs: 1_700_000_100_000,
+		...overrides
+	};
+}
+
+function makeStatus(
+	overrides: Partial<ServerCompanionPluginStatusResponse> = {}
+): ServerCompanionPluginStatusResponse {
+	return {
+		sourceType: 'silo',
+		sourceInstanceId: 'srv-silo-1',
+		supportsCompanionPlugin: true,
+		pluginId: 'hononeko.miru',
+		pluginApiSupported: true,
+		scopedReadOnlyKey: false,
+		encryptionKeyConfigured: true,
+		recommendedAuthMode: 'hmac_sha256',
+		pluginInstalled: true,
+		pluginEnabled: true,
+		pluginVersion: '0.1.0',
+		installationId: '4',
+		trackerCapabilityAvailable: true,
+		connectionCheckSupported: true,
+		reportingEnabledOnServer: true,
+		paired: false,
+		issueTrackerPaired: false,
+		eventPushPaired: false,
+		endpoint: undefined,
+		issueTracker: undefined,
+		eventPush: undefined,
+		conflictingActiveTracker: undefined,
+		probeError: null,
+		...overrides
+	};
+}
+
+function okResponse<T>(data: T) {
+	return {
+		data,
+		error: undefined,
+		response: new Response(JSON.stringify(data), {
+			status: 200,
+			headers: { 'content-type': 'application/json' }
+		})
+	};
+}
+
+describe('ServerCompanionPluginSection', () => {
+	beforeEach(() => {
+		clearRouteCache();
+		vi.restoreAllMocks();
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+	});
+
+	it('shows install prompt with copyable custom catalog URL when plugin is not installed', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(
+				makeStatus({
+					pluginInstalled: false,
+					pluginEnabled: false,
+					pluginVersion: null,
+					installationId: null,
+					trackerCapabilityAvailable: false
+				})
+			) as never
+		);
+
+		render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+
+		const prompt = await screen.findByTestId('companion-plugin-install-prompt');
+		expect(prompt.textContent).toContain('hononeko.miru');
+		expect(screen.getByTestId('companion-catalog-url').textContent).toContain(
+			'https://raw.githubusercontent.com/hononeko/silo-plugin-miru/catalog/manifest.json'
+		);
+	});
+
+	it('shows manual setup instructions when connected with a scoped read-only key', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(
+				makeStatus({
+					scopedReadOnlyKey: true,
+					pluginInstalled: false,
+					pluginEnabled: false
+				})
+			) as never
+		);
+
+		render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+
+		const notice = await screen.findByTestId('companion-plugin-scoped-notice');
+		expect(notice.textContent).toContain('Manual setup instructions');
+		expect(notice.textContent).toContain('live_sessions');
+	});
+
+	it('warns on conflicting active tracker and pairs over http:// LAN URL once confirmed', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			okResponse(
+				makeStatus({
+					conflictingActiveTracker: {
+						id: 'trk-seerr',
+						name: 'Seerr',
+						pluginId: 'silo.seerr',
+						capabilityId: 'seerr'
+					}
+				})
+			) as never
+		);
+
+		const pairedStatus = makeStatus({
+			paired: true,
+			issueTrackerPaired: true,
+			eventPushPaired: true,
+			endpoint: makeEndpoint(),
+			issueTracker: {
+				connectionId: 'trk-miru',
+				name: 'Miru',
+				enabled: true,
+				isActiveTracker: true,
+				baseUrl: 'http://miru:8080',
+				endpointId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+				endpointMatches: true,
+				matchByEmail: true,
+				relayComments: true,
+				showTrackerMessages: true,
+				lastCheckOk: true,
+				lastCheckMessage: 'Connected',
+				lastCheckAtMs: 1_700_000_200_000
+			},
+			eventPush: {
+				configured: true,
+				enabled: true,
+				miruBaseUrl: 'http://miru:8080',
+				endpointId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+				endpointMatches: true,
+				pushCatalogEvents: true,
+				pushSessionEvents: true,
+				allowPrivateUrls: true,
+				secretConfigured: true,
+				envManaged: false,
+				envManagedFields: []
+			}
+		});
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue(
+			okResponse<PairServerCompanionPluginResponse>({
+				status: pairedStatus,
+				trackerTestResult: { ok: true, message: 'Connected to Miru' },
+				trackerTestError: null,
+				eventPushTestResult: { ok: true, message: 'Event push verified' },
+				eventPushTestError: null
+			}) as never
+		);
+
+		render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+
+		const warning = await screen.findByTestId('companion-conflicting-tracker-warning');
+		expect(warning.textContent).toContain('Seerr');
+
+		const urlInput = screen.getByLabelText(/Miru Base URL/i) as HTMLInputElement;
+		await fireEvent.input(urlInput, { target: { value: 'http://miru:8080' } });
+
+		// Submitting without checking replaceExistingTracker blocks locally
+		await fireEvent.submit(screen.getByTestId('companion-plugin-pair-form'));
+		expect(postSpy).not.toHaveBeenCalled();
+		expect(screen.getByTestId('companion-plugin-action-error').textContent).toContain('Seerr');
+
+		// Confirm replacing Seerr and submit
+		const checkbox = screen.getByRole('checkbox', {
+			name: /Replace Seerr as active issue tracker/i
+		});
+		await fireEvent.click(checkbox);
+		await fireEvent.submit(screen.getByTestId('companion-plugin-pair-form'));
+
+		await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/pair',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					miruBaseUrl: 'http://miru:8080',
+					configureIssueTracker: true,
+					configureEventPush: true,
+					replaceExistingTracker: true
+				})
+			})
+		);
+
+		expect(await screen.findByTestId('companion-plugin-paired-card')).toBeTruthy();
+		expect(screen.getByTestId('companion-plugin-test-result').textContent).toContain(
+			'Issue tracker check passed'
+		);
+	});
+
+	it('tests and unpairs an active companion plugin cleanly', async () => {
+		const pairedStatus = makeStatus({
+			paired: true,
+			issueTrackerPaired: true,
+			eventPushPaired: false,
+			endpoint: makeEndpoint(),
+			issueTracker: {
+				connectionId: 'trk-miru',
+				name: 'Miru',
+				enabled: true,
+				isActiveTracker: true,
+				baseUrl: 'http://miru:8080',
+				endpointId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+				endpointMatches: true,
+				matchByEmail: true,
+				relayComments: true,
+				showTrackerMessages: true,
+				lastCheckOk: true,
+				lastCheckMessage: 'OK',
+				lastCheckAtMs: 1_700_000_200_000
+			}
+		});
+		vi.spyOn(api, 'GET')
+			.mockResolvedValueOnce(okResponse(pairedStatus) as never)
+			.mockResolvedValueOnce(okResponse(makeStatus()) as never);
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue(
+			okResponse<TestServerCompanionPluginResponse>({
+				status: pairedStatus,
+				trackerTestResult: { ok: true, message: 'Receiver reachable' },
+				trackerTestError: null,
+				eventPushTestResult: undefined,
+				eventPushTestError: null
+			}) as never
+		);
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValue(
+			okResponse<UnpairServerCompanionPluginResponse>({
+				unpaired: true,
+				remoteCleanupWarning: null
+			}) as never
+		);
+
+		render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+		await screen.findByTestId('companion-plugin-paired-card');
+
+		await fireEvent.click(screen.getByRole('button', { name: /^Test$/i }));
+		await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+		expect(screen.getByTestId('companion-plugin-test-result').textContent).toContain(
+			'Receiver reachable'
+		);
+
+		// Open confirm popover & confirm Unpair
+		await fireEvent.click(screen.getByRole('button', { name: /^Unpair$/i }));
+		const confirmButtons = screen.getAllByRole('button', { name: /^Unpair$/i });
+		await fireEvent.click(confirmButtons[confirmButtons.length - 1]);
+		await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+	});
+});

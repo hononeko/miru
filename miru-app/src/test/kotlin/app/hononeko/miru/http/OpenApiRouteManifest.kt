@@ -364,6 +364,26 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
         "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/inbound-webhook/rotate-secret",
         jsonGet<InboundWebhookEndpointDto>(),
     )
+    bind(
+        "GET",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin",
+        jsonGet<ServerCompanionPluginStatusResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/pair",
+        jsonRoute<PairServerCompanionPluginRequest, PairServerCompanionPluginResponse>(),
+    )
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/test",
+        jsonGet<TestServerCompanionPluginResponse>(),
+    )
+    bind(
+        "DELETE",
+        "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin",
+        jsonGet<UnpairServerCompanionPluginResponse>(),
+    )
     bind("GET", "/api/v1/admin/requests", jsonGet<MediaRequestListResponse>())
     bind("GET", "/api/v1/admin/requests/config", jsonGet<MediaRequestConfigResponse>())
     bind(

@@ -45,6 +45,7 @@ data class ServerIntegrationConfigItem(
     val updatedAtMs: Long? = null,
     val usesManagedRealtimeKey: Boolean = false,
     val supportsInboundWebhookAutoConfig: Boolean = false,
+    val supportsCompanionPlugin: Boolean = false,
 )
 
 data class ServerIntegrationConfigResult(
@@ -65,6 +66,7 @@ class ServerIntegrationConfigService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val usesManagedRealtimeKeyProvider: (serverId: String) -> Boolean = { false },
     private val supportsInboundWebhookAutoConfigProvider: suspend (serverId: String) -> Boolean = { false },
+    private val supportsCompanionPluginProvider: suspend (serverId: String) -> Boolean = { false },
     private val onConfigChanged: () -> Unit = {},
     private val onRequestsEnabled: () -> Unit = {},
     private val onIssuesEnabled: () -> Unit = {},
@@ -428,6 +430,7 @@ class ServerIntegrationConfigService(
             updatedAtMs = updatedAtMs,
             usesManagedRealtimeKey = usesManagedRealtimeKeyProvider(serverId),
             supportsInboundWebhookAutoConfig = supportsInboundWebhookAutoConfigProvider(serverId),
+            supportsCompanionPlugin = supportsCompanionPluginProvider(serverId),
         )
     }
 

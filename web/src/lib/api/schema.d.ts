@@ -2082,6 +2082,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect companion plugin installation and pairing status for a media server (admin only) */
+        get: operations["getServerCompanionPluginStatus"];
+        put?: never;
+        post?: never;
+        /** Unpair the companion plugin on both the media server and Miru (admin only, leader only) */
+        delete: operations["unpairServerCompanionPlugin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pair or reconfigure the upstream companion plugin (issue tracker and/or event push) with Miru (admin only, leader only, rate-limited) */
+        post: operations["pairServerCompanionPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run live connectivity checks on the paired companion plugin issue tracker and/or event push (admin only, leader only, rate-limited) */
+        post: operations["testServerCompanionPlugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/integrations/seerr/test": {
         parameters: {
             query?: never;
@@ -7503,7 +7555,7 @@ export interface components {
          * @description Coarse domain topic an inbound webhook endpoint is permitted to nudge.
          * @enum {string}
          */
-        InboundWebhookTopic: "media_requests" | "reported_issues" | "library_catalog";
+        InboundWebhookTopic: "media_requests" | "reported_issues" | "library_catalog" | "live_sessions";
         InboundWebhookEndpointDto: {
             id: string;
             name: string;
@@ -8064,6 +8116,8 @@ export interface components {
             usesManagedRealtimeKey: boolean;
             /** @default false */
             supportsInboundWebhookAutoConfig: boolean;
+            /** @default false */
+            supportsCompanionPlugin: boolean;
         };
         ServerIntegrationsConfigResponse: {
             servers: components["schemas"]["ServerIntegrationConfigDto"][];
@@ -8113,6 +8167,131 @@ export interface components {
         };
         RemoveServerInboundWebhookResponse: {
             removed: boolean;
+            remoteCleanupWarning?: string | null;
+        };
+        RemoteCompanionCheckResultDto: {
+            ok: boolean;
+            message?: string | null;
+        };
+        ConflictingActiveIssueTrackerDto: {
+            id: string;
+            name: string;
+            pluginId: string;
+            capabilityId: string;
+        };
+        ServerCompanionIssueTrackerStatusDto: {
+            connectionId: string;
+            name: string;
+            enabled: boolean;
+            isActiveTracker: boolean;
+            baseUrl: string;
+            endpointId?: string | null;
+            /** @default false */
+            endpointMatches: boolean;
+            /** @default false */
+            matchByEmail: boolean;
+            /** @default false */
+            relayComments: boolean;
+            /** @default false */
+            showTrackerMessages: boolean;
+            lastCheckOk?: boolean | null;
+            lastCheckMessage?: string | null;
+            /** Format: int64 */
+            lastCheckAtMs?: number | null;
+        };
+        ServerCompanionEventPushStatusDto: {
+            configured: boolean;
+            enabled: boolean;
+            miruBaseUrl?: string | null;
+            endpointId?: string | null;
+            /** @default false */
+            endpointMatches: boolean;
+            /** @default true */
+            pushCatalogEvents: boolean;
+            /** @default true */
+            pushSessionEvents: boolean;
+            /** @default true */
+            allowPrivateUrls: boolean;
+            /** @default false */
+            secretConfigured: boolean;
+            /** @default false */
+            envManaged: boolean;
+            envManagedFields?: string[];
+        };
+        ServerCompanionPluginStatusResponse: {
+            sourceType: string;
+            sourceInstanceId: string;
+            supportsCompanionPlugin: boolean;
+            pluginId?: string | null;
+            /** @default true */
+            pluginApiSupported: boolean;
+            /** @default false */
+            scopedReadOnlyKey: boolean;
+            /** @default false */
+            encryptionKeyConfigured: boolean;
+            recommendedAuthMode?: components["schemas"]["InboundWebhookAuthMode"];
+            /** @default false */
+            pluginInstalled: boolean;
+            /** @default false */
+            pluginEnabled: boolean;
+            pluginVersion?: string | null;
+            installationId?: string | null;
+            /** @default false */
+            trackerCapabilityAvailable: boolean;
+            /** @default false */
+            connectionCheckSupported: boolean;
+            reportingEnabledOnServer?: boolean | null;
+            /** @default false */
+            paired: boolean;
+            /** @default false */
+            issueTrackerPaired: boolean;
+            /** @default false */
+            eventPushPaired: boolean;
+            endpoint?: components["schemas"]["InboundWebhookEndpointDto"];
+            issueTracker?: components["schemas"]["ServerCompanionIssueTrackerStatusDto"];
+            eventPush?: components["schemas"]["ServerCompanionEventPushStatusDto"];
+            conflictingActiveTracker?: components["schemas"]["ConflictingActiveIssueTrackerDto"];
+            probeError?: string | null;
+        };
+        PairServerCompanionPluginRequest: {
+            miruBaseUrl: string;
+            /** @default true */
+            configureIssueTracker: boolean;
+            /** @default true */
+            configureEventPush: boolean;
+            /** @default true */
+            pushCatalogEvents: boolean;
+            /** @default true */
+            pushSessionEvents: boolean;
+            /** @default true */
+            matchByEmail: boolean;
+            /** @default true */
+            relayComments: boolean;
+            /** @default true */
+            showTrackerMessages: boolean;
+            /** @default true */
+            allowPrivateUrls: boolean;
+            /** @default false */
+            replaceExistingTracker: boolean;
+            /** @default true */
+            sendTest: boolean;
+        };
+        PairServerCompanionPluginResponse: {
+            status: components["schemas"]["ServerCompanionPluginStatusResponse"];
+            trackerTestResult?: components["schemas"]["RemoteCompanionCheckResultDto"];
+            trackerTestError?: string | null;
+            eventPushTestResult?: components["schemas"]["RemoteCompanionCheckResultDto"];
+            eventPushTestError?: string | null;
+        };
+        TestServerCompanionPluginResponse: {
+            status: components["schemas"]["ServerCompanionPluginStatusResponse"];
+            trackerTestResult?: components["schemas"]["RemoteCompanionCheckResultDto"];
+            trackerTestError?: string | null;
+            eventPushTestResult?: components["schemas"]["RemoteCompanionCheckResultDto"];
+            eventPushTestError?: string | null;
+        };
+        UnpairServerCompanionPluginResponse: {
+            unpaired: boolean;
             remoteCleanupWarning?: string | null;
         };
         TestSeerrConnectionRequest: {
@@ -17702,6 +17881,295 @@ export interface operations {
                 };
             };
             /** @description Upstream media server secret rotation failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getServerCompanionPluginStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion plugin status for the requested media server */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerCompanionPluginStatusResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    unpairServerCompanionPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion plugin unpaired */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnpairServerCompanionPluginResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or paired companion plugin not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    pairServerCompanionPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PairServerCompanionPluginRequest"];
+            };
+        };
+        responses: {
+            /** @description Companion plugin paired and optionally tested */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairServerCompanionPluginResponse"];
+                };
+            };
+            /** @description Invalid Miru base URL or pairing configuration */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Plugin missing/disabled, conflicting active issue tracker without replace confirmation, or environment-managed config */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server rejected pairing */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    testServerCompanionPlugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sourceType: string;
+                sourceInstanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion plugin test results */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestServerCompanionPluginResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server or paired companion plugin configuration not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Rate limited */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server test failed */
             502: {
                 headers: {
                     [name: string]: unknown;

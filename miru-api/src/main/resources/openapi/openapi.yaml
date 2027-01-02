@@ -7321,6 +7321,268 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin:
+    get:
+      tags: [Admin, System]
+      operationId: getServerCompanionPluginStatus
+      summary: Inspect companion plugin installation and pairing status for a media server (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Companion plugin status for the requested media server
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerCompanionPluginStatusResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin, System]
+      operationId: unpairServerCompanionPlugin
+      summary: Unpair the companion plugin on both the media server and Miru (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Companion plugin unpaired
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnpairServerCompanionPluginResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or paired companion plugin not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/pair:
+    post:
+      tags: [Admin, System]
+      operationId: pairServerCompanionPlugin
+      summary: Pair or reconfigure the upstream companion plugin (issue tracker and/or event push) with Miru (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PairServerCompanionPluginRequest'
+      responses:
+        '200':
+          description: Companion plugin paired and optionally tested
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PairServerCompanionPluginResponse'
+        '400':
+          description: Invalid Miru base URL or pairing configuration
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Plugin missing/disabled, conflicting active issue tracker without replace confirmation, or environment-managed config
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server rejected pairing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin/test:
+    post:
+      tags: [Admin, System]
+      operationId: testServerCompanionPlugin
+      summary: Run live connectivity checks on the paired companion plugin issue tracker and/or event push (admin only, leader only, rate-limited)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: sourceType
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sourceInstanceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Companion plugin test results
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestServerCompanionPluginResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server or paired companion plugin configuration not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Rate limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server test failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/integrations/seerr/test:
     post:
       tags: [Admin, System]
@@ -22186,7 +22448,7 @@ components:
 
     InboundWebhookTopic:
       type: string
-      enum: [media_requests, reported_issues, library_catalog]
+      enum: [media_requests, reported_issues, library_catalog, live_sessions]
       description: Coarse domain topic an inbound webhook endpoint is permitted to nudge.
 
     InboundWebhookEndpointDto:
@@ -23403,6 +23665,7 @@ components:
         - cachedIssueCount
         - usesManagedRealtimeKey
         - supportsInboundWebhookAutoConfig
+        - supportsCompanionPlugin
       properties:
         sourceType:
           type: string
@@ -23480,6 +23743,9 @@ components:
           type: boolean
           default: false
         supportsInboundWebhookAutoConfig:
+          type: boolean
+          default: false
+        supportsCompanionPlugin:
           type: boolean
           default: false
 
@@ -23596,6 +23862,261 @@ components:
       required: [removed]
       properties:
         removed:
+          type: boolean
+        remoteCleanupWarning:
+          type: string
+          nullable: true
+
+    RemoteCompanionCheckResultDto:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        message:
+          type: string
+          nullable: true
+
+    ConflictingActiveIssueTrackerDto:
+      type: object
+      required: [id, name, pluginId, capabilityId]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        pluginId:
+          type: string
+        capabilityId:
+          type: string
+
+    ServerCompanionIssueTrackerStatusDto:
+      type: object
+      required: [connectionId, name, enabled, isActiveTracker, baseUrl]
+      properties:
+        connectionId:
+          type: string
+        name:
+          type: string
+        enabled:
+          type: boolean
+        isActiveTracker:
+          type: boolean
+        baseUrl:
+          type: string
+        endpointId:
+          type: string
+          nullable: true
+        endpointMatches:
+          type: boolean
+          default: false
+        matchByEmail:
+          type: boolean
+          default: false
+        relayComments:
+          type: boolean
+          default: false
+        showTrackerMessages:
+          type: boolean
+          default: false
+        lastCheckOk:
+          type: boolean
+          nullable: true
+        lastCheckMessage:
+          type: string
+          nullable: true
+        lastCheckAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    ServerCompanionEventPushStatusDto:
+      type: object
+      required: [configured, enabled]
+      properties:
+        configured:
+          type: boolean
+        enabled:
+          type: boolean
+        miruBaseUrl:
+          type: string
+          nullable: true
+        endpointId:
+          type: string
+          nullable: true
+        endpointMatches:
+          type: boolean
+          default: false
+        pushCatalogEvents:
+          type: boolean
+          default: true
+        pushSessionEvents:
+          type: boolean
+          default: true
+        allowPrivateUrls:
+          type: boolean
+          default: true
+        secretConfigured:
+          type: boolean
+          default: false
+        envManaged:
+          type: boolean
+          default: false
+        envManagedFields:
+          type: array
+          items:
+            type: string
+
+    ServerCompanionPluginStatusResponse:
+      type: object
+      required: [sourceType, sourceInstanceId, supportsCompanionPlugin]
+      properties:
+        sourceType:
+          type: string
+        sourceInstanceId:
+          type: string
+        supportsCompanionPlugin:
+          type: boolean
+        pluginId:
+          type: string
+          nullable: true
+        pluginApiSupported:
+          type: boolean
+          default: true
+        scopedReadOnlyKey:
+          type: boolean
+          default: false
+        encryptionKeyConfigured:
+          type: boolean
+          default: false
+        recommendedAuthMode:
+          $ref: '#/components/schemas/InboundWebhookAuthMode'
+        pluginInstalled:
+          type: boolean
+          default: false
+        pluginEnabled:
+          type: boolean
+          default: false
+        pluginVersion:
+          type: string
+          nullable: true
+        installationId:
+          type: string
+          nullable: true
+        trackerCapabilityAvailable:
+          type: boolean
+          default: false
+        connectionCheckSupported:
+          type: boolean
+          default: false
+        reportingEnabledOnServer:
+          type: boolean
+          nullable: true
+        paired:
+          type: boolean
+          default: false
+        issueTrackerPaired:
+          type: boolean
+          default: false
+        eventPushPaired:
+          type: boolean
+          default: false
+        endpoint:
+          $ref: '#/components/schemas/InboundWebhookEndpointDto'
+          nullable: true
+        issueTracker:
+          $ref: '#/components/schemas/ServerCompanionIssueTrackerStatusDto'
+          nullable: true
+        eventPush:
+          $ref: '#/components/schemas/ServerCompanionEventPushStatusDto'
+          nullable: true
+        conflictingActiveTracker:
+          $ref: '#/components/schemas/ConflictingActiveIssueTrackerDto'
+          nullable: true
+        probeError:
+          type: string
+          nullable: true
+
+    PairServerCompanionPluginRequest:
+      type: object
+      required: [miruBaseUrl]
+      properties:
+        miruBaseUrl:
+          type: string
+        configureIssueTracker:
+          type: boolean
+          default: true
+        configureEventPush:
+          type: boolean
+          default: true
+        pushCatalogEvents:
+          type: boolean
+          default: true
+        pushSessionEvents:
+          type: boolean
+          default: true
+        matchByEmail:
+          type: boolean
+          default: true
+        relayComments:
+          type: boolean
+          default: true
+        showTrackerMessages:
+          type: boolean
+          default: true
+        allowPrivateUrls:
+          type: boolean
+          default: true
+        replaceExistingTracker:
+          type: boolean
+          default: false
+        sendTest:
+          type: boolean
+          default: true
+
+    PairServerCompanionPluginResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/ServerCompanionPluginStatusResponse'
+        trackerTestResult:
+          $ref: '#/components/schemas/RemoteCompanionCheckResultDto'
+          nullable: true
+        trackerTestError:
+          type: string
+          nullable: true
+        eventPushTestResult:
+          $ref: '#/components/schemas/RemoteCompanionCheckResultDto'
+          nullable: true
+        eventPushTestError:
+          type: string
+          nullable: true
+
+    TestServerCompanionPluginResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/ServerCompanionPluginStatusResponse'
+        trackerTestResult:
+          $ref: '#/components/schemas/RemoteCompanionCheckResultDto'
+          nullable: true
+        trackerTestError:
+          type: string
+          nullable: true
+        eventPushTestResult:
+          $ref: '#/components/schemas/RemoteCompanionCheckResultDto'
+          nullable: true
+        eventPushTestError:
+          type: string
+          nullable: true
+
+    UnpairServerCompanionPluginResponse:
+      type: object
+      required: [unpaired]
+      properties:
+        unpaired:
           type: boolean
         remoteCleanupWarning:
           type: string

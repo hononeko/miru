@@ -37,6 +37,7 @@ function makeSource(overrides: Partial<ServerIntegrationConfigDto> = {}): Server
 		updatedAtMs: 1_700_000_000_000,
 		usesManagedRealtimeKey: true,
 		supportsInboundWebhookAutoConfig: true,
+		supportsCompanionPlugin: false,
 		...overrides
 	};
 }

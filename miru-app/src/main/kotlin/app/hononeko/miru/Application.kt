@@ -52,7 +52,6 @@ import app.hononeko.miru.http.plexOAuthRoutes
 import app.hononeko.miru.http.resolveWebContentSecurityPolicy
 import app.hononeko.miru.http.respondError
 import app.hononeko.miru.http.scheduledJobRoutes
-import app.hononeko.miru.http.serverIntegrationRoutes
 import app.hononeko.miru.http.serverRoutes
 import app.hononeko.miru.http.staticWebRoutes
 import app.hononeko.miru.http.streamControlRoutes
@@ -649,6 +648,7 @@ internal fun Application.installProductionMiruModule(
                 mediaRequestConfigService = coreRuntime.mediaRequestConfigService,
                 serverIntegrationConfigService = coreRuntime.serverIntegrationConfigService,
                 serverInboundWebhookService = coreRuntime.serverInboundWebhookService,
+                serverCompanionPluginService = coreRuntime.serverCompanionPluginService,
                 reportedIssueQueryService = coreRuntime.reportedIssueQueryService,
                 reportedIssueSyncService = coreRuntime.reportedIssueSyncService,
                 reportedIssueTriageService = coreRuntime.reportedIssueTriageService,
@@ -1071,14 +1071,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
             leadershipState = leadershipState,
         )
     }
-    integrations.serverIntegrationConfigService?.let {
-        serverIntegrationRoutes(
-            serverIntegrationConfigService = it,
-            serverInboundWebhookService = integrations.serverInboundWebhookService,
-            probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,
-            leadershipState = leadershipState,
-        )
-    }
+    integrations.mountServerIntegrationRoutes(this, auth.adminProbeRateLimiter, leadershipState)
     val reqQuery = integrations.mediaRequestQueryService
     val reqTriage = integrations.mediaRequestTriageService
     val reqSync = integrations.mediaRequestSyncService

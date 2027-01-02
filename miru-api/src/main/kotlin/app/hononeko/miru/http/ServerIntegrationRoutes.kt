@@ -8,6 +8,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.AutoConfigureServerWebhookCommand
 import app.hononeko.miru.service.AutoConfiguredServerWebhookResult
 import app.hononeko.miru.service.RemoveServerInboundWebhookResult
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerInboundWebhookStatus
 import app.hononeko.miru.service.ServerInboundWebhookTestResult
@@ -56,6 +57,7 @@ data class ServerIntegrationConfigDto(
     val updatedAtMs: Long? = null,
     val usesManagedRealtimeKey: Boolean = false,
     val supportsInboundWebhookAutoConfig: Boolean = false,
+    val supportsCompanionPlugin: Boolean = false,
 )
 
 @Serializable
@@ -183,6 +185,7 @@ fun ServerIntegrationConfigItem.toDto(): ServerIntegrationConfigDto =
         updatedAtMs = updatedAtMs,
         usesManagedRealtimeKey = usesManagedRealtimeKey,
         supportsInboundWebhookAutoConfig = supportsInboundWebhookAutoConfig,
+        supportsCompanionPlugin = supportsCompanionPlugin,
     )
 
 fun ServerIntegrationConfigResult.toResponse(): ServerIntegrationsConfigResponse =
@@ -191,6 +194,7 @@ fun ServerIntegrationConfigResult.toResponse(): ServerIntegrationsConfigResponse
 fun Route.serverIntegrationRoutes(
     serverIntegrationConfigService: ServerIntegrationConfigService,
     serverInboundWebhookService: ServerInboundWebhookService? = null,
+    serverCompanionPluginService: ServerCompanionPluginService? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -224,6 +228,10 @@ fun Route.serverIntegrationRoutes(
                 }
             }
 
+            if (serverCompanionPluginService != null) {
+                serverCompanionPluginReadRoutes(serverCompanionPluginService)
+            }
+
             leaderOnly(
                 leadershipState = leadershipState,
                 detail = SERVER_INTEGRATIONS_LEADER_ONLY_DETAIL,
@@ -254,6 +262,13 @@ fun Route.serverIntegrationRoutes(
                 if (serverInboundWebhookService != null) {
                     serverInboundWebhookMutationRoutes(
                         serverInboundWebhookService = serverInboundWebhookService,
+                        probeRateLimiter = probeRateLimiter,
+                    )
+                }
+
+                if (serverCompanionPluginService != null) {
+                    serverCompanionPluginMutationRoutes(
+                        serverCompanionPluginService = serverCompanionPluginService,
                         probeRateLimiter = probeRateLimiter,
                     )
                 }

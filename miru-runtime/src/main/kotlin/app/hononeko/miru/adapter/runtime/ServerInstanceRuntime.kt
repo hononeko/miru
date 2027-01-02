@@ -602,6 +602,9 @@ class ServerInstanceRuntime(
         activeIgnoredUserFilter?.clearSuppressed()
     }
 
+    override fun requestSessionReconcile(): Boolean =
+        activePipeline?.reconciler?.requestReconcile() == true
+
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
         val pendingStartup = synchronized(lifecycleLock) { startupJob.also { startupJob = null } }
         pendingStartup?.cancelAndJoin()

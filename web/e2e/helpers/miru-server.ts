@@ -8,6 +8,7 @@ import type { Page } from '@playwright/test';
 import type { MockJellyfinServer } from './mock-jellyfin';
 import type { MockOidcServer } from './mock-oidc';
 import type { MockPlexServer } from './mock-plex';
+import type { MockSiloServer } from './mock-silo';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(currentDir, '../..');
@@ -25,6 +26,7 @@ export interface MiruServerOptions {
 	mockPlex?: MockPlexServer;
 	connectStaticPlex?: boolean;
 	mockJellyfin?: MockJellyfinServer;
+	mockSilo?: MockSiloServer;
 	mockOidc?: MockOidcServer;
 	oidcDisplayName?: string;
 	bootstrapAdmin?: boolean;
@@ -171,6 +173,12 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		env.MEDIA_SERVER_JELLYFIN_TYPE = 'jellyfin';
 		env.MEDIA_SERVER_JELLYFIN_URL = options.mockJellyfin.baseUrl;
 		env.MEDIA_SERVER_JELLYFIN_TOKEN = options.mockJellyfin.apiKey;
+	}
+
+	if (options.mockSilo) {
+		env.MEDIA_SERVER_SILO_TYPE = 'silo';
+		env.MEDIA_SERVER_SILO_URL = options.mockSilo.baseUrl;
+		env.MEDIA_SERVER_SILO_TOKEN = options.mockSilo.apiKey;
 	}
 
 	if (options.bootstrapAdmin !== false) {

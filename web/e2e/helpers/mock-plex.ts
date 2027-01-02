@@ -1,6 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { testToken } from '../../src/testing/testCredentials';
 
 // Valid 160x240 PNG matching the smallest canonical artwork bucket so density-corrected
 // `naturalWidth` stays non-zero when `<img srcset="... 160w" sizes="70px">` loads in Chromium.
@@ -92,6 +93,13 @@ export interface MockPlexHistoryEntry {
 	librarySectionId?: string;
 }
 
+export interface MockPlexViewerIdentity {
+	id: number;
+	username: string;
+	title: string;
+	email?: string;
+}
+
 export interface MockPlexServer {
 	readonly port: number;
 	readonly baseUrl: string;
@@ -113,6 +121,8 @@ export interface MockPlexServer {
 	): void;
 	waitForWsClient(timeoutMs?: number): Promise<void>;
 	authorizePin(): void;
+	authorizePinAs(user: MockPlexViewerIdentity): void;
+	getIssuedViewerTokens(): string[];
 	setAutoAuthorizeAfterPolls(polls: number): void;
 	stop(): Promise<void>;
 }
@@ -779,12 +789,15 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 
 	// PIN OAuth state
 	let nextPinId = 9001;
+	let nextViewerTokenCounter = 0;
 	let autoAuthorizeAfterPolls = options.autoAuthorizeAfterPolls ?? 1;
 	let additionalOAuthResources: MockOAuthResource[] = [];
 	const pins = new Map<
 		number,
-		{ id: number; code: string; clientIdentifier: string; pollCount: number; authorized: boolean }
+		{ id: number; code: string; clientIdentifier: string; pollCount: number; authorized: boolean; authToken?: string }
 	>();
+	const viewerTokens = new Map<string, MockPlexViewerIdentity>();
+	const issuedViewerTokens: string[] = [];
 
 	const sendJson = (res: http.ServerResponse, status: number, body: unknown) => {
 		const payload = JSON.stringify(body);
@@ -865,13 +878,34 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 				code: pin.code,
 				clientIdentifier: pin.clientIdentifier,
 				expiresIn: 880,
-				authToken: pin.authorized ? token : null
+				authToken: pin.authorized ? (pin.authToken ?? token) : null
 			});
 			return;
 		}
 
-			// Token check for authenticated endpoints
-		const reqToken = req.headers['x-plex-token'] ?? url.searchParams.get('X-Plex-Token');
+		// Token check for authenticated endpoints
+		const reqTokenHeader = req.headers['x-plex-token'];
+		const reqToken =
+			typeof reqTokenHeader === 'string'
+				? reqTokenHeader
+				: Array.isArray(reqTokenHeader)
+					? reqTokenHeader[0]
+					: url.searchParams.get('X-Plex-Token');
+
+		// Dedicated per-PIN viewer tokens may only inspect their own /api/v2/user identity.
+		if (pathname === '/api/v2/user' && reqToken && viewerTokens.has(reqToken)) {
+			const viewer = viewerTokens.get(reqToken)!;
+			sendJson(res, 200, {
+				id: viewer.id,
+				uuid: `uuid-${viewer.username}-${viewer.id}`,
+				username: viewer.username,
+				title: viewer.title,
+				email: viewer.email ?? `${viewer.username}@example.test`,
+				thumb: ''
+			});
+			return;
+		}
+
 		if (reqToken !== token) {
 			sendJson(res, 401, { error: 'Unauthorized mock Plex token' });
 			return;
@@ -1323,6 +1357,21 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 			for (const pin of pins.values()) {
 				pin.authorized = true;
 			}
+		},
+		authorizePinAs(user: MockPlexViewerIdentity) {
+			nextViewerTokenCounter += 1;
+			const viewerToken = testToken(`plex-viewer-${nextViewerTokenCounter}`, { byteLength: 20 });
+			viewerTokens.set(viewerToken, { ...user });
+			issuedViewerTokens.push(viewerToken);
+			for (const pin of pins.values()) {
+				if (!pin.authorized) {
+					pin.authorized = true;
+					pin.authToken = viewerToken;
+				}
+			}
+		},
+		getIssuedViewerTokens() {
+			return [...issuedViewerTokens];
 		},
 		setAutoAuthorizeAfterPolls(polls: number) {
 			autoAuthorizeAfterPolls = polls;

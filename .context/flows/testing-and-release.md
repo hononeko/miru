@@ -85,4 +85,4 @@ Reuse existing Gradle `testFixtures` and frontend test helpers instead of writin
 | `:miru-api` (`testFixtures`) | `miru-api/src/testFixtures/kotlin/app/hononeko/miru/http/ProblemAssertions.kt` | `HttpResponse.shouldBeProblem(status, field)` Kotest assertion for RFC 7807 `application/problem+json` responses |
 | `:miru-persistence` (`testFixtures`) | `miru-persistence/src/testFixtures/kotlin/app/hononeko/miru/persistence/SharedPostgresContainer.kt` | Process-shared PostgreSQL Testcontainers singleton for `./gradlew integrationTest` |
 | Frontend (`$testing`) | `web/src/testing/testCredentials.ts` | Matching TypeScript synthetic credential helpers (`testPassword`, `testToken`, `testApiKey`, `testJwt`, `testCredentials`, etc.) for Vitest (`$testing/testCredentials`) and Playwright |
-| Playwright E2E | `web/e2e/helpers/` | `miru-server.ts` (boots fat JAR), `mock-plex.ts`, `mock-jellyfin.ts`, `mock-oidc.ts`, `tautulli-fixture.ts` / `create-tautulli-db.mjs` |
+| Playwright E2E | `web/e2e/helpers/` | `miru-server.ts` (boots fat JAR), `mock-plex.ts`, `mock-jellyfin.ts`, `mock-silo.ts`, `mock-seerr.ts`, `mock-oidc.ts`, `tautulli-fixture.ts` / `create-tautulli-db.mjs` |

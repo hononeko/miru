@@ -211,6 +211,10 @@ describe('ServerCompanionPluginSection', () => {
 
 		const notice = await screen.findByTestId('companion-plugin-scoped-notice');
 		expect(notice.textContent).toContain('Manual setup instructions');
+		const toggle = screen.getByRole('button', { name: /Manual setup instructions/i });
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		await fireEvent.click(toggle);
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
 		expect(notice.textContent).toContain('live_sessions');
 	});
 

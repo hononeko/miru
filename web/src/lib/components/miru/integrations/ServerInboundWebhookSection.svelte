@@ -116,6 +116,7 @@
 
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
 	let setupGuideScrollEl = $state<HTMLDivElement | null>(null);
+	let advancedOpen = $state(false);
 
 	onDestroy(() => {
 		copyFeedback.dispose();
@@ -193,6 +194,7 @@
 	function cancelReconfigure() {
 		if (configuring) return;
 		reconfiguring = false;
+		advancedOpen = false;
 		urlError = null;
 		actionError = null;
 	}
@@ -268,6 +270,7 @@
 						)
 			);
 			reconfiguring = false;
+			advancedOpen = false;
 			lastTestResult = res.testResult ?? null;
 			lastTestError = res.testError ?? null;
 			statusQuery.setData((prev) =>
@@ -451,6 +454,23 @@
 	}
 </script>
 
+{#snippet notificationsSettingsLink()}
+	{#if notificationsSettingsHref}
+		<a
+			href={notificationsSettingsHref}
+			target="_blank"
+			rel="noopener noreferrer"
+			class="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+		>
+			<span>Settings → Notifications</span>
+			<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+			<span class="sr-only"> (opens in a new tab)</span>
+		</a>
+	{:else}
+		<code class="font-mono text-fg-primary">/admin/settings/notifications</code>
+	{/if}
+{/snippet}
+
 <div
 	class={cn('flex flex-col gap-3', !embeddedInConnectFlow && 'border-t border-border pt-3.5')}
 	data-testid="server-inbound-webhook-section"
@@ -459,7 +479,7 @@
 		{copyFeedback.announcement}
 	</span>
 
-	<div class="flex flex-wrap items-start justify-between gap-2">
+	<div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
 		<div class="min-w-0 flex-1">
 			<div class="flex min-w-0 flex-wrap items-center gap-1.5">
 				<Zap class="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
@@ -477,15 +497,18 @@
 					<Tag tone="neutral">Optional</Tag>
 				{/if}
 			</div>
-			<p data-testid="server-webhook-subtitle" class="mt-0.5 text-xs text-fg-muted text-pretty">
+			<p
+				data-testid="server-webhook-subtitle"
+				class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty"
+			>
 				{#if status && !status.supportsAutoConfig}
 					Triggers immediate {source.displayName} syncs when requests or issues change.
 				{:else}
-					Instant media request updates via {source.displayName}’s Server Notification Channel — requires <code class="font-mono text-fg-secondary">https://</code>.
+					Instant media request updates via {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">https://</code> required).
 				{/if}
 			</p>
 		</div>
-		<div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
+		<div class="-my-1.5 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0 sm:my-0 sm:gap-y-1 sm:pt-0.5">
 			<Popover
 				side="bottom"
 				align="end"
@@ -498,7 +521,7 @@
 						{...props}
 						type="button"
 						data-testid="server-webhook-setup-guide-trigger"
-						class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 					>
 						<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>Setup guide</span>
@@ -508,14 +531,14 @@
 					<div
 						bind:this={setupGuideScrollEl}
 						data-testid="server-webhook-setup-guide-scroll"
-						class="miru-overlay-scroll flex max-h-[min(75dvh,36rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
+						class="miru-overlay-scroll flex max-h-[min(calc(var(--bits-popover-content-available-height,36rem)_-_2px),75dvh,36rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
 					>
 						<div class="flex flex-col gap-1">
 							<p class="font-heading text-xs font-semibold text-fg-primary">
 								Instant Sync Webhook setup
 							</p>
 							<p class="leading-relaxed text-fg-muted text-pretty">
-								Uses {source.displayName}’s built-in Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) for instant <strong class="font-semibold text-fg-primary">media request</strong> updates.
+								Connects {source.displayName}’s Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) so new and updated <strong class="font-semibold text-fg-primary">media requests</strong> sync immediately.
 							</p>
 						</div>
 
@@ -526,22 +549,7 @@
 							</li>
 							<li>
 								<strong class="font-semibold text-fg-primary">Private / LAN / Homelab Miru:</strong>
-								Open{' '}
-								{#if notificationsSettingsHref}
-									<a
-										href={notificationsSettingsHref}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-									>
-										<span>Settings → Notifications</span>
-										<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-										<span class="sr-only"> (opens in a new tab)</span>
-									</a>
-								{:else}
-									<code class="font-mono text-fg-primary">/admin/settings/notifications</code>
-								{/if}
-								{' '}in {source.displayName} → <strong class="font-semibold text-fg-primary">Personal webhooks → Advanced</strong> and enable <strong class="font-semibold text-fg-primary">Allow webhooks to private addresses</strong> (applies to server channels too).
+								Open {@render notificationsSettingsLink()} in {source.displayName} → <strong class="font-semibold text-fg-primary">Personal webhooks → Advanced</strong> and enable <strong class="font-semibold text-fg-primary">Allow webhooks to private addresses</strong> (applies to server channels too).
 							</li>
 							<li>
 								<strong class="font-semibold text-fg-primary">Click Auto-configure:</strong>
@@ -570,7 +578,7 @@
 										presetTopics: ['media_requests', 'reported_issues']
 									}
 						)}
-					class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+					class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 				>
 					<ArrowDownLeft class="h-3 w-3" aria-hidden="true" />
 					<span>{endpoint ? 'View receipts' : 'Manual setup in Webhooks'}</span>
@@ -893,11 +901,11 @@
 			>
 				<p class="text-xs leading-relaxed text-fg-muted text-pretty">
 					{#if reconfiguring}
-						Update the Miru URL or topics for {source.displayName}. Miru creates the new channel before removing the old one.
+						Updates the webhook URL or topics in {source.displayName}. Miru creates the new channel before removing the old one.
 					{:else if embeddedInConnectFlow}
-						Optional — register a webhook in {source.displayName} now so media requests sync immediately, or configure webhooks and the companion plugin later in Admin → Integrations.
+						Optional — configure now for instant media request updates, or set up webhooks and the companion plugin later in Admin → Integrations.
 					{:else}
-						Registers a Server Notification Channel in {source.displayName} so media requests sync immediately. For instant reported issues and two-way triage, pair the Miru Companion Plugin above.
+						Creates a Server Notification Channel in {source.displayName} and runs a delivery check automatically.
 					{/if}
 				</p>
 
@@ -933,69 +941,70 @@
 							{urlError}
 						</p>
 					{/if}
-					<p id={`srv-webhook-url-help-${key}`} class="text-xs text-fg-muted text-pretty">
+					<p id={`srv-webhook-url-help-${key}`} class="text-xs leading-relaxed text-fg-muted text-pretty">
 						{#if isBrowserOriginHttp}
 							<span class="font-medium text-warning">HTTPS required:</span>
-							enter the <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call (plain <code class="font-mono text-fg-secondary">http://</code> is rejected).
+							enter the <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call ({source.displayName} rejects plain <code class="font-mono text-fg-secondary">http://</code> for request webhooks).
 						{:else}
-							Must use <code class="font-mono text-fg-secondary">https://</code> (plain <code class="font-mono text-fg-secondary">http://</code> is rejected).
+							Must use <code class="font-mono text-fg-secondary">https://</code> — {source.displayName} rejects plain <code class="font-mono text-fg-secondary">http://</code> for request webhooks.
 						{/if}
 						{' '}On a private network, enable
 						<span class="font-medium text-fg-secondary">Allow webhooks to private addresses</span>
-						in {source.displayName} under{' '}
-						{#if notificationsSettingsHref}
-							<a
-								href={notificationsSettingsHref}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								Settings &rarr; Notifications
-								<span class="sr-only"> (opens in a new tab)</span>
-							</a>
-						{:else}
-							<code class="font-mono text-fg-secondary">/admin/settings/notifications</code>
-						{/if}
-						{' '}(Personal webhooks &rarr; Advanced).
+						in {source.displayName} under {@render notificationsSettingsLink()} (Personal webhooks → Advanced).
 					</p>
 				</div>
 
-				<details class="group border-t border-border/70 pt-2.5 text-xs">
-					<summary
-						class="inline-flex min-h-9 cursor-pointer list-none items-center gap-1 font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 [&::-webkit-details-marker]:hidden"
+				<div class="border-t border-border/70 pt-2.5 text-xs">
+					<button
+						type="button"
+						aria-expanded={advancedOpen}
+						aria-controls={`srv-webhook-advanced-panel-${key}`}
+						onclick={() => (advancedOpen = !advancedOpen)}
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 					>
 						<ChevronRight
-							class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+							class={cn(
+								'h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								advancedOpen && 'rotate-90 text-fg-primary'
+							)}
 							aria-hidden="true"
 						/>
 						<span>Advanced options</span>
-					</summary>
-					<div class="mt-2.5 flex items-center justify-between gap-3">
-						<div class="min-w-0">
-							<label
-								for={`srv-webhook-catalog-${key}`}
-								id={`srv-webhook-catalog-label-${key}`}
-								class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
-							>
-								Also trigger library catalog sync
-							</label>
-							<p
-								id={`srv-webhook-catalog-desc-${key}`}
-								class="mt-0.5 text-xs text-fg-muted text-pretty"
-							>
-								Only needed if live WebSocket catalog updates are disabled for {source.displayName}.
-							</p>
+					</button>
+					{#if advancedOpen}
+						<div
+							id={`srv-webhook-advanced-panel-${key}`}
+							transition:modalBanner={{ duration: 220, slideY: 0 }}
+							class="pt-2.5"
+						>
+							<div class="flex items-center justify-between gap-3">
+								<div class="min-w-0">
+									<label
+										for={`srv-webhook-catalog-${key}`}
+										id={`srv-webhook-catalog-label-${key}`}
+										class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary"
+									>
+										Also trigger library catalog sync
+									</label>
+									<p
+										id={`srv-webhook-catalog-desc-${key}`}
+										class="mt-0.5 text-xs text-fg-muted text-pretty"
+									>
+										Only needed if live WebSocket catalog updates are disabled for {source.displayName}.
+									</p>
+								</div>
+								<Switch
+									id={`srv-webhook-catalog-${key}`}
+									bind:checked={includeLibraryCatalog}
+									disabled={anyBusy}
+									size="sm"
+									aria-labelledby={`srv-webhook-catalog-label-${key}`}
+									aria-describedby={`srv-webhook-catalog-desc-${key}`}
+								/>
+							</div>
 						</div>
-						<Switch
-							id={`srv-webhook-catalog-${key}`}
-							bind:checked={includeLibraryCatalog}
-							disabled={anyBusy}
-							size="sm"
-							aria-labelledby={`srv-webhook-catalog-label-${key}`}
-							aria-describedby={`srv-webhook-catalog-desc-${key}`}
-						/>
-					</div>
-				</details>
+					{/if}
+				</div>
 
 				<div class="flex flex-wrap items-center justify-end gap-2 pt-0.5">
 					{#if reconfiguring}
@@ -1022,7 +1031,7 @@
 							<span>{reconfiguring ? 'Updating…' : 'Configuring…'}</span>
 						{:else}
 							<Zap class="h-3.5 w-3.5" aria-hidden="true" />
-							<span>{reconfiguring ? 'Save & Update Webhook' : `Auto-configure in ${source.displayName}`}</span>
+							<span>{reconfiguring ? 'Save & update webhook' : `Auto-configure in ${source.displayName}`}</span>
 						{/if}
 					</Button>
 				</div>

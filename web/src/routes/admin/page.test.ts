@@ -22,9 +22,20 @@ beforeAll(async () => {
 		import('$components/miru/admin/AdminServersPanel.svelte'),
 		import('$components/miru/admin/AdminApiKeysPanel.svelte'),
 		import('$components/miru/admin/AdminGuardrailsPanel.svelte'),
-		import('$components/miru/admin/AdminImportRouterPanel.svelte')
+		import('$components/miru/admin/AdminImportRouterPanel.svelte'),
+		import('$components/miru/AddServerModal.svelte'),
+		import('$components/miru/AdminNotificationsPanel.svelte'),
+		import('$components/miru/WebhooksPanel.svelte'),
+		import('$components/miru/InboundWebhooksSection.svelte'),
+		import('$components/miru/IntegrationsPanel.svelte'),
+		import('$components/miru/ScheduledTasksPanel.svelte'),
+		import('$components/miru/BackupsPanel.svelte'),
+		import('$components/miru/ServerHistoryImportPanel.svelte'),
+		import('$components/miru/TautulliImportPanel.svelte'),
+		import('$components/miru/TracearrImportPanel.svelte'),
+		import('$components/miru/DuplicateReconciliationPanel.svelte')
 	]);
-});
+}, 30_000);
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),
@@ -286,6 +297,41 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			if (url === '/api/v1/admin/webhooks/deliveries') {
 				return {
 					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/inbound') {
+				return {
+					data: { endpoints: [], encryptionKeyConfigured: true, availableClassifiers: ['generic'] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/notifications/policy') {
+				return {
+					data: { topics: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/jobs') {
+				return {
+					data: { jobs: [] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/backups') {
+				return {
+					data: {
+						supported: false,
+						dialect: 'postgresql',
+						backups: [],
+						backupInProgress: false
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/backups/s3') {
+				return {
+					data: { configured: false, enabled: false },
 					response: new Response(null, { status: 200 })
 				};
 			}
@@ -684,7 +730,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			window.history.replaceState(null, '', '/admin#api-keys');
 			render(AdminPage);
 
-			expect(screen.getByText('Loading API keys…')).toBeTruthy();
+			expect(await screen.findByText('Loading API keys…')).toBeTruthy();
 			expect(screen.queryByText('No API keys yet')).toBeNull();
 
 			resolveKeys({ data: { apiKeys: [] }, response: new Response(null, { status: 200 }) });
@@ -1214,6 +1260,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		expect(connectBtn.disabled).toBe(true);
 
 		cleanup();
+		clearRouteCache();
 
 		setupJellyfinMocks({
 			jellyfinStatus: {
@@ -1289,7 +1336,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Jellyfin' })).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Connect Jellyfin' }));
 
-		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Jellyfin Server' })).toBeTruthy());
+		await screen.findByRole('heading', { name: 'Connect Jellyfin Server' });
 		const urlInput = screen.getByLabelText(/Jellyfin Server URL/i) as HTMLInputElement;
 		await fireEvent.input(urlInput, { target: { value: 'http://jf.local:8096' } });
 		await fireEvent.click(screen.getByRole('button', { name: 'Connect' }));

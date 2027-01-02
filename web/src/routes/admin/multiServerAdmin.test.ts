@@ -8,8 +8,13 @@ import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
 
 beforeAll(async () => {
-	await import('$components/miru/admin/AdminServersPanel.svelte');
-});
+	await Promise.all([
+		import('$components/miru/admin/AdminServersPanel.svelte'),
+		import('$components/miru/AddServerModal.svelte'),
+		import('$components/miru/admin/AdminImportRouterPanel.svelte'),
+		import('$components/miru/TautulliImportPanel.svelte')
+	]);
+}, 30_000);
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn(),

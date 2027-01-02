@@ -5,7 +5,11 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.ExternalRequestStatus
+import app.hononeko.miru.integration.SeerrNotificationTypeFlags
+import app.hononeko.miru.integration.SeerrWebhookAgentSettings
+import app.hononeko.miru.integration.SeerrWebhookCustomHeader
 import app.hononeko.miru.integration.http.ExternalIntegrationHttpClientConfig
+import io.ktor.http.content.TextContent
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -419,5 +423,253 @@ class KtorSeerrClientTest :
             details.title shouldBe "The Odyssey"
             details.releaseDate shouldBe "2026-07-17"
             details.posterPath shouldBe "/odysseyPoster_1.jpg"
+        }
+
+        test("getWebhookSettings and updateWebhookSettings parse and serialize Seerr webhook settings with defaults") {
+            val apiKey = TestCredentials.apiKey(prefix = "seerr", seed = "seerr-webhook-crud")
+            val bearer = TestCredentials.token(seed = "seerr-webhook-bearer")
+            val customSecret = TestCredentials.token(seed = "seerr-webhook-custom-hdr")
+            var capturedPostBody: String? = null
+            var capturedPath: String? = null
+
+            val engine =
+                MockEngine { req ->
+                    capturedPath = req.url.encodedPath
+                    when (req.method.value) {
+                        "GET" ->
+                            respond(
+                                content =
+                                    """
+                                    {
+                                      "enabled": true,
+                                      "embedPoster": false,
+                                      "types": 7902,
+                                      "options": {
+                                        "webhookUrl": "http://miru:8080/api/v1/webhooks/inbound/ep-1",
+                                        "authHeader": "Bearer $bearer",
+                                        "jsonPayload": "{\"notification_type\":\"{{notification_type}}\"}",
+                                        "customHeaders": [{"key":"X-Test","value":"$customSecret"}],
+                                        "supportVariables": false
+                                      }
+                                    }
+                                    """.trimIndent(),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        "POST" -> {
+                            capturedPostBody = (req.body as? TextContent)?.text
+                            // Seerr >= 3.3.0 returns base64(JSON.stringify("{}")) = base64("\"{}\"") = "Int9Ig=="
+                            respond(
+                                content = """{"enabled":false,"types":0,"options":{"jsonPayload":"Int9Ig=="}}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        else -> respond("", HttpStatusCode.MethodNotAllowed)
+                    }
+                }
+
+            val client = KtorSeerrClient(engineProvider = { engine }, validateSsrfDns = false)
+            val fetched = client.getWebhookSettings("http://seerr.local:5055", apiKey).shouldBeRight()
+            capturedPath shouldBe "/api/v1/settings/notifications/webhook"
+            fetched.enabled shouldBe true
+            fetched.embedPoster shouldBe false
+            fetched.types shouldBe 7902
+            fetched.webhookUrl shouldBe "http://miru:8080/api/v1/webhooks/inbound/ep-1"
+            fetched.authHeader shouldBe "Bearer $bearer"
+            fetched.jsonPayload shouldBe """{"notification_type":"{{notification_type}}"}"""
+            fetched.customHeaders shouldHaveSize 1
+            fetched.customHeaders[0].key shouldBe "X-Test"
+
+            // Updating with defaults (enabled=false, types=0) must explicitly encode false/0 values
+            val disableSettings =
+                SeerrWebhookAgentSettings(
+                    enabled = false,
+                    embedPoster = false,
+                    types = 0,
+                    webhookUrl = "",
+                    authHeader = "",
+                    jsonPayload = "{}",
+                    customHeaders = emptyList(),
+                    supportVariables = false,
+                )
+            client.updateWebhookSettings("http://seerr.local:5055", apiKey, disableSettings).shouldBeRight()
+            capturedPostBody!! shouldContain """"enabled":false"""
+            capturedPostBody!! shouldContain """"types":0"""
+            capturedPostBody!! shouldContain """"supportVariables":false"""
+            capturedPostBody!! shouldContain """"jsonPayload":"{}""""
+        }
+
+        test("testWebhookSettings handles 204 success, 500 delivery failure with secret redaction, and 401 auth errors") {
+            val apiKey = TestCredentials.apiKey(prefix = "seerr", seed = "seerr-webhook-test")
+            val bearer = TestCredentials.token(seed = "seerr-webhook-test-bearer")
+            val customSecret = TestCredentials.token(seed = "seerr-webhook-test-hdr")
+            val sampleSettings =
+                SeerrWebhookAgentSettings(
+                    enabled = true,
+                    types = SeerrNotificationTypeFlags.ALL_REQUEST_EVENTS,
+                    webhookUrl = "http://miru:8080/api/v1/webhooks/inbound/ep-1",
+                    authHeader = "Bearer $bearer",
+                    jsonPayload = """{"notification_type":"{{notification_type}}"}""",
+                    customHeaders = listOf(SeerrWebhookCustomHeader("X-Secret", customSecret)),
+                )
+
+            // 204 No Content -> ok=true
+            val okClient =
+                KtorSeerrClient(
+                    engineProvider = { MockEngine { respond("", HttpStatusCode.NoContent) } },
+                    validateSsrfDns = false,
+                )
+            val okRes = okClient.testWebhookSettings("http://seerr.local:5055", apiKey, sampleSettings).shouldBeRight()
+            okRes.ok shouldBe true
+
+            // 500 with JSON error echoing secrets -> ok=false with secrets redacted
+            val failClient =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine {
+                            respond(
+                                content = """{"message":"Failed to deliver with $bearer and $customSecret"}""",
+                                status = HttpStatusCode.InternalServerError,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    },
+                    validateSsrfDns = false,
+                )
+            val failRes = failClient.testWebhookSettings("http://seerr.local:5055", apiKey, sampleSettings).shouldBeRight()
+            failRes.ok shouldBe false
+            failRes.message!! shouldContain "Failed to deliver"
+            failRes.message!! shouldNotContain bearer
+            failRes.message!! shouldNotContain customSecret
+
+            // 500 with empty body -> default message
+            val emptyFailClient =
+                KtorSeerrClient(
+                    engineProvider = { MockEngine { respond("", HttpStatusCode.InternalServerError) } },
+                    validateSsrfDns = false,
+                )
+            val emptyFail = emptyFailClient.testWebhookSettings("http://seerr.local:5055", apiKey, sampleSettings).shouldBeRight()
+            emptyFail.ok shouldBe false
+            emptyFail.message!! shouldContain "HTTP 500"
+
+            // 401 -> UpstreamAuthError
+            val unauthClient =
+                KtorSeerrClient(
+                    engineProvider = { MockEngine { respond("Unauthorized", HttpStatusCode.Unauthorized) } },
+                    validateSsrfDns = false,
+                )
+            unauthClient
+                .testWebhookSettings("http://seerr.local:5055", apiKey, sampleSettings)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+        }
+
+        test("detects legacy Overseerr/Jellyseerr double-encoded jsonPayload dialect, decodes object payloads, and redacts decode errors") {
+            val apiKey = TestCredentials.apiKey(prefix = "seerr", seed = "seerr-legacy-dialect")
+            val bearer = TestCredentials.token(seed = "seerr-legacy-bearer")
+            val postedPayloads = mutableListOf<String>()
+            val testPayloads = mutableListOf<String>()
+
+            // Legacy Overseerr/Jellyseerr/Seerr <= 3.2.0 base64-encodes req.body.options.jsonPayload verbatim without JSON.stringify
+            val legacyEngine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v1/settings/notifications/webhook" ->
+                            if (req.method.value == "GET") {
+                                // Object-typed jsonPayload (e.g. legacy corrupted settings) must decode cleanly without throwing
+                                val objectPayloadJson =
+                                    """{"enabled":true,"types":2,"options":{""" +
+                                        """"webhookUrl":"http://miru:8080/api/v1/webhooks/inbound/ep-1",""" +
+                                        """"authHeader":"Bearer $bearer",""" +
+                                        """"jsonPayload":{"notification_type":"{{notification_type}}"}}}"""
+                                respond(
+                                    content = objectPayloadJson,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            } else {
+                                val text = (req.body as? TextContent)?.text.orEmpty()
+                                postedPayloads += text
+                                val parsed = SeerrJson.decodeFromString<SeerrWebhookAgentRequestDto>(text)
+                                val b64 = java.util.Base64.getEncoder().encodeToString(parsed.options.jsonPayload.toByteArray())
+                                respond(
+                                    content = """{"enabled":true,"types":2,"options":{"jsonPayload":"$b64"}}""",
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        "/api/v1/settings/notifications/webhook/test" -> {
+                            val text = (req.body as? TextContent)?.text.orEmpty()
+                            testPayloads += text
+                            val parsed = SeerrJson.decodeFromString<SeerrWebhookAgentRequestDto>(text)
+                            // Legacy server requires double-encoded string starting with '"'
+                            if (parsed.options.jsonPayload.trim().startsWith("\"")) {
+                                respond("", HttpStatusCode.NoContent)
+                            } else {
+                                respond(
+                                    content = """{"message":"Unexpected token o in JSON"}""",
+                                    status = HttpStatusCode.InternalServerError,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+                        }
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+
+            val client = KtorSeerrClient(engineProvider = { legacyEngine }, validateSsrfDns = false)
+            val fetched = client.getWebhookSettings("http://overseerr.local:5055", apiKey).shouldBeRight()
+            fetched.jsonPayload shouldContain "notification_type"
+
+            val settings =
+                SeerrWebhookAgentSettings(
+                    enabled = true,
+                    types = SeerrNotificationTypeFlags.ALL_REQUEST_EVENTS,
+                    webhookUrl = "http://miru:8080/api/v1/webhooks/inbound/ep-1",
+                    authHeader = "Bearer $bearer",
+                    jsonPayload = """{"notification_type":"{{notification_type}}"}""",
+                )
+            client.updateWebhookSettings("http://overseerr.local:5055", apiKey, settings).shouldBeRight()
+            // First POST detected legacy raw `{...}` base64 -> immediate second POST double-encoded it!
+            postedPayloads shouldHaveSize 2
+            val secondDto = SeerrJson.decodeFromString<SeerrWebhookAgentRequestDto>(postedPayloads[1])
+            secondDto.options.jsonPayload.startsWith("\"") shouldBe true
+
+            // Cached legacy dialect means testWebhookSettings succeeds on the VERY FIRST attempt!
+            val testRes = client.testWebhookSettings("http://overseerr.local:5055", apiKey, settings).shouldBeRight()
+            testRes.ok shouldBe true
+            testPayloads shouldHaveSize 1
+
+            // Cold client (uncached) also auto-retries legacy double-encoded test payload on 500
+            val coldClient = KtorSeerrClient(engineProvider = { legacyEngine }, validateSsrfDns = false)
+            coldClient.testWebhookSettings("http://overseerr.local:5055", apiKey, settings).shouldBeRight().ok shouldBe true
+
+            // Malformed GET /webhook payload must NEVER leak authHeader or webhookUrl path tokens into MiruError.message
+            val malformedClient =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine {
+                            val badJson =
+                                """{"enabled":"not-a-bool","options":{"authHeader":"Bearer $bearer",""" +
+                                    """"webhookUrl":"https://discord.com/api/webhooks/1/SECRET_PATH"}}"""
+                            respond(
+                                content = badJson,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                    },
+                    validateSsrfDns = false,
+                )
+            val decodeErr = malformedClient.getWebhookSettings("http://seerr.local:5055", apiKey).shouldBeLeft()
+            decodeErr.message shouldNotContain bearer
+            decodeErr.message shouldNotContain "SECRET_PATH"
+
+            // DTO toString() redacts all secret fields
+            val dtoStr = settings.toRequestDto().toString()
+            dtoStr shouldNotContain bearer
+            dtoStr shouldNotContain "ep-1"
+            SeerrWebhookCustomHeaderDto("X-Key", "super-val").toString() shouldNotContain "super-val"
         }
     })

@@ -1,10 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
-	import CircleHelp from '@lucide/svelte/icons/circle-help';
-	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Info from '@lucide/svelte/icons/info';
@@ -17,14 +14,14 @@
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
-	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
-	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import type { InboundWebhookComposerPreset } from '$components/miru/inboundWebhookCatalog';
 	import IntegrationCollapsibleCard from './IntegrationCollapsibleCard.svelte';
+	import SeerrInboundWebhookSection from './SeerrInboundWebhookSection.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatCount } from '$lib/format/numbers';
 	import { modalBanner } from '$lib/motion';
@@ -48,7 +45,7 @@
 		open?: boolean;
 		onOpenChange?: (open: boolean) => void;
 		onStateChange?: (state: SeerrCardState) => void;
-		onOpenInboundWebhooks?: () => void;
+		onOpenInboundWebhooks?: (options?: InboundWebhookComposerPreset) => void;
 	}
 
 	let {
@@ -82,7 +79,6 @@
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
 	let externalUrlInputEl = $state<HTMLInputElement | null>(null);
 	let apiKeyInputEl = $state<HTMLInputElement | null>(null);
-	let setupGuideScrollEl = $state<HTMLDivElement | null>(null);
 
 	onDestroy(() => {
 		toastsStore.dismissByDedupeKey(SEERR_TOAST_KEY, { onlyErrors: true });
@@ -103,31 +99,19 @@
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured ?? true);
 	const hasSavedApiKey = $derived(config?.hasApiKey === true);
 	const hasExternalUrlInput = $derived(externalUrl.trim().length > 0);
-	const seerrWebhookSettingsHref = $derived.by(() => {
-		const raw = (externalUrl.trim() || config?.externalUrl?.trim() || '');
-		if (!raw) return null;
-		try {
-			const parsed = new URL(raw);
-			if (
-				(parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-				parsed.username ||
-				parsed.password
-			) {
-				return null;
-			}
-			const basePath = parsed.pathname.replace(/\/+$/, '');
-			return `${parsed.origin}${basePath}/settings/notifications/webhook`;
-		} catch {
-			return null;
-		}
-	});
 	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
 	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
 	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
 	const anyEnvFeatureEnabled = $derived(envMediaRequestsEnabled || envReportedIssuesEnabled);
 	const effectiveRequestsEnabled = $derived(envMediaRequestsEnabled && requestsEnabled);
 	const effectiveIssuesEnabled = $derived(envReportedIssuesEnabled && issuesEnabled);
-	const anyFeatureOn = $derived(effectiveRequestsEnabled || effectiveIssuesEnabled);
+	const savedSyncPaused = $derived(
+		Boolean(
+			config?.configured &&
+				!(envMediaRequestsEnabled && config.requestsEnabled) &&
+				!(envReportedIssuesEnabled && config.issuesEnabled)
+		)
+	);
 	const anyMutating = $derived(saving || testing || removing);
 
 	$effect(() => {
@@ -187,9 +171,9 @@
 			parts.push(formatCount(cachedIssues, 'cached issue', 'cached issues'));
 		}
 		if (parts.length > 0) {
-			return `Deletes saved Seerr credentials and clears ${parts.join(' and ')} from Miru. Your Seerr instance is not changed.`;
+			return `Deletes saved Seerr credentials, clears ${parts.join(' and ')} from Miru, removes any paired inbound webhook, and disables Seerr’s webhook agent if it still points to Miru. Your Seerr requests and issues are not changed.`;
 		}
-		return 'Deletes saved Seerr credentials from Miru. Your Seerr instance is not changed.';
+		return 'Deletes saved Seerr credentials from Miru, removes any paired inbound webhook, and disables Seerr’s webhook agent if it still points to Miru. Your Seerr requests and issues are not changed.';
 	});
 
 	function hydrateFromConfig(next: SeerrConfigResponse, force = false) {
@@ -283,6 +267,7 @@
 
 	function invalidateFeatureQueries() {
 		void invalidateMiruQueries(
+			'admin:integrations:seerr:inbound-webhook',
 			'admin:requests:',
 			'admin:issues:',
 			'libraries:zombie-requests:',
@@ -637,11 +622,12 @@
 			</div>
 		</div>
 	{:else if !loadError || config}
-		<form
-			novalidate
-			class="flex flex-col gap-4 p-4 sm:p-5"
-			onsubmit={handleSubmit}
-		>
+		<div class="flex flex-col gap-4 p-4 sm:p-5">
+			<form
+				novalidate
+				class="flex flex-col gap-4"
+				onsubmit={handleSubmit}
+			>
 			{#if formError}
 				<div
 					transition:modalBanner={{ duration: 220 }}
@@ -976,94 +962,12 @@
 				</div>
 			</div>
 
-			{#if config?.configured && onOpenInboundWebhooks}
-				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-					<div class="min-w-0">
-						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0 sm:gap-y-1">
-							<p class="font-heading text-xs font-semibold text-fg-primary">
-								Instant sync via Inbound Webhooks
-							</p>
-							<Popover
-								side="bottom"
-								align="start"
-								ariaLabel="Seerr inbound webhook setup guide"
-								testId="seerr-webhook-setup-guide-popover"
-								class="w-[min(28rem,calc(100vw-1.5rem))] p-0"
-							>
-								{#snippet trigger({ props })}
-									<button
-										{...props}
-										type="button"
-										data-testid="seerr-webhook-setup-guide-trigger"
-										class="-my-2 inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0"
-									>
-										<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Setup guide</span>
-									</button>
-								{/snippet}
-								<div class="relative overflow-hidden rounded-[inherit]">
-									<div
-										bind:this={setupGuideScrollEl}
-										data-testid="seerr-webhook-setup-guide-scroll"
-										class="miru-overlay-scroll flex max-h-[min(calc(var(--bits-popover-content-available-height,32rem)_-_2px),75dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
-									>
-										<div class="flex flex-col gap-1">
-											<p class="font-heading text-xs font-semibold text-fg-primary">
-												Seerr webhook setup
-											</p>
-											<p class="leading-relaxed text-fg-muted text-pretty">
-												Triggers immediate request and issue syncs whenever Seerr sends a notification.
-											</p>
-										</div>
-										<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
-											<li>
-												Click <strong class="font-semibold text-fg-primary">Open Inbound Webhooks</strong> and create an endpoint (<code class="font-mono text-fg-primary">Generic</code> classifier, <code class="font-mono text-fg-primary">Bearer Token</code> auth, and <strong class="font-semibold text-fg-primary">Media Requests</strong> / <strong class="font-semibold text-fg-primary">Reported Issues</strong> topics).
-											</li>
-											<li>
-												Copy the <strong class="font-semibold text-fg-primary">Receiver URL</strong> and click <strong class="font-semibold text-fg-primary">Copy Bearer header</strong>.
-											</li>
-											<li>
-												In Seerr{' '}
-												{#if seerrWebhookSettingsHref}
-													<a
-														href={seerrWebhookSettingsHref}
-														target="_blank"
-														rel="noopener noreferrer"
-														class="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-													>
-														<span>Settings → Notifications → Webhook</span>
-														<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-														<span class="sr-only"> (opens in a new tab)</span>
-													</a>
-												{:else}
-													<strong class="font-semibold text-fg-primary">Settings → Notifications → Webhook</strong>
-												{/if}
-												, paste the URL into <strong class="font-semibold text-fg-primary">Webhook URL</strong>, paste <code class="font-mono text-fg-primary">Bearer &lt;secret&gt;</code> into <strong class="font-semibold text-fg-primary">Authorization Header</strong>, choose the request/issue notification types, and save.
-											</li>
-										</ol>
-									</div>
-									<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
-								</div>
-							</Popover>
-						</div>
-						<p class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty">
-							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
-						</p>
-					</div>
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onclick={onOpenInboundWebhooks}
-						class="min-h-11 shrink-0 self-start bg-surface sm:min-h-8 sm:self-center"
-					>
-						<ArrowDownLeft class="h-3.5 w-3.5" aria-hidden="true" />
-						<span>Open Inbound Webhooks</span>
-					</Button>
-				</div>
-			{/if}
-
-			<div class="flex flex-col-reverse gap-2.5 border-t border-border pt-3.5 sm:flex-row sm:items-center sm:justify-between">
+			<div
+				class={cn(
+					'flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-between',
+					!envManaged && 'border-t border-border pt-3.5'
+				)}
+			>
 				<div class="flex flex-wrap items-center gap-2">
 					<Button
 						type="button"
@@ -1115,6 +1019,16 @@
 					</Button>
 				{/if}
 			</div>
-		</form>
+			</form>
+
+			{#if config?.configured}
+				<SeerrInboundWebhookSection
+					externalUrl={config.externalUrl}
+					syncPaused={savedSyncPaused}
+					hasUnsavedParentChanges={hasUnsavedChanges}
+					{onOpenInboundWebhooks}
+				/>
+			{/if}
+		</div>
 	{/if}
 </IntegrationCollapsibleCard>

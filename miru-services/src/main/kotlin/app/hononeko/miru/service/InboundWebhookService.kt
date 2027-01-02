@@ -329,6 +329,8 @@ class InboundWebhookService(
         allowedTopics: List<InboundWebhookTopic>,
         externalWebhookId: String?,
         receiverBaseUrl: String?,
+        classifierKey: String? = null,
+        enabled: Boolean = true,
     ): Either<MiruError, ReconfiguredEndpointWithRollback> =
         either {
             principal.requireAdmin().bind()
@@ -337,28 +339,29 @@ class InboundWebhookService(
                     ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
             val validatedTopics = validateInboundAllowedTopics(allowedTopics).bind()
             val validatedBaseUrl = validateOptionalReceiverBaseUrl(receiverBaseUrl).bind()
+            val resolvedClassifier =
+                if (classifierKey != null) {
+                    validateInboundClassifierKey(classifierKey, classifiersByKey.keys).bind()
+                } else {
+                    existing.classifierKey
+                }
             val material = credentialVerifier.generateMaterial(existing.authMode, existing.id, customSecret = null).bind()
             val nowMs = clock()
 
             val updatedRecord =
                 existing.copy(
+                    classifierKey = resolvedClassifier,
                     allowedTopics = validatedTopics,
+                    secretHash = material.secretHash,
+                    encryptedSecret = material.encryptedSecret,
+                    secretPrefix = material.secretPrefix,
                     externalWebhookId = externalWebhookId?.trim()?.takeIf { it.isNotEmpty() },
                     receiverBaseUrl = validatedBaseUrl,
-                    enabled = true,
+                    enabled = enabled,
                     updatedAtMs = nowMs,
                 )
-            val changed = repository.update(updatedRecord).bind()
-            ensure(changed) { MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId) }
             val rotated =
-                repository
-                    .rotateSecret(
-                        id = existing.id,
-                        secretHash = material.secretHash,
-                        encryptedSecret = material.encryptedSecret,
-                        secretPrefix = material.secretPrefix,
-                        updatedAtMs = nowMs,
-                    ).bind()
+                repository.updateWithSecret(updatedRecord).bind()
                     ?: raise(MiruError.NotFound(resource = "Inbound webhook endpoint", id = endpointId))
 
             logger.info(
@@ -374,19 +377,32 @@ class InboundWebhookService(
             )
         }
 
-    /** Restores a previously snapshotted endpoint record after a failed upstream pairing step. */
+    /** Restores a previously snapshotted endpoint record atomically after a failed upstream pairing step. */
     suspend fun restoreEndpointSnapshot(previousRecord: InboundWebhookEndpointRecord): Either<MiruError, Unit> =
         either {
-            repository.update(previousRecord).map {}.bind()
-            repository
-                .rotateSecret(
-                    id = previousRecord.id,
-                    secretHash = previousRecord.secretHash,
-                    encryptedSecret = previousRecord.encryptedSecret,
-                    secretPrefix = previousRecord.secretPrefix,
-                    updatedAtMs = previousRecord.updatedAtMs,
-                ).map {}
-                .bind()
+            repository.updateWithSecret(previousRecord).map {}.bind()
+        }
+
+    /** Rebinds inbound webhook endpoints from an old source instance ID (e.g. `env:seerr`) to a newly persisted ID. */
+    suspend fun rebindSourceInstanceInternal(
+        sourceType: String,
+        fromInstanceId: String,
+        toInstanceId: String,
+    ): Either<MiruError, Int> =
+        either {
+            val normalizedType = sourceType.trim().lowercase(Locale.ROOT)
+            val fromId = fromInstanceId.trim()
+            val toId = toInstanceId.trim()
+            if (fromId == toId) return@either 0
+            val existing = repository.findBySource(normalizedType, fromId).bind()
+            val nowMs = clock()
+            var moved = 0
+            for (record in existing) {
+                if (repository.update(record.copy(sourceInstanceId = toId, updatedAtMs = nowMs)).bind()) {
+                    moved += 1
+                }
+            }
+            moved
         }
 
     /**

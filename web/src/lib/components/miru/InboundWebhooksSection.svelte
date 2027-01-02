@@ -250,8 +250,15 @@
 	}
 
 	function invalidateServerWebhookStatus(endpoint: Pick<InboundWebhookEndpointDto, 'sourceType'>) {
-		if (endpoint.sourceType) {
-			void invalidateMiruQueries('admin:integrations:servers:inbound-webhook:');
+		const sourceType = endpoint.sourceType?.trim().toLowerCase();
+		if (!sourceType) return;
+		if (sourceType === 'seerr') {
+			void invalidateMiruQueries('admin:integrations:seerr:inbound-webhook');
+		} else {
+			void invalidateMiruQueries(
+				'admin:integrations:servers:inbound-webhook:',
+				'admin:integrations:servers:companion-plugin:'
+			);
 		}
 	}
 

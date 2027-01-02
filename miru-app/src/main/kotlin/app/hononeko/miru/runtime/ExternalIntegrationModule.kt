@@ -13,6 +13,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.port.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.InboundWebhookRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaRequestRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -21,6 +22,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.requests.CanonicalRequestProvider
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.access.MediaSectionAccessChecker
 import io.ktor.server.routing.Route
 
@@ -31,6 +33,7 @@ data class ExternalIntegrationRepositories(
     val externalIntegrationRepository: ExternalIntegrationRepository,
     val mediaRequestRepository: MediaRequestRepository? = null,
     val reportedIssueRepository: ReportedIssueRepository? = null,
+    val inboundWebhookRepository: InboundWebhookRepository? = null,
     val libraryRepository: LibraryRepository? = null,
     val mediaServerRepository: MediaServerRepository? = null,
     val userRepository: UserRepository? = null,
@@ -52,6 +55,7 @@ data class ExternalIntegrationModuleContext(
     val onCacheInvalidated: () -> Unit = {},
     val onRequestSourceActivated: () -> Unit = {},
     val onIssueSourceActivated: () -> Unit = {},
+    val seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { null },
 )
 
 /**

@@ -714,7 +714,7 @@
 					}}
 				/>
 				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
-					Tells Miru how to parse incoming payloads. Choose Silo for Silo webhooks or the Miru Companion plugin; keep Generic for Seerr or custom scripts.
+					Tells Miru how to parse incoming payloads. Choose Seerr for Seerr webhooks, Silo for Silo webhooks or the Miru Companion plugin, or Generic for custom scripts.
 				</p>
 			</div>
 		{/if}

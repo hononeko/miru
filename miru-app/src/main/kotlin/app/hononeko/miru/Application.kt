@@ -107,6 +107,7 @@ import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.runtime.wireAuthCacheInvalidationListeners
 import app.hononeko.miru.service.InboundWebhookRateLimiter
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.inbound.TriggerRelayBus
 import arrow.core.Either
@@ -368,6 +369,7 @@ internal fun createServerRuntime(
             cleanup.registerBundle(analyticsRuntime)
             val requestSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
             val issueSyncTrigger = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+            val seerrInboundWebhookServiceRef = java.util.concurrent.atomic.AtomicReference<SeerrInboundWebhookService?>(null)
             val integrationRuntime =
                 createIntegrationRuntime(
                     appConfig = appConfig,
@@ -379,6 +381,7 @@ internal fun createServerRuntime(
                     onCacheInvalidated = { statsCache.invalidateAll() },
                     onRequestSourceActivated = { requestSyncTrigger.get()?.invoke() },
                     onIssueSourceActivated = { issueSyncTrigger.get()?.invoke() },
+                    seerrInboundWebhookServiceProvider = { seerrInboundWebhookServiceRef.get() },
                 )
             cleanup.registerBundle(integrationRuntime)
 
@@ -430,6 +433,7 @@ internal fun createServerRuntime(
             cleanup.registerBundle(coreRuntime)
             requestSyncTrigger.set { coreRuntime.triggerMediaRequestSyncAsync() }
             issueSyncTrigger.set { coreRuntime.triggerReportedIssueSyncAsync() }
+            seerrInboundWebhookServiceRef.set(coreRuntime.seerrInboundWebhookService)
 
             val importRuntime =
                 createImportRuntime(
@@ -1073,6 +1077,7 @@ private fun Routing.registerOperationsAndIntegrationRoutes(
     } else {
         externalIntegrationRoutes(
             seerrIntegrationService = integrations.seerrIntegrationService,
+            seerrInboundWebhookService = integrations.seerrInboundWebhookService,
             zombieRequestService = integrations.zombieRequestService,
             requestFunnelService = integrations.requestFunnelService,
             probeRateLimiter = integrations.integrationProbeRateLimiter ?: auth.adminProbeRateLimiter,

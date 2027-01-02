@@ -1,7 +1,12 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
+import app.hononeko.miru.integration.SeerrWebhookTestResult
+import app.hononeko.miru.service.AutoConfiguredSeerrWebhookResult
+import app.hononeko.miru.service.RemoveSeerrInboundWebhookResult
 import app.hononeko.miru.service.SeerrConfigStatus
+import app.hononeko.miru.service.SeerrInboundWebhookStatus
+import app.hononeko.miru.service.SeerrInboundWebhookTestOutcome
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -81,4 +86,93 @@ fun ExternalIntegrationTestResult.toDto(): ExternalIntegrationTestResponse =
         ok = ok,
         version = version,
         message = message,
+    )
+
+@Serializable
+data class SeerrWebhookTestResultDto(
+    val ok: Boolean,
+    val message: String? = null,
+)
+
+@Serializable
+data class SeerrInboundWebhookStatusResponse(
+    val configured: Boolean,
+    val seerrInstanceId: String? = null,
+    val requestsEnabled: Boolean = false,
+    val issuesEnabled: Boolean = false,
+    val endpoint: InboundWebhookEndpointDto? = null,
+    val managedRemotely: Boolean = false,
+    val remoteEnabled: Boolean? = null,
+    val remoteConfigured: Boolean? = null,
+    val remoteMatchesMiru: Boolean? = null,
+    val remoteUrlHost: String? = null,
+    val remoteProbeError: String? = null,
+    val topicsOutOfSync: Boolean = false,
+)
+
+@Serializable
+data class AutoConfigureSeerrInboundWebhookRequest(
+    val miruBaseUrl: String,
+    val overwriteExisting: Boolean = false,
+    val sendTest: Boolean = true,
+)
+
+@Serializable
+data class AutoConfigureSeerrInboundWebhookResponse(
+    val endpoint: InboundWebhookEndpointDto,
+    val testResult: SeerrWebhookTestResultDto? = null,
+    val testError: String? = null,
+)
+
+@Serializable
+data class TestSeerrInboundWebhookResponse(
+    val endpoint: InboundWebhookEndpointDto,
+    val testResult: SeerrWebhookTestResultDto,
+)
+
+@Serializable
+data class RemoveSeerrInboundWebhookResponse(
+    val removed: Boolean,
+    val remoteCleanupWarning: String? = null,
+)
+
+fun SeerrWebhookTestResult.toDto(): SeerrWebhookTestResultDto =
+    SeerrWebhookTestResultDto(
+        ok = ok,
+        message = message,
+    )
+
+fun SeerrInboundWebhookStatus.toResponse(): SeerrInboundWebhookStatusResponse =
+    SeerrInboundWebhookStatusResponse(
+        configured = configured,
+        seerrInstanceId = seerrInstanceId,
+        requestsEnabled = requestsEnabled,
+        issuesEnabled = issuesEnabled,
+        endpoint = endpoint?.toDto(),
+        managedRemotely = managedRemotely,
+        remoteEnabled = remoteEnabled,
+        remoteConfigured = remoteConfigured,
+        remoteMatchesMiru = remoteMatchesMiru,
+        remoteUrlHost = remoteUrlHost,
+        remoteProbeError = remoteProbeError,
+        topicsOutOfSync = topicsOutOfSync,
+    )
+
+fun AutoConfiguredSeerrWebhookResult.toResponse(): AutoConfigureSeerrInboundWebhookResponse =
+    AutoConfigureSeerrInboundWebhookResponse(
+        endpoint = endpoint.toDto(),
+        testResult = testResult?.toDto(),
+        testError = testError,
+    )
+
+fun SeerrInboundWebhookTestOutcome.toResponse(): TestSeerrInboundWebhookResponse =
+    TestSeerrInboundWebhookResponse(
+        endpoint = endpoint.toDto(),
+        testResult = testResult.toDto(),
+    )
+
+fun RemoveSeerrInboundWebhookResult.toResponse(): RemoveSeerrInboundWebhookResponse =
+    RemoveSeerrInboundWebhookResponse(
+        removed = removed,
+        remoteCleanupWarning = remoteCleanupWarning,
     )

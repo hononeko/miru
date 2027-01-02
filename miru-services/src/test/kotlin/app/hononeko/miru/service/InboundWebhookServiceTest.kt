@@ -91,6 +91,32 @@ private class InMemoryInboundWebhookRepository : InboundWebhookRepository {
         return true.right()
     }
 
+    override suspend fun updateWithSecret(
+        record: InboundWebhookEndpointRecord,
+    ): Either<MiruError.PersistenceError, InboundWebhookEndpointRecord?> {
+        if (record.id !in rows) return null.right()
+        val existing = rows.getValue(record.id)
+        val updated =
+            existing.copy(
+                name = record.name,
+                classifierKey = record.classifierKey,
+                sourceType = record.sourceType,
+                sourceInstanceId = record.sourceInstanceId,
+                allowedTopics = record.allowedTopics,
+                hmacScheme = record.hmacScheme,
+                authHeaderName = record.authHeaderName,
+                secretHash = record.secretHash,
+                encryptedSecret = record.encryptedSecret,
+                secretPrefix = record.secretPrefix,
+                externalWebhookId = record.externalWebhookId,
+                receiverBaseUrl = record.receiverBaseUrl,
+                enabled = record.enabled,
+                updatedAtMs = record.updatedAtMs,
+            )
+        rows[record.id] = updated
+        return updated.right()
+    }
+
     override suspend fun rotateSecret(
         id: String,
         secretHash: String?,

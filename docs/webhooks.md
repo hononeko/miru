@@ -440,7 +440,7 @@ The delivery log on the Admin page, and `GET /api/v1/admin/webhooks/deliveries`,
 
 ## Inbound Webhooks (Push Nudges into Miru)
 
-Miru also exposes a provider-agnostic inbound webhook receiver at `POST /api/v1/webhooks/inbound/{endpointId}` (ADR-006) so upstream services such as **Silo** and the optional **Miru Companion Plugin (`silo-plugin-miru`)** can trigger near-real-time targeted syncs (`media_requests`, `reported_issues`, `library_catalog`, `live_sessions`) without waiting for scheduled poll intervals.
+Miru also exposes a provider-agnostic inbound webhook receiver at `POST /api/v1/webhooks/inbound/{endpointId}` (ADR-006) so upstream services such as **Seerr**, **Silo**, and the optional **Miru Companion Plugin (`silo-plugin-miru`)** can trigger near-real-time targeted syncs (`media_requests`, `reported_issues`, `library_catalog`, `live_sessions`) without waiting for scheduled poll intervals.
 
 ### Authentication Modes & HMAC Schemes
 
@@ -483,3 +483,15 @@ From the same card you can send live tests, reconfigure the base URL/topics in p
    - Under **General → Send issues to**, switch from `Silo only` to your Miru tracker.
 
 > **Pre-existing issues:** Silo only attaches issues to the active tracker when they are created. Issues reported while Silo was set to `Silo only` remain view-only in Miru; newly reported issues become interactive immediately.
+
+### Seerr Instant Sync Webhook (One-Click Auto-Configuration & Manual Setup)
+
+Miru includes a built-in **`seerr`** payload classifier and one-click auto-configuration for Seerr / Overseerr / Jellyseerr's global Webhook notification agent (`/api/v1/settings/notifications/webhook{,/test}`):
+
+- **How classification works:** `TEST_NOTIFICATION` (and `"Test Notification"` test pings) return `200 OK` with zero sync triggered. Request events (`MEDIA_PENDING`, `MEDIA_APPROVED`, `MEDIA_AUTO_APPROVED`, `MEDIA_AVAILABLE`, `MEDIA_DECLINED`, `MEDIA_FAILED`, `MEDIA_AUTO_REQUESTED`) trigger `media_requests` sync; issue events (`ISSUE_CREATED`, `ISSUE_COMMENT`, `ISSUE_RESOLVED`, `ISSUE_REOPENED`) trigger `reported_issues` sync; customized or unrecognized payloads fall back to the endpoint's `allowedTopics`.
+- **Works without `MIRU_ENCRYPTION_KEY`:** Authenticates with `Authorization: Bearer <secret>` (hashed at rest in Miru via SHA-256), supporting both UI-managed and env-managed (`SEERR_URL`/`SEERR_API_KEY`) Seerr deployments, over either **`http://`** (LAN, Docker, or Kubernetes) or **`https://`**.
+- **One-click setup:** Under **Admin → Integrations → Seerr → Instant Sync Webhook** (or `POST /api/v1/admin/integrations/seerr/inbound-webhook/auto-configure`), enter the Miru URL Seerr can reach and click **Auto-configure in Seerr**. Because Seerr has only one global Webhook agent, Miru inspects Seerr first and requires explicit confirmation (`overwriteExisting: true`) before replacing an already-active non-Miru webhook. Removing the webhook from Miru disables Seerr's webhook agent *only* if it still points to Miru.
+- **Manual setup:** Open **Admin → Webhooks → Inbound** (or click **Manual setup in Webhooks** on the Seerr card), select classifier **`Seerr`** and **`Bearer Token`** auth, then paste the Receiver URL, `Bearer <secret>` into Seerr's **Authorization Header**, and either Seerr's default JSON payload or Miru's minimal template:
+  ```text
+  {"notification_type":"{{notification_type}}","event":"{{event}}","subject":"{{subject}}"}
+  ```

@@ -64,6 +64,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.SelfServiceMediaLinkService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
@@ -174,6 +175,9 @@ internal class CoreRuntime(
 
     val serverCompanionPluginService: ServerCompanionPluginService?
         get() = inboundWebhookComponents?.serverCompanionPluginService
+
+    val seerrInboundWebhookService: SeerrInboundWebhookService?
+        get() = inboundWebhookComponents?.seerrInboundWebhookService
 
     val artworkCache: TieredArtworkCache
         get() = platformRuntime.artworkCache
@@ -693,6 +697,7 @@ private fun buildCoreRuntime(
                 sessionReconcileTrigger = mediaInfrastructure.mediaServerRegistry,
                 mediaRequestSyncService = mediaRequestSyncService,
                 reportedIssueSyncService = reportedIssueSyncService,
+                integrationRuntime = integrationRuntime,
                 leadershipState = leadershipState,
                 triggerRelayBus = triggerRelayBus,
                 metricsTelemetry = metricsTelemetry,

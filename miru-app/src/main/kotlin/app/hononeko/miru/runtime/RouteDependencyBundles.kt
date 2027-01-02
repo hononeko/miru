@@ -56,6 +56,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.SelfServiceMediaLinkService
 import app.hononeko.miru.service.ServerCompanionPluginService
@@ -209,6 +210,7 @@ data class OperationsRouteDeps(
 data class IntegrationRouteDeps(
     val integrationRuntime: IntegrationRuntime? = null,
     val seerrIntegrationService: SeerrIntegrationService? = null,
+    val seerrInboundWebhookService: SeerrInboundWebhookService? = null,
     val zombieRequestService: ZombieRequestService? = null,
     val requestFunnelService: RequestFunnelService? = null,
     val mediaRequestQueryService: MediaRequestQueryService? = null,

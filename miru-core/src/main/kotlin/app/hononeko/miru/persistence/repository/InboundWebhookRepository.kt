@@ -24,6 +24,11 @@ interface InboundWebhookRepository {
 
     suspend fun update(record: InboundWebhookEndpointRecord): Either<MiruError.PersistenceError, Boolean>
 
+    /** Atomically updates both endpoint metadata and secret material in a single database write. */
+    suspend fun updateWithSecret(
+        record: InboundWebhookEndpointRecord,
+    ): Either<MiruError.PersistenceError, InboundWebhookEndpointRecord?>
+
     /** Atomically replaces stored secret material on an existing endpoint and returns the updated record. */
     suspend fun rotateSecret(
         id: String,

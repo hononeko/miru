@@ -10,6 +10,8 @@ import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.service.AutoConfigureSeerrWebhookCommand
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.ZombieRequestService
 import arrow.core.Either
@@ -31,9 +33,16 @@ import io.ktor.server.routing.route
 private const val SEERR_LEADER_ONLY_DETAIL =
     "Seerr integration configuration changes and connection tests are only accepted by the active leader instance."
 private const val SEERR_TEST_PROBE_SCOPE = "seerr-test"
+private const val SEERR_WEBHOOK_STATUS_PROBE_SCOPE = "seerr-webhook-status"
+private const val SEERR_WEBHOOK_AUTOCONFIG_PROBE_SCOPE = "seerr-webhook-autoconfig"
+private const val SEERR_WEBHOOK_TEST_PROBE_SCOPE = "seerr-webhook-test"
+private const val SEERR_WEBHOOK_ROTATE_PROBE_SCOPE = "seerr-webhook-rotate"
+private const val SEERR_WEBHOOK_DELETE_PROBE_SCOPE = "seerr-webhook-delete"
 
 fun Route.seerrAdminIntegrationRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
+    seerrInboundWebhookService: SeerrInboundWebhookService? = null,
+    seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService? = { seerrInboundWebhookService },
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -41,6 +50,7 @@ fun Route.seerrAdminIntegrationRoutes(
         requireFeatureFlag(MiruFeature.SEERR_INTEGRATION) {
             registerSeerrAdminRoutes(
                 seerrIntegrationService = seerrIntegrationService,
+                seerrInboundWebhookServiceProvider = seerrInboundWebhookServiceProvider,
                 probeRateLimiter = probeRateLimiter,
                 leadershipState = leadershipState,
             )
@@ -67,6 +77,7 @@ fun Route.mediaRequestAnalyticsRoutes(
 
 fun Route.externalIntegrationRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
+    seerrInboundWebhookService: SeerrInboundWebhookService? = null,
     zombieRequestService: ZombieRequestService? = null,
     requestFunnelService: RequestFunnelService? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
@@ -74,6 +85,7 @@ fun Route.externalIntegrationRoutes(
 ) {
     seerrAdminIntegrationRoutes(
         seerrIntegrationService = seerrIntegrationService,
+        seerrInboundWebhookService = seerrInboundWebhookService,
         probeRateLimiter = probeRateLimiter,
         leadershipState = leadershipState,
     )
@@ -85,6 +97,7 @@ fun Route.externalIntegrationRoutes(
 
 private fun Route.registerSeerrAdminRoutes(
     seerrIntegrationService: SeerrIntegrationService?,
+    seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService?,
     probeRateLimiter: AdminProbeRateLimiter,
     leadershipState: LeadershipState,
 ) {
@@ -96,6 +109,20 @@ private fun Route.registerSeerrAdminRoutes(
                     call.requireMiruPrincipal().bind().requireAdmin().bind()
                     val service = requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrIntegrationService).bind()
                     service.getConfig().bind().toDto()
+                }
+            call.respondEither(result)
+        }
+
+        get("/inbound-webhook") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_STATUS_PROBE_SCOPE, principal.accountId).bind()
+                    service.getStatus(principal).bind().toResponse()
                 }
             call.respondEither(result)
         }
@@ -165,6 +192,110 @@ private fun Route.registerSeerrAdminRoutes(
                     }
                 call.respondEither(result)
             }
+
+            registerSeerrInboundWebhookMutationRoutes(
+                seerrInboundWebhookServiceProvider = seerrInboundWebhookServiceProvider,
+                probeRateLimiter = probeRateLimiter,
+            )
+        }
+    }
+}
+
+private fun Route.registerSeerrInboundWebhookMutationRoutes(
+    seerrInboundWebhookServiceProvider: () -> SeerrInboundWebhookService?,
+    probeRateLimiter: AdminProbeRateLimiter,
+) {
+    route("/inbound-webhook") {
+        post("/auto-configure") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_AUTOCONFIG_PROBE_SCOPE, principal.accountId).bind()
+                    val request = call.receive<AutoConfigureSeerrInboundWebhookRequest>()
+                    service
+                        .autoConfigure(
+                            principal = principal,
+                            command =
+                                AutoConfigureSeerrWebhookCommand(
+                                    miruBaseUrl = request.miruBaseUrl,
+                                    overwriteExisting = request.overwriteExisting,
+                                    sendTest = request.sendTest,
+                                ),
+                        ).bind()
+                        .toResponse()
+                }
+            call.respondEither(result, successStatus = HttpStatusCode.Created)
+        }
+
+        put {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_AUTOCONFIG_PROBE_SCOPE, principal.accountId).bind()
+                    val request = call.receive<AutoConfigureSeerrInboundWebhookRequest>()
+                    service
+                        .reconfigure(
+                            principal = principal,
+                            command =
+                                AutoConfigureSeerrWebhookCommand(
+                                    miruBaseUrl = request.miruBaseUrl,
+                                    overwriteExisting = request.overwriteExisting,
+                                    sendTest = request.sendTest,
+                                ),
+                        ).bind()
+                        .toResponse()
+                }
+            call.respondEither(result)
+        }
+
+        post("/test") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_TEST_PROBE_SCOPE, principal.accountId).bind()
+                    service.testConfiguredWebhook(principal).bind().toResponse()
+                }
+            call.respondEither(result)
+        }
+
+        post("/rotate-secret") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_ROTATE_PROBE_SCOPE, principal.accountId).bind()
+                    service.rotateConfiguredWebhookSecret(principal).bind().toDto()
+                }
+            call.respondEither(result)
+        }
+
+        delete {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service =
+                        requireFeatureService(MiruFeature.SEERR_INTEGRATION, seerrInboundWebhookServiceProvider()).bind()
+                    probeRateLimiter.checkAndRecord(SEERR_WEBHOOK_DELETE_PROBE_SCOPE, principal.accountId).bind()
+                    service.removeConfiguredWebhook(principal).bind().toResponse()
+                }
+            call.respondEither(result)
         }
     }
 }

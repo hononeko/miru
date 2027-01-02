@@ -13,6 +13,8 @@ import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.SeerrInboundWebhookClassifier
+import app.hononeko.miru.service.SeerrInboundWebhookService
 import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.SiloInboundWebhookClassifier
@@ -28,6 +30,7 @@ internal data class InboundWebhookRuntimeComponents(
     val service: InboundWebhookService,
     val serverInboundWebhookService: ServerInboundWebhookService,
     val serverCompanionPluginService: ServerCompanionPluginService,
+    val seerrInboundWebhookService: SeerrInboundWebhookService? = null,
     val triggerRelayBus: TriggerRelayBus,
     val unregisterRelayListener: () -> Unit,
 ) {
@@ -65,6 +68,7 @@ internal fun createInboundWebhookRuntimeComponents(
     sessionReconcileTrigger: SessionReconcileTrigger,
     mediaRequestSyncService: MediaRequestSyncService,
     reportedIssueSyncService: ReportedIssueSyncService,
+    integrationRuntime: IntegrationRuntime? = null,
     leadershipState: LeadershipState,
     triggerRelayBus: TriggerRelayBus,
     metricsTelemetry: MiruMetricsTelemetry?,
@@ -96,6 +100,7 @@ internal fun createInboundWebhookRuntimeComponents(
                 listOf(
                     GenericInboundWebhookClassifier(),
                     SiloInboundWebhookClassifier(),
+                    SeerrInboundWebhookClassifier(),
                 ),
             metricsListener = metricsListener,
         )
@@ -116,12 +121,21 @@ internal fun createInboundWebhookRuntimeComponents(
             inboundWebhookService = service,
             isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
         )
+    val seerrInboundWebhookService =
+        integrationRuntime?.seerrWebhookSettingsPort?.let { seerrWebhookPort ->
+            SeerrInboundWebhookService(
+                externalIntegrationService = integrationRuntime.externalIntegrationService,
+                seerrWebhookClient = seerrWebhookPort,
+                inboundWebhookService = service,
+            )
+        }
     return InboundWebhookRuntimeComponents(
         coordinator = coordinator,
         rateLimiter = rateLimiter,
         service = service,
         serverInboundWebhookService = serverInboundWebhookService,
         serverCompanionPluginService = serverCompanionPluginService,
+        seerrInboundWebhookService = seerrInboundWebhookService,
         triggerRelayBus = triggerRelayBus,
         unregisterRelayListener = unregisterRelayListener,
     )

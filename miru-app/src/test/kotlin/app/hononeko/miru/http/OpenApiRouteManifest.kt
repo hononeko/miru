@@ -333,10 +333,44 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
     bind("POST", "/api/v1/admin/backups/{id}/verify", jsonGet<BackupVerificationResponse>())
     bind("POST", "/api/v1/admin/backups/{id}/upload-s3", jsonGet<BackupRecordDto>())
     bind("DELETE", "/api/v1/admin/backups/{id}", RouteContract.NoBody)
+    bindExternalAndServerIntegrationRoutes()
+    bind("GET", "/api/v1/admin/requests", jsonGet<MediaRequestListResponse>())
+    bind("GET", "/api/v1/admin/requests/config", jsonGet<MediaRequestConfigResponse>())
+    bind(
+        "PUT",
+        "/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}",
+        jsonRoute<UpdateMediaRequestSourceConfigRequest, MediaRequestSourceConfigDto>(),
+    )
+    bind("GET", "/api/v1/admin/requests/summary", jsonGet<MediaRequestSummaryResponse>())
+    bind("POST", "/api/v1/admin/requests/sync", jsonGet<MediaRequestSyncResponse>())
+    bind("GET", "/api/v1/admin/requests/{id}", jsonGet<MediaRequestDetailResponse>())
+    bind("GET", "/api/v1/admin/requests/{id}/poster", RouteContract.Binary)
+    bind("POST", "/api/v1/admin/requests/{id}/approve", jsonGet<MediaRequestItemDto>())
+    bind("POST", "/api/v1/admin/requests/{id}/decline", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
+    bind("POST", "/api/v1/admin/requests/{id}/retry", jsonGet<MediaRequestItemDto>())
+    bind("POST", "/api/v1/admin/requests/{id}/cancel", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
+    bindReportedIssuesAndTrackerRoutes()
+}
+
+private fun MutableMap<MountedApiRoute, RouteContract>.bindExternalAndServerIntegrationRoutes() {
     bind("GET", "/api/v1/admin/integrations/seerr", jsonGet<SeerrConfigResponse>())
     bind("PUT", "/api/v1/admin/integrations/seerr", jsonRoute<UpsertSeerrConfigRequest, SeerrConfigResponse>())
     bind("DELETE", "/api/v1/admin/integrations/seerr", RouteContract.NoBody)
     bind("POST", "/api/v1/admin/integrations/seerr/test", jsonRoute<TestSeerrConnectionRequest, ExternalIntegrationTestResponse>())
+    bind("GET", "/api/v1/admin/integrations/seerr/inbound-webhook", jsonGet<SeerrInboundWebhookStatusResponse>())
+    bind(
+        "PUT",
+        "/api/v1/admin/integrations/seerr/inbound-webhook",
+        jsonRoute<AutoConfigureSeerrInboundWebhookRequest, AutoConfigureSeerrInboundWebhookResponse>(),
+    )
+    bind("DELETE", "/api/v1/admin/integrations/seerr/inbound-webhook", jsonGet<RemoveSeerrInboundWebhookResponse>())
+    bind(
+        "POST",
+        "/api/v1/admin/integrations/seerr/inbound-webhook/auto-configure",
+        jsonRoute<AutoConfigureSeerrInboundWebhookRequest, AutoConfigureSeerrInboundWebhookResponse>(),
+    )
+    bind("POST", "/api/v1/admin/integrations/seerr/inbound-webhook/test", jsonGet<TestSeerrInboundWebhookResponse>())
+    bind("POST", "/api/v1/admin/integrations/seerr/inbound-webhook/rotate-secret", jsonGet<InboundWebhookEndpointDto>())
     bind("GET", "/api/v1/admin/integrations/servers", jsonGet<ServerIntegrationsConfigResponse>())
     bind(
         "PUT",
@@ -393,22 +427,6 @@ private fun MutableMap<MountedApiRoute, RouteContract>.bindOperationsAndIntegrat
         "/api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}/companion-plugin",
         jsonGet<UnpairServerCompanionPluginResponse>(),
     )
-    bind("GET", "/api/v1/admin/requests", jsonGet<MediaRequestListResponse>())
-    bind("GET", "/api/v1/admin/requests/config", jsonGet<MediaRequestConfigResponse>())
-    bind(
-        "PUT",
-        "/api/v1/admin/requests/config/{sourceType}/{sourceInstanceId}",
-        jsonRoute<UpdateMediaRequestSourceConfigRequest, MediaRequestSourceConfigDto>(),
-    )
-    bind("GET", "/api/v1/admin/requests/summary", jsonGet<MediaRequestSummaryResponse>())
-    bind("POST", "/api/v1/admin/requests/sync", jsonGet<MediaRequestSyncResponse>())
-    bind("GET", "/api/v1/admin/requests/{id}", jsonGet<MediaRequestDetailResponse>())
-    bind("GET", "/api/v1/admin/requests/{id}/poster", RouteContract.Binary)
-    bind("POST", "/api/v1/admin/requests/{id}/approve", jsonGet<MediaRequestItemDto>())
-    bind("POST", "/api/v1/admin/requests/{id}/decline", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
-    bind("POST", "/api/v1/admin/requests/{id}/retry", jsonGet<MediaRequestItemDto>())
-    bind("POST", "/api/v1/admin/requests/{id}/cancel", jsonRoute<MediaRequestDecisionRequest, MediaRequestItemDto>())
-    bindReportedIssuesAndTrackerRoutes()
 }
 
 private fun MutableMap<MountedApiRoute, RouteContract>.bindReportedIssuesAndTrackerRoutes() {

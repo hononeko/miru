@@ -6,11 +6,17 @@ import app.hononeko.miru.integration.ExternalMediaRequestPage
 import app.hononeko.miru.integration.ExternalMediaRequester
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.ExternalRequestStatus
+import app.hononeko.miru.integration.SeerrWebhookAgentSettings
+import app.hononeko.miru.integration.SeerrWebhookCustomHeader
 import arrow.core.Either
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -21,10 +27,126 @@ internal val SeerrJson: Json =
         coerceInputValues = true
     }
 
+internal val SeerrRequestJson: Json =
+    Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
 @Serializable
 internal data class SeerrStatusDto(
     val version: String? = null,
 )
+
+@Serializable
+internal data class SeerrErrorMessageDto(
+    val message: String? = null,
+)
+
+@Serializable
+internal data class SeerrWebhookCustomHeaderDto(
+    val key: String = "",
+    val value: String = "",
+) {
+    override fun toString(): String = "SeerrWebhookCustomHeaderDto(key=$key, value=***)"
+}
+
+@Serializable
+internal data class SeerrWebhookAgentOptionsDto(
+    val webhookUrl: String? = null,
+    val authHeader: String? = null,
+    val jsonPayload: JsonElement? = null,
+    val customHeaders: List<SeerrWebhookCustomHeaderDto> = emptyList(),
+    val supportVariables: Boolean = false,
+) {
+    override fun toString(): String =
+        "SeerrWebhookAgentOptionsDto(webhookUrl=${if (webhookUrl.isNullOrBlank()) "" else "***"}, " +
+            "authHeader=${if (authHeader.isNullOrBlank()) "" else "***"}, " +
+            "hasJsonPayload=${jsonPayload != null && jsonPayload !is JsonNull}, " +
+            "customHeaders=${customHeaders.size}, supportVariables=$supportVariables)"
+}
+
+@Serializable
+internal data class SeerrWebhookAgentDto(
+    val enabled: Boolean = false,
+    val embedPoster: Boolean = false,
+    val types: Int = 0,
+    val options: SeerrWebhookAgentOptionsDto = SeerrWebhookAgentOptionsDto(),
+) {
+    override fun toString(): String =
+        "SeerrWebhookAgentDto(enabled=$enabled, embedPoster=$embedPoster, types=$types, options=$options)"
+}
+
+@Serializable
+internal data class SeerrWebhookAgentOptionsRequestDto(
+    val webhookUrl: String = "",
+    val authHeader: String = "",
+    val jsonPayload: String = "{}",
+    val customHeaders: List<SeerrWebhookCustomHeaderDto> = emptyList(),
+    val supportVariables: Boolean = false,
+) {
+    override fun toString(): String =
+        "SeerrWebhookAgentOptionsRequestDto(webhookUrl=${if (webhookUrl.isBlank()) "" else "***"}, " +
+            "authHeader=${if (authHeader.isBlank()) "" else "***"}, " +
+            "customHeaders=${customHeaders.size}, supportVariables=$supportVariables)"
+}
+
+@Serializable
+internal data class SeerrWebhookAgentRequestDto(
+    val enabled: Boolean = false,
+    val embedPoster: Boolean = false,
+    val types: Int = 0,
+    val options: SeerrWebhookAgentOptionsRequestDto = SeerrWebhookAgentOptionsRequestDto(),
+) {
+    override fun toString(): String =
+        "SeerrWebhookAgentRequestDto(enabled=$enabled, embedPoster=$embedPoster, types=$types, options=$options)"
+}
+
+internal fun SeerrWebhookAgentDto.toDomain(): SeerrWebhookAgentSettings {
+    val decodedPayload =
+        when (val raw = options.jsonPayload) {
+            null, JsonNull -> ""
+            is JsonPrimitive -> if (raw.isString) raw.content else raw.contentOrNull.orEmpty()
+            is JsonObject -> raw.toString()
+            else -> raw.toString()
+        }
+    return SeerrWebhookAgentSettings(
+        enabled = enabled,
+        embedPoster = embedPoster,
+        types = types,
+        webhookUrl = options.webhookUrl?.trim().orEmpty(),
+        authHeader = options.authHeader?.trim().orEmpty(),
+        jsonPayload = decodedPayload,
+        customHeaders =
+            options.customHeaders.mapNotNull { header ->
+                val trimmedKey = header.key.trim()
+                if (trimmedKey.isEmpty()) null else SeerrWebhookCustomHeader(key = trimmedKey, value = header.value)
+            },
+        supportVariables = options.supportVariables,
+    )
+}
+
+internal fun SeerrWebhookAgentSettings.toRequestDto(doubleEncodeJsonPayload: Boolean = false): SeerrWebhookAgentRequestDto {
+    val wirePayload =
+        if (doubleEncodeJsonPayload) {
+            SeerrRequestJson.encodeToString(String.serializer(), jsonPayload)
+        } else {
+            jsonPayload
+        }
+    return SeerrWebhookAgentRequestDto(
+        enabled = enabled,
+        embedPoster = embedPoster,
+        types = types,
+        options =
+            SeerrWebhookAgentOptionsRequestDto(
+                webhookUrl = webhookUrl,
+                authHeader = authHeader,
+                jsonPayload = wirePayload,
+                customHeaders = customHeaders.map { SeerrWebhookCustomHeaderDto(key = it.key, value = it.value) },
+                supportVariables = supportVariables,
+            ),
+    )
+}
 
 @Serializable
 internal data class SeerrRequestsPageDto(

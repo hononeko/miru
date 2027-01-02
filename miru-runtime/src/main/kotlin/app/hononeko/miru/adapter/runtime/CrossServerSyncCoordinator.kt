@@ -208,6 +208,26 @@ internal class CrossServerSyncCoordinator(
         topology.runtimeForServerId(serverId)?.clearSuppressedIgnoredSessions()
     }
 
+    suspend fun triggerSessionReconcile(serverId: String?): Either<MiruError, Unit> {
+        val normalizedServerId =
+            mediaServerRepository
+                .resolveOptionalServerId(serverId)
+                .fold(ifLeft = { return Either.Left(it) }, ifRight = { it })
+        if (normalizedServerId != null) {
+            val matchedRuntime =
+                resolveConfiguredRuntimeForSync(normalizedServerId)
+                    ?: return Either.Left(MiruError.NotFound(resource = "Media server", id = normalizedServerId))
+            matchedRuntime.requestSessionReconcile()
+            return Either.Right(Unit)
+        }
+        for (runtime in topology.runtimes()) {
+            if (runtime.isConfigured()) {
+                runtime.requestSessionReconcile()
+            }
+        }
+        return Either.Right(Unit)
+    }
+
     fun triggerSectionsCatchUpSyncAsync(
         serverId: String,
         sectionKeys: Set<String>,

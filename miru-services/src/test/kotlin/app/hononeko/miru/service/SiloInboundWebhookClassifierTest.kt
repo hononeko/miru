@@ -93,6 +93,18 @@ class SiloInboundWebhookClassifierTest :
             }
         }
 
+        test("classifies Silo session lifecycle events to LIVE_SESSIONS") {
+            for (event in listOf("session.started", "session.paused", "session.resumed", "session.stopped")) {
+                classifier.classify(
+                    headers = InboundWebhookHeaders.fromSanitized(mapOf("X-Silo-Event" to listOf(event))),
+                    rawBody = """{"event":"$event","test":false}""".toByteArray(),
+                ) shouldBe InboundWebhookClassification.Trigger(
+                    topics = setOf(InboundWebhookTopic.LIVE_SESSIONS),
+                    eventLabel = event,
+                )
+            }
+        }
+
         test("degrades cleanly to FallbackAll on empty, malformed, or unrecognized payloads") {
             classifier.classify(
                 headers = InboundWebhookHeaders.EMPTY,

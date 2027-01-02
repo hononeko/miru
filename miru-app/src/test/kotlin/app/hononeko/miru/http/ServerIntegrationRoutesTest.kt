@@ -3,9 +3,16 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CreatedRemoteWebhookChannel
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.RemoteCompanionCheckResult
+import app.hononeko.miru.adapter.RemoteCompanionPluginInstallation
+import app.hononeko.miru.adapter.RemoteCompanionPluginSnapshot
+import app.hononeko.miru.adapter.RemoteIssueTrackerConnectionSummary
+import app.hononeko.miru.adapter.RemoteIssueTrackerSettingsSummary
+import app.hononeko.miru.adapter.RemoteIssueTrackerUpsertRequest
 import app.hononeko.miru.adapter.RemoteWebhookChannelSummary
 import app.hononeko.miru.adapter.RemoteWebhookTestResult
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerCompanionPluginCapability
 import app.hononeko.miru.adapter.ServerWebhookAutoConfigCapability
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.TestCredentials
@@ -47,6 +54,7 @@ import app.hononeko.miru.runtime.HttpServerOptions
 import app.hononeko.miru.runtime.IntegrationRouteDeps
 import app.hononeko.miru.service.GenericInboundWebhookClassifier
 import app.hononeko.miru.service.InboundWebhookService
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
 import app.hononeko.miru.service.SiloInboundWebhookClassifier
@@ -238,12 +246,85 @@ class ServerIntegrationRoutesTest :
                             "silo_http_rotated_secret_987654321".right()
                         coEvery { deleteRemoteWebhookChannel("silo-ch-http-1") } returns Unit.right()
                     }
+                var companionSnapshot =
+                    RemoteCompanionPluginSnapshot(
+                        pluginId = "hononeko.miru",
+                        capabilityId = "miru",
+                        installation =
+                            RemoteCompanionPluginInstallation(
+                                installationId = "4",
+                                pluginId = "hononeko.miru",
+                                version = "0.1.0",
+                                enabled = true,
+                                connectionCheckSupported = true,
+                            ),
+                        trackerCapabilityAvailable = true,
+                        trackerConnections = emptyList(),
+                        issueSettings =
+                            RemoteIssueTrackerSettingsSummary(
+                                etag = "\"settings-1\"",
+                                reportingEnabled = true,
+                                activeTrackerConnectionId = null,
+                            ),
+                    )
+                val remoteCompanionCap =
+                    mockk<ServerCompanionPluginCapability> {
+                        every { pluginId } returns "hononeko.miru"
+                        every { capabilityId } returns "miru"
+                        every { classifierKey } returns "silo"
+                        coEvery { inspectCompanionPlugin() } answers { companionSnapshot.right() }
+                        coEvery { createIssueTrackerConnection(any()) } answers {
+                            val req = firstArg<RemoteIssueTrackerUpsertRequest>()
+                            val conn =
+                                RemoteIssueTrackerConnectionSummary(
+                                    id = "trk-http-1",
+                                    etag = "\"etag-1\"",
+                                    name = req.name,
+                                    pluginId = "hononeko.miru",
+                                    capabilityId = "miru",
+                                    enabled = true,
+                                    baseUrl = req.baseUrl,
+                                    apiKeySet = true,
+                                    endpointId = req.endpointId,
+                                    authMode = req.authMode,
+                                )
+                            companionSnapshot = companionSnapshot.copy(trackerConnections = listOf(conn))
+                            conn.right()
+                        }
+                        coEvery { setActiveIssueTracker(any(), any()) } answers {
+                            val nextId = secondArg<String?>()
+                            val settings =
+                                RemoteIssueTrackerSettingsSummary(
+                                    etag = "\"settings-2\"",
+                                    reportingEnabled = true,
+                                    activeTrackerConnectionId = nextId,
+                                )
+                            companionSnapshot = companionSnapshot.copy(issueSettings = settings)
+                            settings.right()
+                        }
+                        coEvery { testIssueTrackerConnection(any()) } returns
+                            RemoteCompanionCheckResult(ok = true, message = "Tracker OK").right()
+                        coEvery { deleteIssueTrackerConnection(any(), any()) } answers {
+                            companionSnapshot = companionSnapshot.copy(trackerConnections = emptyList())
+                            Unit.right()
+                        }
+                        coEvery { updateEventPushConfig(any(), any()) } returns Unit.right()
+                        coEvery { testEventPushConfig(any(), any()) } returns
+                            RemoteCompanionCheckResult(ok = true, message = "Event push OK").right()
+                    }
                 val mockAdapter =
                     mockk<MediaServerAdapter> {
                         every { webhookAutoConfig } returns remoteWebhookCap
+                        every { companionPlugin } returns remoteCompanionCap
                     }
                 val serverInboundWebhookService =
                     ServerInboundWebhookService(
+                        mediaServerRepository = serverRepo,
+                        adapterResolver = ServerAdapterResolver.of(adapterForServer = { if (it == serverId) mockAdapter else null }),
+                        inboundWebhookService = inboundService,
+                    )
+                val serverCompanionPluginService =
+                    ServerCompanionPluginService(
                         mediaServerRepository = serverRepo,
                         adapterResolver = ServerAdapterResolver.of(adapterForServer = { if (it == serverId) mockAdapter else null }),
                         inboundWebhookService = inboundService,
@@ -258,6 +339,7 @@ class ServerIntegrationRoutesTest :
                                 IntegrationRouteDeps(
                                     serverIntegrationConfigService = serverIntService,
                                     serverInboundWebhookService = serverInboundWebhookService,
+                                    serverCompanionPluginService = serverCompanionPluginService,
                                 ),
                         )
                     }
@@ -350,6 +432,49 @@ class ServerIntegrationRoutesTest :
                     MiruJson
                         .decodeFromString(RemoveServerInboundWebhookResponse.serializer(), deleteRes.bodyAsText())
                         .removed shouldBe true
+
+                    // Companion plugin pairing lifecycle (GET status -> POST pair -> POST test -> DELETE unpair)
+                    val compStatusRes =
+                        client.get("/api/v1/admin/integrations/servers/silo/$serverId/companion-plugin") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    compStatusRes.status shouldBe HttpStatusCode.OK
+                    val compStatus =
+                        MiruJson.decodeFromString(ServerCompanionPluginStatusResponse.serializer(), compStatusRes.bodyAsText())
+                    compStatus.pluginInstalled shouldBe true
+                    compStatus.paired shouldBe false
+
+                    val pairRes =
+                        client.post("/api/v1/admin/integrations/servers/silo/$serverId/companion-plugin/pair") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080","sendTest":true}""")
+                        }
+                    pairRes.status shouldBe HttpStatusCode.OK
+                    val paired =
+                        MiruJson.decodeFromString(PairServerCompanionPluginResponse.serializer(), pairRes.bodyAsText())
+                    paired.status.paired shouldBe true
+                    paired.trackerTestResult?.ok shouldBe true
+                    paired.eventPushTestResult?.ok shouldBe true
+
+                    val compTestRes =
+                        client.post("/api/v1/admin/integrations/servers/silo/$serverId/companion-plugin/test") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    compTestRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(TestServerCompanionPluginResponse.serializer(), compTestRes.bodyAsText())
+                        .trackerTestResult
+                        ?.ok shouldBe true
+
+                    val unpairRes =
+                        client.delete("/api/v1/admin/integrations/servers/silo/$serverId/companion-plugin") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    unpairRes.status shouldBe HttpStatusCode.OK
+                    MiruJson
+                        .decodeFromString(UnpairServerCompanionPluginResponse.serializer(), unpairRes.bodyAsText())
+                        .unpaired shouldBe true
                 }
 
                 // Follower mode blocks PUT and inbound-webhook mutations with 503 Service Unavailable
@@ -368,6 +493,7 @@ class ServerIntegrationRoutesTest :
                                 IntegrationRouteDeps(
                                     serverIntegrationConfigService = serverIntService,
                                     serverInboundWebhookService = serverInboundWebhookService,
+                                    serverCompanionPluginService = serverCompanionPluginService,
                                 ),
                         )
                     }
@@ -382,6 +508,12 @@ class ServerIntegrationRoutesTest :
                             header("X-Api-Key", adminKey)
                             contentType(ContentType.Application.Json)
                             setBody("""{"miruBaseUrl":"https://miru.example.com"}""")
+                        }.status shouldBe HttpStatusCode.ServiceUnavailable
+                    client
+                        .post("/api/v1/admin/integrations/servers/silo/$serverId/companion-plugin/pair") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"miruBaseUrl":"http://miru:8080"}""")
                         }.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
             } finally {

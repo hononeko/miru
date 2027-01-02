@@ -227,6 +227,8 @@ export const queryKeys = {
 	adminServerIntegrations: () => 'admin:integrations:servers',
 	adminServerInboundWebhook: (sourceType: string, sourceInstanceId: string) =>
 		`admin:integrations:servers:inbound-webhook:${sourceType}:${sourceInstanceId}`,
+	adminServerCompanionPlugin: (sourceType: string, sourceInstanceId: string) =>
+		`admin:integrations:servers:companion-plugin:${sourceType}:${sourceInstanceId}`,
 	adminRequestsSummary: () => 'admin:requests:summary',
 	adminRequestsList: (filterSig: string) => `admin:requests:list:${filterSig}`,
 	adminRequestDetail: (id: string) => `admin:requests:detail:${id}`,

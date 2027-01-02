@@ -25,6 +25,7 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.RealtimeEventSource
+import app.hononeko.miru.adapter.ServerCompanionPluginCapability
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerWebhookAutoConfigCapability
 import app.hononeko.miru.adapter.SessionControlCapability
@@ -167,6 +168,9 @@ class SiloMediaServerAdapter(
 
     override val webhookAutoConfig: ServerWebhookAutoConfigCapability
         get() = SiloServerWebhookClient(baseUrl = baseUrl, sharedHttp = sharedHttp)
+
+    override val companionPlugin: ServerCompanionPluginCapability
+        get() = SiloCompanionPluginClient(baseUrl = baseUrl, sharedHttp = sharedHttp)
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

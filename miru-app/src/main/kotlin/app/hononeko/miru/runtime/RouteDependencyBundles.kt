@@ -57,8 +57,11 @@ import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
+import app.hononeko.miru.http.serverIntegrationRoutes
+import io.ktor.server.routing.Route
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.WebPushService
@@ -193,9 +196,26 @@ data class IntegrationRouteDeps(
     val mediaRequestConfigService: MediaRequestConfigService? = null,
     val serverIntegrationConfigService: ServerIntegrationConfigService? = null,
     val serverInboundWebhookService: ServerInboundWebhookService? = null,
+    val serverCompanionPluginService: ServerCompanionPluginService? = null,
     val reportedIssueQueryService: ReportedIssueQueryService? = null,
     val reportedIssueSyncService: ReportedIssueSyncService? = null,
     val reportedIssueTriageService: ReportedIssueTriageService? = null,
     val issueTrackerReceiverService: IssueTrackerReceiverService? = null,
     val integrationProbeRateLimiter: AdminProbeRateLimiter? = null,
-)
+) {
+    fun mountServerIntegrationRoutes(
+        route: Route,
+        fallbackProbeRateLimiter: AdminProbeRateLimiter,
+        leadershipState: LeadershipState,
+    ) {
+        serverIntegrationConfigService?.let {
+            route.serverIntegrationRoutes(
+                serverIntegrationConfigService = it,
+                serverInboundWebhookService = serverInboundWebhookService,
+                serverCompanionPluginService = serverCompanionPluginService,
+                probeRateLimiter = integrationProbeRateLimiter ?: fallbackProbeRateLimiter,
+                leadershipState = leadershipState,
+            )
+        }
+    }
+}

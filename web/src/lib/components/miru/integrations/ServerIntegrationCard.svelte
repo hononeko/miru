@@ -6,6 +6,7 @@
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ServerIntegrationConfigDto } from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import ServerCompanionPluginSection from './ServerCompanionPluginSection.svelte';
 	import ServerInboundWebhookSection from './ServerInboundWebhookSection.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -503,6 +504,17 @@
 			>
 				Media requests and reported issues are both disabled in your deployment configuration (<code class="font-mono text-fg-secondary">ENABLE_MEDIA_REQUESTS=false</code>, <code class="font-mono text-fg-secondary">ENABLE_REPORTED_ISSUES=false</code>).
 			</div>
+		{/if}
+
+		{#if source.supportsCompanionPlugin}
+			<ServerCompanionPluginSection
+				{source}
+				isScopedReadOnlyKey={showReadOnlyKeyScopeCallout}
+				parentShowsScopedKeyCallout={showReadOnlyKeyScopeCallout}
+				{onOpenServers}
+				onReconnectServer={onReconnectServer ? () => onReconnectServer(source.serverId) : undefined}
+				{onOpenInboundWebhooks}
+			/>
 		{/if}
 
 		{#if source.supportsInboundWebhookAutoConfig}

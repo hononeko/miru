@@ -121,6 +121,7 @@ class SessionReconciler(
     private val logger = LoggerFactory.getLogger(SessionReconciler::class.java)
     private val lock = Any()
     private var job: Job? = null
+    private val externalNudges = Channel<Unit>(Channel.CONFLATED)
     private val reportedStops: MutableSet<StoppedPlayback> = ConcurrentHashMap.newKeySet()
 
     /** Starts the reconciler. Idempotent: repeated calls return the already-running job. */
@@ -130,9 +131,18 @@ class SessionReconciler(
                 ?: scope.launch(CoroutineName("session-reconciler")) { run() }.also { job = it }
         }
 
+    /** Requests an immediate out-of-band active-session reconciliation (e.g., from an inbound webhook nudge). */
+    fun requestReconcile(): Boolean {
+        val active = synchronized(lock) { job?.isActive == true }
+        if (!active) return false
+        externalNudges.trySend(Unit)
+        return true
+    }
+
     suspend fun stop() {
         val current = synchronized(lock) { job.also { job = null } }
         current?.cancelAndJoin()
+        externalNudges.tryReceive()
     }
 
     private suspend fun run() {
@@ -174,6 +184,12 @@ class SessionReconciler(
                 disconnectSignals
                     .catch { e -> logger.warn("Disconnect signal stream failed: {}", e.message) }
                     .collect { triggers.send(ReconcileTrigger.DISCONNECT) }
+            }
+            launch(CoroutineName("session-reconciler-nudges")) {
+                while (true) {
+                    externalNudges.receive()
+                    triggers.send(ReconcileTrigger.NOTIFICATION)
+                }
             }
             launch(CoroutineName("session-reconciler-actor")) {
                 var consecutiveFailures = 0

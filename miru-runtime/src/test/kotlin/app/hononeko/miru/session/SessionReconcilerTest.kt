@@ -473,6 +473,28 @@ class SessionReconcilerTest :
             }
         }
 
+        test("requestReconcile triggers an immediate notification poll while running and returns false when stopped") {
+            runTest {
+                val h = harness(interval = 30.seconds)
+                h.reconciler.requestReconcile() shouldBe false
+
+                h.reconciler.start()
+                runCurrent()
+                h.adapter.fetchStarts shouldContainExactly listOf(0L)
+
+                advanceTimeBy(4_000)
+                h.reconciler.requestReconcile() shouldBe true
+                runCurrent()
+
+                h.adapter.fetchStarts shouldContainExactly listOf(0L, 4_000L)
+                h.sink.calls.map { it.trigger } shouldContainExactly
+                    listOf(ReconcileTrigger.PERIODIC, ReconcileTrigger.NOTIFICATION)
+
+                h.reconciler.stop()
+                h.reconciler.requestReconcile() shouldBe false
+            }
+        }
+
         test("invalid timing configuration is rejected") {
             runTest {
                 val clock = { 0L }

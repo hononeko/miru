@@ -2,6 +2,7 @@ package app.hononeko.miru.runtime
 
 import app.hononeko.miru.StartupCleanupStack
 import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.SessionReconcileTrigger
 import app.hononeko.miru.canonical.CanonicalAccessMode
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.leadership.LeadershipState
@@ -12,6 +13,7 @@ import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.ReportedIssueSyncService
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.SiloInboundWebhookClassifier
 import app.hononeko.miru.webhook.inbound.InboundWebhookHandler
@@ -25,6 +27,7 @@ internal data class InboundWebhookRuntimeComponents(
     val rateLimiter: InboundWebhookRateLimiter,
     val service: InboundWebhookService,
     val serverInboundWebhookService: ServerInboundWebhookService,
+    val serverCompanionPluginService: ServerCompanionPluginService,
     val triggerRelayBus: TriggerRelayBus,
     val unregisterRelayListener: () -> Unit,
 ) {
@@ -59,6 +62,7 @@ internal fun createInboundWebhookRuntimeComponents(
     persistenceRuntime: PersistenceRuntime,
     adapterResolver: ServerAdapterResolver,
     librarySyncTrigger: LibrarySyncTrigger,
+    sessionReconcileTrigger: SessionReconcileTrigger,
     mediaRequestSyncService: MediaRequestSyncService,
     reportedIssueSyncService: ReportedIssueSyncService,
     leadershipState: LeadershipState,
@@ -68,10 +72,70 @@ internal fun createInboundWebhookRuntimeComponents(
 ): InboundWebhookRuntimeComponents {
     val metricsListener =
         metricsTelemetry?.inboundWebhookMetricsListener() ?: InboundWebhookMetricsListener.Noop
-    val coordinator =
-        InboundTriggerCoordinator(
+    val coordinator = InboundTriggerCoordinator(metricsListener = metricsListener)
+    registerInboundWebhookHandlers(
+        coordinator = coordinator,
+        appConfig = appConfig,
+        librarySyncTrigger = librarySyncTrigger,
+        sessionReconcileTrigger = sessionReconcileTrigger,
+        mediaRequestSyncService = mediaRequestSyncService,
+        reportedIssueSyncService = reportedIssueSyncService,
+    )
+    val unregisterRelayListener =
+        triggerRelayBus.addTriggerListener { trigger -> coordinator.submit(trigger) }
+    cleanup.register("inbound-trigger-relay-unsubscribe", unregisterRelayListener)
+    val rateLimiter = InboundWebhookRateLimiter()
+    val service =
+        InboundWebhookService(
+            repository = persistenceRuntime.inboundWebhookRepository,
+            triggerSink = coordinator,
+            triggerRelayBus = triggerRelayBus,
+            leadershipState = leadershipState,
+            encryptionKey = appConfig.security.encryptionKey,
+            classifiers =
+                listOf(
+                    GenericInboundWebhookClassifier(),
+                    SiloInboundWebhookClassifier(),
+                ),
             metricsListener = metricsListener,
         )
+    val isScopedReadOnlyKeyProvider: suspend (String, String) -> Boolean = { sourceType, sourceInstanceId ->
+        isScopedReadOnlySourceKey(persistenceRuntime, sourceType, sourceInstanceId)
+    }
+    val serverInboundWebhookService =
+        ServerInboundWebhookService(
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            adapterResolver = adapterResolver,
+            inboundWebhookService = service,
+            isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
+        )
+    val serverCompanionPluginService =
+        ServerCompanionPluginService(
+            mediaServerRepository = persistenceRuntime.mediaServerRepository,
+            adapterResolver = adapterResolver,
+            inboundWebhookService = service,
+            isScopedReadOnlyKeyProvider = isScopedReadOnlyKeyProvider,
+        )
+    return InboundWebhookRuntimeComponents(
+        coordinator = coordinator,
+        rateLimiter = rateLimiter,
+        service = service,
+        serverInboundWebhookService = serverInboundWebhookService,
+        serverCompanionPluginService = serverCompanionPluginService,
+        triggerRelayBus = triggerRelayBus,
+        unregisterRelayListener = unregisterRelayListener,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun registerInboundWebhookHandlers(
+    coordinator: InboundTriggerCoordinator,
+    appConfig: AppConfig,
+    librarySyncTrigger: LibrarySyncTrigger,
+    sessionReconcileTrigger: SessionReconcileTrigger,
+    mediaRequestSyncService: MediaRequestSyncService,
+    reportedIssueSyncService: ReportedIssueSyncService,
+) {
     if (appConfig.requests.enabled) {
         coordinator.registerHandler(
             InboundWebhookTopic.MEDIA_REQUESTS,
@@ -125,57 +189,36 @@ internal fun createInboundWebhookRuntimeComponents(
                 ).map {}
         },
     )
-    val unregisterRelayListener =
-        triggerRelayBus.addTriggerListener { trigger -> coordinator.submit(trigger) }
-    cleanup.register("inbound-trigger-relay-unsubscribe", unregisterRelayListener)
-    val rateLimiter = InboundWebhookRateLimiter()
-    val service =
-        InboundWebhookService(
-            repository = persistenceRuntime.inboundWebhookRepository,
-            triggerSink = coordinator,
-            triggerRelayBus = triggerRelayBus,
-            leadershipState = leadershipState,
-            encryptionKey = appConfig.security.encryptionKey,
-            classifiers =
-                listOf(
-                    GenericInboundWebhookClassifier(),
-                    SiloInboundWebhookClassifier(),
-                ),
-            metricsListener = metricsListener,
-        )
-    val serverInboundWebhookService =
-        ServerInboundWebhookService(
-            mediaServerRepository = persistenceRuntime.mediaServerRepository,
-            adapterResolver = adapterResolver,
-            inboundWebhookService = service,
-            isScopedReadOnlyKeyProvider = { sourceType, sourceInstanceId ->
-                val reqReadOnly =
-                    persistenceRuntime.mediaRequestRepository
-                        .findAllSourceStatuses()
-                        .getOrNull()
-                        ?.any {
-                            it.sourceType.equals(sourceType, ignoreCase = true) &&
-                                it.sourceInstanceId == sourceInstanceId &&
-                                it.accessMode == CanonicalAccessMode.READ_ONLY
-                        } == true
-                val issueCountsOnly =
-                    persistenceRuntime.reportedIssueRepository
-                        .findAllSourceStatuses()
-                        .getOrNull()
-                        ?.any {
-                            it.sourceType.equals(sourceType, ignoreCase = true) &&
-                                it.sourceInstanceId == sourceInstanceId &&
-                                it.accessMode == CanonicalAccessMode.COUNTS_ONLY
-                        } == true
-                reqReadOnly || issueCountsOnly
-            },
-        )
-    return InboundWebhookRuntimeComponents(
-        coordinator = coordinator,
-        rateLimiter = rateLimiter,
-        service = service,
-        serverInboundWebhookService = serverInboundWebhookService,
-        triggerRelayBus = triggerRelayBus,
-        unregisterRelayListener = unregisterRelayListener,
+    coordinator.registerHandler(
+        InboundWebhookTopic.LIVE_SESSIONS,
+        InboundWebhookHandler { trigger ->
+            sessionReconcileTrigger.triggerSessionReconcile(serverId = trigger.sourceInstanceId)
+        },
     )
+}
+
+private suspend fun isScopedReadOnlySourceKey(
+    persistenceRuntime: PersistenceRuntime,
+    sourceType: String,
+    sourceInstanceId: String,
+): Boolean {
+    val reqReadOnly =
+        persistenceRuntime.mediaRequestRepository
+            .findAllSourceStatuses()
+            .getOrNull()
+            ?.any {
+                it.sourceType.equals(sourceType, ignoreCase = true) &&
+                    it.sourceInstanceId == sourceInstanceId &&
+                    it.accessMode == CanonicalAccessMode.READ_ONLY
+            } == true
+    val issueCountsOnly =
+        persistenceRuntime.reportedIssueRepository
+            .findAllSourceStatuses()
+            .getOrNull()
+            ?.any {
+                it.sourceType.equals(sourceType, ignoreCase = true) &&
+                    it.sourceInstanceId == sourceInstanceId &&
+                    it.accessMode == CanonicalAccessMode.COUNTS_ONLY
+            } == true
+    return reqReadOnly || issueCountsOnly
 }

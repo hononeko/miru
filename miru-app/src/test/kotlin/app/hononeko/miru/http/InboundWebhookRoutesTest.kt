@@ -41,8 +41,10 @@ import app.hononeko.miru.service.InboundWebhookRateLimiter
 import app.hononeko.miru.service.InboundWebhookService
 import app.hononeko.miru.service.MediaRequestSyncService
 import app.hononeko.miru.service.MediaRequestSyncSummary
+import app.hononeko.miru.adapter.SessionReconcileTrigger
 import app.hononeko.miru.service.ReportedIssueSyncService
 import app.hononeko.miru.service.ReportedIssueSyncSummary
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import io.mockk.coEvery
 import io.mockk.every
@@ -624,6 +626,12 @@ class InboundWebhookRoutesTest :
                             adapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
                             inboundWebhookService = inboundService,
                         ),
+                    serverCompanionPluginService =
+                        ServerCompanionPluginService(
+                            mediaServerRepository = mockk(relaxed = true),
+                            adapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
+                            inboundWebhookService = inboundService,
+                        ),
                     triggerRelayBus = relayBus,
                     unregisterRelayListener = {},
                 )
@@ -645,6 +653,7 @@ class InboundWebhookRoutesTest :
             val issuesCalled = CompletableDeferred<Boolean>()
             val targetedIssueCalled = CompletableDeferred<Pair<String, String>>()
             val catalogServerCalled = CompletableDeferred<String?>()
+            val sessionServerCalled = CompletableDeferred<String?>()
             val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight()
             val persistenceRuntime =
                 mockk<PersistenceRuntime> {
@@ -712,6 +721,11 @@ class InboundWebhookRoutesTest :
                     persistenceRuntime = persistenceRuntime,
                     adapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
                     librarySyncTrigger = librarySyncTrigger,
+                    sessionReconcileTrigger =
+                        SessionReconcileTrigger { sid ->
+                            sessionServerCalled.complete(sid)
+                            Unit.right()
+                        },
                     mediaRequestSyncService = requestSync,
                     reportedIssueSyncService = issueSync,
                     leadershipState = MutableLeadershipState(initialLeader = true),
@@ -763,6 +777,15 @@ class InboundWebhookRoutesTest :
                         receivedAtMs = 5L,
                     ),
                 ) shouldBe TriggerSubmissionResult.ACCEPTED
+                components.coordinator.submit(
+                    InboundWebhookTrigger(
+                        endpointId = "ep-sess-silo",
+                        topic = InboundWebhookTopic.LIVE_SESSIONS,
+                        sourceType = "silo",
+                        sourceInstanceId = "silo-1",
+                        receivedAtMs = 6L,
+                    ),
+                ) shouldBe TriggerSubmissionResult.ACCEPTED
 
                 withTimeout(10.seconds) {
                     requestsCalled.await() shouldBe true
@@ -770,6 +793,7 @@ class InboundWebhookRoutesTest :
                     issuesCalled.await() shouldBe true
                     targetedIssueCalled.await() shouldBe ("silo" to "silo-1")
                     catalogServerCalled.await() shouldBe "silo-1"
+                    sessionServerCalled.await() shouldBe "silo-1"
                 }
             } finally {
                 lifecycle.stop()

@@ -26,6 +26,8 @@ import java.util.Locale
  *   -> `Trigger(setOf(REPORTED_ISSUES))`.
  * - `content.added`, `catalog.*` (e.g. `catalog.library.changed`, `catalog.item.changed`),
  *   `scan.completed`, `episode.available`, `watchlist.available` -> `Trigger(setOf(LIBRARY_CATALOG))`.
+ * - `session.*` (e.g. `session.started`, `session.paused`, `session.resumed`, `session.stopped`)
+ *   -> `Trigger(setOf(LIVE_SESSIONS))`.
  * - Unrecognized, custom, or empty payloads -> [InboundWebhookClassification.FallbackAll].
  */
 class SiloInboundWebhookClassifier : InboundWebhookClassifier {
@@ -85,6 +87,12 @@ class SiloInboundWebhookClassifier : InboundWebhookClassifier {
                     eventLabel = effectiveEvent,
                 )
 
+            effectiveEvent.startsWith(SESSION_EVENT_PREFIX) ->
+                InboundWebhookClassification.Trigger(
+                    topics = setOf(InboundWebhookTopic.LIVE_SESSIONS),
+                    eventLabel = effectiveEvent,
+                )
+
             else -> InboundWebhookClassification.FallbackAll(eventLabel = effectiveEvent)
         }
     }
@@ -110,6 +118,7 @@ class SiloInboundWebhookClassifier : InboundWebhookClassifier {
         private const val REQUEST_EVENT_PREFIX: String = "request."
         private const val ISSUE_EVENT_PREFIX: String = "issue."
         private const val CATALOG_EVENT_PREFIX: String = "catalog."
+        private const val SESSION_EVENT_PREFIX: String = "session."
 
         private val TEST_EVENTS: Set<String> = setOf("test", "ping", "silo.test")
         private val CATALOG_EVENTS: Set<String> =

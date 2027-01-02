@@ -40,13 +40,19 @@ export const INBOUND_TOPIC_OPTIONS: ReadonlyArray<InboundTopicOption> = [
 		value: 'library_catalog',
 		label: 'Library Catalog',
 		description: 'Triggers an incremental library catalog sync when new media arrives.'
+	},
+	{
+		value: 'live_sessions',
+		label: 'Live Sessions',
+		description: 'Triggers an immediate active-session poll when playback starts, pauses, resumes, or stops.'
 	}
 ];
 
 export const INBOUND_TOPIC_LABELS: Record<InboundWebhookTopic, string> = {
 	media_requests: 'Media Requests',
 	reported_issues: 'Reported Issues',
-	library_catalog: 'Library Catalog'
+	library_catalog: 'Library Catalog',
+	live_sessions: 'Live Sessions'
 };
 
 export interface InboundHmacSchemeOption {
@@ -135,9 +141,11 @@ const KNOWN_EVENT_LABELS: Record<string, string> = {
 	'generic:media_requests': 'Media requests',
 	'generic:reported_issues': 'Reported issues',
 	'generic:library_catalog': 'Library catalog',
+	'generic:live_sessions': 'Live sessions',
 	media_requests: 'Media requests',
 	reported_issues: 'Reported issues',
 	library_catalog: 'Library catalog',
+	live_sessions: 'Live sessions',
 	'request.submitted': 'Request submitted',
 	'request.approved': 'Request approved',
 	'request.declined': 'Request declined',
@@ -146,6 +154,10 @@ const KNOWN_EVENT_LABELS: Record<string, string> = {
 	'catalog.library.changed': 'Library changed',
 	'catalog.item.changed': 'Catalog item changed',
 	'scan.completed': 'Scan completed',
+	'session.started': 'Session started',
+	'session.paused': 'Session paused',
+	'session.resumed': 'Session resumed',
+	'session.stopped': 'Session stopped',
 	'issue.created': 'Issue reported',
 	'issue.resolved': 'Issue resolved',
 	'issue.dismissed': 'Issue dismissed',

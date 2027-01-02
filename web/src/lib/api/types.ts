@@ -103,6 +103,15 @@ export type AutoConfigureServerInboundWebhookRequest = Schemas['AutoConfigureSer
 export type AutoConfigureServerInboundWebhookResponse = Schemas['AutoConfigureServerInboundWebhookResponse'];
 export type TestServerInboundWebhookResponse = Schemas['TestServerInboundWebhookResponse'];
 export type RemoveServerInboundWebhookResponse = Schemas['RemoveServerInboundWebhookResponse'];
+export type RemoteCompanionCheckResultDto = Schemas['RemoteCompanionCheckResultDto'];
+export type ConflictingActiveIssueTrackerDto = Schemas['ConflictingActiveIssueTrackerDto'];
+export type ServerCompanionIssueTrackerStatusDto = Schemas['ServerCompanionIssueTrackerStatusDto'];
+export type ServerCompanionEventPushStatusDto = Schemas['ServerCompanionEventPushStatusDto'];
+export type ServerCompanionPluginStatusResponse = Schemas['ServerCompanionPluginStatusResponse'];
+export type PairServerCompanionPluginRequest = Schemas['PairServerCompanionPluginRequest'];
+export type PairServerCompanionPluginResponse = Schemas['PairServerCompanionPluginResponse'];
+export type TestServerCompanionPluginResponse = Schemas['TestServerCompanionPluginResponse'];
+export type UnpairServerCompanionPluginResponse = Schemas['UnpairServerCompanionPluginResponse'];
 
 export type ScheduledJobRunStatus = Schemas['ScheduledJobRunStatus'];
 export type ScheduledJobTriggerType = Schemas['ScheduledJobTriggerType'];

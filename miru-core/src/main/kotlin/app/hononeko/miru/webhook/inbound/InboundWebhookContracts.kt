@@ -67,6 +67,9 @@ enum class InboundWebhookTopic(
 
     @SerialName("library_catalog")
     LIBRARY_CATALOG("library_catalog"),
+
+    @SerialName("live_sessions")
+    LIVE_SESSIONS("live_sessions"),
     ;
 
     companion object {

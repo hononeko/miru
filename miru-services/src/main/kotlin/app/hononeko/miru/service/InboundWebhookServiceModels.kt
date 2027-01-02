@@ -80,6 +80,14 @@ data class RotatedInboundWebhookSecretResult(
     override fun toString(): String = "RotatedInboundWebhookSecretResult(endpoint=$endpoint, secret=***)"
 }
 
+/** In-place managed endpoint update + fresh secret bundled with its pre-change rollback snapshot. */
+data class ReconfiguredEndpointWithRollback(
+    val rotated: RotatedInboundWebhookSecretResult,
+    internal val previousRecord: InboundWebhookEndpointRecord,
+) {
+    override fun toString(): String = "ReconfiguredEndpointWithRollback(endpoint=${rotated.endpoint})"
+}
+
 /** Verified inbound webhook payload passed from the route verifier plugin to the leaf handler. */
 class VerifiedInboundWebhook(
     val endpoint: InboundWebhookEndpointRecord,

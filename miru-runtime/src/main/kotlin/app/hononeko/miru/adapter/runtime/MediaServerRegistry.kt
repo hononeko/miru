@@ -26,6 +26,7 @@ import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.adapter.SessionReconcileTrigger
 import app.hononeko.miru.library.LibrarySyncTrigger
 import app.hononeko.miru.session.event.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
@@ -177,6 +178,9 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     /** Clears absorbed WebSocket keys so re-enabled users are picked up on the next playback event. */
     fun clearSuppressedIgnoredSessions() = Unit
 
+    /** Nudges the active [app.hononeko.miru.session.SessionReconciler] to run an immediate poll. */
+    fun requestSessionReconcile(): Boolean = false
+
     /**
      * Records a live health probe result into the runtime's latest reachability snapshot without
      * emitting onto [reconcileHealth] (which feeds consecutive-failure webhooks).
@@ -202,7 +206,8 @@ class MediaServerRegistry(
     onSkippedDisabledServer: (suspend (serverId: String) -> Unit)? = null,
 ) : RealtimeLifecycle,
     ServerAdapterResolver,
-    LibrarySyncTrigger {
+    LibrarySyncTrigger,
+    SessionReconcileTrigger {
     constructor(
         runtimes: List<ManagedMediaServerRuntime>,
         mediaServerRepository: MediaServerRepository,
@@ -339,6 +344,9 @@ class MediaServerRegistry(
         serverId: String?,
     ): Either<MiruError, LibrarySyncSummary> =
         syncCoordinator.triggerSync(deep = deep, sectionKey = sectionKey, serverId = serverId)
+
+    override suspend fun triggerSessionReconcile(serverId: String?): Either<MiruError, Unit> =
+        syncCoordinator.triggerSessionReconcile(serverId)
 
     fun invalidateSummaries() {
         topology.invalidateSummaries()

@@ -37,7 +37,6 @@ import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.requests.CanonicalRequestSourceRegistry
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
-import app.hononeko.miru.scheduler.builtin.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.builtin.runStatsRollupMaintenance
 import app.hononeko.miru.service.AccountNotificationPreferencesService
 import app.hononeko.miru.service.DatabaseBackupService
@@ -62,6 +61,7 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.NotificationPolicyService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.ServerCompanionPluginService
 import app.hononeko.miru.service.ServerInboundWebhookService
 import app.hononeko.miru.service.ServerIntegrationConfigService
 import app.hononeko.miru.service.StreamControlService
@@ -166,6 +166,9 @@ internal class CoreRuntime(
 
     val serverInboundWebhookService: ServerInboundWebhookService?
         get() = inboundWebhookComponents?.serverInboundWebhookService
+
+    val serverCompanionPluginService: ServerCompanionPluginService?
+        get() = inboundWebhookComponents?.serverCompanionPluginService
 
     val artworkCache: TieredArtworkCache
         get() = platformRuntime.artworkCache
@@ -567,6 +570,9 @@ private fun buildCoreRuntime(
                 supportsInboundWebhookAutoConfigProvider = { serverId ->
                     mediaServerRegistry.adapterForServer(serverId)?.webhookAutoConfig != null
                 },
+                supportsCompanionPluginProvider = { serverId ->
+                    mediaServerRegistry.adapterForServer(serverId)?.companionPlugin != null
+                },
                 onConfigChanged = { analyticsRuntime.invalidateCaches() },
                 onRequestsEnabled = {
                     if (appConfig.requests.enabled) {
@@ -677,6 +683,7 @@ private fun buildCoreRuntime(
                 persistenceRuntime = persistenceRuntime,
                 adapterResolver = mediaInfrastructure.mediaServerRegistry,
                 librarySyncTrigger = operations.syncServices.compositeLibrarySyncTrigger,
+                sessionReconcileTrigger = mediaInfrastructure.mediaServerRegistry,
                 mediaRequestSyncService = mediaRequestSyncService,
                 reportedIssueSyncService = reportedIssueSyncService,
                 leadershipState = leadershipState,
@@ -694,6 +701,7 @@ private fun buildCoreRuntime(
                 mediaRequestRepository = persistenceRuntime.mediaRequestRepository,
                 inboundWebhookService = inboundWebhookComponents.service,
                 serverInboundWebhookService = inboundWebhookComponents.serverInboundWebhookService,
+                serverCompanionPluginService = inboundWebhookComponents.serverCompanionPluginService,
                 metricsRuntime = operations.metricsRuntime,
                 authRuntime = authRuntime,
             )
@@ -1117,6 +1125,7 @@ private fun createMediaServerManagementService(
     mediaRequestRepository: app.hononeko.miru.persistence.repository.MediaRequestRepository,
     inboundWebhookService: InboundWebhookService,
     serverInboundWebhookService: ServerInboundWebhookService,
+    serverCompanionPluginService: ServerCompanionPluginService,
     metricsRuntime: MetricsRuntime?,
     authRuntime: AuthRuntime,
 ): MediaServerManagementService =
@@ -1127,6 +1136,7 @@ private fun createMediaServerManagementService(
         encryptionKey = appConfig.security.encryptionKey,
         onBeforeServerDisconnected = { serverType, serverId ->
             serverInboundWebhookService.cleanupAutoConfiguredWebhooksForDisconnect(serverType, serverId)
+            serverCompanionPluginService.cleanupCompanionPairingForDisconnect(serverType, serverId)
         },
         onServerDisconnected = { serverId ->
             webhookBundle.sourceRunner.onServerDisconnected(serverId)
@@ -1162,34 +1172,4 @@ private fun createMediaServerManagementService(
                     )
                 }
         },
-    )
-
-internal fun createMediaRequestsSyncJobDefinition(syncService: MediaRequestSyncService): ScheduledJobDefinition =
-    ScheduledJobDefinition(
-        id = BuiltInScheduledJobs.MEDIA_REQUESTS_SYNC,
-        name = "Media Requests Sync",
-        description =
-            "Synchronizes media requests from configured request sources (such as Silo and Seerr), " +
-                "resolves titles against the Canonical Media Graph and Miru users, and refreshes the local cache.",
-        category = "sync",
-        defaultCron = "*/10 * * * *",
-        defaultEnabled = true,
-        defaultRunOnStartup = false,
-        supportsManualRun = true,
-        action = { syncService.runScheduledSync() },
-    )
-
-internal fun createReportedIssuesSyncJobDefinition(syncService: ReportedIssueSyncService): ScheduledJobDefinition =
-    ScheduledJobDefinition(
-        id = BuiltInScheduledJobs.REPORTED_ISSUES_SYNC,
-        name = "Reported Issues Sync",
-        description =
-            "Synchronizes reported media issues from configured sources (such as Silo and Seerr), " +
-                "resolves titles against the Canonical Media Graph and Miru users, and refreshes the local cache.",
-        category = "sync",
-        defaultCron = "*/15 * * * *",
-        defaultEnabled = true,
-        defaultRunOnStartup = false,
-        supportsManualRun = true,
-        action = { syncService.runScheduledSync() },
     )

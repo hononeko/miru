@@ -431,7 +431,8 @@
 					source={{
 						sourceType: 'silo',
 						sourceInstanceId: result.serverId,
-						displayName: result.serverName
+						displayName: result.serverName,
+						externalUrl: externalUrlInput.trim() || null
 					}}
 					embeddedInConnectFlow
 				/>
@@ -614,8 +615,8 @@
 							{/snippet}
 							<p class="text-pretty">
 								An <strong class="font-medium text-fg-primary">unscoped admin key</strong> is needed
-								for full monitoring, request triage, the full issue queue, and one-click webhook
-								auto-configuration. Miru automatically generates a scoped
+								for full monitoring, request triage, the full issue queue, one-click webhook
+								auto-configuration, and Miru Companion plugin pairing. Miru automatically generates a scoped
 								<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
 								key for realtime WebSocket updates.
 							</p>
@@ -687,7 +688,7 @@
 							(plus
 							<code class="rounded bg-surface px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>
 							to terminate streams) works for read-only monitoring and issue counts, without
-							request triage, full issue lists, or one-click webhook auto-configuration.
+							request triage, full issue lists, one-click webhook setup, or Miru Companion pairing.
 						</p>
 					</details>
 				{/if}

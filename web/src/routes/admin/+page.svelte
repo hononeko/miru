@@ -24,6 +24,7 @@
 		ReadinessResponse,
 		SystemUpdateStatusResponse
 	} from '$api/types';
+	import type { InboundWebhookComposerPreset } from '$components/miru/inboundWebhookCatalog';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -512,9 +513,17 @@
 		}
 	}
 
-	function openInboundWebhooks(options?: { presetClassifier?: string }) {
+	function openInboundWebhooks(options?: InboundWebhookComposerPreset) {
 		webhookDirection = 'inbound';
-		pendingInboundPresetClassifier = options?.presetClassifier?.trim() || null;
+		const classifier = options?.presetClassifier?.trim() || undefined;
+		pendingInboundPreset =
+			classifier || options?.presetHmacScheme || options?.presetTopics?.length
+				? {
+						presetClassifier: classifier,
+						presetHmacScheme: options?.presetHmacScheme,
+						presetTopics: options?.presetTopics
+					}
+				: null;
 		pendingFocusInboundTab = true;
 		selectSection('webhooks', { history: 'push' });
 		if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
@@ -537,7 +546,7 @@
 		serverId: string;
 		focusField?: 'externalUrl';
 	} | null>(null);
-	let pendingInboundPresetClassifier = $state<string | null>(null);
+	let pendingInboundPreset = $state<InboundWebhookComposerPreset | null>(null);
 
 	function openIntegrationsTab() {
 		selectSection('integrations', { history: 'push' });
@@ -917,9 +926,9 @@
 					direction={webhookDirection}
 					onDirectionChange={handleWebhookDirectionChange}
 					onOpenIntegrations={hasIntegrationsTab ? openIntegrationsTab : undefined}
-					pendingInboundPresetClassifier={pendingInboundPresetClassifier}
+					pendingInboundPreset={pendingInboundPreset}
 					onConsumedInboundPreset={() => {
-						pendingInboundPresetClassifier = null;
+						pendingInboundPreset = null;
 					}}
 				/>
 			{:else if webhooksPanel.error}

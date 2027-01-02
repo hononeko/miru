@@ -20,7 +20,7 @@
 		formatInboundAuthBadge
 	} from './inboundWebhookCatalog';
 
-	type CopyTarget = 'url' | 'secret' | 'bearer' | 'command';
+	type CopyTarget = 'url' | 'endpointId' | 'secret' | 'bearer' | 'command';
 
 	type Props = {
 		endpoint: InboundWebhookEndpointDto;
@@ -57,6 +57,11 @@
 	const setupCueParts = $derived(buildInboundAuthSetupCueParts(endpoint));
 	const usageHint = $derived(buildInboundAuthUsageHint(endpoint, secret, receiverUrl));
 	const bearerHeaderValue = $derived(`Bearer ${secret}`);
+	const isCompanionPluginCompatibleSiloEndpoint = $derived(
+		endpoint.classifierKey.trim().toLowerCase() === 'silo' &&
+			(endpoint.authMode === 'bearer_token' ||
+				(endpoint.authMode === 'hmac_sha256' && endpoint.hmacScheme !== 'silo_v1'))
+	);
 	const arrivalAnnouncement = $derived(
 		mode === 'rotated'
 			? `Webhook secret rotated for ${endpoint.name}. Copy the new one-time secret now.`
@@ -170,7 +175,7 @@
 			<p class="mt-0.5 text-xs text-fg-secondary text-pretty">
 				{mode === 'rotated'
 					? 'The previous secret is revoked immediately across all nodes.'
-					: 'This banner stays open until you dismiss it so you can copy values safely between tabs.'}
+					: 'Keep this banner open while pasting values into your other tab — it stays until you dismiss it.'}
 			</p>
 		</div>
 
@@ -253,6 +258,46 @@
 				</Button>
 			</div>
 		</div>
+
+		{#if isCompanionPluginCompatibleSiloEndpoint}
+			<div class="flex flex-col gap-1" data-testid="inbound-secret-banner-companion-hint">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					Miru Inbound Endpoint ID <span class="font-normal text-fg-muted">(for Miru Companion Plugin)</span>
+				</span>
+				<div class="flex flex-col gap-2 rounded-xl bg-surface/90 p-1.5 sm:flex-row sm:items-center sm:pl-3">
+					<code
+						data-testid="inbound-secret-banner-endpoint-id"
+						class="min-w-0 flex-1 select-all break-all px-1.5 pt-1 font-mono text-xs text-fg-primary sm:px-0 sm:pt-0"
+					>
+						{endpoint.id}
+					</code>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						aria-label={clipboard.copiedKey === 'endpointId' ? 'Copied Endpoint ID' : 'Copy Endpoint ID'}
+						onclick={() => void copyField('endpointId', endpoint.id, 'Endpoint ID')}
+						class="min-h-11 shrink-0 rounded-md bg-surface sm:min-h-8"
+					>
+						{#if clipboard.copiedKey === 'endpointId'}
+							<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+							<span class="text-success">Copied</span>
+						{:else}
+							<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Copy ID</span>
+						{/if}
+					</Button>
+				</div>
+				<p class="text-xs text-fg-secondary text-pretty">
+					Using <strong class="font-semibold text-fg-primary">Miru Companion</strong> in Silo? In
+					<strong class="font-semibold text-fg-primary">Settings → Issues → + Add tracker → Miru</strong>, paste the
+					<strong class="font-semibold text-fg-primary">Webhook Secret</strong> into Silo’s
+					<strong class="font-semibold text-fg-primary">API key</strong> field (not a Miru admin key), paste this
+					<strong class="font-semibold text-fg-primary">Endpoint ID</strong>, and switch
+					<strong class="font-semibold text-fg-primary">Send issues to</strong> from <code class="font-mono text-fg-primary">Silo only</code> to Miru.
+				</p>
+			</div>
+		{/if}
 
 		<div class="flex flex-col gap-1">
 			<span class="font-heading text-xs font-semibold text-fg-primary">Webhook Secret</span>

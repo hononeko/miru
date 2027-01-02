@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { ReportedIssueItemDto, ReportedIssueListResponse } from '$api/types';
 import {
+	applyReportedIssueMutationToList,
 	buildIssueSourceFilterKey,
 	formatAdaptationReason,
 	formatIssueActivityKind,
@@ -20,7 +22,8 @@ import {
 	latestIssueSyncTimestampMs,
 	parseIssueSourceFilterKey,
 	safeIssueExternalUrl,
-	sourceSettingsHref
+	sourceSettingsHref,
+	type IssueListMutationFilters
 } from './issueHelpers';
 
 describe('issueHelpers', () => {
@@ -139,5 +142,178 @@ describe('issueHelpers', () => {
 		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'resolve')).toBe(true);
 		expect(hasIssueDecision({ allowedDecisions: ['resolve', 'reply'] }, 'reopen')).toBe(false);
 		expect(hasIssueDecision(null, 'resolve')).toBe(false);
+	});
+
+	describe('applyReportedIssueMutationToList', () => {
+		function makeItem(overrides: Partial<ReportedIssueItemDto> = {}): ReportedIssueItemDto {
+			return {
+				id: 'iss-1',
+				sourceType: 'silo',
+				sourceInstanceId: 'silo:srv-1',
+				sourceDisplayName: 'Home Silo',
+				serverId: 'srv-1',
+				externalIssueId: '42',
+				status: 'open',
+				category: 'video',
+				mediaType: 'episode',
+				title: 'Doctor Who (2005)',
+				reporterDisplayName: 'Sergiu',
+				reporterMatched: true,
+				reportCount: 1,
+				mediaAvailable: true,
+				mirroredSources: [],
+				sourceAccessMode: 'FULL',
+				allowedDecisions: ['resolve', 'dismiss', 'reply'],
+				trackerManaged: true,
+				supportsInternalNotes: true,
+				reportedAtMs: 2_000,
+				updatedAtMs: 2_000,
+				resolvedAtMs: null,
+				syncedAtMs: 2_000,
+				...overrides
+			};
+		}
+
+		function makeList(
+			items: ReportedIssueItemDto[],
+			overrides: Partial<ReportedIssueListResponse> = {}
+		): ReportedIssueListResponse {
+			return {
+				items,
+				totalCount: items.length,
+				page: 1,
+				pageSize: 25,
+				counts: {
+					openCount: items.filter((item) => item.status === 'open').length,
+					resolvedCount: items.filter((item) => item.status === 'resolved').length,
+					dismissedCount: items.filter((item) => item.status === 'dismissed').length,
+					totalCount: items.length
+				},
+				sources: [],
+				unconfiguredSources: [],
+				...overrides
+			};
+		}
+
+		const openFilters: IssueListMutationFilters = {
+			status: 'open',
+			source: '',
+			serverId: '',
+			category: 'all',
+			q: '',
+			sort: 'reported_desc',
+			page: 1,
+			pageSize: 25
+		};
+
+		it('removes a resolved issue from the Open tab and re-inserts it in sort order on reopen', () => {
+			const newer = makeItem({ id: 'iss-new', title: 'Newer', reportedAtMs: 3_000 });
+			const older = makeItem({ id: 'iss-old', title: 'Older', reportedAtMs: 1_000 });
+			const initial = makeList([newer, older], {
+				counts: { openCount: 2, resolvedCount: 10, dismissedCount: 0, totalCount: 12 }
+			});
+
+			const resolved = makeItem({
+				...newer,
+				status: 'resolved',
+				allowedDecisions: ['reopen', 'reply'],
+				updatedAtMs: 4_000,
+				resolvedAtMs: 4_000
+			});
+			const afterResolve = applyReportedIssueMutationToList(
+				initial,
+				resolved,
+				'open',
+				openFilters
+			);
+
+			expect(afterResolve.items.map((item) => item.id)).toEqual(['iss-old']);
+			expect(afterResolve.totalCount).toBe(1);
+			expect(afterResolve.counts).toEqual({
+				openCount: 1,
+				resolvedCount: 11,
+				dismissedCount: 0,
+				totalCount: 12
+			});
+
+			// Re-applying the same resolve is idempotent (no double-decrement)
+			expect(
+				applyReportedIssueMutationToList(afterResolve, resolved, 'open', openFilters)
+			).toBe(afterResolve);
+
+			const reopened = makeItem({
+				...newer,
+				status: 'open',
+				allowedDecisions: ['resolve', 'dismiss', 'reply'],
+				updatedAtMs: 5_000,
+				resolvedAtMs: null
+			});
+			const afterReopen = applyReportedIssueMutationToList(
+				afterResolve,
+				reopened,
+				'resolved',
+				openFilters
+			);
+
+			expect(afterReopen.items.map((item) => item.id)).toEqual(['iss-new', 'iss-old']);
+			expect(afterReopen.totalCount).toBe(2);
+			expect(afterReopen.counts).toEqual({
+				openCount: 2,
+				resolvedCount: 10,
+				dismissedCount: 0,
+				totalCount: 12
+			});
+		});
+
+		it('updates items in place on the All tab and respects updated_desc ordering', () => {
+			const a = makeItem({ id: 'iss-a', updatedAtMs: 2_000 });
+			const b = makeItem({ id: 'iss-b', updatedAtMs: 3_000 });
+			const initial = makeList([b, a], {
+				counts: { openCount: 2, resolvedCount: 0, dismissedCount: 0, totalCount: 2 }
+			});
+
+			const updatedA = makeItem({
+				...a,
+				status: 'resolved',
+				updatedAtMs: 5_000,
+				allowedDecisions: ['reopen', 'reply']
+			});
+			const next = applyReportedIssueMutationToList(initial, updatedA, 'open', {
+				...openFilters,
+				status: 'all',
+				sort: 'updated_desc'
+			});
+
+			expect(next.items.map((item) => item.id)).toEqual(['iss-a', 'iss-b']);
+			expect(next.items[0].status).toBe('resolved');
+			expect(next.counts).toEqual({
+				openCount: 1,
+				resolvedCount: 1,
+				dismissedCount: 0,
+				totalCount: 2
+			});
+		});
+
+		it('skips client-side re-insertion when a search query or mismatched filter is active', () => {
+			const remaining = makeItem({ id: 'iss-2', category: 'audio' });
+			const initial = makeList([remaining], {
+				counts: { openCount: 1, resolvedCount: 1, dismissedCount: 0, totalCount: 2 }
+			});
+			const reopenedVideo = makeItem({ id: 'iss-1', category: 'video', status: 'open' });
+
+			expect(
+				applyReportedIssueMutationToList(initial, reopenedVideo, 'resolved', {
+					...openFilters,
+					category: 'audio'
+				})
+			).toBe(initial);
+
+			expect(
+				applyReportedIssueMutationToList(initial, reopenedVideo, 'resolved', {
+					...openFilters,
+					q: 'doctor'
+				})
+			).toBe(initial);
+		});
 	});
 });

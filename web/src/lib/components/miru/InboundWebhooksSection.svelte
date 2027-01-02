@@ -39,7 +39,10 @@
 	import InboundWebhookReceiptsCard from './InboundWebhookReceiptsCard.svelte';
 	import InboundWebhookRow from './InboundWebhookRow.svelte';
 	import InboundWebhookSecretBanner from './InboundWebhookSecretBanner.svelte';
-	import { composeInboundReceiverUrl } from './inboundWebhookCatalog';
+	import {
+		composeInboundReceiverUrl,
+		type InboundWebhookComposerPreset
+	} from './inboundWebhookCatalog';
 	import type { ScopeableServer } from './webhookCatalog';
 
 	type Props = {
@@ -48,6 +51,7 @@
 		onEndpointsCountChange?: (count: number) => void;
 		onOpenIntegrations?: () => void;
 		pendingPresetClassifier?: string | null;
+		pendingPreset?: InboundWebhookComposerPreset | null;
 		onConsumedPreset?: () => void;
 	};
 
@@ -57,6 +61,7 @@
 		onEndpointsCountChange,
 		onOpenIntegrations,
 		pendingPresetClassifier = null,
+		pendingPreset = null,
 		onConsumedPreset
 	}: Props = $props();
 
@@ -81,7 +86,7 @@
 	// Create / Edit modal state
 	let composerOpen = $state(false);
 	let editingEndpoint = $state<InboundWebhookEndpointDto | null>(null);
-	let composerInitialClassifier = $state<string | null>(null);
+	let composerInitialPreset = $state<InboundWebhookComposerPreset | null>(null);
 
 	// Persistent inline one-time secret banner (immune to accidental Escape/backdrop/swipe dismissal)
 	let secretRevealSeq = 0;
@@ -145,12 +150,14 @@
 	});
 
 	$effect(() => {
-		if (!pendingPresetClassifier || !active || !hasLoaded) return;
-		const preset = pendingPresetClassifier;
+		const effectivePreset: InboundWebhookComposerPreset | null =
+			pendingPreset ??
+			(pendingPresetClassifier ? { presetClassifier: pendingPresetClassifier } : null);
+		if (!effectivePreset || !active || !hasLoaded) return;
 		onConsumedPreset?.();
 		clearTransientErrors();
 		editingEndpoint = null;
-		composerInitialClassifier = preset;
+		composerInitialPreset = effectivePreset;
 		composerOpen = true;
 	});
 
@@ -189,14 +196,14 @@
 	function openCreateModal() {
 		clearTransientErrors();
 		editingEndpoint = null;
-		composerInitialClassifier = null;
+		composerInitialPreset = null;
 		composerOpen = true;
 	}
 
 	function openEditModal(endpoint: InboundWebhookEndpointDto) {
 		clearTransientErrors();
 		editingEndpoint = endpoint;
-		composerInitialClassifier = null;
+		composerInitialPreset = null;
 		composerOpen = true;
 	}
 
@@ -611,14 +618,16 @@
 	<InboundWebhookComposerModal
 		bind:open={composerOpen}
 		{editingEndpoint}
-		initialClassifier={composerInitialClassifier}
+		initialClassifier={composerInitialPreset?.presetClassifier ?? null}
+		initialHmacScheme={composerInitialPreset?.presetHmacScheme ?? null}
+		initialTopics={composerInitialPreset?.presetTopics ?? null}
 		{encryptionKeyConfigured}
 		{availableClassifiers}
 		uncopiedSecretWebhookName={uncopiedSecretName}
 		{onOpenIntegrations}
 		onOpenChange={(next) => {
 			composerOpen = next;
-			if (!next) composerInitialClassifier = null;
+			if (!next) composerInitialPreset = null;
 		}}
 		onCreated={handleEndpointCreated}
 		onUpdated={handleEndpointUpdated}
@@ -666,10 +675,10 @@
 					<div class="flex items-start gap-2">
 						<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 						<p class="text-pretty">
-							<span class="font-heading font-semibold text-warning">Auto-configured webhook:</span>
-							rotating here only updates Miru’s local secret and will break upstream delivery. Use
+							<span class="font-heading font-semibold text-warning">Managed by Integrations:</span>
+							rotating here only updates Miru’s local secret and breaks upstream delivery. Use
 							<span class="font-heading font-semibold text-fg-primary">Admin → Integrations</span>
-							to rotate both sides automatically.
+							to rotate or re-pair both sides together.
 						</p>
 					</div>
 					{#if onOpenIntegrations}
@@ -716,7 +725,7 @@
 	titleId={deleteTitleId}
 	title={`Delete inbound webhook “${deleteTarget?.name ?? ''}”?`}
 	description={deleteTarget?.externalWebhookId
-		? `Removes this receiver URL and its receipt history from Miru, but leaves the remote notification channel active on the upstream server. To remove both sides together, use Admin → Integrations.`
+		? `Removes this receiver URL and its receipt history from Miru, leaving the remote configuration active on the upstream server. To remove both sides together, use Admin → Integrations.`
 		: `Miru stops accepting requests at this receiver URL and deletes its receipt history. Any sender calling “${deleteTarget?.name ?? ''}” will receive HTTP 401 immediately. This can’t be undone.`}
 	confirmLabel="Delete webhook"
 	busyLabel="Deleting…"

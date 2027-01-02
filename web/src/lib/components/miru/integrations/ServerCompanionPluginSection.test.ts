@@ -123,7 +123,7 @@ describe('ServerCompanionPluginSection', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('shows install prompt with copyable custom catalog URL when plugin is not installed', async () => {
+	it('shows install prompt with copyable custom catalog URL, Silo plugins link, and setup guide popover', async () => {
 		vi.spyOn(api, 'GET').mockResolvedValue(
 			okResponse(
 				makeStatus({
@@ -135,14 +135,36 @@ describe('ServerCompanionPluginSection', () => {
 				})
 			) as never
 		);
+		const onOpenInboundWebhooks = vi.fn();
 
-		render(ServerCompanionPluginSection, { props: { source: makeSource() } });
+		render(ServerCompanionPluginSection, {
+			props: { source: makeSource(), onOpenInboundWebhooks }
+		});
 
 		const prompt = await screen.findByTestId('companion-plugin-install-prompt');
 		expect(prompt.textContent).toContain('hononeko.miru');
 		expect(screen.getByTestId('companion-catalog-url').textContent).toContain(
 			'https://raw.githubusercontent.com/hononeko/silo-plugin-miru/catalog/manifest.json'
 		);
+		expect(
+			screen.getByRole('link', { name: /Settings → Plugins/i }).getAttribute('href')
+		).toBe('https://silo.example.com/admin/settings/plugins');
+
+		// Manual setup opens Inbound Webhooks pre-configured with miru_v1 (not silo_v1)
+		await fireEvent.click(screen.getByRole('button', { name: /Manual setup/i }));
+		expect(onOpenInboundWebhooks).toHaveBeenCalledWith({
+			presetClassifier: 'silo',
+			presetHmacScheme: 'miru_v1',
+			presetTopics: ['reported_issues', 'library_catalog', 'live_sessions']
+		});
+
+		// Opening the Setup guide popover reveals step-by-step instructions and Silo links
+		await fireEvent.click(screen.getByTestId('companion-plugin-setup-guide-trigger'));
+		const popover = await screen.findByTestId('companion-plugin-setup-guide-popover');
+		expect(popover.textContent).toContain('Miru Companion Plugin setup');
+		expect(popover.textContent).toContain('API key');
+		expect(popover.textContent).toContain('Send issues to');
+		expect(popover.textContent).toContain('Pre-existing issues');
 	});
 
 	it('shows manual setup instructions when connected with a scoped read-only key', async () => {

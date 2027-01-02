@@ -35,6 +35,8 @@
 		open: boolean;
 		editingEndpoint: InboundWebhookEndpointDto | null;
 		initialClassifier?: string | null;
+		initialHmacScheme?: InboundWebhookHmacScheme | null;
+		initialTopics?: ReadonlyArray<InboundWebhookTopic> | null;
 		encryptionKeyConfigured: boolean;
 		availableClassifiers: ReadonlyArray<string>;
 		uncopiedSecretWebhookName?: string | null;
@@ -52,6 +54,8 @@
 		open = $bindable(false),
 		editingEndpoint,
 		initialClassifier = null,
+		initialHmacScheme = null,
+		initialTopics = null,
 		encryptionKeyConfigured,
 		availableClassifiers,
 		uncopiedSecretWebhookName = null,
@@ -102,7 +106,7 @@
 	);
 	const modalDescription = $derived.by(() => {
 		if (!editingEndpoint) {
-			return 'Generate a dedicated receiver URL and one-time secret for Silo, Seerr, or an external automation.';
+			return 'Create a receiver URL and one-time secret so Silo, Seerr, or custom scripts can trigger immediate syncs.';
 		}
 		if (editingEndpoint.authMode === 'header_token') {
 			return 'Update name, topics, custom header name, or enabled state without rotating the secret.';
@@ -203,11 +207,12 @@
 				const isSiloPreset = resolvedClassifier === 'silo';
 				name = '';
 				classifierKey = resolvedClassifier;
-				allowedTopics = isSiloPreset
-					? ['media_requests', 'reported_issues']
-					: ['media_requests', 'reported_issues'];
+				allowedTopics =
+					initialTopics && initialTopics.length > 0
+						? [...initialTopics]
+						: ['media_requests', 'reported_issues'];
 				authMode = isSiloPreset && encryptionKeyConfigured ? 'hmac_sha256' : 'bearer_token';
-				hmacScheme = isSiloPreset ? 'silo_v1' : 'miru_v1';
+				hmacScheme = initialHmacScheme ?? (isSiloPreset ? 'silo_v1' : 'miru_v1');
 				authHeaderName = 'X-Webhook-Token';
 				signingSecret = '';
 				showSigningSecret = false;
@@ -575,8 +580,8 @@
 				<div class="flex min-w-0 items-start gap-2">
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 					<p class="min-w-0 text-pretty">
-						<span class="font-heading font-semibold text-warning">Auto-configured webhook:</span>
-						edits here only update Miru’s local receiver and will not update the remote channel.
+						<span class="font-heading font-semibold text-warning">Managed by Integrations:</span>
+						edits here only update Miru’s local receiver and won’t update the remote server. Edit it in Admin → Integrations instead.
 					</p>
 				</div>
 				{#if onOpenIntegrations}
@@ -633,7 +638,7 @@
 					Enabled
 				</label>
 				<p id="inbound-webhook-enabled-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
-					Disabled webhooks reject incoming calls with HTTP 401 without revealing whether the webhook exists.
+					When off, incoming requests are rejected with HTTP 401.
 				</p>
 			</div>
 			<Switch
@@ -709,7 +714,7 @@
 					}}
 				/>
 				<p id="inbound-webhook-classifier-hint" class="text-xs text-fg-muted text-pretty">
-					Controls how Miru reads incoming webhook payloads to route sync topics. Keep Generic for custom scripts or unknown payload formats.
+					Tells Miru how to parse incoming payloads. Choose Silo for Silo webhooks or the Miru Companion plugin; keep Generic for Seerr or custom scripts.
 				</p>
 			</div>
 		{/if}
@@ -868,7 +873,7 @@
 							type={showSigningSecret ? 'text' : 'password'}
 							autocomplete="new-password"
 							maxlength={512}
-							placeholder="Leave blank to generate a secret, or paste Silo’s signing secret"
+							placeholder="Leave blank to auto-generate, or paste a shared secret"
 							aria-invalid={signingSecretError ? 'true' : undefined}
 							aria-describedby={signingSecretError
 								? 'inbound-webhook-signing-secret-error'
@@ -905,7 +910,7 @@
 						</p>
 					{:else}
 						<p id="inbound-webhook-signing-secret-hint" class="text-xs text-fg-muted text-pretty">
-							Useful when pairing manually with an upstream like Silo that generates its own signing secret.
+							Leave blank for Miru Companion or custom scripts (Miru generates a secret for you). Paste a secret only when pairing with a server that creates its own.
 						</p>
 					{/if}
 				</div>

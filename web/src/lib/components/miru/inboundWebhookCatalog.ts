@@ -6,6 +6,12 @@ import type {
 	InboundWebhookTopic
 } from '$api/types';
 
+export interface InboundWebhookComposerPreset {
+	readonly presetClassifier?: string;
+	readonly presetHmacScheme?: InboundWebhookHmacScheme;
+	readonly presetTopics?: ReadonlyArray<InboundWebhookTopic>;
+}
+
 export interface InboundTopicOption {
 	readonly value: InboundWebhookTopic;
 	readonly label: string;
@@ -29,22 +35,22 @@ export const INBOUND_TOPIC_OPTIONS: ReadonlyArray<InboundTopicOption> = [
 	{
 		value: 'media_requests',
 		label: 'Media Requests',
-		description: 'Triggers an immediate sync of media requests from configured request sources.'
+		description: 'Sync media requests immediately when requests are created or updated.'
 	},
 	{
 		value: 'reported_issues',
 		label: 'Reported Issues',
-		description: 'Triggers an immediate sync of reported playback and media issues.'
+		description: 'Sync reported issues immediately and accept issue tracker calls from Miru Companion.'
 	},
 	{
 		value: 'library_catalog',
 		label: 'Library Catalog',
-		description: 'Triggers an incremental library catalog sync when new media arrives.'
+		description: 'Sync new or updated library items immediately after scans.'
 	},
 	{
 		value: 'live_sessions',
 		label: 'Live Sessions',
-		description: 'Triggers an immediate active-session poll when playback starts, pauses, resumes, or stops.'
+		description: 'Refresh active playback sessions when playback starts, pauses, resumes, or stops.'
 	}
 ];
 
@@ -65,12 +71,12 @@ export const INBOUND_HMAC_SCHEME_OPTIONS: ReadonlyArray<InboundHmacSchemeOption>
 	{
 		value: 'miru_v1',
 		label: 'Miru (X-Miru-Signature-256)',
-		hint: 'Uses X-Miru-Timestamp and X-Miru-Signature-256: sha256=<hex>.'
+		hint: 'Used by Miru Companion Plugin (silo-plugin-miru) and custom scripts. Signs with X-Miru-Timestamp and X-Miru-Signature-256: sha256=<hex>.'
 	},
 	{
 		value: 'silo_v1',
 		label: 'Silo (X-Silo-Signature)',
-		hint: 'Verifies Silo’s Stripe-style X-Silo-Signature: t=<epoch>,v1=<hex> header.'
+		hint: 'Used by Silo’s built-in Server Notification Channels (not compatible with Miru Companion Plugin). Verifies X-Silo-Signature: t=<epoch>,v1=<hex>.'
 	}
 ];
 

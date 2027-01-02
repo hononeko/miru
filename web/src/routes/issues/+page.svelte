@@ -26,6 +26,7 @@
 	import IssueDetailSheet from '$components/miru/issues/IssueDetailSheet.svelte';
 	import IssueRowCard from '$components/miru/issues/IssueRowCard.svelte';
 	import {
+		applyReportedIssueMutationToList,
 		buildIssueSourceFilterKey,
 		isIssueCategoryFilter,
 		isIssueSort,
@@ -134,9 +135,11 @@
 	let syncing = $state(false);
 	let mobileFiltersOpen = $state(false);
 	let busyActions = $state<Record<string, 'resolve' | 'dismiss' | 'reopen'>>({});
+	let destroyed = false;
 
 	const releaseInlineScope = toastsStore.registerInlineScope('issues:queue');
 	onDestroy(() => {
+		destroyed = true;
 		releaseInlineScope();
 	});
 
@@ -474,15 +477,61 @@
 		}
 	}
 
+	function clearBusyAction(issueId: string) {
+		if (destroyed || !busyActions[issueId]) return;
+		const { [issueId]: _removed, ...rest } = busyActions;
+		busyActions = rest;
+	}
+
+	function applyIssueMutationToCurrentList(
+		updatedItem: ReportedIssueItemDto,
+		previousStatus: string | null | undefined
+	) {
+		if (destroyed) return;
+		const currentSig = filterSignature;
+		issuesQuery.setData((prev) => {
+			if (!prev || prev.listKey !== currentSig) return prev;
+			const nextResponse = applyReportedIssueMutationToList(
+				prev.response,
+				updatedItem,
+				previousStatus,
+				{
+					status,
+					source: sourceParam,
+					serverId: serverIdParam,
+					category,
+					q: debouncedSearch,
+					sort,
+					page: currentPage,
+					pageSize: PAGE_SIZE
+				}
+			);
+			return nextResponse === prev.response ? prev : { ...prev, response: nextResponse };
+		});
+	}
+
 	async function handleRowDecision(
 		item: ReportedIssueItemDto,
 		kind: 'resolve' | 'dismiss' | 'reopen',
-		note?: string
+		note?: string,
+		options?: { fromToast?: boolean }
 	): Promise<IssueDecisionResult> {
 		if (busyActions[item.id]) {
 			return { ok: false, error: 'Action already in progress.' };
 		}
 		busyActions = { ...busyActions, [item.id]: kind };
+		const showPendingToast =
+			kind === 'reopen' &&
+			(options?.fromToast || !items.some((candidate) => candidate.id === item.id));
+		if (showPendingToast) {
+			toastsStore.push({
+				tone: 'info',
+				variant: 'compact',
+				title: `Reopening ${item.title}…`,
+				durationMs: null,
+				dedupeKey: `admin:issues:decision:${item.id}`
+			});
+		}
 		try {
 			let updated: ReportedIssueDetailResponse;
 			if (kind === 'resolve') {
@@ -506,7 +555,8 @@
 					})
 					.then(unwrap);
 			}
-			if (selectedIssueId === item.id) {
+			clearBusyAction(item.id);
+			if (!destroyed && selectedIssueId === item.id) {
 				selectedFallbackItem = updated.item;
 			}
 			const title =
@@ -524,17 +574,19 @@
 						? {
 								label: 'Reopen',
 								icon: 'undo',
-								onclick: () => void handleRowDecision(updated.item, 'reopen')
+								onclick: () =>
+									void handleRowDecision(updated.item, 'reopen', undefined, { fromToast: true })
 							}
 						: null,
 				dedupeKey: `admin:issues:decision:${item.id}`
 			});
 			void tick().then(() => {
-				void invalidateMiruQueries('admin:issues:list:');
-				void invalidateMiruQueries('admin:issues:summary');
+				applyIssueMutationToCurrentList(updated.item, item.status);
+				void invalidateMiruQueries('admin:issues:list:', 'admin:issues:summary');
 			});
 			return { ok: true, detail: updated };
 		} catch (err) {
+			clearBusyAction(item.id);
 			const msg =
 				err instanceof MiruApiError
 					? err.detail
@@ -549,19 +601,18 @@
 				});
 			}
 			return { ok: false, error: msg };
-		} finally {
-			await tick();
-			const { [item.id]: _removed, ...rest } = busyActions;
-			busyActions = rest;
 		}
 	}
 
 	function handleSheetIssueUpdated(detail: ReportedIssueDetailResponse) {
+		const previousStatus =
+			items.find((candidate) => candidate.id === detail.item.id)?.status ??
+			(selectedFallbackItem?.id === detail.item.id ? selectedFallbackItem.status : null);
 		if (selectedIssueId === detail.item.id) {
 			selectedFallbackItem = detail.item;
 		}
-		void invalidateMiruQueries('admin:issues:list:');
-		void invalidateMiruQueries('admin:issues:summary');
+		applyIssueMutationToCurrentList(detail.item, previousStatus);
+		void invalidateMiruQueries('admin:issues:list:', 'admin:issues:summary');
 	}
 </script>
 

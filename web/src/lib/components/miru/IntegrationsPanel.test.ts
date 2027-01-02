@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, MiruApiError } from '$api/client';
 import type { SeerrConfigResponse, ServerIntegrationConfigDto } from '$api/types';
@@ -516,5 +516,41 @@ describe('IntegrationsPanel', () => {
 			});
 			expect(toastsStore.items.some((t) => t.title === 'Seerr paused')).toBe(true);
 		});
+	});
+
+	it('renders the Seerr inbound webhook setup guide popover with deep link when externalUrl is configured', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeSeerrConfig({
+				configured: true,
+				enabled: true,
+				requestsEnabled: true,
+				issuesEnabled: true,
+				baseUrl: 'http://seerr.local:5055',
+				externalUrl: 'https://requests.example.com',
+				hasApiKey: true
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: true,
+				showMediaServerIntegrations: false,
+				onOpenInboundWebhooks: vi.fn()
+			}
+		});
+
+		const trigger = await screen.findByTestId('seerr-webhook-setup-guide-trigger');
+		await fireEvent.click(trigger);
+
+		const popover = await screen.findByTestId('seerr-webhook-setup-guide-popover');
+		expect(popover.textContent).toContain('Seerr webhook setup');
+		expect(popover.textContent).toContain('Authorization Header');
+		const link = within(popover).getByRole('link', {
+			name: /Settings → Notifications → Webhook/i
+		});
+		expect(link.getAttribute('href')).toBe(
+			'https://requests.example.com/settings/notifications/webhook'
+		);
 	});
 });

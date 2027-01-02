@@ -7,6 +7,7 @@ import type {
 	ReportedIssueListResponse,
 	ReportedIssueSourceInfoDto
 } from '$api/types';
+import Toaster from '$components/ui/Toaster.svelte';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { capabilitiesStore } from '$stores/capabilities.svelte';
@@ -269,6 +270,7 @@ describe('Issues page', () => {
 
 	afterEach(() => {
 		window.history.replaceState({}, '', '/issues');
+		toastsStore.reset();
 		capabilitiesStore.reset();
 		vi.restoreAllMocks();
 		cleanup();
@@ -622,5 +624,303 @@ describe('Issues page', () => {
 		const toast = toastsStore.items.find((t) => t.dedupeKey === `admin:issues:decision:${item.id}`);
 		expect(toast?.title).toContain(item.title);
 		expect(toast?.action?.label).toBe('Reopen');
+	});
+
+	it('shows in-flight feedback and immediately re-renders the reopened issue after clicking Resolve -> Reopen in the toast', async () => {
+		const trackerItem = makeItem({
+			id: 'iss-tracker',
+			title: 'Doctor Who (2005)',
+			summaryText: 'test 2',
+			reportedAtMs: 1_700_000_500_000,
+			trackerManaged: true,
+			supportsInternalNotes: true,
+			allowedDecisions: ['resolve', 'dismiss', 'reply']
+		});
+		const legacyItem = makeItem({
+			id: 'iss-legacy',
+			title: 'Older Report',
+			summaryText: 'Test',
+			reportedAtMs: 1_700_000_100_000,
+			trackerManaged: false,
+			supportsInternalNotes: false,
+			allowedDecisions: []
+		});
+		const resolvedDetail = makeDetail(
+			makeItem({
+				...trackerItem,
+				status: 'resolved',
+				updatedAtMs: 1_700_000_600_000,
+				resolvedAtMs: 1_700_000_600_000,
+				allowedDecisions: ['reopen', 'reply']
+			})
+		);
+		const reopenedDetail = makeDetail(
+			makeItem({
+				...trackerItem,
+				status: 'open',
+				updatedAtMs: 1_700_000_700_000,
+				resolvedAtMs: null,
+				allowedDecisions: ['resolve', 'dismiss', 'reply']
+			})
+		);
+
+		let currentStatus: 'open' | 'resolved' = 'open';
+		let holdReopenListFetch = false;
+		const reopenListDeferred: { resolve: (() => void) | null } = { resolve: null };
+		const reopenPostDeferred: { resolve: (() => void) | null } = { resolve: null };
+
+		vi.spyOn(api, 'GET').mockImplementation((async () => {
+			if (holdReopenListFetch) {
+				await new Promise<void>((resolve) => {
+					reopenListDeferred.resolve = resolve;
+				});
+			}
+			const openItems = currentStatus === 'open' ? [trackerItem, legacyItem] : [legacyItem];
+			return {
+				data: {
+					items: openItems,
+					totalCount: openItems.length,
+					page: 1,
+					pageSize: 25,
+					counts: {
+						openCount: openItems.length,
+						resolvedCount: currentStatus === 'open' ? 10 : 11,
+						dismissedCount: 0,
+						totalCount: 12
+					},
+					sources: [makeSource()],
+					unconfiguredSources: []
+				} satisfies ReportedIssueListResponse,
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}/resolve') {
+				currentStatus = 'resolved';
+				return {
+					data: resolvedDetail,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/issues/{id}/reopen') {
+				await new Promise<void>((resolve) => {
+					reopenPostDeferred.resolve = resolve;
+				});
+				currentStatus = 'open';
+				holdReopenListFetch = true;
+				return {
+					data: reopenedDetail,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+
+		render(IssuesPage);
+		render(Toaster);
+
+		expect(await screen.findByRole('button', { name: 'Doctor Who (2005)' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Older Report' })).toBeTruthy();
+
+		// 1. Click Resolve -> issue leaves the Open tab and toast offers Reopen
+		await fireEvent.click(screen.getByRole('button', { name: /Resolve/i }));
+
+		await waitFor(() => {
+			expect(screen.queryByRole('button', { name: 'Doctor Who (2005)' })).toBeNull();
+		});
+		expect(screen.getByRole('tab', { name: /Open/i }).textContent).toContain('1');
+		const toaster = screen.getByTestId('miru-toaster');
+		const toastReopenBtn = await within(toaster).findByRole('button', { name: 'Reopen' });
+
+		// 2. Click Reopen in the toast while the backend write is slow:
+		//    in-flight feedback toast stays visible instead of vanishing into silence.
+		await fireEvent.click(toastReopenBtn);
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/issues/{id}/reopen',
+				expect.objectContaining({ params: { path: { id: trackerItem.id } } })
+			);
+		});
+		expect(within(toaster).getByText('Reopening Doctor Who (2005)…')).toBeTruthy();
+
+		// 3. Complete POST /reopen while the follow-up GET /api/v1/admin/issues is still pending:
+		//    the reopened issue and tab counts immediately re-render without a page refresh!
+		reopenPostDeferred.resolve?.();
+
+		expect(await screen.findByRole('button', { name: 'Doctor Who (2005)' })).toBeTruthy();
+		expect(screen.getByRole('tab', { name: /Open/i }).textContent).toContain('2');
+		expect(within(toaster).getByText('Reopened Doctor Who (2005)')).toBeTruthy();
+
+		// Release the background reconciliation fetch so no pending promise leaks.
+		reopenListDeferred.resolve?.();
+	});
+
+	it('replaces the pending Reopening toast with an error toast if POST /reopen fails', async () => {
+		const trackerItem = makeItem({
+			id: 'iss-fail-reopen',
+			title: 'Andor',
+			trackerManaged: true,
+			supportsInternalNotes: true,
+			allowedDecisions: ['resolve', 'dismiss', 'reply']
+		});
+		const resolvedDetail = makeDetail(
+			makeItem({
+				...trackerItem,
+				status: 'resolved',
+				allowedDecisions: ['reopen', 'reply']
+			})
+		);
+
+		let isOpen = true;
+		vi.spyOn(api, 'GET').mockImplementation((async () => {
+			const openItems = isOpen ? [trackerItem] : [];
+			return {
+				data: {
+					items: openItems,
+					totalCount: openItems.length,
+					page: 1,
+					pageSize: 25,
+					counts: {
+						openCount: openItems.length,
+						resolvedCount: isOpen ? 0 : 1,
+						dismissedCount: 0,
+						totalCount: 1
+					},
+					sources: [makeSource()],
+					unconfiguredSources: []
+				} satisfies ReportedIssueListResponse,
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}/resolve') {
+				isOpen = false;
+				return {
+					data: resolvedDetail,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (path === '/api/v1/admin/issues/{id}/reopen') {
+				return {
+					data: undefined,
+					error: { status: 503, detail: 'Database temporarily unavailable' },
+					response: new Response(null, { status: 503 })
+				};
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+
+		render(IssuesPage);
+		render(Toaster);
+
+		await screen.findByRole('button', { name: 'Andor' });
+		await fireEvent.click(screen.getByRole('button', { name: /Resolve/i }));
+
+		const toaster = screen.getByTestId('miru-toaster');
+		await fireEvent.click(await within(toaster).findByRole('button', { name: 'Reopen' }));
+
+		expect(await within(toaster).findByText("Couldn't reopen issue")).toBeTruthy();
+		expect(within(toaster).getByText('Database temporarily unavailable')).toBeTruthy();
+		expect(within(toaster).queryByText('Reopening Andor…')).toBeNull();
+	});
+
+	it('re-renders an issue immediately in the Open queue after Resolve -> Reopen inside IssueDetailSheet', async () => {
+		const openItem = makeItem({
+			id: 'iss-sheet',
+			title: 'Dune: Part Two',
+			trackerManaged: true,
+			supportsInternalNotes: true,
+			allowedDecisions: ['resolve', 'dismiss', 'reply']
+		});
+		const openDetail = makeDetail(openItem);
+		const resolvedDetail = makeDetail(
+			makeItem({
+				...openItem,
+				status: 'resolved',
+				resolvedAtMs: 1_700_000_600_000,
+				allowedDecisions: ['reopen', 'reply']
+			})
+		);
+		const reopenedDetail = makeDetail(
+			makeItem({
+				...openItem,
+				status: 'open',
+				resolvedAtMs: null,
+				allowedDecisions: ['resolve', 'dismiss', 'reply']
+			})
+		);
+
+		let isOpen = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}') {
+				return {
+					data: isOpen ? openDetail : resolvedDetail,
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			const listItems = isOpen ? [openItem] : [];
+			return {
+				data: {
+					items: listItems,
+					totalCount: listItems.length,
+					page: 1,
+					pageSize: 25,
+					counts: {
+						openCount: listItems.length,
+						resolvedCount: isOpen ? 0 : 1,
+						dismissedCount: 0,
+						totalCount: 1
+					},
+					sources: [makeSource()],
+					unconfiguredSources: []
+				} satisfies ReportedIssueListResponse,
+				error: undefined,
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/issues/{id}/resolve') {
+				isOpen = false;
+				return { data: resolvedDetail, error: undefined, response: new Response(null, { status: 200 }) };
+			}
+			if (path === '/api/v1/admin/issues/{id}/reopen') {
+				isOpen = true;
+				return { data: reopenedDetail, error: undefined, response: new Response(null, { status: 200 }) };
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+
+		render(IssuesPage);
+		await screen.findByRole('button', { name: 'Dune: Part Two' });
+
+		// Open detail sheet
+		await fireEvent.click(screen.getByRole('button', { name: /Details/i }));
+		const dialog = await screen.findByRole('dialog');
+
+		// Resolve inside sheet -> Open list transitions to empty state
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Resolve' }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Confirm resolve/i }));
+
+		await waitFor(() => {
+			expect(screen.getByText('No open issues')).toBeTruthy();
+		});
+
+		// Reopen inside sheet -> Open list immediately re-renders the issue card
+		await fireEvent.click(await within(dialog).findByRole('button', { name: 'Reopen' }));
+
+		await waitFor(() => {
+			expect(screen.queryByText('No open issues')).toBeNull();
+			expect(screen.getByTestId('issues-list').textContent).toContain('Dune: Part Two');
+		});
 	});
 });

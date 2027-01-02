@@ -2,6 +2,7 @@ import type {
 	ReportedIssueCountsDto,
 	ReportedIssueDetailResponse,
 	ReportedIssueItemDto,
+	ReportedIssueListResponse,
 	ReportedIssueSourceInfoDto,
 	ReportedIssueSubtitleDto,
 	ReportedIssueVersionDto
@@ -359,4 +360,162 @@ export function hasIssueDecision(
 	kind: IssueDecisionKind
 ): boolean {
 	return Boolean(item?.allowedDecisions?.includes(kind));
+}
+
+export interface IssueListMutationFilters {
+	status: IssueStatusFilter;
+	source: string;
+	serverId: string;
+	category: IssueCategoryFilter;
+	q: string;
+	sort: IssueSort;
+	page: number;
+	pageSize: number;
+}
+
+type CanonicalIssueStatusBucket = 'open' | 'resolved' | 'dismissed';
+
+function normalizeIssueStatusBucket(
+	status: string | null | undefined
+): CanonicalIssueStatusBucket | null {
+	switch (status?.trim().toLowerCase()) {
+		case 'open':
+			return 'open';
+		case 'resolved':
+			return 'resolved';
+		case 'dismissed':
+			return 'dismissed';
+		default:
+			return null;
+	}
+}
+
+function compareReportedIssuesForSort(
+	a: ReportedIssueItemDto,
+	b: ReportedIssueItemDto,
+	sort: IssueSort
+): number {
+	const primary =
+		sort === 'updated_desc' ? b.updatedAtMs - a.updatedAtMs : b.reportedAtMs - a.reportedAtMs;
+	if (primary !== 0) return primary;
+	if (b.id > a.id) return 1;
+	if (b.id < a.id) return -1;
+	return 0;
+}
+
+function itemMatchesNonStatusFilters(
+	item: ReportedIssueItemDto,
+	filters: IssueListMutationFilters
+): boolean {
+	if (filters.q.trim().length > 0) return false;
+	const normSource = filters.source.trim().toLowerCase();
+	if (normSource) {
+		const matchesPrimary = item.sourceType.trim().toLowerCase() === normSource;
+		const matchesMirror = item.mirroredSources.some(
+			(mirror) => mirror.sourceType.trim().toLowerCase() === normSource
+		);
+		if (!matchesPrimary && !matchesMirror) return false;
+	}
+	const normServerId = filters.serverId.trim();
+	if (normServerId && item.serverId !== normServerId) return false;
+	if (
+		filters.category !== 'all' &&
+		item.category.trim().toLowerCase() !== filters.category
+	) {
+		return false;
+	}
+	return true;
+}
+
+function adjustIssueCounts(
+	counts: ReportedIssueCountsDto,
+	fromStatus: CanonicalIssueStatusBucket,
+	toStatus: CanonicalIssueStatusBucket
+): ReportedIssueCountsDto {
+	let openCount = counts.openCount;
+	let resolvedCount = counts.resolvedCount;
+	let dismissedCount = counts.dismissedCount;
+	if (fromStatus === 'open') openCount = Math.max(0, openCount - 1);
+	else if (fromStatus === 'resolved') resolvedCount = Math.max(0, resolvedCount - 1);
+	else dismissedCount = Math.max(0, dismissedCount - 1);
+
+	if (toStatus === 'open') openCount += 1;
+	else if (toStatus === 'resolved') resolvedCount += 1;
+	else dismissedCount += 1;
+
+	return {
+		openCount,
+		resolvedCount,
+		dismissedCount,
+		totalCount: openCount + resolvedCount + dismissedCount
+	};
+}
+
+/**
+ * Applies a server-confirmed issue mutation (`resolve`, `dismiss`, `reopen`, or `reply`) directly
+ * to the currently rendered queue payload so the list and tab counts reflect the update on the
+ * same frame while a background query invalidation reconciles authoritative server pagination.
+ */
+export function applyReportedIssueMutationToList(
+	current: ReportedIssueListResponse,
+	updatedItem: ReportedIssueItemDto,
+	previousStatus: string | null | undefined,
+	filters: IssueListMutationFilters
+): ReportedIssueListResponse {
+	const nextStatus = normalizeIssueStatusBucket(updatedItem.status);
+	const belongsInStatusTab =
+		filters.status === 'all' || (nextStatus !== null && filters.status === nextStatus);
+	const existingIdx = current.items.findIndex((candidate) => candidate.id === updatedItem.id);
+	const existingItem = existingIdx >= 0 ? current.items[existingIdx] : null;
+	const matchesFilters = itemMatchesNonStatusFilters(updatedItem, filters);
+
+	let nextItems = current.items;
+	let nextTotalCount = current.totalCount;
+
+	if (existingIdx >= 0) {
+		if (belongsInStatusTab) {
+			nextItems = current.items.map((candidate, idx) =>
+				idx === existingIdx ? updatedItem : candidate
+			);
+			if (filters.sort === 'updated_desc') {
+				nextItems = [...nextItems].sort((a, b) =>
+					compareReportedIssuesForSort(a, b, filters.sort)
+				);
+			}
+		} else {
+			nextItems = current.items.filter((_, idx) => idx !== existingIdx);
+			nextTotalCount = Math.max(0, current.totalCount - 1);
+		}
+	} else if (belongsInStatusTab && filters.page === 1 && matchesFilters) {
+		nextItems = [...current.items, updatedItem]
+			.sort((a, b) => compareReportedIssuesForSort(a, b, filters.sort))
+			.slice(0, filters.pageSize);
+		nextTotalCount = current.totalCount + 1;
+	}
+
+	const effectivePrevStatus = normalizeIssueStatusBucket(existingItem?.status ?? previousStatus);
+	const shouldAdjustCounts =
+		effectivePrevStatus !== null &&
+		nextStatus !== null &&
+		effectivePrevStatus !== nextStatus &&
+		(existingItem !== null || (belongsInStatusTab && matchesFilters));
+
+	const nextCounts = shouldAdjustCounts
+		? adjustIssueCounts(current.counts, effectivePrevStatus, nextStatus)
+		: current.counts;
+
+	if (
+		nextItems === current.items &&
+		nextTotalCount === current.totalCount &&
+		nextCounts === current.counts
+	) {
+		return current;
+	}
+
+	return {
+		...current,
+		items: nextItems,
+		totalCount: nextTotalCount,
+		counts: nextCounts
+	};
 }

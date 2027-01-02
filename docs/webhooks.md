@@ -440,22 +440,46 @@ The delivery log on the Admin page, and `GET /api/v1/admin/webhooks/deliveries`,
 
 ## Inbound Webhooks (Push Nudges into Miru)
 
-Miru also exposes a provider-agnostic inbound webhook receiver at `POST /api/v1/webhooks/inbound/{endpointId}` (ADR-006) so upstream services such as **Silo** can trigger near-real-time targeted syncs (`media_requests`, `reported_issues`, `library_catalog`) without waiting for scheduled poll intervals.
+Miru also exposes a provider-agnostic inbound webhook receiver at `POST /api/v1/webhooks/inbound/{endpointId}` (ADR-006) so upstream services such as **Silo** and the optional **Miru Companion Plugin (`silo-plugin-miru`)** can trigger near-real-time targeted syncs (`media_requests`, `reported_issues`, `library_catalog`, `live_sessions`) without waiting for scheduled poll intervals.
 
 ### Authentication Modes & HMAC Schemes
 
 - **Bearer Token (`bearer_token`):** `Authorization: Bearer <secret>` (one-way SHA-256 hash; does not require `MIRU_ENCRYPTION_KEY`).
 - **Custom Header (`header_token`):** `<custom-header>: <secret>` (one-way SHA-256 hash; does not require `MIRU_ENCRYPTION_KEY`).
 - **HMAC-SHA256 (`hmac_sha256`, requires `MIRU_ENCRYPTION_KEY >= 32` chars):**
-  - **`miru_v1` (default):** `X-Miru-Timestamp: <unixSeconds>` + `X-Miru-Signature-256: sha256=<64-hex>` over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
-  - **`silo_v1` (Silo generic webhooks / server channels):** `X-Silo-Signature: t=<unixSeconds>,v1=<64-hex>` (with optional `X-Silo-Timestamp` match check) over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
+  - **`miru_v1` (default — used by `silo-plugin-miru` and custom scripts):** `X-Miru-Timestamp: <unixSeconds>` + `X-Miru-Signature-256: sha256=<64-hex>` over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
+  - **`silo_v1` (Silo built-in Server Notification Channels — not compatible with `silo-plugin-miru`):** `X-Silo-Signature: t=<unixSeconds>,v1=<64-hex>` (with optional `X-Silo-Timestamp` match check) over `"<unixSeconds>." + rawBodyBytes` (`±300 s` replay window).
 
-### Silo One-Click Auto-Configuration
+### Silo Setup: Instant Sync Webhook vs. Miru Companion Plugin
 
-For Silo servers connected with an unscoped admin API key (and `MIRU_ENCRYPTION_KEY` configured), you can set up the webhook directly at the end of the **Add Server** flow or anytime under **Admin → Integrations → Silo** (**Instant Sync Webhook**):
+Silo integrates with Miru through two complementary push channels under **Admin → Integrations → Silo**:
 
-1. Enter or confirm the **Miru Webhook Base URL** (Silo strictly requires `https://` URLs; if Miru runs on a private IP, ensure Silo's `notifications.webhooks.allow_private_destinations` is enabled).
-2. Optionally open **Advanced options** and enable **Also trigger library catalog sync** (off by default since Silo already streams live catalog events over WebSocket).
-3. Click **Auto-configure in Silo**. Miru creates a signed `type = "generic"` Server Notification Channel via `POST /api/v2/admin/notifications/server-channels`, stores Silo's generated signing secret encrypted at rest, and triggers a synchronous test ping (`"test": true` → `200 OK`, zero sync).
+| Channel | What it delivers | URL / Private network rules | Auth format |
+| :--- | :--- | :--- | :--- |
+| **Instant Sync Webhook** (Silo built-in Server Notification Channel) | Instant **media request** updates (plus optional catalog nudges) | Strictly **`https://` only** (plain `http://` is rejected). For private/LAN Miru IPs, enable **Allow webhooks to private addresses** in Silo under **Settings → Notifications** (`/admin/settings/notifications`) → **Personal webhooks → Advanced**. | `hmac_sha256` (`silo_v1`) |
+| **Miru Companion Plugin** ([`silo-plugin-miru`](https://github.com/hononeko/silo-plugin-miru), `hononeko.miru`) | Instant **reported issues**, bidirectional **Resolve / Dismiss / Reopen**, admin **replies & internal notes**, plus real-time **catalog & live-session** wakeups | Supports both **`http://`** (LAN, Docker, Kubernetes DNS) and **`https://`** when **Allow private/LAN Miru URLs** is enabled. | `hmac_sha256` (`miru_v1`) or `bearer_token` |
+
+#### 1. Silo Instant Sync Webhook (One-Click Auto-Configuration)
+
+For Silo servers connected with an unscoped admin API key (and `MIRU_ENCRYPTION_KEY >= 32` chars configured), you can set up the webhook directly at the end of the **Add Server** flow or anytime under **Admin → Integrations → Silo** (**Instant Sync Webhook**):
+
+1. If Miru resolves to a private/LAN/RFC 1918 IP, open Silo **Settings → Notifications** (`/admin/settings/notifications`) → **Personal webhooks → Advanced** and enable **Allow webhooks to private addresses** (this setting governs Server Notification Channels too).
+2. Enter or confirm the **Miru Webhook Base URL** (Silo strictly requires `https://`).
+3. Optionally open **Advanced options** and enable **Also trigger library catalog sync** (off by default since Silo already streams live catalog events over WebSocket).
+4. Click **Auto-configure in Silo**. Miru creates a signed `type = "generic"` Server Notification Channel via `POST /api/v2/admin/notifications/server-channels`, stores Silo's generated signing secret encrypted at rest, and triggers a synchronous test ping (`"test": true` → `200 OK`, zero sync).
 
 From the same card you can send live tests, reconfigure the base URL/topics in place (`PUT`), atomically rotate the signing secret on both Silo and Miru, or remove the channel from both sides. Manual pairing (for scoped `admin:monitor:read` keys or custom scripts) remains available under **Admin → Webhooks → Inbound** using the `silo` classifier and `silo_v1` HMAC format.
+
+#### 2. Silo Miru Companion Plugin (`silo-plugin-miru`)
+
+1. **Install the plugin in Silo:** Open **Settings → Plugins → Repositories** (`/admin/settings/plugins`), add the custom repository URL:
+   ```text
+   https://raw.githubusercontent.com/hononeko/silo-plugin-miru/catalog/manifest.json
+   ```
+   Then install and enable **Miru Companion** (`hononeko.miru`) from the Catalog.
+2. **One-click pairing (recommended with an unscoped Silo admin key):** In **Miru → Admin → Integrations → Silo → Miru Companion Plugin**, click **Recheck**, confirm your Miru Base URL (`http://` LAN/Docker/Kubernetes or `https://`), and click **Pair companion plugin**. Miru creates a `miru_v1` inbound endpoint (or `bearer_token` if `MIRU_ENCRYPTION_KEY` is unset), registers Miru as Silo's active issue tracker (**Send issues to → Miru**), configures optional Event Push, and verifies connectivity.
+3. **Manual pairing (for scoped keys):** Click **Manual setup** on the **Miru Companion Plugin** section (which pre-selects `classifier: silo`, `hmac_sha256` with `miru_v1`, and `reported_issues` / `library_catalog` / `live_sessions`), create the endpoint, and copy the **Endpoint ID** and **Webhook Secret**. In Silo **Settings → Issues** (`/admin/settings/issues`):
+   - Click **+ Add tracker → Miru**, enter your Miru Base URL, paste Miru's **Webhook Secret** into Silo's **API key** field (not a Miru admin API key), paste the **Endpoint ID** into **Miru Inbound Endpoint ID**, match **Authentication mode** (`miru_v1` or `bearer_token` — never `silo_v1`), enable **Share comments with the tracker** and **Show the tracker's messages to reporters**, and save.
+   - Under **General → Send issues to**, switch from `Silo only` to your Miru tracker.
+
+> **Pre-existing issues:** Silo only attaches issues to the active tracker when they are created. Issues reported while Silo was set to `Silo only` remain view-only in Miru; newly reported issues become interactive immediately.

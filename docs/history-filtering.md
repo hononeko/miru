@@ -29,6 +29,8 @@ Available facets:
 
 **Decision and transcode-cause coupling:** selecting a video-only cause (`subtitle_burn_in`, `hdr_tone_mapping`, `resolution_or_bitrate`, `video_codec`) drops `direct_play` if active (and switches to `transcode` when no compatible decision remains). Removing decisions automatically clears causes that cannot occur under the remaining selection.
 
+**How transcode root causes are derived:** Miru's `TranscodeCauseClassifier` records a primary cause and all contributing causes across the 9 codes above (also aggregated with HW vs. CPU splits, client attribution, affected formats, and automated takeaways on `GET /api/v1/stats/transcode-causes`). On **Jellyfin** and **Silo**, classification combines explicit server `TranscodeReasons` with source-vs-output stream inspection; on **Plex**, it deterministically diffs source vs. transcoded session telemetry (subtitle burn-in, HDR tone-mapping, resolution downscaling, codec changes, audio channel downmix, and container remuxing) rather than parsing Plex Media Server `MDE` log files.
+
 **URL deep-links:** `/history` hydrates active pills from repeated URL query parameters on load, for example:
 
 ```text

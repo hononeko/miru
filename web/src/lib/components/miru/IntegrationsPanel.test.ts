@@ -130,6 +130,15 @@ describe('IntegrationsPanel', () => {
 			screen.getByText(/Connect Seerr, Overseerr, or Jellyseerr for standalone media requests/i)
 				.className
 		).not.toContain('max-w-2xl');
+		expect(screen.queryByTestId('integrations-toggle-all')).toBeNull();
+
+		// Starts collapsed by default until toggled open
+		const seerrToggle = screen.getByTestId('seerr-integration-toggle');
+		expect(seerrToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.queryByRole('button', { name: 'Save Settings' })).toBeNull();
+		await fireEvent.click(seerrToggle);
+		expect(seerrToggle.getAttribute('aria-expanded')).toBe('true');
+
 		expect(screen.queryByRole('button', { name: /Sync now/i })).toBeNull();
 		expect(screen.queryByRole('switch', { name: /Allow inline triage actions/i })).toBeNull();
 
@@ -137,10 +146,15 @@ describe('IntegrationsPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Manage schedule in Tasks' }));
 		expect(onOpenTasks).toHaveBeenCalledTimes(1);
 
-		// Empty submit marks fields invalid inline
+		// Empty submit marks fields invalid inline and keeps consistent mobile input typography
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		const urlInput = screen.getByLabelText('Base URL') as HTMLInputElement;
 		const keyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+		const externalUrlInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
+		expect(urlInput.className).toContain('text-base');
+		expect(urlInput.className).toContain('sm:text-xs');
+		expect(externalUrlInput.className).toContain('text-base');
+		expect(externalUrlInput.className).toContain('sm:text-xs');
 		expect(urlInput.getAttribute('aria-invalid')).toBe('true');
 		expect(keyInput.getAttribute('aria-invalid')).toBe('true');
 		expect(putSpy).not.toHaveBeenCalled();
@@ -222,6 +236,7 @@ describe('IntegrationsPanel', () => {
 		render(IntegrationsPanel);
 
 		expect(await screen.findByText('Env-managed')).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
 		expect(screen.getByTestId('seerr-env-managed-banner')).toBeTruthy();
 		expect(screen.queryByTestId('seerr-encryption-key-warning')).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Save Settings' })).toBeNull();
@@ -287,9 +302,15 @@ describe('IntegrationsPanel', () => {
 
 		expect(await screen.findByText('42 requests')).toBeTruthy();
 		expect(screen.getByText('3 issues')).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
 		const urlInput = screen.getByLabelText('Base URL') as HTMLInputElement;
 		await fireEvent.input(urlInput, { target: { value: 'https://requests.example.com' } });
 		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+
+		// Collapsing keeps the unsaved-changes badge visible in the card header
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
+		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		await waitFor(() => {
@@ -363,10 +384,17 @@ describe('IntegrationsPanel', () => {
 		});
 
 		expect(await screen.findByText('Home Silo')).toBeTruthy();
-		expect(screen.getByText('Auto realtime key')).toBeTruthy();
 		expect(screen.getByText('12 requests')).toBeTruthy();
 		expect(screen.getByText('4 issues')).toBeTruthy();
 		expect(screen.queryByTestId('seerr-integration-panel')).toBeNull();
+
+		const serverToggle = screen.getByTestId('server-integration-toggle');
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(screen.queryByRole('switch', { name: /Enable requests/i })).toBeNull();
+		await fireEvent.click(serverToggle);
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('true');
+
+		expect(screen.getByText('Auto realtime key')).toBeTruthy();
 		expect(screen.queryByRole('switch', { name: /Allow inline triage actions/i })).toBeNull();
 
 		// Toggling Enable requests saves immediately via PUT /api/v1/admin/integrations/servers/{sourceType}/{sourceInstanceId}
@@ -437,6 +465,7 @@ describe('IntegrationsPanel', () => {
 			}
 		});
 
+		await fireEvent.click(await screen.findByTestId('server-integration-toggle'));
 		const reqSwitch = await screen.findByRole('switch', { name: /Enable requests/i });
 		const issuesSwitch = screen.getByRole('switch', { name: /Enable issues/i });
 
@@ -489,6 +518,8 @@ describe('IntegrationsPanel', () => {
 
 		render(IntegrationsPanel);
 
+		expect(await screen.findByText('Active')).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
 		const reqSwitch = await screen.findByRole('switch', { name: /Enable requests/i });
 		expect(screen.queryByRole('switch', { name: /Enable issues/i })).toBeNull();
 
@@ -540,6 +571,8 @@ describe('IntegrationsPanel', () => {
 			}
 		});
 
+		expect(await screen.findByText('Active')).toBeTruthy();
+		await fireEvent.click(screen.getByTestId('seerr-integration-toggle'));
 		const trigger = await screen.findByTestId('seerr-webhook-setup-guide-trigger');
 		await fireEvent.click(trigger);
 
@@ -552,5 +585,98 @@ describe('IntegrationsPanel', () => {
 		expect(link.getAttribute('href')).toBe(
 			'https://requests.example.com/settings/notifications/webhook'
 		);
+	});
+
+	it('collapses Silo and Seerr by default, supports Expand all / Collapse all, and auto-expands on beforematch', async () => {
+		const silo = makeServerSource();
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/integrations/servers') {
+				return {
+					data: { servers: [silo] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: makeSeerrConfig({
+					configured: true,
+					enabled: true,
+					requestsEnabled: true,
+					issuesEnabled: true,
+					baseUrl: 'http://seerr.local:5055',
+					hasApiKey: true,
+					updatedAtMs: 1_750_000_000_000
+				}),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: true,
+				showMediaServerIntegrations: true
+			}
+		});
+
+		const serverToggle = await screen.findByTestId('server-integration-toggle');
+		const seerrToggle = screen.getByTestId('seerr-integration-toggle');
+		const toggleAll = screen.getByTestId('integrations-toggle-all');
+
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(seerrToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(toggleAll.getAttribute('aria-expanded')).toBe('false');
+		expect(toggleAll.textContent).toContain('Expand all');
+
+		// Expand all opens both Silo and Seerr
+		await fireEvent.click(toggleAll);
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('true');
+		expect(seerrToggle.getAttribute('aria-expanded')).toBe('true');
+		expect(toggleAll.getAttribute('aria-expanded')).toBe('true');
+		expect(toggleAll.textContent).toContain('Collapse all');
+
+		// Collapsing one card returns the toggle-all control to Expand all
+		await fireEvent.click(serverToggle);
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(toggleAll.getAttribute('aria-expanded')).toBe('false');
+		expect(toggleAll.textContent).toContain('Expand all');
+
+		// Collapse all via Expand all -> Collapse all
+		await fireEvent.click(toggleAll);
+		expect(toggleAll.getAttribute('aria-expanded')).toBe('true');
+		await fireEvent.click(toggleAll);
+		expect(serverToggle.getAttribute('aria-expanded')).toBe('false');
+		expect(seerrToggle.getAttribute('aria-expanded')).toBe('false');
+
+		// Browser Find-in-Page `beforematch` on hidden="until-found" expands the matched section
+		const seerrPanel = screen.getByTestId('seerr-integration-panel');
+		let untilFoundHost: Element | null = null;
+		await waitFor(() => {
+			untilFoundHost = seerrPanel.querySelector('[hidden="until-found"]');
+			expect(untilFoundHost).toBeTruthy();
+		});
+		untilFoundHost!.dispatchEvent(new Event('beforematch', { bubbles: true }));
+		await waitFor(() => {
+			expect(seerrToggle.getAttribute('aria-expanded')).toBe('true');
+			expect(seerrPanel.querySelector('[hidden="until-found"]')).toBeNull();
+		});
+	});
+
+	it('surfaces initial Seerr load errors visibly without requiring expansion', async () => {
+		vi.spyOn(api, 'GET').mockRejectedValue(
+			new MiruApiError(502, { title: 'Bad Gateway', detail: 'Seerr backend unreachable' })
+		);
+
+		render(IntegrationsPanel, {
+			props: {
+				seerrIntegrationEnabled: true,
+				showMediaServerIntegrations: false
+			}
+		});
+
+		const errBanner = await screen.findByTestId('seerr-load-error');
+		expect(errBanner.textContent).toContain('Seerr backend unreachable');
+		expect(screen.getByTestId('seerr-integration-toggle').getAttribute('aria-expanded')).toBe(
+			'false'
+		);
+		expect(within(errBanner).getByRole('button', { name: 'Retry' })).toBeTruthy();
 	});
 });

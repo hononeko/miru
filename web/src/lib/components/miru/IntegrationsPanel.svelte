@@ -1,5 +1,7 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ChevronsDownUp from '@lucide/svelte/icons/chevrons-down-up';
+	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 	import Plug from '@lucide/svelte/icons/plug';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import { api, unwrap } from '$api/client';
@@ -40,6 +42,8 @@
 	}: Props = $props();
 
 	let seerrCardRef = $state<SeerrIntegrationCard | null>(null);
+	let seerrExpanded = $state(false);
+	let expandedServers = $state<Record<string, boolean>>({});
 	let seerrState = $state<SeerrCardState>({
 		loading: false,
 		refreshing: false,
@@ -77,8 +81,35 @@
 		(seerrIntegrationEnabled && seerrState.refreshing) || serversRefreshing
 	);
 
+	const visibleServerSources = $derived(showMediaServerIntegrations ? serverSources : []);
+	const collapsibleCount = $derived(
+		visibleServerSources.length + (seerrIntegrationEnabled ? 1 : 0)
+	);
+	const allExpanded = $derived(
+		collapsibleCount > 0 &&
+			visibleServerSources.every((src) => Boolean(expandedServers[serverKey(src)])) &&
+			(!seerrIntegrationEnabled || seerrExpanded)
+	);
+
 	function serverKey(src: Pick<ServerIntegrationConfigDto, 'sourceType' | 'sourceInstanceId'>): string {
 		return `${src.sourceType}:${src.sourceInstanceId}`;
+	}
+
+	function setServerExpanded(src: ServerIntegrationConfigDto, next: boolean) {
+		const k = serverKey(src);
+		expandedServers = { ...expandedServers, [k]: next };
+	}
+
+	function handleToggleAll() {
+		const target = !allExpanded;
+		const nextServers: Record<string, boolean> = {};
+		for (const src of visibleServerSources) {
+			nextServers[serverKey(src)] = target;
+		}
+		expandedServers = nextServers;
+		if (seerrIntegrationEnabled) {
+			seerrExpanded = target;
+		}
 	}
 
 	function handleServerUpdated(updated: ServerIntegrationConfigDto) {
@@ -97,7 +128,12 @@
 		const tasks: Promise<unknown>[] = [];
 		if (showMediaServerIntegrations) {
 			tasks.push(serverIntegrationsQuery.refetch());
-			tasks.push(invalidateMiruQueries('admin:integrations:servers:inbound-webhook:'));
+			tasks.push(
+				invalidateMiruQueries(
+					'admin:integrations:servers:inbound-webhook:',
+					'admin:integrations:servers:companion-plugin:'
+				)
+			);
 		}
 		if (seerrIntegrationEnabled && seerrCardRef) {
 			tasks.push(seerrCardRef.refetch());
@@ -109,13 +145,13 @@
 {#if showMediaServerIntegrations || seerrIntegrationEnabled}
 	<div class="flex flex-col gap-5" data-testid="integrations-hub">
 		<!-- Hub orientation strip -->
-		<div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+		<div class="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2.5">
 			<div class="min-w-0 max-w-2xl flex-1">
 				<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
 					Choose which features each integration syncs. Turning one off pauses sync and hides its items without deleting cached records.
 				</p>
 				{#if capabilitiesStore.mediaRequestsEnabled || capabilitiesStore.reportedIssuesEnabled || onOpenTasks || showStripInboundWebhookLink}
-					<div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs sm:mt-1.5 sm:gap-y-1">
+					<div class="mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs sm:mt-1.5 sm:gap-y-1">
 						{#if capabilitiesStore.mediaRequestsEnabled}
 							<a
 								href="/requests"
@@ -154,7 +190,28 @@
 				{/if}
 			</div>
 
-			<div class="flex shrink-0 items-center gap-1.5 self-start sm:self-auto">
+			<div class="-ml-2 flex shrink-0 flex-wrap items-center gap-1 self-start sm:ml-0 sm:self-auto">
+				{#if collapsibleCount >= 2}
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						aria-expanded={allExpanded}
+						data-testid="integrations-toggle-all"
+						onclick={handleToggleAll}
+						class="min-h-11 px-2 sm:min-h-8"
+					>
+						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+							<span class="miru-icon-swap-layer" data-active={allExpanded ? 'true' : 'false'}>
+								<ChevronsDownUp class="h-3.5 w-3.5" />
+							</span>
+							<span class="miru-icon-swap-layer" data-active={!allExpanded ? 'true' : 'false'}>
+								<ChevronsUpDown class="h-3.5 w-3.5" />
+							</span>
+						</span>
+						<span>{allExpanded ? 'Collapse all' : 'Expand all'}</span>
+					</Button>
+				{/if}
 				<Button
 					type="button"
 					variant="ghost"
@@ -163,7 +220,7 @@
 					aria-label="Refresh integration settings"
 					title="Refresh settings"
 					onclick={() => void handleRefreshAll()}
-					class="-ml-2 min-h-11 px-2 sm:ml-0 sm:min-h-8"
+					class="min-h-11 px-2 sm:min-h-8"
 				>
 					<RefreshCw
 						class={cn('h-3.5 w-3.5', anyRefreshing && 'animate-spin motion-reduce:animate-none')}
@@ -196,62 +253,76 @@
 			</div>
 		{/if}
 
-		<!-- Connected media server integrations (e.g. Silo) -->
-		{#if showMediaServerIntegrations}
-			{#if serversLoading && !serverIntegrationsQuery.data}
-				<div
-					role="status"
-					aria-busy="true"
-					data-testid="server-integrations-skeleton"
-					class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 sm:p-5"
-				>
-					<span class="sr-only">Loading media server integration settings…</span>
-					<Skeleton class="h-4 w-40" />
-					<Skeleton tone="muted" rounded="lg" class="h-14 w-full" />
-					<Skeleton tone="muted" rounded="lg" class="h-14 w-full" />
-				</div>
-			{:else if serversError && !serverIntegrationsQuery.data}
-				<div class="rounded-xl border border-border bg-surface p-4 sm:p-5">
-					<EmptyState
-						compact
-						icon={AlertTriangle}
-						title="Couldn't load media server integrations"
-						description={serversError}
-						action={{ label: 'Retry', onclick: () => void serverIntegrationsQuery.refetch() }}
-					/>
-				</div>
-			{:else if serverSources.length > 0}
-				{#each serverSources as src (serverKey(src))}
-					<ServerIntegrationCard
-						source={src}
-						refreshing={serversRefreshing}
-						{onOpenServers}
-						{onEditServer}
-						{onReconnectServer}
-						{onOpenInboundWebhooks}
-						onUpdated={handleServerUpdated}
-					/>
-				{/each}
-			{:else if !seerrIntegrationEnabled}
-				<div class="rounded-xl border border-border bg-surface p-4 sm:p-5">
-					<EmptyState
-						compact
-						icon={Plug}
-						title="No integrations available"
-						description="Connect a Silo server in Servers or enable an external integration in your deployment configuration."
-						action={onOpenServers ? { label: 'Open Servers', onclick: onOpenServers } : undefined}
-					/>
-				</div>
+		<div class="flex flex-col gap-3.5">
+			<!-- Connected media server integrations (e.g. Silo) -->
+			{#if showMediaServerIntegrations}
+				{#if serversLoading && !serverIntegrationsQuery.data}
+					<div
+						role="status"
+						aria-busy="true"
+						data-testid="server-integrations-skeleton"
+						class="flex items-start justify-between gap-4 rounded-xl border border-border bg-surface px-4 py-3.5 sm:px-5"
+					>
+						<span class="sr-only">Loading media server integration settings…</span>
+						<div aria-hidden="true" class="flex min-w-0 flex-1 items-start gap-2.5">
+							<Skeleton class="mt-0.5 h-4 w-4 shrink-0" />
+							<div class="flex min-w-0 flex-1 flex-col gap-2">
+								<div class="flex flex-wrap items-center gap-2">
+									<Skeleton class="h-4 w-28" />
+									<Skeleton rounded="full" class="h-5 w-16" />
+									<Skeleton rounded="md" class="h-5 w-20" />
+								</div>
+								<Skeleton tone="muted" class="h-3.5 w-full max-w-sm" />
+							</div>
+						</div>
+						<Skeleton tone="muted" class="hidden h-3.5 w-24 shrink-0 sm:block" />
+					</div>
+				{:else if serversError && !serverIntegrationsQuery.data}
+					<div class="rounded-xl border border-border bg-surface p-4 sm:p-5">
+						<EmptyState
+							compact
+							icon={AlertTriangle}
+							title="Couldn't load media server integrations"
+							description={serversError}
+							action={{ label: 'Retry', onclick: () => void serverIntegrationsQuery.refetch() }}
+						/>
+					</div>
+				{:else if serverSources.length > 0}
+					{#each serverSources as src (serverKey(src))}
+						<ServerIntegrationCard
+							source={src}
+							open={Boolean(expandedServers[serverKey(src)])}
+							onOpenChange={(next) => setServerExpanded(src, next)}
+							refreshing={serversRefreshing}
+							{onOpenServers}
+							{onEditServer}
+							{onReconnectServer}
+							{onOpenInboundWebhooks}
+							onUpdated={handleServerUpdated}
+						/>
+					{/each}
+				{:else if !seerrIntegrationEnabled}
+					<div class="rounded-xl border border-border bg-surface p-4 sm:p-5">
+						<EmptyState
+							compact
+							icon={Plug}
+							title="No integrations available"
+							description="Connect a Silo server in Servers or enable an external integration in your deployment configuration."
+							action={onOpenServers ? { label: 'Open Servers', onclick: onOpenServers } : undefined}
+						/>
+					</div>
+				{/if}
 			{/if}
-		{/if}
 
-		<!-- External integrations (Seerr, extensible to N future integrations) -->
-		{#if seerrIntegrationEnabled}
-			<SeerrIntegrationCard
-				bind:this={seerrCardRef}
-				onOpenInboundWebhooks={onOpenInboundWebhooks ? () => onOpenInboundWebhooks() : undefined}
-				onStateChange={(state) => (seerrState = state)}
-			/>
-		{/if}
+			<!-- External integrations (Seerr, extensible to N future integrations) -->
+			{#if seerrIntegrationEnabled}
+				<SeerrIntegrationCard
+					bind:this={seerrCardRef}
+					bind:open={seerrExpanded}
+					onOpenInboundWebhooks={onOpenInboundWebhooks ? () => onOpenInboundWebhooks() : undefined}
+					onStateChange={(state) => (seerrState = state)}
+				/>
+			{/if}
+		</div>
 	</div>
 {/if}

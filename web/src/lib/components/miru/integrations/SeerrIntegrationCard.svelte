@@ -17,12 +17,14 @@
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import IntegrationCollapsibleCard from './IntegrationCollapsibleCard.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { formatCount } from '$lib/format/numbers';
 	import { modalBanner } from '$lib/motion';
@@ -43,11 +45,18 @@
 	}
 
 	interface Props {
+		open?: boolean;
+		onOpenChange?: (open: boolean) => void;
 		onStateChange?: (state: SeerrCardState) => void;
 		onOpenInboundWebhooks?: () => void;
 	}
 
-	let { onStateChange, onOpenInboundWebhooks }: Props = $props();
+	let {
+		open = $bindable(false),
+		onOpenChange,
+		onStateChange,
+		onOpenInboundWebhooks
+	}: Props = $props();
 
 	const SEERR_TOAST_KEY = 'admin:integrations:seerr';
 	const badgePulses = createBadgePulseTracker();
@@ -73,6 +82,7 @@
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
 	let externalUrlInputEl = $state<HTMLInputElement | null>(null);
 	let apiKeyInputEl = $state<HTMLInputElement | null>(null);
+	let setupGuideScrollEl = $state<HTMLDivElement | null>(null);
 
 	onDestroy(() => {
 		toastsStore.dismissByDedupeKey(SEERR_TOAST_KEY, { onlyErrors: true });
@@ -480,56 +490,21 @@
 	}
 </script>
 
-<section
-	aria-labelledby="seerr-integration-heading"
-	data-testid="seerr-integration-panel"
-	class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
->
-	<div class="flex flex-wrap items-start justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
-		<div class="min-w-0 flex-1">
-			<div class="flex flex-wrap items-center gap-2">
-				<span class="inline-flex items-center gap-2">
-					<Plug class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
-					<h2
-						id="seerr-integration-heading"
-						class="font-heading text-sm font-semibold text-fg-primary"
-					>
-						Seerr
-					</h2>
-				</span>
-				{#if config}
-					<StatusBadge tone={statusBadge.tone} confirmPulse={badgePulses.get('seerr-status')}>
-						{statusBadge.label}
-					</StatusBadge>
-					{#if envManaged}
-						<Tag tone="primary">Env-managed</Tag>
-					{/if}
-					{#if config.configured && envMediaRequestsEnabled && config.requestsEnabled}
-						<Tag tone="neutral" mono>
-							{formatCount(config.cachedRequestCount, 'request', 'requests')}
-						</Tag>
-					{/if}
-					{#if config.configured && envReportedIssuesEnabled && config.issuesEnabled}
-						<Tag tone="neutral" mono>
-							{formatCount(config.cachedIssueCount, 'issue', 'issues')}
-						</Tag>
-					{/if}
-				{:else if loading}
-					<Skeleton inline rounded="full" class="h-5 w-24" />
-				{/if}
-			</div>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Connect Seerr, Overseerr, or Jellyseerr for standalone media requests and reported issues.
-			</p>
-		</div>
-	</div>
+{#snippet seerrMeta()}
+	{#if config?.configured && config.updatedAtMs != null}
+		<span>
+			Last saved <Timestamp at={config.updatedAtMs} />
+		</span>
+	{/if}
+{/snippet}
 
+{#snippet seerrLoadErrorBanner()}
 	{#if loadError && config}
 		<div
 			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="alert"
 			data-testid="seerr-load-error"
-			class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger sm:px-5"
+			class="flex flex-wrap items-center justify-between gap-2.5 bg-danger-soft px-4 py-2.5 text-xs text-danger sm:px-5"
 		>
 			<div class="flex min-w-0 items-start gap-2">
 				<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0" />
@@ -541,11 +516,71 @@
 				size="sm"
 				disabled={refreshing}
 				onclick={() => void seerrQuery.refetch()}
+				class="min-h-11 bg-surface sm:min-h-8"
 			>
 				Retry
 			</Button>
 		</div>
+	{:else if loadError && !config}
+		<div class="p-4 sm:p-5" data-testid="seerr-load-error">
+			<EmptyState
+				compact
+				icon={AlertTriangle}
+				title="Couldn't load Seerr settings"
+				description={loadError}
+				action={{ label: 'Retry', onclick: () => void seerrQuery.refetch() }}
+			/>
+		</div>
 	{/if}
+{/snippet}
+
+<IntegrationCollapsibleCard
+	headingId="seerr-integration-heading"
+	panelId="seerr-integration-body"
+	title="Seerr"
+	bind:open
+	{onOpenChange}
+	{refreshing}
+	testId="seerr-integration-panel"
+	triggerTestId="seerr-integration-toggle"
+	meta={config?.configured && config.updatedAtMs != null ? seerrMeta : undefined}
+	alertBanner={loadError ? seerrLoadErrorBanner : undefined}
+>
+	{#snippet leadingIcon()}
+		<Plug class="h-4 w-4 shrink-0" aria-hidden="true" />
+	{/snippet}
+
+	{#snippet badges()}
+		{#if config}
+			<StatusBadge tone={statusBadge.tone} confirmPulse={badgePulses.get('seerr-status')}>
+				{statusBadge.label}
+			</StatusBadge>
+			{#if envManaged}
+				<Tag tone="primary">Env-managed</Tag>
+			{/if}
+			{#if !envManaged && hasUnsavedChanges}
+				<Tag tone="warning">Unsaved changes</Tag>
+			{/if}
+			{#if config.configured && envMediaRequestsEnabled && config.requestsEnabled}
+				<Tag tone="neutral" mono>
+					{formatCount(config.cachedRequestCount, 'request', 'requests')}
+				</Tag>
+			{/if}
+			{#if config.configured && envReportedIssuesEnabled && config.issuesEnabled}
+				<Tag tone="neutral" mono>
+					{formatCount(config.cachedIssueCount, 'issue', 'issues')}
+				</Tag>
+			{/if}
+		{:else if loading}
+			<Skeleton inline rounded="full" class="h-5 w-24" />
+		{:else if loadError}
+			<StatusBadge tone="danger">Unavailable</StatusBadge>
+		{/if}
+	{/snippet}
+
+	{#snippet subtitle()}
+		Connect Seerr, Overseerr, or Jellyseerr for standalone media requests and reported issues.
+	{/snippet}
 
 	{#if config && envManaged}
 		<div
@@ -601,23 +636,10 @@
 				</div>
 			</div>
 		</div>
-	{:else if loadError && !config}
-		<div class="p-4 sm:p-5" data-testid="seerr-load-error">
-			<EmptyState
-				compact
-				icon={AlertTriangle}
-				title="Couldn't load Seerr settings"
-				description={loadError}
-				action={{ label: 'Retry', onclick: () => void seerrQuery.refetch() }}
-			/>
-		</div>
-	{:else}
+	{:else if !loadError || config}
 		<form
 			novalidate
-			class={cn(
-				'flex flex-col gap-4 p-4 transition-opacity duration-150 motion-reduce:transition-none sm:p-5',
-				refreshing && 'opacity-65'
-			)}
+			class="flex flex-col gap-4 p-4 sm:p-5"
 			onsubmit={handleSubmit}
 		>
 			{#if formError}
@@ -776,7 +798,7 @@
 								? 'seerr-base-url-error seerr-base-url-help'
 								: 'seerr-base-url-help'}
 							class={cn(
-								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
+								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0 sm:text-xs',
 								baseUrlError ? 'border-danger' : 'border-input-border'
 							)}
 						/>
@@ -899,7 +921,7 @@
 								? 'seerr-external-url-error seerr-external-url-help'
 								: 'seerr-external-url-help'}
 							class={cn(
-								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0',
+								'min-h-11 rounded-lg border bg-canvas px-3 py-2 font-mono text-base text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 sm:h-9 sm:min-h-9 sm:py-0 sm:text-xs',
 								externalUrlError ? 'border-danger' : 'border-input-border'
 							)}
 						/>
@@ -957,7 +979,7 @@
 			{#if config?.configured && onOpenInboundWebhooks}
 				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
 					<div class="min-w-0">
-						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0 sm:gap-y-1">
 							<p class="font-heading text-xs font-semibold text-fg-primary">
 								Instant sync via Inbound Webhooks
 							</p>
@@ -966,58 +988,65 @@
 								align="start"
 								ariaLabel="Seerr inbound webhook setup guide"
 								testId="seerr-webhook-setup-guide-popover"
-								class="w-[min(23rem,calc(100vw-1.5rem))] p-4"
+								class="w-[min(28rem,calc(100vw-1.5rem))] p-0"
 							>
 								{#snippet trigger({ props })}
 									<button
 										{...props}
 										type="button"
 										data-testid="seerr-webhook-setup-guide-trigger"
-										class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+										class="-my-2 inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-md font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0"
 									>
 										<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
 										<span>Setup guide</span>
 									</button>
 								{/snippet}
-								<div class="flex flex-col gap-3 text-xs">
-									<div class="flex flex-col gap-1">
-										<p class="font-heading text-xs font-semibold text-fg-primary">
-											Seerr webhook setup
-										</p>
-										<p class="leading-relaxed text-fg-muted text-pretty">
-											Triggers immediate request and issue syncs whenever Seerr sends a notification.
-										</p>
+								<div class="relative overflow-hidden rounded-[inherit]">
+									<div
+										bind:this={setupGuideScrollEl}
+										data-testid="seerr-webhook-setup-guide-scroll"
+										class="miru-overlay-scroll flex max-h-[min(calc(var(--bits-popover-content-available-height,32rem)_-_2px),75dvh,32rem)] flex-col gap-3 overflow-y-auto overscroll-contain p-4 text-xs"
+									>
+										<div class="flex flex-col gap-1">
+											<p class="font-heading text-xs font-semibold text-fg-primary">
+												Seerr webhook setup
+											</p>
+											<p class="leading-relaxed text-fg-muted text-pretty">
+												Triggers immediate request and issue syncs whenever Seerr sends a notification.
+											</p>
+										</div>
+										<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
+											<li>
+												Click <strong class="font-semibold text-fg-primary">Open Inbound Webhooks</strong> and create an endpoint (<code class="font-mono text-fg-primary">Generic</code> classifier, <code class="font-mono text-fg-primary">Bearer Token</code> auth, and <strong class="font-semibold text-fg-primary">Media Requests</strong> / <strong class="font-semibold text-fg-primary">Reported Issues</strong> topics).
+											</li>
+											<li>
+												Copy the <strong class="font-semibold text-fg-primary">Receiver URL</strong> and click <strong class="font-semibold text-fg-primary">Copy Bearer header</strong>.
+											</li>
+											<li>
+												In Seerr{' '}
+												{#if seerrWebhookSettingsHref}
+													<a
+														href={seerrWebhookSettingsHref}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="inline-flex items-center gap-0.5 rounded-sm font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													>
+														<span>Settings → Notifications → Webhook</span>
+														<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+														<span class="sr-only"> (opens in a new tab)</span>
+													</a>
+												{:else}
+													<strong class="font-semibold text-fg-primary">Settings → Notifications → Webhook</strong>
+												{/if}
+												, paste the URL into <strong class="font-semibold text-fg-primary">Webhook URL</strong>, paste <code class="font-mono text-fg-primary">Bearer &lt;secret&gt;</code> into <strong class="font-semibold text-fg-primary">Authorization Header</strong>, choose the request/issue notification types, and save.
+											</li>
+										</ol>
 									</div>
-									<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
-										<li>
-											Click <strong class="font-semibold text-fg-primary">Open Inbound Webhooks</strong> and create an endpoint (<code class="font-mono text-fg-primary">Generic</code> classifier, <code class="font-mono text-fg-primary">Bearer Token</code> auth, and <strong class="font-semibold text-fg-primary">Media Requests</strong> / <strong class="font-semibold text-fg-primary">Reported Issues</strong> topics).
-										</li>
-										<li>
-											Copy the <strong class="font-semibold text-fg-primary">Receiver URL</strong> and click <strong class="font-semibold text-fg-primary">Copy Bearer header</strong>.
-										</li>
-										<li>
-											In Seerr{' '}
-											{#if seerrWebhookSettingsHref}
-												<a
-													href={seerrWebhookSettingsHref}
-													target="_blank"
-													rel="noopener noreferrer"
-													class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
-												>
-													<span>Settings → Notifications → Webhook</span>
-													<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-													<span class="sr-only"> (opens in a new tab)</span>
-												</a>
-											{:else}
-												<strong class="font-semibold text-fg-primary">Settings → Notifications → Webhook</strong>
-											{/if}
-											, paste the URL into <strong class="font-semibold text-fg-primary">Webhook URL</strong>, paste <code class="font-mono text-fg-primary">Bearer &lt;secret&gt;</code> into <strong class="font-semibold text-fg-primary">Authorization Header</strong>, choose the request/issue notification types, and save.
-										</li>
-									</ol>
+									<OverlayScrollbar target={setupGuideScrollEl} alwaysVisible />
 								</div>
 							</Popover>
 						</div>
-						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+						<p class="mt-1 text-xs leading-relaxed text-fg-muted text-pretty">
 							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
 						</p>
 					</div>
@@ -1031,19 +1060,6 @@
 						<ArrowDownLeft class="h-3.5 w-3.5" aria-hidden="true" />
 						<span>Open Inbound Webhooks</span>
 					</Button>
-				</div>
-			{/if}
-
-			{#if !envManaged && config?.configured && (config.updatedAtMs != null || hasUnsavedChanges)}
-				<div class="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-					{#if config.updatedAtMs != null}
-						<span>
-							Last saved <Timestamp at={config.updatedAtMs} />
-						</span>
-					{/if}
-					{#if hasUnsavedChanges}
-						<Tag tone="warning">Unsaved changes</Tag>
-					{/if}
 				</div>
 			{/if}
 
@@ -1101,4 +1117,4 @@
 			</div>
 		</form>
 	{/if}
-</section>
+</IntegrationCollapsibleCard>

@@ -9,6 +9,7 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import History from '@lucide/svelte/icons/history';
 	import Link2 from '@lucide/svelte/icons/link-2';
+	import Lock from '@lucide/svelte/icons/lock';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Moon from '@lucide/svelte/icons/moon';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -201,18 +202,26 @@
 	let mediaLinksEmailLinkingEnabled = $state(false);
 	let selfLinkModalOpen = $state(false);
 
+	const canQuerySelfLinkOptions = $derived(
+		!authStore.isAdmin && canUseSelfServiceLinking(authStore)
+	);
+
 	const selfLinkOptionsQuery = createMiruQuery<SelfLinkOptionsResponse>(() => ({
 		key: queryKeys.selfLinkOptions(),
-		enabled: authStore.isUnlinkedUser && canUseSelfServiceLinking(authStore),
+		enabled: canQuerySelfLinkOptions,
 		allowUnlinked: true,
-		cache: false,
+		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fallbackError: 'Couldn’t check self-service linking availability.',
 		fetcher: (signal) =>
 			api.GET('/api/v1/auth/me/media-links/options', { signal }).then(unwrap)
 	}));
 
+	const selfLinkOptionsLoading = $derived(
+		canQuerySelfLinkOptions && selfLinkOptionsQuery.loading && !selfLinkOptionsQuery.hasLoaded
+	);
+	const selfLinkLocked = $derived(Boolean(selfLinkOptionsQuery.data?.selfLinkLocked));
 	const selfLinkServers = $derived(
-		!selfLinkOptionsQuery.data?.selfLinkLocked &&
-			Array.isArray(selfLinkOptionsQuery.data?.servers)
+		!selfLinkLocked && Array.isArray(selfLinkOptionsQuery.data?.servers)
 			? selfLinkOptionsQuery.data.servers
 			: []
 	);
@@ -504,12 +513,13 @@
 		}
 	}
 
-	function handleSelfLinked(result: ConfirmSelfLinkResponse) {
-		const srvName =
+	function handleSelfLinked(result: ConfirmSelfLinkResponse, serverName: string | null) {
+		const resolvedServerName =
+			serverName ??
 			selfLinkServers.find((s) => s.serverId === result.serverId)?.serverName ??
 			serversStore.byId(result.serverId)?.name ??
 			'your media server';
-		mediaLinksNotice = `Linked ${result.displayName || result.username} on ${srvName}.`;
+		mediaLinksNotice = `Linked ${result.displayName || result.username} on ${resolvedServerName}.`;
 	}
 
 	function handleMediaLinksUpdated(updated: AccountResponse, notice?: string) {
@@ -517,6 +527,7 @@
 		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
 		mediaLinksNotice = notice?.trim() || 'Updated your media server links.';
 		void invalidateMiruQueries(
+			queryKeys.selfLinkOptions(),
 			'users:',
 			'user:',
 			'history:users:',
@@ -560,19 +571,33 @@
 
 		{#snippet details()}
 			{#if linkedMediaUsers.length > 0}
-				<ul
-					aria-label="Linked media server profiles"
-					class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5"
-				>
-					{#each linkedMediaUsers as profile (profile.id)}
-						<li class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary">
-							<ServerBadge serverId={profile.serverId} />
-							<span class="truncate font-medium text-fg-primary">
-								{profile.displayName || profile.username}
-							</span>
-						</li>
-					{/each}
-				</ul>
+				<div class="flex flex-wrap items-center gap-x-3 gap-y-2 pt-0.5">
+					<ul
+						aria-label="Linked media server profiles"
+						class="flex flex-wrap items-center gap-x-3 gap-y-1.5"
+					>
+						{#each linkedMediaUsers as profile (profile.id)}
+							<li class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary">
+								<ServerBadge serverId={profile.serverId} />
+								<span class="truncate font-medium text-fg-primary">
+									{profile.displayName || profile.username}
+								</span>
+							</li>
+						{/each}
+					</ul>
+					{#if canSelfLink}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="min-h-11 shrink-0 sm:min-h-8"
+							onclick={() => (selfLinkModalOpen = true)}
+						>
+							<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+							Link another server
+						</Button>
+					{/if}
+				</div>
 			{/if}
 		{/snippet}
 
@@ -650,7 +675,7 @@
 				type="button"
 				aria-label="Dismiss confirmation"
 				onclick={() => (mediaLinksNotice = null)}
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-success/80 transition-colors hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-success/80 transition-colors hover:bg-success/10 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>
@@ -1058,7 +1083,7 @@
 				aria-labelledby="profile-empty-heading"
 				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
 			>
-				<div role="status" class="flex items-start gap-3.5">
+				<div class="flex items-start gap-3.5">
 					<span
 						class={cn(
 							'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg',
@@ -1067,35 +1092,69 @@
 								: 'bg-elevated text-fg-secondary'
 						)}
 					>
-						<Link2 aria-hidden="true" class="h-4.5 w-4.5" />
+						{#if selfLinkLocked}
+							<Lock aria-hidden="true" class="h-4.5 w-4.5" />
+						{:else}
+							<Link2 aria-hidden="true" class="h-4.5 w-4.5" />
+						{/if}
 					</span>
 					<div class="flex min-w-0 flex-col gap-1">
-						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
+						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-balance text-fg-primary">
 							{canSelfLink ? 'Link your media server profile' : 'Account not linked yet'}
 						</h2>
-						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-							{#if canSelfLink}
-								{#if requestsFeatureEnabled}
-									Verify your media server profile without sharing passwords so your Personal Highlights and Your Requests can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+						{#if selfLinkOptionsLoading}
+							<div role="status" aria-busy="true" class="mt-1 flex flex-col gap-1.5">
+								<span class="sr-only">Checking available media servers…</span>
+								<Skeleton tone="muted" class="h-3.5 w-72 max-w-full" />
+								<Skeleton tone="muted" class="h-3.5 w-52 max-w-full" />
+							</div>
+						{:else}
+							<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+								{#if canSelfLink}
+									{#if requestsFeatureEnabled}
+										Verify your media server profile without sharing passwords so your Personal Highlights and Your Requests can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+									{:else}
+										Verify your media server profile without sharing passwords so your Personal Highlights can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+									{/if}
+								{:else if selfLinkLocked}
+									Self-service account linking is locked for your account by an administrator. Ask a server administrator to link your media server profile{#if unlinkedUsername} to <strong class="font-medium text-fg-primary">@{unlinkedUsername}</strong>{/if} so your {requestsFeatureEnabled ? 'Personal Highlights and Your Requests' : 'Personal Highlights'} can appear here.
+								{:else if requestsFeatureEnabled}
+									{#if unlinkedUsername}
+										Ask a server administrator to link your media server profile to <strong class="font-medium text-fg-primary">@{unlinkedUsername}</strong> so your Personal Highlights and Your Requests can appear here.
+									{:else}
+										Ask a server administrator to link your media server profile so your Personal Highlights and Your Requests can appear here.
+									{/if}
+								{:else if unlinkedUsername}
+									Ask a server administrator to link your media server profile to <strong class="font-medium text-fg-primary">@{unlinkedUsername}</strong> so your Personal Highlights can appear here.
 								{:else}
-									Verify your media server profile without sharing passwords so your Personal Highlights can appear here. An administrator can still help with other servers or Plex Managed Home profiles.
+									Ask a server administrator to link your media server profile so your Personal Highlights can appear here.
 								{/if}
-							{:else if requestsFeatureEnabled}
-								{#if unlinkedUsername}
-									Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights and Your Requests can appear here.
-								{:else}
-									Ask a server administrator to link your media server profile so your Personal Highlights and Your Requests can appear here.
-								{/if}
-							{:else if unlinkedUsername}
-								Ask a server administrator to link your media server profile to <span class="font-mono text-fg-primary">@{unlinkedUsername}</span> so your Personal Highlights can appear here.
-							{:else}
-								Ask a server administrator to link your media server profile so your Personal Highlights can appear here.
-							{/if}
-						</p>
+							</p>
+						{/if}
 					</div>
 				</div>
 
-				{#if canSelfLink}
+				{#if selfLinkOptionsLoading}
+					<Skeleton rounded="lg" class="h-9 w-40" />
+				{:else if selfLinkOptionsQuery.error && !selfLinkOptionsQuery.data}
+					<div
+						role="alert"
+						class="flex flex-wrap items-center gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2 text-xs text-danger"
+					>
+						<AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						<span class="text-pretty">{selfLinkOptionsQuery.error}</span>
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							class="min-h-11 sm:min-h-7"
+							onclick={() => void selfLinkOptionsQuery.refetch()}
+						>
+							<RefreshCw class="h-3 w-3" aria-hidden="true" />
+							Retry
+						</Button>
+					</div>
+				{:else if canSelfLink}
 					<div class="flex flex-wrap items-center gap-2.5">
 						<Button
 							type="button"
@@ -1209,7 +1268,7 @@
 	{/if}
 </div>
 
-{#if canUseSelfServiceLinking(authStore)}
+{#if canQuerySelfLinkOptions}
 	<SelfLinkMediaServerModal
 		bind:open={selfLinkModalOpen}
 		options={selfLinkServers}

@@ -1289,4 +1289,66 @@ describe('Users page', () => {
 			expect(screen.getByText(/Showing all users\./)).toBeTruthy();
 		});
 	});
+
+	it('displays Self-link locked status badge on both linked and unlinked account cards on /users', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: {
+						accounts: [
+							{
+								id: 'acc-locked-linked',
+								username: 'alice_locked',
+								email: 'alice@miru.local',
+								role: 'USER',
+								roleMode: 'MANUAL',
+								disabled: false,
+								selfLinkLocked: true,
+								authProvider: 'LOCAL',
+								linkedMediaUserIds: ['alice'],
+								mediaUserLinkMode: 'MANUAL',
+								emailVerified: null,
+								createdAtMs: 1_700_000_000_000,
+								updatedAtMs: 1_700_000_000_000
+							},
+							{
+								id: 'acc-locked-unlinked',
+								username: 'bob_locked',
+								email: 'bob@miru.local',
+								role: 'USER',
+								roleMode: 'MANUAL',
+								disabled: false,
+								selfLinkLocked: true,
+								authProvider: 'LOCAL',
+								linkedMediaUserIds: [],
+								mediaUserLinkMode: 'MANUAL',
+								emailVerified: null,
+								createdAtMs: 1_700_000_010_000,
+								updatedAtMs: 1_700_000_010_000
+							}
+						],
+						emailLinkingEnabled: false
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/streams') {
+				return { data: { streams: [], serverName: null }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					users: [makeUser('alice', false, 0, { displayName: 'Alice' })]
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alice' });
+		const lockedBadges = screen.getAllByText('Self-link locked');
+		expect(lockedBadges).toHaveLength(2);
+		for (const badge of lockedBadges) {
+			expect(badge.closest('[data-badge="status"]')).toBeTruthy();
+		}
+	});
 });

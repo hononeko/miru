@@ -3,6 +3,7 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Info from '@lucide/svelte/icons/info';
+	import Lock from '@lucide/svelte/icons/lock';
 	import type { AccountResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -11,7 +12,6 @@
 	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
-	import { formatLinkSourceLabel, linkSourceTagTone } from '$lib/selfLinking';
 	import { isAnonymousExternalUserId } from '$lib/trackingIgnore';
 	import { cn } from '$lib/utils';
 
@@ -136,9 +136,9 @@
 								<Tag tone="neutral">Applies immediately</Tag>
 							</div>
 							<p class="text-xs text-fg-secondary text-pretty">
-								Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in.
+								Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in while keeping any self-linked profiles intact.
 								{#if target.emailVerified === false}
-									Email is unverified, so switching will clear current links.
+									Email is unverified, so switching will clear email-managed and manual links.
 								{/if}
 							</p>
 						</div>
@@ -155,7 +155,7 @@
 								void onUseEmailLinking();
 							}
 						}}
-						class="shrink-0"
+						class="min-h-11 shrink-0 sm:min-h-8"
 					>
 						{linkModeSubmitting ? 'Switching…' : 'Link by email instead'}
 					</Button>
@@ -173,6 +173,7 @@
 								type="button"
 								variant="ghost"
 								size="sm"
+								class="min-h-11 sm:min-h-8"
 								disabled={linkModeSubmitting}
 								onclick={() => (confirmEmailLinkingOpen = false)}
 							>
@@ -182,6 +183,7 @@
 								type="button"
 								variant="outline"
 								size="sm"
+								class="min-h-11 sm:min-h-8"
 								disabled={linkModeSubmitting}
 								onclick={() => {
 									confirmEmailLinkingOpen = false;
@@ -195,6 +197,19 @@
 				{/if}
 			</div>
 		{/if}
+	{/if}
+
+	{#if !linksOnly && !isUnclaimed && target.selfLinkLocked}
+		<div
+			role="note"
+			data-testid="manage-account-links-locked-note"
+			class="flex items-start gap-2.5 rounded-xl bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary"
+		>
+			<Lock aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
+			<p class="text-pretty">
+				Self-service linking is locked for this user. You can adjust this in <strong class="font-medium text-fg-primary">Access &amp; Security</strong>.
+			</p>
+		</div>
 	{/if}
 
 	{#if conflictingLinkUsers.length > 0}
@@ -282,8 +297,6 @@
 				{#each toggleableLinkedMediaUsers as mu (mu.id)}
 					{@const ignored = isMediaUserIgnored(mu)}
 					{@const busy = trackingBusyUserId === mu.id}
-					{@const linkSource = target.linkedMediaUserSources?.[mu.id]}
-					{@const linkSourceLabel = formatLinkSourceLabel(linkSource)}
 					<div class="flex flex-wrap items-center justify-between gap-2 py-2.5 last:pb-0">
 						<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
 							<ServerBadge
@@ -296,9 +309,6 @@
 								{mu.displayName || mu.username}
 							</span>
 							<span class="truncate text-xs text-fg-muted">@{mu.username}</span>
-							{#if linkSourceLabel}
-								<Tag tone={linkSourceTagTone(linkSource)}>{linkSourceLabel}</Tag>
-							{/if}
 							{#if ignored}
 								<StatusBadge tone="warning">
 									{#snippet indicator()}

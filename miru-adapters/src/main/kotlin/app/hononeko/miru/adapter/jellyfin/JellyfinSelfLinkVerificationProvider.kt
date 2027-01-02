@@ -1,6 +1,7 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.JellyfinQuickConnectClientPort
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.auth.selflink.SelfLinkFlowType
 import app.hononeko.miru.auth.selflink.SelfLinkProviderPollOutcome
@@ -13,6 +14,10 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 /**
@@ -76,6 +81,7 @@ class JellyfinSelfLinkVerificationProvider(
                         deviceId = deviceId,
                         deviceName = request.deviceName,
                     ).bind()
+            val verificationUrl = buildQuickConnectVerificationUrl(request.server.externalUrl, initiated.code)
             SelfLinkProviderStartResult(
                 session =
                     JellyfinSelfLinkSession(
@@ -86,6 +92,7 @@ class JellyfinSelfLinkVerificationProvider(
                         deviceName = request.deviceName,
                     ),
                 code = initiated.code,
+                verificationUrl = verificationUrl,
                 expiresAtMs = null,
                 pollIntervalSeconds = SelfLinkProviderStartResult.DEFAULT_POLL_INTERVAL_SECONDS,
             )
@@ -138,12 +145,14 @@ class JellyfinSelfLinkVerificationProvider(
             try {
                 authSession.userId?.trim()?.takeIf { it.isNotEmpty() }
             } finally {
-                quickConnectClient.logoutSessionBestEffort(
-                    baseUrl = session.baseUrl,
-                    accessToken = authSession.accessToken,
-                    deviceId = session.deviceId,
-                    deviceName = session.deviceName,
-                )
+                withContext(NonCancellable) {
+                    quickConnectClient.logoutSessionBestEffort(
+                        baseUrl = session.baseUrl,
+                        accessToken = authSession.accessToken,
+                        deviceId = session.deviceId,
+                        deviceName = session.deviceName,
+                    )
+                }
             }
 
         return if (verifiedUserId == null) {
@@ -153,5 +162,16 @@ class JellyfinSelfLinkVerificationProvider(
         } else {
             SelfLinkProviderPollOutcome.Verified(externalUserIds = listOf(verifiedUserId))
         }
+    }
+
+    private fun buildQuickConnectVerificationUrl(
+        rawExternalUrl: String?,
+        rawCode: String,
+    ): String? {
+        val normalizedExternalUrl = MediaServerExternalUrl.validate(rawExternalUrl).getOrNull() ?: return null
+        val trimmedCode = rawCode.trim()
+        if (trimmedCode.isEmpty()) return null
+        val encodedCode = URLEncoder.encode(trimmedCode, StandardCharsets.UTF_8)
+        return "$normalizedExternalUrl/web/#/quickconnect?code=$encodedCode"
     }
 }

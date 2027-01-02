@@ -159,7 +159,7 @@
 			>
 				Disable Account
 			</p>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+			<p id="manage-account-disabled-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
 				{disableGuard ??
 					'Blocks sign-in and revokes active browser sessions once saved.'}
 			</p>
@@ -171,32 +171,36 @@
 				bind:checked={manageDisabled}
 				disabled={disableGuard !== null && !manageDisabled}
 				aria-labelledby="manage-account-disabled-label"
+				aria-describedby="manage-account-disabled-desc"
 			/>
 		</div>
 	</section>
 
-	<!-- Lock Self-Service Linking -->
-	<section class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
-		<div class="min-w-0">
-			<p
-				id="manage-account-self-link-locked-label"
-				class="font-heading text-xs font-semibold text-fg-primary"
-			>
-				Lock self-service linking
-			</p>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Prevents this user from self-linking media server profiles. Existing links are kept.
-			</p>
-		</div>
-		<div class="flex min-h-11 shrink-0 items-center">
-			<Switch
-				size="md"
-				bind:checked={manageSelfLinkLocked}
-				disabled={submitting}
-				aria-labelledby="manage-account-self-link-locked-label"
-			/>
-		</div>
-	</section>
+	<!-- Lock Self-Service Linking (non-admin login accounts only) -->
+	{#if target.role !== 'ADMIN'}
+		<section class="flex items-center justify-between gap-3 rounded-xl bg-elevated px-4 py-3">
+			<div class="min-w-0">
+				<p
+					id="manage-account-self-link-locked-label"
+					class="font-heading text-xs font-semibold text-fg-primary"
+				>
+					Lock self-service linking
+				</p>
+				<p id="manage-account-self-link-locked-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+					Prevents this user from self-linking media server profiles. Existing links are kept.
+				</p>
+			</div>
+			<div class="flex min-h-11 shrink-0 items-center">
+				<Switch
+					size="md"
+					bind:checked={manageSelfLinkLocked}
+					disabled={submitting}
+					aria-labelledby="manage-account-self-link-locked-label"
+					aria-describedby="manage-account-self-link-locked-desc"
+				/>
+			</div>
+		</section>
+	{/if}
 
 	<!-- Reset Password -->
 	{#if target.authProvider === 'LOCAL'}
@@ -274,7 +278,7 @@
 			disabled={deleteGuard !== null || submitting}
 			bind:this={deleteTriggerRef}
 			onclick={onRequestDelete}
-			class={cn(buttonVariants({ variant: 'destructive', size: 'sm' }), 'shrink-0')}
+			class={cn(buttonVariants({ variant: 'destructive', size: 'sm' }), 'min-h-11 shrink-0 sm:min-h-8')}
 		>
 			<Trash2 class="h-3.5 w-3.5" />
 			Delete

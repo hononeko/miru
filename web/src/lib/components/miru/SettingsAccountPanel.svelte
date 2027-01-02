@@ -4,11 +4,13 @@
 
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Camera from '@lucide/svelte/icons/camera';
 	import Check from '@lucide/svelte/icons/check';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Lock from '@lucide/svelte/icons/lock';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
 	import X from '@lucide/svelte/icons/x';
@@ -24,6 +26,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import LazyLoadFallback from '$components/ui/LazyLoadFallback.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -122,15 +125,23 @@
 		)
 	);
 
+	const canQuerySelfLinkOptions = $derived(
+		active && !authStore.isAdmin && canUseSelfServiceLinking(authStore)
+	);
+
 	const selfLinkOptionsQuery = createMiruQuery<SelfLinkOptionsResponse>(() => ({
 		key: queryKeys.selfLinkOptions(),
-		enabled: active && canUseSelfServiceLinking(authStore),
+		enabled: canQuerySelfLinkOptions,
 		allowUnlinked: true,
 		cache: false,
+		fallbackError: 'Couldn’t load available media servers for self-service linking.',
 		fetcher: (signal) =>
 			api.GET('/api/v1/auth/me/media-links/options', { signal }).then(unwrap)
 	}));
 
+	const selfLinkOptionsLoading = $derived(
+		canQuerySelfLinkOptions && selfLinkOptionsQuery.loading && !selfLinkOptionsQuery.hasLoaded
+	);
 	const selfLinkLocked = $derived(Boolean(selfLinkOptionsQuery.data?.selfLinkLocked));
 	const selfLinkServers = $derived(
 		!selfLinkLocked && Array.isArray(selfLinkOptionsQuery.data?.servers)
@@ -138,7 +149,8 @@
 			: []
 	);
 	const showSelfLinkLockedNotice = $derived(
-		selfLinkLocked &&
+		!authStore.isAdmin &&
+			selfLinkLocked &&
 			(linkedCount === 0 ||
 				!serversStore.loaded ||
 				serversStore.configuredServers.length > linkedCount)
@@ -150,8 +162,9 @@
 		selfLinkModalOpen = true;
 	}
 
-	function handleSelfLinked(result: ConfirmSelfLinkResponse) {
+	function handleSelfLinked(result: ConfirmSelfLinkResponse, serverName: string | null) {
 		const srvName =
+			serverName ??
 			selfLinkServers.find((s) => s.serverId === result.serverId)?.serverName ??
 			serversStore.byId(result.serverId)?.name ??
 			'your media server';
@@ -474,6 +487,7 @@
 		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
 		await authStore.refreshPrincipal();
 		await invalidateMiruQueries(
+			queryKeys.selfLinkOptions(),
 			'users:',
 			'user:',
 			'history:users:',
@@ -810,26 +824,27 @@
 				{/if}
 			</div>
 
-			{#if selfLinkNotice}
-				<div
-					role="status"
-					aria-live="polite"
-					class="animate-fade-in flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success"
-				>
-					<div class="flex min-w-0 items-center gap-2">
-						<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-						<span class="min-w-0 text-pretty">{selfLinkNotice}</span>
-					</div>
-					<button
-						type="button"
-						aria-label="Dismiss notice"
-						onclick={() => (selfLinkNotice = null)}
-						class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+			<div aria-live="polite" aria-atomic="true" class={selfLinkNotice ? undefined : 'sr-only'}>
+				{#if selfLinkNotice}
+					<div
+						role="status"
+						class="animate-fade-in flex items-center justify-between gap-2 rounded-lg border border-success/40 bg-success-soft px-3.5 py-2.5 text-xs text-success"
 					>
-						<X class="h-3.5 w-3.5" aria-hidden="true" />
-					</button>
-				</div>
-			{/if}
+						<div class="flex min-w-0 items-center gap-2">
+							<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span class="min-w-0 text-pretty">{selfLinkNotice}</span>
+						</div>
+						<button
+							type="button"
+							aria-label="Dismiss notice"
+							onclick={() => (selfLinkNotice = null)}
+							class="inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:h-7 sm:w-7"
+						>
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				{/if}
+			</div>
 
 			{#if linkedMediaUsers.length > 0}
 				<ul aria-label="Linked media server profiles" class="flex flex-col gap-2">
@@ -871,7 +886,40 @@
 				{/if}
 			{/if}
 
-			{#if selfLinkServers.length > 0}
+			{#if selfLinkOptionsLoading}
+				<div
+					role="status"
+					aria-busy="true"
+					class={cn('flex flex-col gap-2', linkedMediaUsers.length > 0 && 'border-t border-border pt-3.5')}
+				>
+					<span class="sr-only">Checking available media servers…</span>
+					<Skeleton tone="muted" class="h-3.5 w-32" />
+					<Skeleton rounded="lg" class="h-12 w-full" />
+				</div>
+			{:else if !authStore.isAdmin && selfLinkOptionsQuery.error && !selfLinkOptionsQuery.data}
+				<div
+					role="alert"
+					class={cn(
+						'flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger',
+						linkedMediaUsers.length > 0 && 'mt-0.5'
+					)}
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						<span class="text-pretty">{selfLinkOptionsQuery.error}</span>
+					</div>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="min-h-11 shrink-0 sm:min-h-7"
+						onclick={() => void selfLinkOptionsQuery.refetch()}
+					>
+						<RefreshCw class="h-3 w-3" aria-hidden="true" />
+						Retry
+					</Button>
+				</div>
+			{:else if selfLinkServers.length > 0}
 				<div
 					data-testid="settings-self-link-options"
 					class={cn('flex flex-col gap-2.5', linkedMediaUsers.length > 0 && 'border-t border-border pt-3.5')}
@@ -889,15 +937,16 @@
 										serverName={srv.serverName}
 									/>
 									<span class="text-xs text-fg-muted">
-										Verify via {formatSelfLinkFlowLabel(srv.flowType)}
+										Verify with {formatSelfLinkFlowLabel(srv.flowType)}
 									</span>
 								</div>
 								<Button
 									type="button"
-									variant={selfLinkServers.length === 1 && linkedCount === 0 && !authStore.isAdmin
+									variant={selfLinkServers.length === 1 && linkedCount === 0
 										? 'primary'
 										: 'outline'}
 									size="sm"
+									aria-label={`Link account on ${srv.serverName}`}
 									class="min-h-11 shrink-0 sm:min-h-8"
 									onclick={() => openSelfLinkModal(srv.serverId)}
 								>
@@ -931,7 +980,7 @@
 	</div>
 {/if}
 
-{#if canUseSelfServiceLinking(authStore)}
+{#if !authStore.isAdmin && canUseSelfServiceLinking(authStore)}
 	<SelfLinkMediaServerModal
 		bind:open={selfLinkModalOpen}
 		options={selfLinkServers}

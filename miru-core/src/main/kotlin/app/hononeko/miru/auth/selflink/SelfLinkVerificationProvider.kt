@@ -41,7 +41,7 @@ data class SelfLinkProviderStartResult(
     override fun toString(): String =
         "SelfLinkProviderStartResult(session=$session, code=${if (code != null) "***" else "null"}, " +
             "authUrl=${if (authUrl != null) "***" else "null"}, " +
-            "verificationUrl=$verificationUrl, expiresAtMs=$expiresAtMs, " +
+            "verificationUrl=${if (verificationUrl != null) "***" else "null"}, expiresAtMs=$expiresAtMs, " +
             "pollIntervalSeconds=$pollIntervalSeconds)"
 
     companion object {

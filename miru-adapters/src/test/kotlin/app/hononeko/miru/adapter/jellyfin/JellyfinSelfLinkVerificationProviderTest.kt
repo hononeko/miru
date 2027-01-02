@@ -176,4 +176,57 @@ class JellyfinSelfLinkVerificationProviderTest :
                 }
             provider.poll(foreignSession).shouldBeLeft().shouldBeInstanceOf<MiruError.InternalError>()
         }
+
+        test("start populates redacted verificationUrl only when externalUrl is valid and never falls back to baseUrl") {
+            val client = mockk<JellyfinQuickConnectClientPort>(relaxed = true)
+            val secret = TestCredentials.token("jf-qc-url-secret")
+            coEvery { client.isQuickConnectEnabled(server.baseUrl) } returns Either.Right(true)
+            coEvery {
+                client.initiateQuickConnect(server.baseUrl, any(), deviceName = "Miru (@alice)")
+            } returns Either.Right(JellyfinQuickConnectInitiateResult(secret = secret, code = "654321", dateAddedMs = null))
+
+            val provider = JellyfinSelfLinkVerificationProvider(client, idGenerator = { "url-1" })
+
+            // Valid externalUrl -> populates verificationUrl with trailing slash stripped and code encoded; toString redacts it
+            val withExternal =
+                provider
+                    .start(
+                        SelfLinkProviderStartRequest(
+                            server = server.copy(externalUrl = "https://jf.example.com/"),
+                            accountId = "acc-1",
+                            username = "alice",
+                            deviceName = "Miru (@alice)",
+                        ),
+                    ).shouldBeRight()
+            withExternal.verificationUrl shouldBe "https://jf.example.com/web/#/quickconnect?code=654321"
+            withExternal.toString() shouldNotContain "jf.example.com"
+            withExternal.toString() shouldNotContain "654321"
+            withExternal.toString() shouldContain "verificationUrl=***"
+
+            // Null externalUrl -> verificationUrl is null (never falls back to internal baseUrl)
+            val withoutExternal =
+                provider
+                    .start(
+                        SelfLinkProviderStartRequest(
+                            server = server.copy(externalUrl = null),
+                            accountId = "acc-1",
+                            username = "alice",
+                            deviceName = "Miru (@alice)",
+                        ),
+                    ).shouldBeRight()
+            withoutExternal.verificationUrl.shouldBeNull()
+
+            // Unsafe externalUrl (userinfo / non-http scheme) -> verificationUrl is null
+            val unsafeExternal =
+                provider
+                    .start(
+                        SelfLinkProviderStartRequest(
+                            server = server.copy(externalUrl = "https://user:pass@jf.example.com"),
+                            accountId = "acc-1",
+                            username = "alice",
+                            deviceName = "Miru (@alice)",
+                        ),
+                    ).shouldBeRight()
+            unsafeExternal.verificationUrl.shouldBeNull()
+        }
     })

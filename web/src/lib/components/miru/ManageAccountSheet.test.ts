@@ -1496,8 +1496,8 @@ describe('ManageAccountSheet', () => {
 
 		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
 		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
-		expect(screen.getAllByText('Auto · Email').length).toBeGreaterThanOrEqual(1);
-		expect(screen.getAllByText('Self-linked').length).toBeGreaterThanOrEqual(1);
+		expect(screen.getAllByText('Linked by email')).toHaveLength(1);
+		expect(screen.getAllByText('Self-linked')).toHaveLength(1);
 		expect(screen.getByText(/Self-linked profiles stay intact during automatic email sync/i)).toBeTruthy();
 
 		// Switch to Access & Security, toggle Lock self-service linking, and save
@@ -1518,5 +1518,41 @@ describe('ManageAccountSheet', () => {
 				expect.stringContaining('self-service linking locked')
 			);
 		});
+
+		// Re-open locked user -> StatusBadge in header and calm inline note in Media Links tab
+		cleanup();
+		const lockedCarol: AccountResponse = { ...carol, selfLinkLocked: true };
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: lockedCarol,
+				accounts: [accounts[0], accounts[1], lockedCarol],
+				mediaUsers: makeMediaUsers()
+			}
+		});
+		expect(screen.getByText('Self-link locked').closest('[data-badge="status"]')).toBeTruthy();
+		await fireEvent.click(
+			within(screen.getByRole('tablist', { name: 'Manage account sections' })).getByRole('tab', {
+				name: /Media Links/i
+			})
+		);
+		expect(screen.getByTestId('manage-account-links-locked-note')).toBeTruthy();
+
+		// ADMIN accounts hide Lock self-service linking in Access & Security
+		cleanup();
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: accounts[0],
+				accounts,
+				mediaUsers: makeMediaUsers()
+			}
+		});
+		await fireEvent.click(
+			within(screen.getByRole('tablist', { name: 'Manage account sections' })).getByRole('tab', {
+				name: 'Access & Security'
+			})
+		);
+		expect(screen.queryByRole('switch', { name: 'Lock self-service linking' })).toBeNull();
 	});
 });

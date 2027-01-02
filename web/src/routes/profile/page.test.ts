@@ -130,6 +130,9 @@ function mockProfileGet(options: {
 		if (path === '/api/v1/stats/request-funnel/me') {
 			return ok(options.requests ?? makePersonalRequestsResponse());
 		}
+		if (path === '/api/v1/auth/me/media-links/options') {
+			return ok({ selfLinkLocked: false, servers: [] });
+		}
 		return ok(makeHighlightsResponse());
 	}) as never);
 }
@@ -370,7 +373,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(within(explore).getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
 		expect(within(explore).getByRole('link', { name: /Playback History/ }).getAttribute('href')).toBe('/history');
 
-		// 2. Unlinked regular USER -> calm unlinked empty state with role="status", @username handoff, and viewer-neutral copy
+		// 2. Unlinked regular USER -> calm unlinked empty state with @username handoff and viewer-neutral copy
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
@@ -381,9 +384,10 @@ describe('Profile Personal Hub (/profile)', () => {
 				(call) => call[0] !== '/api/v1/auth/me/media-links/options'
 			)
 		).toHaveLength(0);
-		const unlinkedUserEmpty = screen.getByRole('region', { name: 'Account not linked yet' });
-		expect(within(unlinkedUserEmpty).getByRole('status')).toBeTruthy();
-		expect(unlinkedUserEmpty.textContent).toContain('@elena');
+		const unlinkedUserEmpty = await screen.findByRole('region', { name: 'Account not linked yet' });
+		await waitFor(() => {
+			expect(unlinkedUserEmpty.textContent).toContain('@elena');
+		});
 		expect(unlinkedUserEmpty.textContent).toContain('media server profile');
 		expect(unlinkedUserEmpty.textContent).not.toContain('Plex, Jellyfin, or Silo');
 		expect(within(unlinkedUserEmpty).queryByRole('link', { name: /Settings/ })).toBeNull();
@@ -1420,5 +1424,47 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(screen.getByText(/Plex Managed Home profiles/i)).toBeTruthy();
 		await fireEvent.click(cta);
 		expect(await screen.findByRole('link', { name: 'Sign in with Plex' })).toBeTruthy();
+	});
+
+	it('offers Link another server CTA in /profile header details for linked viewers with unlinked opt-in servers', async () => {
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/auth/me/media-links/options') {
+				return ok({
+					selfLinkLocked: false,
+					servers: [
+						{
+							serverId: 'srv-jf-2',
+							serverSlug: 'anime-jf',
+							serverName: 'Anime Jellyfin',
+							serverType: 'jellyfin',
+							flowType: 'QUICK_CONNECT'
+						}
+					]
+				});
+			}
+			if (path === '/api/v1/users/{id}') {
+				return ok(makeUserDetailResponse());
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+		vi.spyOn(api, 'POST').mockResolvedValue(
+			ok({
+				attemptId: 'att-profile-more',
+				serverId: 'srv-jf-2',
+				serverName: 'Anime Jellyfin',
+				serverType: 'jellyfin',
+				flowType: 'QUICK_CONNECT',
+				code: '334455',
+				expiresAtMs: Date.now() + 180_000,
+				pollIntervalSeconds: 2
+			})
+		);
+		vi.spyOn(api, 'DELETE').mockResolvedValue(ok({}));
+
+		render(ProfilePage);
+
+		const linkMoreBtn = await screen.findByRole('button', { name: 'Link another server' });
+		await fireEvent.click(linkMoreBtn);
+		expect(await screen.findByTestId('self-link-qc-code')).toBeTruthy();
 	});
 });

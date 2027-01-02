@@ -1319,7 +1319,9 @@ describe('Admin multi-server management (MRU-62)', () => {
 				params: { path: { id: 'srv-jf' } },
 				body: expect.objectContaining({ allowSelfLinking: true })
 			});
-			expect(screen.getByTestId('self-linking-warning-banner').textContent).toContain(
+			const warningBanner = screen.getByTestId('self-linking-warning-banner');
+			expect(warningBanner.getAttribute('role')).toBe('alert');
+			expect(warningBanner.textContent).toContain(
 				'Quick Connect is currently disabled on this Jellyfin server.'
 			);
 		});
@@ -1327,6 +1329,46 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss self-linking warning' }));
 		await waitFor(() => {
 			expect(screen.queryByTestId('self-linking-warning-banner')).toBeNull();
+		});
+	});
+
+	it('preserves unsaved allowSelfLinking toggle when clicking Clear URL in AdminServerEditModal', async () => {
+		const jf = makeServer({
+			id: 'srv-jf-url',
+			slug: 'studio-jf',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			externalUrl: 'https://jf.example.com',
+			allowSelfLinking: false,
+			supportsSelfLinking: true,
+			tautulliBasePath: null
+		});
+
+		const harness = setupAdminHarness({ servers: [jf] });
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (_url: string, opts: { body: Record<string, unknown> }) => {
+			const updated = {
+				...jf,
+				externalUrl: (opts.body.externalUrl as string | null | undefined) ?? null,
+				allowSelfLinking: Boolean(opts.body.allowSelfLinking)
+			};
+			harness.setServers([updated]);
+			return { data: updated, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		const row = (await screen.findAllByTestId('admin-server-row'))[0];
+		await fireEvent.click(within(row).getByRole('button', { name: 'More actions for Studio Jellyfin' }));
+		await fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit server' }));
+
+		const toggle = await screen.findByRole('switch', { name: 'Allow users to link their own accounts' });
+		await fireEvent.click(toggle);
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear URL' }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-jf-url' } },
+				body: { externalUrl: null, allowSelfLinking: true }
+			});
 		});
 	});
 });

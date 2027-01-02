@@ -168,34 +168,67 @@
 		}
 	}
 
-	async function handleSaveServerSettings(e: SubmitEvent) {
-		e.preventDefault();
+	function buildPendingServerUpdates(overrideExternalUrl?: string | null): {
+		name?: string;
+		externalUrl: string | null;
+		slug?: string;
+		allowSelfLinking?: boolean;
+	} | null {
 		const current = target;
-		if (!current) return;
+		if (!current) return null;
 		if (nameValidationError) {
 			error = nameValidationError;
-			return;
+			return null;
 		}
 		const normalizedSlug = normalizeServerSlug(slugInput);
 		if (slugValidationError) {
 			error = slugValidationError;
-			return;
+			return null;
 		}
 		const trimmedName = nameInput.trim();
 		const nameChanged = trimmedName !== current.name;
 		const trimmedUrl = externalUrlInput.trim();
-		const nextExternalUrl = trimmedUrl.length > 0 ? trimmedUrl : null;
+		const nextExternalUrl =
+			overrideExternalUrl !== undefined
+				? overrideExternalUrl
+				: trimmedUrl.length > 0
+					? trimmedUrl
+					: null;
 		const slugChanged = normalizedSlug !== (current.slug ?? '');
 		const allowSelfLinkingChanged =
 			Boolean(current.supportsSelfLinking) &&
 			allowSelfLinkingInput !== Boolean(current.allowSelfLinking);
-		await submitServerUpdate({
+		return {
 			...(nameChanged ? { name: trimmedName } : {}),
 			externalUrl: nextExternalUrl,
 			...(slugChanged ? { slug: normalizedSlug } : {}),
 			...(allowSelfLinkingChanged ? { allowSelfLinking: allowSelfLinkingInput } : {})
-		});
+		};
 	}
+
+	async function handleSaveServerSettings(e: SubmitEvent) {
+		e.preventDefault();
+		const updates = buildPendingServerUpdates();
+		if (!updates) return;
+		await submitServerUpdate(updates);
+	}
+
+	async function handleClearExternalUrl() {
+		const updates = buildPendingServerUpdates(null);
+		if (!updates) return;
+		await submitServerUpdate(updates);
+	}
+
+	const selfLinkingHelperText = $derived.by(() => {
+		const type = target?.serverType.trim().toLowerCase();
+		if (type === 'jellyfin') {
+			return 'Viewers with Miru logins verify via Jellyfin Quick Connect without passwords (requires Quick Connect enabled in Jellyfin; an optional External URL enables one-tap opening). Viewers can add links only.';
+		}
+		if (type === 'plex') {
+			return 'Viewers with Miru logins verify via plex.tv without sharing passwords with Miru (Plex Managed Home profiles still require an administrator to link). Viewers can add links only.';
+		}
+		return 'Viewers with Miru logins can verify and link their own profile on this server without passwords. Viewers can add links only.';
+	});
 </script>
 
 <Modal
@@ -215,7 +248,7 @@
 	onsubmit={handleSaveServerSettings}
 	autoFocusSelector={initialFocusSelector}
 	title={`Edit Server · ${target?.name ?? ''}`}
-	description="Configure this server's display name, persistent slug, and optional browser-reachable external URL"
+	description="Configure this server’s display name, persistent slug, optional external URL, and self-service account linking"
 >
 	{#snippet banner()}
 		{#if error}
@@ -321,8 +354,8 @@
 						>
 							Allow users to link their own accounts
 						</p>
-						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-							Viewers with Miru logins can verify and link their own profile on this server without passwords.
+						<p id="edit-server-self-linking-desc" class="mt-0.5 text-xs text-fg-muted text-pretty">
+							{selfLinkingHelperText}
 						</p>
 					</div>
 					<div class="flex min-h-11 shrink-0 items-center">
@@ -331,6 +364,7 @@
 							bind:checked={allowSelfLinkingInput}
 							disabled={submitting}
 							aria-labelledby="edit-server-self-linking-label"
+							aria-describedby="edit-server-self-linking-desc"
 						/>
 					</div>
 				</div>
@@ -344,8 +378,9 @@
 				type="button"
 				variant="outline"
 				size="sm"
-				disabled={submitting}
-				onclick={() => submitServerUpdate({ externalUrl: null })}
+				class="min-h-11 sm:min-h-8"
+				disabled={submitting || Boolean(nameValidationError) || Boolean(slugValidationError)}
+				onclick={() => void handleClearExternalUrl()}
 			>
 				Clear URL
 			</Button>
@@ -355,6 +390,7 @@
 				type="button"
 				variant="ghost"
 				size="sm"
+				class="min-h-11 sm:min-h-8"
 				disabled={submitting}
 				onclick={() => onOpenChange(false)}
 			>
@@ -364,6 +400,7 @@
 				type="submit"
 				variant="primary"
 				size="sm"
+				class="min-h-11 sm:min-h-8"
 				disabled={submitting || Boolean(nameValidationError) || Boolean(slugValidationError)}
 			>
 				{submitting ? 'Saving…' : 'Save Changes'}

@@ -1395,10 +1395,13 @@
 													</div>
 												</div>
 
-												{#if (account && !unclaimed && account.disabled) || streamBadge}
+												{#if (account && !unclaimed && (account.disabled || account.selfLinkLocked)) || streamBadge}
 													<div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
 														{#if account && !unclaimed && account.disabled}
 															<StatusBadge tone="danger">Disabled</StatusBadge>
+														{/if}
+														{#if account && !unclaimed && account.selfLinkLocked}
+															<StatusBadge tone="warning">Self-link locked</StatusBadge>
 														{/if}
 														{#if streamBadge}
 															<StatusBadge
@@ -1584,6 +1587,9 @@
 													{:else}
 														{#if account.disabled}
 															<StatusBadge tone="danger">Disabled</StatusBadge>
+														{/if}
+														{#if account.selfLinkLocked}
+															<StatusBadge tone="warning">Self-link locked</StatusBadge>
 														{/if}
 														{#if account.role === 'ADMIN'}
 															<Tag tone="primary">Admin</Tag>

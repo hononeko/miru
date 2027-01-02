@@ -59,7 +59,8 @@ data class SelfLinkStartResult(
     override fun toString(): String =
         "SelfLinkStartResult(attemptId=$attemptId, serverId=$serverId, serverName=$serverName, " +
             "serverType=$serverType, flowType=$flowType, code=${if (code != null) "***" else "null"}, " +
-            "authUrl=${if (authUrl != null) "***" else "null"}, verificationUrl=$verificationUrl, " +
+            "authUrl=${if (authUrl != null) "***" else "null"}, " +
+            "verificationUrl=${if (verificationUrl != null) "***" else "null"}, " +
             "expiresAtMs=$expiresAtMs, pollIntervalSeconds=$pollIntervalSeconds)"
 }
 

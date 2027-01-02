@@ -1111,7 +1111,7 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const mediaSection = screen.getByRole('region', { name: 'Media Server Links' });
-		expect(within(mediaSection).getByText('Auto · Email')).toBeTruthy();
+		expect(within(mediaSection).getByText('Linked by email')).toBeTruthy();
 		expect(within(mediaSection).getByText('Self-linked')).toBeTruthy();
 		expect(within(mediaSection).getByText(/Need to change or remove a link\?/i)).toBeTruthy();
 		// Strictly link-only for viewers: zero unlink/remove buttons in Media Server Links
@@ -1119,11 +1119,14 @@ describe('Settings page (/settings)', () => {
 
 		const availableSection = await within(mediaSection).findByTestId('settings-self-link-options');
 		expect(availableSection.textContent).toContain('Anime Jellyfin');
-		await fireEvent.click(within(availableSection).getByRole('button', { name: 'Link account' }));
+		await fireEvent.click(
+			within(availableSection).getByRole('button', { name: 'Link account on Anime Jellyfin' })
+		);
 
 		await waitFor(() => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/auth/me/media-links/start', {
-				body: { serverId: 'srv-jf-2' }
+				body: { serverId: 'srv-jf-2' },
+				signal: expect.any(AbortSignal)
 			});
 			expect(screen.getByTestId('self-link-qc-code').textContent?.trim()).toBe('774411');
 		});
@@ -1146,5 +1149,23 @@ describe('Settings page (/settings)', () => {
 		const lockedNotice = await screen.findByTestId('settings-self-link-locked-notice');
 		expect(lockedNotice.textContent).toContain('locked for your account by an administrator');
 		expect(screen.queryByTestId('settings-self-link-options')).toBeNull();
+
+		// Admins do NOT query viewer self-link options (they have Manage media links directly)
+		cleanup();
+		authStore.principal = {
+			...linkedUserPrincipal,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			linkedMediaUsers: []
+		};
+		const adminGetSpy = vi.spyOn(api, 'GET');
+		adminGetSpy.mockClear();
+		adminGetSpy.mockResolvedValue(ok({}));
+		render(SettingsPage);
+		expect(
+			(adminGetSpy.mock.calls as unknown[][]).filter(
+				(call) => call[0] === '/api/v1/auth/me/media-links/options'
+			)
+		).toHaveLength(0);
 	});
 });

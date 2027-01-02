@@ -27,11 +27,11 @@ export function formatLinkSourceLabel(
 ): string | null {
 	switch (source) {
 		case 'AUTO_EMAIL':
-			return 'Auto · Email';
+			return 'Linked by email';
 		case 'SELF_VERIFIED':
 			return 'Self-linked';
 		case 'ADMIN_MANUAL':
-			return 'Manual';
+			return 'Admin-linked';
 		default:
 			return null;
 	}

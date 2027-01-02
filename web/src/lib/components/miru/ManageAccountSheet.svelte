@@ -36,7 +36,7 @@
 		suggestUsernameFromMediaUser
 	} from '$lib/accounts';
 	import { modalBanner } from '$lib/motion';
-	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { formatTrackingToggleNotice, sortByServerOrder } from '$lib/trackingIgnore';
 	import { authStore } from '$stores/auth.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -157,10 +157,11 @@
 	);
 	const securityDirty = $derived.by(() => {
 		if (!target || isUnclaimed || hideSecurityTab) return false;
+		const canToggleSelfLinkLock = target.role !== 'ADMIN';
 		return (
 			manageRole !== roleChoice(target) ||
 			manageDisabled !== target.disabled ||
-			manageSelfLinkLocked !== Boolean(target.selfLinkLocked) ||
+			(canToggleSelfLinkLock && manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) ||
 			managePassword.length > 0
 		);
 	});
@@ -582,6 +583,7 @@
 	async function syncSelfPrincipalIfNeeded(accountId: string) {
 		if (accountId === authStore.principal?.accountId) {
 			await authStore.refreshPrincipal();
+			await invalidateMiruQueries(queryKeys.selfLinkOptions());
 		}
 	}
 
@@ -621,7 +623,7 @@
 				if (manageDisabled !== target.disabled) {
 					patchBody.disabled = manageDisabled;
 				}
-				if (manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) {
+				if (target.role !== 'ADMIN' && manageSelfLinkLocked !== Boolean(target.selfLinkLocked)) {
 					patchBody.selfLinkLocked = manageSelfLinkLocked;
 				}
 			}
@@ -938,7 +940,7 @@
 						<StatusBadge tone="danger">Disabled</StatusBadge>
 					{/if}
 					{#if target.selfLinkLocked}
-						<Tag tone="warning">Self-link locked</Tag>
+						<StatusBadge tone="warning">Self-link locked</StatusBadge>
 					{/if}
 				{/if}
 			</div>

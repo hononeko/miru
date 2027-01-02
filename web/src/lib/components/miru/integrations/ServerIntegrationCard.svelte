@@ -5,6 +5,7 @@
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ServerIntegrationConfigDto } from '$api/types';
+	import type { InboundWebhookComposerPreset } from '$components/miru/inboundWebhookCatalog';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerCompanionPluginSection from './ServerCompanionPluginSection.svelte';
 	import ServerInboundWebhookSection from './ServerInboundWebhookSection.svelte';
@@ -27,7 +28,7 @@
 		onOpenServers?: () => void;
 		onEditServer?: (serverId: string, focusField?: 'externalUrl') => void;
 		onReconnectServer?: (serverId: string) => void;
-		onOpenInboundWebhooks?: (options?: { presetClassifier?: string }) => void;
+		onOpenInboundWebhooks?: (options?: InboundWebhookComposerPreset) => void;
 		onUpdated: (updated: ServerIntegrationConfigDto) => void;
 	}
 
@@ -307,9 +308,9 @@
 						</button>
 					{/snippet}
 					<p class="text-pretty">
-						Miru uses your admin key for requests, issues, and webhooks, and automatically manages a
-						scoped <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-						key for live WebSocket playback updates.
+						Miru uses your admin key for requests, issues, webhooks, and companion plugin pairing, and keeps a separate read-only
+						<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+						key for live playback updates.
 					</p>
 				</Tooltip>
 			{/if}
@@ -335,7 +336,7 @@
 				<div class="flex min-w-0 flex-1 items-start gap-2.5">
 					<KeyRound class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 					<p class="leading-relaxed text-pretty">
-						Connected with a scoped read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key to unlock full issue lists, inline request approvals, and one-click webhook auto-configuration — Miru automatically manages a temporary scoped key for realtime WebSocket updates.
+						Connected with a read-only key (<code class="font-mono text-fg-primary">admin:monitor:read</code>). Switch to an unscoped admin API key to view full issues, approve requests, and set up webhooks or the companion plugin in one click — Miru manages a separate read-only key for live playback automatically.
 					</p>
 				</div>
 				{#if onReconnectServer || onOpenServers}

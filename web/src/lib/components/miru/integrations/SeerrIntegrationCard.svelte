@@ -3,6 +3,8 @@
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowDownLeft from '@lucide/svelte/icons/arrow-down-left';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import CircleHelp from '@lucide/svelte/icons/circle-help';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Info from '@lucide/svelte/icons/info';
@@ -15,6 +17,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
@@ -90,6 +93,24 @@
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured ?? true);
 	const hasSavedApiKey = $derived(config?.hasApiKey === true);
 	const hasExternalUrlInput = $derived(externalUrl.trim().length > 0);
+	const seerrWebhookSettingsHref = $derived.by(() => {
+		const raw = (externalUrl.trim() || config?.externalUrl?.trim() || '');
+		if (!raw) return null;
+		try {
+			const parsed = new URL(raw);
+			if (
+				(parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+				parsed.username ||
+				parsed.password
+			) {
+				return null;
+			}
+			const basePath = parsed.pathname.replace(/\/+$/, '');
+			return `${parsed.origin}${basePath}/settings/notifications/webhook`;
+		} catch {
+			return null;
+		}
+	});
 	const envMediaRequestsEnabled = $derived(capabilitiesStore.mediaRequestsEnabled);
 	const envReportedIssuesEnabled = $derived(capabilitiesStore.reportedIssuesEnabled);
 	const envTriageEnabled = $derived(capabilitiesStore.mediaRequestTriageEnabled);
@@ -936,9 +957,66 @@
 			{#if config?.configured && onOpenInboundWebhooks}
 				<div class="flex flex-col gap-2.5 rounded-lg bg-elevated/60 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
 					<div class="min-w-0">
-						<p class="font-heading text-xs font-semibold text-fg-primary">
-							Instant sync via Inbound Webhooks
-						</p>
+						<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+							<p class="font-heading text-xs font-semibold text-fg-primary">
+								Instant sync via Inbound Webhooks
+							</p>
+							<Popover
+								side="bottom"
+								align="start"
+								ariaLabel="Seerr inbound webhook setup guide"
+								testId="seerr-webhook-setup-guide-popover"
+								class="w-[min(23rem,calc(100vw-1.5rem))] p-4"
+							>
+								{#snippet trigger({ props })}
+									<button
+										{...props}
+										type="button"
+										data-testid="seerr-webhook-setup-guide-trigger"
+										class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+									>
+										<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Setup guide</span>
+									</button>
+								{/snippet}
+								<div class="flex flex-col gap-3 text-xs">
+									<div class="flex flex-col gap-1">
+										<p class="font-heading text-xs font-semibold text-fg-primary">
+											Seerr webhook setup
+										</p>
+										<p class="leading-relaxed text-fg-muted text-pretty">
+											Triggers immediate request and issue syncs whenever Seerr sends a notification.
+										</p>
+									</div>
+									<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
+										<li>
+											Click <strong class="font-semibold text-fg-primary">Open Inbound Webhooks</strong> and create an endpoint (<code class="font-mono text-fg-primary">Generic</code> classifier, <code class="font-mono text-fg-primary">Bearer Token</code> auth, and <strong class="font-semibold text-fg-primary">Media Requests</strong> / <strong class="font-semibold text-fg-primary">Reported Issues</strong> topics).
+										</li>
+										<li>
+											Copy the <strong class="font-semibold text-fg-primary">Receiver URL</strong> and click <strong class="font-semibold text-fg-primary">Copy Bearer header</strong>.
+										</li>
+										<li>
+											In Seerr{' '}
+											{#if seerrWebhookSettingsHref}
+												<a
+													href={seerrWebhookSettingsHref}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
+												>
+													<span>Settings → Notifications → Webhook</span>
+													<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+													<span class="sr-only"> (opens in a new tab)</span>
+												</a>
+											{:else}
+												<strong class="font-semibold text-fg-primary">Settings → Notifications → Webhook</strong>
+											{/if}
+											, paste the URL into <strong class="font-semibold text-fg-primary">Webhook URL</strong>, paste <code class="font-mono text-fg-primary">Bearer &lt;secret&gt;</code> into <strong class="font-semibold text-fg-primary">Authorization Header</strong>, choose the request/issue notification types, and save.
+										</li>
+									</ol>
+								</div>
+							</Popover>
+						</div>
 						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 							Connect an inbound webhook in Seerr’s notification settings to trigger syncs immediately instead of waiting for scheduled polls.
 						</p>

@@ -43,6 +43,24 @@ private const val MAX_TRACKER_MESSAGES_PAGE = 100
 private const val DEFAULT_TRACKER_MESSAGES_PAGE = 50
 private const val MAX_TRACKER_NOTE_LENGTH = 2_000
 private const val MAX_TRACKER_TITLE_LENGTH = 300
+private const val SILO_TRUNCATION_ELLIPSIS = '\u2026'
+private val SILO_ISSUE_MARKER_LINE_REGEX = Regex("""^Silo issue\s+\S+$""", RegexOption.IGNORE_CASE)
+private val SILO_REPORTED_LINE_REGEX = Regex("""^Reported(?:\s+by\s+.+)?\s+via\s+Silo\.$""")
+private val SILO_METADATA_HEADER_PREFIXES =
+    listOf(
+        "Video issue: ",
+        "Audio issue: ",
+        "Subtitle issue: ",
+        "Wrong details or artwork: ",
+        "Wrong version or edition: ",
+        "Issue: ",
+    )
+private val SILO_METADATA_DETAIL_PREFIXES =
+    listOf(
+        "Version: ",
+        "At: ",
+        "Playback: ",
+    )
 private const val MAX_TRACKER_AUTHOR_LABEL_LENGTH = 200
 private const val MAX_TRACKER_EMAIL_LENGTH = 320
 private const val MAX_TRACKER_VERSION_LABEL_LENGTH = 200
@@ -254,7 +272,7 @@ class IssueTrackerReceiverService(
         nowMs: Long,
     ): ReportedIssueCacheRecord {
         val createdMs = input.createdAtMs?.takeIf { it > 0L } ?: nowMs
-        val cleanMessage = input.message.trim()
+        val cleanMessage = extractTrackerReporterDescription(input.message)
         val version = buildCanonicalVersion(input.versionLabel, input.version)
         val initialReport =
             buildInitialReport(
@@ -931,3 +949,64 @@ class IssueTrackerReceiverService(
     private fun toTrackerWireStatus(status: CanonicalIssueStatus): String =
         if (status == CanonicalIssueStatus.OPEN) "open" else "resolved"
 }
+
+/**
+ * Strips Silo's deterministic `composeTrackerMessage` metadata tail
+ * (`<Category>: <subject>\n[Version/At/Playback]\nReported ... via Silo.\nSilo issue <id>`)
+ * from incoming `issue_tracker.v1` messages so Miru displays only the reporter's text alongside
+ * its own structured media/version/reporter fields. Non-Silo or plain messages are returned trimmed.
+ */
+internal fun extractTrackerReporterDescription(rawMessage: String): String {
+    val normalized = rawMessage.replace("\r\n", "\n").replace('\r', '\n').trim()
+    if (normalized.isEmpty()) return ""
+    val lines = normalized.split('\n')
+    if (!SILO_ISSUE_MARKER_LINE_REGEX.matches(lines.last().trim())) return normalized
+
+    val bodyEnd = lines.lastIndex
+    val footerStart = findSiloMetadataFooterStart(lines, bodyEnd)
+    return if (footerStart != null) {
+        lines.subList(0, footerStart).joinToString("\n").trim()
+    } else if (bodyEnd > 0 && lines[bodyEnd - 1].trimEnd().endsWith(SILO_TRUNCATION_ELLIPSIS)) {
+        lines.subList(0, bodyEnd).joinToString("\n").trim()
+    } else {
+        normalized
+    }
+}
+
+private fun findSiloMetadataFooterStart(
+    lines: List<String>,
+    bodyEnd: Int,
+): Int? {
+    var idx = bodyEnd - 1
+    if (idx >= 0 && SILO_REPORTED_LINE_REGEX.matches(lines[idx].trim())) {
+        idx--
+    }
+    while (idx >= 0 && SILO_METADATA_DETAIL_PREFIXES.any { lines[idx].startsWith(it) }) {
+        idx--
+    }
+    if (isSiloMetadataHeaderAt(lines, idx)) return idx
+
+    // Handle plugin-side UTF-16 truncation that clipped lines inside the Silo metadata block
+    // while preserving the trailing `Silo issue <id>` marker line.
+    if (bodyEnd > 0 && lines[bodyEnd - 1].trimEnd().endsWith(SILO_TRUNCATION_ELLIPSIS)) {
+        for (candidate in (bodyEnd - 1) downTo 0) {
+            if (!isSiloMetadataHeaderAt(lines, candidate)) continue
+            val middleOk =
+                ((candidate + 1) until (bodyEnd - 1)).all { lineIdx ->
+                    val line = lines[lineIdx]
+                    SILO_METADATA_DETAIL_PREFIXES.any { line.startsWith(it) } ||
+                        SILO_REPORTED_LINE_REGEX.matches(line.trim())
+                }
+            if (middleOk) return candidate
+        }
+    }
+    return null
+}
+
+private fun isSiloMetadataHeaderAt(
+    lines: List<String>,
+    index: Int,
+): Boolean =
+    index >= 0 &&
+        SILO_METADATA_HEADER_PREFIXES.any { lines[index].startsWith(it) } &&
+        (index == 0 || lines[index - 1].isBlank())

@@ -195,7 +195,27 @@ class SiloServerWebhookClientTest :
                     .createRemoteWebhookChannel(
                         RemoteWebhookChannelCreateRequest(name = "Miru", url = "https://192.168.1.50/hook"),
                     ).shouldBeLeft() as MiruError.ValidationError
-            privateErr.message shouldContain "notifications.webhooks.allow_private_destinations"
+            privateErr.message shouldContain "/admin/settings/notifications"
+            privateErr.message shouldContain "Allow webhooks to private addresses"
+
+            val genericInvalidEngine =
+                MockEngine {
+                    respond(
+                        content =
+                            """{"title":"Validation failed",""" +
+                                """"detail":"Invalid notification destination configuration."}""",
+                        status = HttpStatusCode.UnprocessableEntity,
+                        headers = headersOf(HttpHeaders.ContentType, "application/problem+json"),
+                    )
+                }
+            val genericErr =
+                createClient(genericInvalidEngine)
+                    .createRemoteWebhookChannel(
+                        RemoteWebhookChannelCreateRequest(name = "Miru", url = "https://miru.internal/hook"),
+                    ).shouldBeLeft() as MiruError.ValidationError
+            genericErr.message shouldContain "/admin/settings/notifications"
+            genericErr.message shouldContain "Allow webhooks to private addresses"
+            genericErr.message shouldContain "https://"
         }
 
         test("rotateRemoteWebhookSecret, testRemoteWebhookChannel, and deleteRemoteWebhookChannel work end-to-end") {

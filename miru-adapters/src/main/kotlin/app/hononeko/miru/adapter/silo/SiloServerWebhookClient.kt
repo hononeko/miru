@@ -38,9 +38,13 @@ private const val SILO_SERVER_CHANNELS_SCOPE_DETAIL =
     "Silo API key lacks permission to manage server notification channels; switch to an unscoped " +
         "admin API key in Admin -> Servers, or configure the inbound webhook manually."
 private const val SILO_PRIVATE_NETWORK_ACTIONABLE_DETAIL =
-    "Silo rejected this webhook URL because it resolves to a private network. Use an HTTPS URL " +
-        "reachable over a public address, or enable 'Allow private webhook destinations' " +
-        "(notifications.webhooks.allow_private_destinations) in Silo."
+    "Silo rejected this webhook URL because it resolves to a private network. Use a public https:// URL, " +
+        "or enable 'Allow webhooks to private addresses' under Settings -> Notifications " +
+        "(/admin/settings/notifications) -> Personal webhooks -> Advanced in Silo."
+private const val SILO_GENERIC_INVALID_CHANNEL_ACTIONABLE_DETAIL =
+    "Silo rejected this webhook URL. Make sure the URL uses https:// and, if Miru is on a private network, " +
+        "enable 'Allow webhooks to private addresses' under Settings -> Notifications " +
+        "(/admin/settings/notifications) -> Personal webhooks -> Advanced in Silo."
 
 @Serializable
 internal data class SiloServerChannelCreateRequestDto(
@@ -350,6 +354,8 @@ internal class SiloServerWebhookClient(
                     when {
                         "private" in lower || "special-use" in lower -> SILO_PRIVATE_NETWORK_ACTIONABLE_DETAIL
                         "https" in lower -> "Silo requires an https:// webhook URL for server notification channels."
+                        "invalid notification destination" in lower ||
+                            "invalid server channel" in lower -> SILO_GENERIC_INVALID_CHANNEL_ACTIONABLE_DETAIL
                         problemDetail != null -> "Silo rejected webhook configuration: $problemDetail"
                         else -> "Silo rejected webhook configuration (HTTP ${status.value})"
                     }

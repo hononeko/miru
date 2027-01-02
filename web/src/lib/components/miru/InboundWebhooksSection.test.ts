@@ -505,7 +505,7 @@ describe('InboundWebhooksSection', () => {
 			'max-w-2xl'
 		);
 		expect(
-			within(banner).getByText(/This banner stays open until you dismiss it/i).className
+			within(banner).getByText(/stays until you dismiss it/i).className
 		).not.toContain('max-w-2xl');
 
 		// Expand curl snippet and copy secret -> Dismiss works immediately

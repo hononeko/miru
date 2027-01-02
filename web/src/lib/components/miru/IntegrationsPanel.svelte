@@ -17,13 +17,14 @@
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import SeerrIntegrationCard, { type SeerrCardState } from './integrations/SeerrIntegrationCard.svelte';
 	import ServerIntegrationCard from './integrations/ServerIntegrationCard.svelte';
+	import type { InboundWebhookComposerPreset } from './inboundWebhookCatalog';
 
 	interface Props {
 		onOpenTasks?: () => void;
 		onOpenServers?: () => void;
 		onEditServer?: (serverId: string, focusField?: 'externalUrl') => void;
 		onReconnectServer?: (serverId: string) => void;
-		onOpenInboundWebhooks?: (options?: { presetClassifier?: string }) => void;
+		onOpenInboundWebhooks?: (options?: InboundWebhookComposerPreset) => void;
 		seerrIntegrationEnabled?: boolean;
 		showMediaServerIntegrations?: boolean;
 	}

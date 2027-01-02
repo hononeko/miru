@@ -5,7 +5,9 @@
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import CircleHelp from '@lucide/svelte/icons/circle-help';
 	import Copy from '@lucide/svelte/icons/copy';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -22,6 +24,7 @@
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import Popover from '$components/ui/Popover.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Switch from '$components/ui/Switch.svelte';
@@ -31,7 +34,8 @@
 		composeInboundReceiverUrl,
 		formatInboundAuthBadge,
 		formatInboundEventLabel,
-		INBOUND_TOPIC_LABELS
+		INBOUND_TOPIC_LABELS,
+		type InboundWebhookComposerPreset
 	} from '$components/miru/inboundWebhookCatalog';
 	import { createClipboardFeedback } from '$lib/clipboard.svelte';
 	import { modalBanner } from '$lib/motion';
@@ -46,7 +50,9 @@
 	type ServerWebhookSourceRef = Pick<
 		ServerIntegrationConfigDto,
 		'sourceType' | 'sourceInstanceId' | 'displayName'
-	>;
+	> & {
+		externalUrl?: string | null;
+	};
 
 	interface Props {
 		source: ServerWebhookSourceRef;
@@ -56,7 +62,7 @@
 		embeddedInConnectFlow?: boolean;
 		onOpenServers?: () => void;
 		onReconnectServer?: () => void;
-		onOpenInboundWebhooks?: (options?: { presetClassifier?: string }) => void;
+		onOpenInboundWebhooks?: (options?: InboundWebhookComposerPreset) => void;
 	}
 
 	let {
@@ -72,6 +78,20 @@
 
 	const key = $derived(`${source.sourceType}:${source.sourceInstanceId}`);
 	const toastKey = $derived(`admin:integrations:server:inbound-webhook:${key}`);
+	const notificationsSettingsHref = $derived.by(() => {
+		const raw = source.externalUrl?.trim();
+		if (!raw) return null;
+		try {
+			const parsed = new URL(raw);
+			if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+				return null;
+			}
+			const basePath = parsed.pathname.replace(/\/+$/, '');
+			return `${parsed.origin}${basePath}/admin/settings/notifications`;
+		} catch {
+			return null;
+		}
+	});
 	const copyFeedback = createClipboardFeedback<'url'>();
 
 	const defaultOrigin =
@@ -454,19 +474,91 @@
 				<Tag tone="neutral">Optional</Tag>
 			{/if}
 		</div>
-		{#if onOpenInboundWebhooks && !embeddedInConnectFlow}
-			<button
-				type="button"
-				onclick={() =>
-					onOpenInboundWebhooks({
-						presetClassifier: endpoint ? undefined : (status?.classifierKey ?? source.sourceType)
-					})}
-				class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+			<Popover
+				side="bottom"
+				align="end"
+				ariaLabel="Instant Sync Webhook setup guide"
+				testId="server-webhook-setup-guide-popover"
+				class="w-[min(24rem,calc(100vw-1.5rem))] p-4"
 			>
-				<ArrowDownLeft class="h-3 w-3" aria-hidden="true" />
-				<span>{endpoint ? 'View receipts' : 'Manual setup in Webhooks'}</span>
-			</button>
-		{/if}
+				{#snippet trigger({ props })}
+					<button
+						{...props}
+						type="button"
+						data-testid="server-webhook-setup-guide-trigger"
+						class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-fg-muted transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+					>
+						<CircleHelp class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Setup guide</span>
+					</button>
+				{/snippet}
+				<div class="flex flex-col gap-3 text-xs">
+					<div class="flex flex-col gap-1">
+						<p class="font-heading text-xs font-semibold text-fg-primary">
+							Instant Sync Webhook setup
+						</p>
+						<p class="leading-relaxed text-fg-muted text-pretty">
+							Uses {source.displayName}’s built-in Server Notification Channel (<code class="font-mono text-fg-secondary">silo_v1</code>) for instant <strong class="font-semibold text-fg-primary">media request</strong> updates.
+						</p>
+					</div>
+
+					<ol class="list-decimal space-y-2 pl-4 leading-relaxed text-fg-secondary">
+						<li>
+							<strong class="font-semibold text-fg-primary">HTTPS URL required:</strong>
+							{source.displayName} strictly requires an <code class="font-mono text-fg-primary">https://</code> destination URL — plain <code class="font-mono text-fg-primary">http://</code> is rejected even on private networks.
+						</li>
+						<li>
+							<strong class="font-semibold text-fg-primary">Private / LAN / Homelab Miru:</strong>
+							Open{' '}
+							{#if notificationsSettingsHref}
+								<a
+									href={notificationsSettingsHref}
+									target="_blank"
+									rel="noopener noreferrer"
+									class="inline-flex items-center gap-0.5 font-medium text-accent-hi underline underline-offset-2 hover:text-accent"
+								>
+									<span>Settings → Notifications</span>
+									<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+									<span class="sr-only"> (opens in a new tab)</span>
+								</a>
+							{:else}
+								<code class="font-mono text-fg-primary">/admin/settings/notifications</code>
+							{/if}
+							{' '}in {source.displayName} → <strong class="font-semibold text-fg-primary">Personal webhooks → Advanced</strong> and enable <strong class="font-semibold text-fg-primary">Allow webhooks to private addresses</strong> (applies to server channels too).
+						</li>
+						<li>
+							<strong class="font-semibold text-fg-primary">Click Auto-configure:</strong>
+							Requires <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) and an unscoped admin API key.
+						</li>
+					</ol>
+
+					<p class="border-t border-border/70 pt-2.5 leading-relaxed text-fg-muted text-pretty">
+						<strong class="font-semibold text-fg-secondary">Want instant issues or HTTP/LAN push?</strong>
+						Install and pair the <strong class="font-semibold text-fg-secondary">Miru Companion Plugin</strong> ({#if embeddedInConnectFlow}under Admin → Integrations{:else}above{/if}) — it handles instant reported issues, two-way triage/replies, and private <code class="font-mono text-fg-secondary">http://</code> URLs.
+					</p>
+				</div>
+			</Popover>
+			{#if onOpenInboundWebhooks && !embeddedInConnectFlow}
+				<button
+					type="button"
+					onclick={() =>
+						onOpenInboundWebhooks(
+							endpoint
+								? undefined
+								: {
+										presetClassifier: status?.classifierKey ?? source.sourceType,
+										presetHmacScheme: 'silo_v1',
+										presetTopics: ['media_requests', 'reported_issues']
+									}
+						)}
+					class="inline-flex min-h-11 cursor-pointer items-center gap-1 font-heading text-xs font-semibold text-accent-hi underline decoration-accent-hi/50 underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
+				>
+					<ArrowDownLeft class="h-3 w-3" aria-hidden="true" />
+					<span>{endpoint ? 'View receipts' : 'Manual setup in Webhooks'}</span>
+				</button>
+			{/if}
+		</div>
 	</div>
 
 	{#if loading && !status}
@@ -532,7 +624,7 @@
 						{:else}
 							Test delivery from {source.displayName} failed
 							{#if lastTestResult.httpStatus}(HTTP {lastTestResult.httpStatus}){/if}
-							{#if lastTestResult.message}: {lastTestResult.message}{/if}.
+							{#if lastTestResult.message}: {lastTestResult.message}{/if}. Check that {source.displayName} can reach Miru at that HTTPS URL.
 						{/if}
 					</p>
 				</div>
@@ -736,8 +828,7 @@
 				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
 				<p class="min-w-0 leading-relaxed text-pretty">
 					Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (&ge; 32 chars) to
-					enable one-click {source.displayName} webhook auto-configuration. {source.displayName} signs
-					server channels with HMAC-SHA256 (<code class="font-mono text-fg-primary">X-Silo-Signature</code>),
+					enable one-click webhook setup. {source.displayName} signs deliveries with HMAC-SHA256,
 					which requires storing the signing secret encrypted at rest.
 				</p>
 			</div>
@@ -784,11 +875,11 @@
 			>
 				<p class="text-xs leading-relaxed text-fg-muted text-pretty">
 					{#if reconfiguring}
-						Update the Miru base URL or subscribed topics for {source.displayName}. Miru provisions the replacement channel before removing the previous one.
+						Update the Miru URL or topics for {source.displayName}. Miru creates the new channel before removing the old one.
 					{:else if embeddedInConnectFlow}
-						Optional — create a signed webhook in {source.displayName} now so request and issue updates sync within seconds, or configure anytime later under Admin → Integrations.
+						Optional — register a webhook in {source.displayName} now so media requests sync immediately, or configure webhooks and the companion plugin later in Admin → Integrations.
 					{:else}
-						Automatically creates a signed webhook in {source.displayName} so request and issue updates sync within seconds instead of waiting for scheduled polls.
+						Registers a Server Notification Channel in {source.displayName} so media requests sync immediately. For instant reported issues and two-way triage, pair the Miru Companion Plugin above.
 					{/if}
 				</p>
 
@@ -826,14 +917,28 @@
 					{/if}
 					<p id={`srv-webhook-url-help-${key}`} class="text-xs text-fg-muted text-pretty">
 						{#if isBrowserOriginHttp}
-							<span class="font-medium text-warning">{source.displayName} requires HTTPS:</span>
-							enter the <code class="font-mono text-fg-secondary">https://</code> address where {source.displayName} can reach Miru (plain <code class="font-mono text-fg-secondary">http://</code> is rejected).
+							<span class="font-medium text-warning">HTTPS required:</span>
+							enter the <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call (plain <code class="font-mono text-fg-secondary">http://</code> is rejected).
 						{:else}
-							The <code class="font-mono text-fg-secondary">https://</code> address {source.displayName} will call.
+							Must use <code class="font-mono text-fg-secondary">https://</code> (plain <code class="font-mono text-fg-secondary">http://</code> is rejected).
 						{/if}
-						{' '}If Miru is on a private network, enable
-						<code class="font-mono text-fg-secondary">notifications.webhooks.allow_private_destinations</code>
-						in {source.displayName}.
+						{' '}On a private network, enable
+						<span class="font-medium text-fg-secondary">Allow webhooks to private addresses</span>
+						in {source.displayName} under{' '}
+						{#if notificationsSettingsHref}
+							<a
+								href={notificationsSettingsHref}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="font-medium text-accent-hi underline underline-offset-2 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
+								Settings &rarr; Notifications
+								<span class="sr-only"> (opens in a new tab)</span>
+							</a>
+						{:else}
+							<code class="font-mono text-fg-secondary">/admin/settings/notifications</code>
+						{/if}
+						{' '}(Personal webhooks &rarr; Advanced).
 					</p>
 				</div>
 

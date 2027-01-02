@@ -54,6 +54,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { cn } from '$lib/utils';
+	import type { InboundWebhookComposerPreset } from './inboundWebhookCatalog';
 	import { EVENT_LABELS, activeThresholdSummaries, type ScopeableServer } from './webhookCatalog';
 
 	type WebhookDirection = 'outbound' | 'inbound';
@@ -64,6 +65,7 @@
 		onDirectionChange?: (direction: WebhookDirection) => void;
 		onOpenIntegrations?: () => void;
 		pendingInboundPresetClassifier?: string | null;
+		pendingInboundPreset?: InboundWebhookComposerPreset | null;
 		onConsumedInboundPreset?: () => void;
 	};
 
@@ -73,6 +75,7 @@
 		onDirectionChange,
 		onOpenIntegrations,
 		pendingInboundPresetClassifier = null,
+		pendingInboundPreset = null,
 		onConsumedInboundPreset
 	}: Props = $props();
 
@@ -1142,6 +1145,7 @@
 					servers={availableServers}
 					{onOpenIntegrations}
 					pendingPresetClassifier={pendingInboundPresetClassifier}
+					pendingPreset={pendingInboundPreset}
 					onConsumedPreset={onConsumedInboundPreset}
 				/>
 			{:else if inboundWebhooksSection.error}

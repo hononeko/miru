@@ -76,7 +76,7 @@
 
 		{#if showIntegrationsHandoff}
 			<p class="mt-2.5 border-t border-success/20 pt-2.5 text-xs leading-relaxed text-fg-secondary text-pretty">
-				Requests, reported issues, and real-time webhook settings for {serverName} are available anytime under
+				Requests, reported issues, real-time webhook, and companion plugin settings for {serverName} are available anytime under
 				<strong class="font-medium text-fg-primary">Admin → Integrations</strong>.
 			</p>
 		{/if}

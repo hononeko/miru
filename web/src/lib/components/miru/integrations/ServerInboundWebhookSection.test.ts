@@ -124,6 +124,15 @@ describe('ServerInboundWebhookSection', () => {
 		// happy-dom runs at http://localhost:3000 — must NOT pre-fill invalid http://
 		expect(urlInput.value).toBe('');
 
+		const notificationsLink = screen.getByRole('link', { name: /Settings → Notifications/i });
+		expect(notificationsLink.getAttribute('href')).toBe(
+			'https://silo.example.com/admin/settings/notifications'
+		);
+		expect(document.body.textContent).toContain('Allow webhooks to private addresses');
+		expect(document.body.textContent).not.toContain(
+			'notifications.webhooks.allow_private_destinations'
+		);
+
 		// Rejects plain http:// client-side before hitting API
 		await fireEvent.input(urlInput, { target: { value: 'http://miru.local:8080' } });
 		await fireEvent.click(screen.getByRole('button', { name: /Auto-configure in Home Silo/i }));
@@ -227,5 +236,19 @@ describe('ServerInboundWebhookSection', () => {
 		expect(screen.getByTestId('server-webhook-receiver-url').textContent?.trim()).toBe(
 			'https://miru-v2.example.com/api/v1/webhooks/inbound/11111111-2222-3333-4444-555555555555'
 		);
+	});
+
+	it('renders the Instant Sync Webhook setup guide popover with Silo private-network guidance', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue(okResponse(makeStatus()) as never);
+
+		render(ServerInboundWebhookSection, { props: { source: makeSource() } });
+		await screen.findByLabelText(/Miru Webhook Base URL/i);
+
+		await fireEvent.click(screen.getByTestId('server-webhook-setup-guide-trigger'));
+		const popover = await screen.findByTestId('server-webhook-setup-guide-popover');
+		expect(popover.textContent).toContain('Instant Sync Webhook setup');
+		expect(popover.textContent).toContain('Allow webhooks to private addresses');
+		expect(popover.textContent).toContain('Personal webhooks');
+		expect(popover.textContent).toContain('Miru Companion Plugin');
 	});
 });
